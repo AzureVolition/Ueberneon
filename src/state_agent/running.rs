@@ -293,14 +293,17 @@ impl Agent<Running<Streaming>> {
                         // 全部收集：tool_calls 入史、tool_id_list 供顺序执行、record push 前端
                         tool_calls.push(tc.clone());
                         self.running.streaming.tool_id_list.push(tc.id.clone());
-                        let rec = ToolCallRecord {
+                        let mut rec = ToolCallRecord {
                             id: tc.id.clone(),
                             tool_name: tc.name.clone(),
                             args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
                             result: None,
                             status: ToolCallStatus::Pending,
                             approval_reason: None,
+                            resolved_book: None,
                         };
+                        // 流式阶段解析 CiteBook 书名，避免渲染期访问 DB。
+                        crate::tools::internal::read_book::prime_citation_book(&mut rec);
                         {
                             let mut segs = segments.lock().expect("segments lock poisoned");
                             segs.push(StreamSegment::ToolCall(rec));

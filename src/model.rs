@@ -42,6 +42,11 @@ pub struct ToolCallRecord {
     /// 审批原因（仅 AwaitingApproval 时填充）
     #[serde(default)]
     pub approval_reason: Option<String>,
+    /// CiteBook 调用解析出的 (book_id, 书名)。
+    /// 在加载/流式阶段计算（见 `read_book::prime_citation_book`），渲染时只读，
+    /// 避免在 render 里访问 DB 而被数据库锁阻塞。
+    #[serde(default)]
+    pub resolved_book: Option<(String, String)>,
 }
 
 /// 书内引用指针：由 CiteBook 工具调用产生，前端渲染为可点击 chip。

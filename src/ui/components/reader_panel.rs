@@ -2914,6 +2914,16 @@ fn open_action_bar(mut session: Signal<Option<ReaderSession>>, x: f64, y: f64) {
 }
 
 fn close_action_bar(mut session: Signal<Option<ReaderSession>>) {
+    // 滚动时每条 scroll 事件都会调到这里；已是空状态就别再写信号，
+    // 否则会无谓地 bump 版本、把整个阅读器（窗口内十几页）重渲染一遍。
+    let dirty = session
+        .read()
+        .as_ref()
+        .map(|s| s.action_bar.is_some() || s.translation.is_some())
+        .unwrap_or(false);
+    if !dirty {
+        return;
+    }
     if let Some(inner) = session.write().as_mut() {
         inner.action_bar = None;
         inner.translation = None;
@@ -3984,6 +3994,30 @@ fn scroll_to_page(
     let _ = desktop.webview.evaluate_script(&js);
 }
 
+/// 面板开合后的落位脚本（抽出便于单测）。
+///
+/// 策略：`ResizeObserver` 监听 `.reader-scroll` 与锚点页元素，任一尺寸变化就按
+/// 页内比例 `frac` 重新落位；另加少量（6 次）定时补正，覆盖"容器宽度没再变、
+/// 但占位块/页面几何在后续渲染里才稳定"的情况（此时 observer 不会再触发）。
+///
+/// 相比轮询：不放大强制布局次数（这里最多几次，而不是上百次），也不会因反复
+/// 改写 `scrollTop` 触发滚动事件、进而引发整页重渲染。
+///
+/// 若脚本先于面板补丁执行：立即落位只是基于旧几何的空操作，随后补丁变宽会触发
+/// observer 重新落位，因此迟到/提前两种顺序都正确。
+fn anchor_restore_js(
+    page: u32,
+    ratio_top: f64,
+    ratio_page: f64,
+    gap_part: f64,
+    zoom: u32,
+    frac: f64,
+) -> String {
+    format!(
+        r#"(function(){{var p="{page}";var f={frac};var zoom={zoom};var rtop={ratio_top};var rpage={ratio_page};var gpart={gap_part};function scrollEl(){{return document.querySelector('.reader-panel-slot.is-active .reader-scroll')||document.querySelector('.reader-scroll');}}function pageEl(){{return document.querySelector('.reader-panel-slot.is-active [data-page="'+p+'"]')||document.querySelector('[data-page="'+p+'"]');}}function apply(){{var s=scrollEl();if(!s)return;var el=pageEl();var t;if(el){{t=(el.offsetTop-s.offsetTop)+f*el.offsetHeight-s.clientHeight/2;}}else{{var pw=Math.max(s.clientWidth-48,200)*zoom/100;t=28+pw*rtop+gpart+f*pw*rpage-s.clientHeight/2;}}if(t<0)t=0;t=Math.round(t);if(Math.abs(s.scrollTop-t)>1)s.scrollTop=t;}}var tries=0;(function install(){{var s=scrollEl();if(!s){{if(tries++<20)setTimeout(install,50);return;}}apply();var ro=new ResizeObserver(function(){{apply();}});ro.observe(s);var el=pageEl();if(el)ro.observe(el);[0,30,90,200,400,700].forEach(function(d){{setTimeout(apply,d);}});setTimeout(function(){{ro.disconnect();}},1200);}})();}})()"#
+    )
+}
+
 /// 面板开合后的落位：把锚点页的同一页内位置重新对齐到视口中心。
 /// 与 `scroll_to_page` 的页顶对齐不同，`frac` 保留读者在页中的位置，
 /// 否则关闭目录/解释面板会把读者从页中拽到页首（表现为"跳页"）。
@@ -3996,9 +4030,7 @@ fn scroll_to_anchor(
     zoom: u32,
     frac: f64,
 ) {
-    let js = format!(
-        r#"(function(){{var p="{page}";var f={frac};var n=0;(function tick(){{var sc=document.querySelector('.reader-panel-slot.is-active .reader-scroll')||document.querySelector('.reader-scroll');if(!sc){{if(n++<80){{setTimeout(tick,20);}}return;}}var el=document.querySelector('.reader-panel-slot.is-active [data-page="'+p+'"]')||document.querySelector('[data-page="'+p+'"]');if(el){{var top=el.offsetTop-sc.offsetTop;var h=el.offsetHeight;var t=top+f*h-sc.clientHeight/2;if(t<0)t=0;sc.scrollTop=t;if(Math.abs(sc.scrollTop-t)<1)return;if(n++<80){{setTimeout(tick,20);return;}}}}else{{if(n++<80){{setTimeout(tick,20);return;}}}}var pw=Math.max(sc.clientWidth-48,200)*{zoom}/100;var t2=28+pw*{ratio_top}+{gap_part}+f*pw*{ratio_page}-sc.clientHeight/2;if(t2<0)t2=0;sc.scrollTop=t2;}})();}})()"#
-    );
+    let js = anchor_restore_js(page, ratio_top, ratio_page, gap_part, zoom, frac);
     let _ = desktop.webview.evaluate_script(&js);
 }
 
@@ -4024,8 +4056,8 @@ fn compute_layout_anchor(
 }
 
 /// 面板开合前记录阅读锚点（页 + 视口中心在该页中的比例），并锁住滚动重算。
-/// 必须在这个同步点捕获：一旦布局变化，"旧 scrollTop + 新宽度"的滚动事件
-/// 会把当前页算错，之后再读 current_page 就拿不到真实位置了。
+/// 必须在这个同步点捕获：一旦布局变化，"旧 scrollTop + 新宽度"的滚动事件会把
+/// 当前页算错，之后再读 current_page 就拿不到真实位置了。
 fn begin_panel_transition(
     session: Signal<Option<ReaderSession>>,
     client_width: Signal<f64>,
@@ -4040,7 +4072,7 @@ fn begin_panel_transition(
         let guard = session.read();
         guard.as_ref().map(|inner| {
             let page_w = (cw - 48.0).max(1.0) * zoom as f64 / 100.0;
-            compute_layout_anchor(
+            let (page, frac) = compute_layout_anchor(
                 &inner.page_ratio_prefix,
                 current_page(),
                 page_w,
@@ -4048,7 +4080,8 @@ fn begin_panel_transition(
                 28.0,
                 scroll_top,
                 client_h,
-            )
+            );
+            (page, frac)
         })
     };
     anchor.set(snap);
@@ -4508,19 +4541,16 @@ pub fn ReaderPanel(
         let desktop = desktop_panel.clone();
         let page_loading = page_loading;
         let zoom = zoom;
-        let current_page = current_page;
         let mut anchor = layout_anchor;
         spawn(async move {
-            // 开合动作已在 begin_panel_switch 里同步写入锚点并加锁：
-            // 布局变化引发的 scroll 事件不会把 current_page 带偏。此处只等
-            // 布局稳定后按锚点（页 + 页内比例）恢复，不依赖 current_page。
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            match anchor.write().take() {
-                Some((page, frac)) => {
-                    reanchor_to_anchor(session, desktop, page, frac, page_loading, zoom)
-                }
-                None => request_jump(session, desktop, current_page(), page_loading, zoom),
-            }
+            // 锚点由 begin_panel_switch 在布局变化前同步写入。这里不靠固定延时，
+            // 由 scroll_to_anchor 等容器宽度真的变化后再按页内比例落位。
+            // 无锚点（书未打开，或该次变化未经 begin_panel_switch）时不做任何滚动：
+            // 此刻布局已变、指标已被污染，再用它算只会把跳页"坐实"。
+            let Some((page, frac)) = anchor.write().take() else {
+                return;
+            };
+            reanchor_to_anchor(session, desktop, page, frac, page_loading, zoom);
         });
     });
 
@@ -7586,6 +7616,23 @@ mod tests {
             current_page_from_prefix(&prefix, page_w_new, gap, scroll_top, view_h),
             3
         );
+    }
+
+    #[test]
+    fn anchor_restore_js_observes_resize_and_reapplies_without_polling() {
+        let js = anchor_restore_js(2, 1.0, 1.0, 28.0, 100, 0.3);
+        // 占位符全部替换（没有残留 {} 模板、没有 NaN）。
+        assert!(js.contains(r#"var p="2""#), "{js}");
+        assert!(js.contains("var f=0.3"));
+        assert!(!js.contains("NaN"));
+        // 用 ResizeObserver 落位，且同时观察容器与锚点页元素。
+        assert!(js.contains("ResizeObserver"), "{js}");
+        assert!(js.contains("ro.observe(s)") && js.contains("ro.observe(el)"), "{js}");
+        // 少量定时补正，覆盖迟到稳定、observer 不再触发的几何变化。
+        assert!(js.contains("forEach"), "{js}");
+        assert!(!js.contains("setTimeout(tick"), "不应轮询强制布局");
+        // 元素缺失时退回前缀和公式，且包含页内比例项。
+        assert!(js.contains("f*pw*rpage"));
     }
 
     #[test]

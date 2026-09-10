@@ -377,6 +377,41 @@ fn line_word_ids(dir: &Path, page: u32, line_idx: usize) -> Option<(u32, u32)> {
     Some((start?, end?))
 }
 
+/// 把引用里的 book 参数解析成 `(book_id, 书名)`：先按 ID 精确查，再退回名称匹配。
+///
+/// **注意**：内部会调用 `db::with_db`，不可在另一个 `with_db` 闭包内调用
+/// （非可重入 Mutex 会自死锁）。
+pub(crate) fn resolve_book_ref(book: &str) -> (String, String) {
+    if book.trim().is_empty() {
+        return (String::new(), String::new());
+    }
+    // 先按 id 查：单独持锁，闭包内不调用任何会 with_db 的函数。
+    let by_id = crate::db::with_db(|conn| crate::books::get(conn, book).ok().flatten());
+    if let Some(row) = by_id {
+        return (row.id, row.name);
+    }
+    // 再按名称匹配：resolve_book 自己会持锁，必须放在上面那把锁之外。
+    if let Ok(row) = ReadBook::resolve_book(book) {
+        return (row.id, row.name);
+    }
+    (book.to_string(), String::new())
+}
+
+/// CiteBook 工具调用：在加载/流式阶段把书名解析好存进记录，渲染期只读。
+/// 这样 render 不访问 DB，不会被数据库锁阻塞（见 `BookCitation` 的构造处）。
+pub(crate) fn prime_citation_book(rec: &mut crate::model::ToolCallRecord) {
+    if rec.tool_name != "CiteBook" || rec.resolved_book.is_some() {
+        return;
+    }
+    let Some(book) = rec.args.get("book").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if book.trim().is_empty() {
+        return;
+    }
+    rec.resolved_book = Some(resolve_book_ref(book));
+}
+
 /// 书名匹配:精确(大小写不敏感)→ 前缀(唯一)→ 包含(唯一,长度 ≥ 8 防误配)。
 fn match_book<'a>(
     rows: &'a [crate::books::BookRow],
@@ -537,6 +572,35 @@ mod tests {
         let out = truncate("你好世界", 3);
         assert_eq!(out, "你好世\n…(内容已截断)");
         assert_eq!(truncate("short", 100), "short");
+    }
+
+    /// 非 CiteBook、或 book 为空的 CiteBook 不应触碰数据库（否则会初始化/加锁），
+    /// `resolved_book` 保持 None，由渲染回退为原始参数。
+    #[test]
+    fn prime_citation_book_skips_non_citebook_and_empty_book() {
+        let mut other = crate::model::ToolCallRecord {
+            id: "1".into(),
+            tool_name: "ReadBook".into(),
+            args: serde_json::json!({ "book": "Some Book" }),
+            result: None,
+            status: crate::model::ToolCallStatus::Success,
+            approval_reason: None,
+            resolved_book: None,
+        };
+        prime_citation_book(&mut other);
+        assert!(other.resolved_book.is_none());
+
+        let mut empty = crate::model::ToolCallRecord {
+            id: "2".into(),
+            tool_name: "CiteBook".into(),
+            args: serde_json::json!({ "book": "   " }),
+            result: None,
+            status: crate::model::ToolCallStatus::Success,
+            approval_reason: None,
+            resolved_book: None,
+        };
+        prime_citation_book(&mut empty);
+        assert!(empty.resolved_book.is_none());
     }
 
     #[test]

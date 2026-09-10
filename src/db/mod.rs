@@ -547,6 +547,37 @@ fn rebuild_schema(conn: &Connection) -> anyhow::Result<()> {
 /// 全局 DB 连接（懒加载）。整个应用生命周期内只需初始化一次。
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
+thread_local! {
+    /// 本线程当前是否已进入 DB 临界区。
+    /// `with_db` 用的是非可重入的 `std::sync::Mutex`，同一线程二次进入会**自死锁**
+    /// （不是等别人释放，而是等自己），表现为整个应用静默卡死。这里显式拦截，
+    /// 把难以定位的死锁变成带调用点的 panic。
+    static DB_LOCK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII 标记：进入 DB 临界区时置位，退出（含 panic 展开）时复位。
+struct DbReentryGuard;
+
+impl DbReentryGuard {
+    fn enter() -> Self {
+        if DB_LOCK_HELD.with(|held| held.get()) {
+            panic!(
+                "db::with_db 不可重入：闭包内又调用了会访问数据库的函数（如 resolve_book、\
+                 page_text_file、load_messages_from_db 等）。非可重入的 Mutex 会自死锁，\
+                 请把该调用移到锁外，或在同一个闭包内直接用传入的 conn。"
+            );
+        }
+        DB_LOCK_HELD.with(|held| held.set(true));
+        DbReentryGuard
+    }
+}
+
+impl Drop for DbReentryGuard {
+    fn drop(&mut self) {
+        DB_LOCK_HELD.with(|held| held.set(false));
+    }
+}
+
 /// 获取全局 DB 连接。首次调用时自动执行 init_db() 初始化。
 pub fn get_db() -> &'static Mutex<Connection> {
     DB.get_or_init(|| Mutex::new(init_db().expect("failed to initialize database")))
@@ -555,18 +586,25 @@ pub fn get_db() -> &'static Mutex<Connection> {
 /// 在闭包内使用 DB 连接，闭包结束后自动释放锁。
 /// 调用方无需手动获取/释放 MutexGuard。
 ///
+/// **不可重入**：闭包内不能再调用任何会 `with_db` 的函数（会自死锁，见
+/// [`DbReentryGuard`]）。需要在同一事务里串联多个操作时，直接用闭包拿到的 `conn`。
+///
 /// # Panics
-/// 在锁被 poison 时 panic（与直接调用 `lock().unwrap()` 行为一致）。
+/// 在锁被 poison 时 panic（与直接调用 `lock().unwrap()` 行为一致）；
+/// 在重入时 panic。
 pub fn with_db<T>(f: impl FnOnce(&Connection) -> T) -> T {
+    let _reentry = DbReentryGuard::enter();
     let guard = get_db().lock().expect("db lock poisoned");
     f(&guard)
 }
 
 /// 与 [`with_db`] 相同，但返回 `Result` —— 锁被 poison 时返回 `Err(...)`。
+/// 同样**不可重入**。
 pub fn with_db_result<T, E>(f: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, String>
 where
     E: std::fmt::Display,
 {
+    let _reentry = DbReentryGuard::enter();
     let guard = get_db()
         .lock()
         .map_err(|e| format!("failed to acquire db lock: {e}"))?;
@@ -574,8 +612,9 @@ where
 }
 
 /// 容错版：锁获取失败（poison）或未初始化时静默跳过。
-/// 适用于日志记录等非关键路径。
+/// 适用于日志记录等非关键路径。同样**不可重入**。
 pub fn try_with_db(f: impl FnOnce(&Connection)) {
+    let _reentry = DbReentryGuard::enter();
     if let Ok(guard) = get_db().lock() {
         f(&guard);
     }
@@ -737,5 +776,18 @@ mod tests {
                 std::env::set_var("HOME", home);
             }
         }
+    }
+
+    /// 重入应立刻 panic，而不是静默死锁。这里只测守卫本身，不碰数据库。
+    #[test]
+    fn db_reentry_guard_panics_on_nested_enter_and_recovers_after_drop() {
+        let outer = DbReentryGuard::enter();
+        let nested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inner = DbReentryGuard::enter();
+        }));
+        assert!(nested.is_err(), "嵌套进入 DB 临界区应当 panic");
+        // 外层释放后标志复位，可以再次正常进入。
+        drop(outer);
+        let _again = DbReentryGuard::enter();
     }
 }

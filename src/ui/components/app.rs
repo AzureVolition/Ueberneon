@@ -73,14 +73,18 @@ pub(crate) fn load_messages_from_db(
                 }
                 // 工具调用记录内嵌进 segments（result 暂时为 None，由后续 Tool 消息回填）
                 for tc in &m.tool_calls {
-                    segments.push(StreamSegment::ToolCall(ToolCallRecord {
+                    let mut rec = ToolCallRecord {
                         id: tc.id.clone(),
                         tool_name: tc.name.clone(),
                         args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
                         result: None,
                         status: ToolCallStatus::Running,
                         approval_reason: None,
-                    }));
+                        resolved_book: None,
+                    };
+                    // 加载阶段解析 CiteBook 书名，避免渲染期访问 DB。
+                    crate::tools::internal::read_book::prime_citation_book(&mut rec);
+                    segments.push(StreamSegment::ToolCall(rec));
                 }
 
                 // 如果上一条也是 Assistant（连续的 Assistant 消息），合并到同一条

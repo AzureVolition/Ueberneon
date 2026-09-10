@@ -681,14 +681,18 @@ impl AgentCore {
                         segs.push(StreamSegment::Text(content.clone()));
                     }
                     for tc in &m.tool_calls {
-                        segs.push(StreamSegment::ToolCall(ToolCallRecord {
+                        let mut rec = ToolCallRecord {
                             id: tc.id.clone(),
                             tool_name: tc.name.clone(),
                             args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
                             result: None,
                             status: ToolCallStatus::Success,
                             approval_reason: None,
-                        }));
+                            resolved_book: None,
+                        };
+                        // 加载阶段解析 CiteBook 书名，避免渲染期访问 DB。
+                        crate::tools::internal::read_book::prime_citation_book(&mut rec);
+                        segs.push(StreamSegment::ToolCall(rec));
                     }
                     result.push(ChatMessage {
                         role: crate::model::Role::Assistant,

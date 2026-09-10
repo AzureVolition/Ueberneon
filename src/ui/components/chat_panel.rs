@@ -334,7 +334,12 @@ fn render_segments(
                                 .trim()
                                 .to_string()
                         });
-                    let (book_id, book_name) = resolve_citation_book(&book_arg);
+                    // 书名解析已在加载/流式阶段完成（prime_citation_book），
+                    // 渲染期只读结果，绝不访问 DB，避免被数据库锁阻塞主线程。
+                    let (book_id, book_name) = call
+                        .resolved_book
+                        .clone()
+                        .unwrap_or_else(|| (book_arg.clone(), String::new()));
                     let rects = parse_citation_rects(call.result.as_deref());
                     citation_buf.push(crate::model::BookCitation {
                         book_id,
@@ -454,22 +459,6 @@ fn render_segments(
     );
     flush(&mut buf, &mut items);
     items
-}
-
-/// 从 CiteBook 的 book 参数解析书 ID 与书名（ID 或书名均可）。
-fn resolve_citation_book(book: &str) -> (String, String) {
-    if book.is_empty() {
-        return (String::new(), String::new());
-    }
-    crate::db::with_db(|conn| {
-        if let Some(row) = crate::books::get(conn, book).ok().flatten() {
-            return (row.id, row.name);
-        }
-        if let Ok(row) = crate::tools::internal::read_book::ReadBook::resolve_book(book) {
-            return (row.id, row.name);
-        }
-        (book.to_string(), String::new())
-    })
 }
 
 /// 从 CiteBook 工具结果里解析定位矩形；缺失/损坏返回空。
