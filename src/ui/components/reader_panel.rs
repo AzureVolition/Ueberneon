@@ -1682,14 +1682,31 @@ fn scan_word_boundary(text: &str, depth: &mut usize, next: Option<&str>) -> bool
             _ => {}
         }
     }
-    let t = text.trim_end();
+    // 先剥离词尾闭合符再判断句读:`proof.)`、`book."` 也视为句子结束,
+    // 否则段末括号会把两段误并成一段。
+    let t = trim_closing_delims(text.trim_end());
     (t.ends_with('.')
         || t.ends_with('!')
         || t.ends_with('?')
         || t.ends_with('。')
         || t.ends_with('！')
         || t.ends_with('？'))
-        && !is_citation_period(text, next)
+        && !is_citation_period(t, next)
+}
+
+/// 剥离词尾的右括号/引号等闭合符(可能跟在句读后面),如 `proof.)` → `proof.`。
+fn trim_closing_delims(mut text: &str) -> &str {
+    loop {
+        match text.chars().last() {
+            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"')
+            | Some('\'') | Some('»') | Some('›') => {
+                let last = text.len() - text.chars().last().unwrap().len_utf8();
+                text = &text[..last];
+            }
+            _ => break,
+        }
+    }
+    text
 }
 
 /// 引文/缩写里的句点(如 `al.`、`e.g.`、`et al.`)后面紧跟 `, ] )` 或数字时,
@@ -2260,12 +2277,14 @@ fn paragraph_range_with(
 }
 
 /// 该行最后一个非空格词是否以句读结束(决定下一行缩进是否算新段落)。
+/// 先剥离词尾的右括号/引号等闭合符再判断句读,否则 `…(proof.)` 这类段末
+/// 行会被误判为"句子未结束",导致下一段被并入当前段。
 fn line_ends_sentence(flat: &[FlatWord], line: usize) -> bool {
     flat.iter()
         .rev()
         .find(|w| w.line == line && !w.text.trim().is_empty())
         .map(|w| {
-            let t = w.text.trim_end();
+            let t = trim_closing_delims(w.text.trim_end());
             t.ends_with('.')
                 || t.ends_with('!')
                 || t.ends_with('?')
@@ -3965,6 +3984,80 @@ fn scroll_to_page(
     let _ = desktop.webview.evaluate_script(&js);
 }
 
+/// 面板开合后的落位：把锚点页的同一页内位置重新对齐到视口中心。
+/// 与 `scroll_to_page` 的页顶对齐不同，`frac` 保留读者在页中的位置，
+/// 否则关闭目录/解释面板会把读者从页中拽到页首（表现为"跳页"）。
+fn scroll_to_anchor(
+    desktop: &dioxus::desktop::DesktopContext,
+    page: u32,
+    ratio_top: f64,
+    ratio_page: f64,
+    gap_part: f64,
+    zoom: u32,
+    frac: f64,
+) {
+    let js = format!(
+        r#"(function(){{var p="{page}";var f={frac};var n=0;(function tick(){{var sc=document.querySelector('.reader-panel-slot.is-active .reader-scroll')||document.querySelector('.reader-scroll');if(!sc){{if(n++<80){{setTimeout(tick,20);}}return;}}var el=document.querySelector('.reader-panel-slot.is-active [data-page="'+p+'"]')||document.querySelector('[data-page="'+p+'"]');if(el){{var top=el.offsetTop-sc.offsetTop;var h=el.offsetHeight;var t=top+f*h-sc.clientHeight/2;if(t<0)t=0;sc.scrollTop=t;if(Math.abs(sc.scrollTop-t)<1)return;if(n++<80){{setTimeout(tick,20);return;}}}}else{{if(n++<80){{setTimeout(tick,20);return;}}}}var pw=Math.max(sc.clientWidth-48,200)*{zoom}/100;var t2=28+pw*{ratio_top}+{gap_part}+f*pw*{ratio_page}-sc.clientHeight/2;if(t2<0)t2=0;sc.scrollTop=t2;}})();}})()"#
+    );
+    let _ = desktop.webview.evaluate_script(&js);
+}
+
+/// 由滚动指标计算阅读锚点：(视口中心所在页, 中心在该页中的比例)。
+/// `page_w` 为页面渲染宽度，`pad_top` 为滚动内容顶部 padding，`gap` 为页间距。
+fn compute_layout_anchor(
+    prefix: &[f64],
+    page: u32,
+    page_w: f64,
+    gap: f64,
+    pad_top: f64,
+    scroll_top: f64,
+    client_h: f64,
+) -> (u32, f64) {
+    let n = prefix.len().saturating_sub(1) as u32;
+    let page = page.clamp(1, n.max(1));
+    let idx = (page - 1) as usize;
+    let top = pad_top + page_w * prefix[idx] + gap * (page - 1) as f64;
+    let h = page_w * (prefix[idx + 1] - prefix[idx]);
+    let center = scroll_top + client_h / 2.0;
+    let frac = if h > 0.0 { (center - top) / h } else { 0.0 };
+    (page, frac)
+}
+
+/// 面板开合前记录阅读锚点（页 + 视口中心在该页中的比例），并锁住滚动重算。
+/// 必须在这个同步点捕获：一旦布局变化，"旧 scrollTop + 新宽度"的滚动事件
+/// 会把当前页算错，之后再读 current_page 就拿不到真实位置了。
+fn begin_panel_transition(
+    session: Signal<Option<ReaderSession>>,
+    client_width: Signal<f64>,
+    current_page: Signal<u32>,
+    last_scroll: Signal<(f64, f64)>,
+    zoom: u32,
+    mut anchor: Signal<Option<(u32, f64)>>,
+) {
+    let (scroll_top, client_h) = *last_scroll.read();
+    let cw = *client_width.read();
+    let snap = {
+        let guard = session.read();
+        guard.as_ref().map(|inner| {
+            let page_w = (cw - 48.0).max(1.0) * zoom as f64 / 100.0;
+            compute_layout_anchor(
+                &inner.page_ratio_prefix,
+                current_page(),
+                page_w,
+                28.0,
+                28.0,
+                scroll_top,
+                client_h,
+            )
+        })
+    };
+    anchor.set(snap);
+    if let Some(inner) = session.write_unchecked().as_mut() {
+        inner.jump_lock_until =
+            std::time::Instant::now() + std::time::Duration::from_millis(1200);
+    }
+}
+
 /// 滚动/跳转后更新渲染目标；目标变化使在途结果作废。
 fn schedule_render(
     mut session: Signal<Option<ReaderSession>>,
@@ -4023,6 +4116,62 @@ fn request_jump(
         inner.jump_lock_until = std::time::Instant::now() + std::time::Duration::from_millis(800);
     }
     scroll_to_page(&desktop, target, ratio_top, gap_part, *zoom.read());
+}
+
+/// 面板开合后的恢复落位：与 `request_jump` 相同地推进渲染，但按页内比例
+/// `frac` 对齐视口中心，保持读者在页中的位置不变。
+fn reanchor_to_anchor(
+    session: Signal<Option<ReaderSession>>,
+    desktop: dioxus::desktop::DesktopContext,
+    page: u32,
+    frac: f64,
+    mut page_loading: Signal<Option<u32>>,
+    zoom: Signal<u32>,
+) {
+    let target = page.min({
+        session
+            .read()
+            .as_ref()
+            .map(|s| s.page_count)
+            .unwrap_or(page)
+    });
+    let cached = session
+        .read()
+        .as_ref()
+        .map(|s| s.cache.contains_key(&target))
+        .unwrap_or(false);
+    page_loading.set(Some(target));
+    if cached {
+        page_loading.set(None);
+    }
+    let (ratio_top, ratio_page, gap_part) = {
+        let guard = session.read();
+        let Some(inner) = guard.as_ref() else {
+            return;
+        };
+        let p = target.clamp(1, inner.page_count.max(1));
+        let idx = (p - 1) as usize;
+        let prefix = &inner.page_ratio_prefix;
+        (
+            prefix[idx],
+            prefix[idx + 1] - prefix[idx],
+            28.0 * (p - 1) as f64,
+        )
+    };
+    if let Some(inner) = session.write_unchecked().as_mut() {
+        inner.render_target = Some(target);
+        inner.render_epoch += 1;
+        inner.jump_lock_until = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    }
+    scroll_to_anchor(
+        &desktop,
+        target,
+        ratio_top,
+        ratio_page,
+        gap_part,
+        *zoom.read(),
+        frac,
+    );
 }
 
 /// 唯一渲染 worker：停稳后渲染当前页（图 + 文字层一次完成），
@@ -4270,6 +4419,10 @@ pub fn ReaderPanel(
     // 滚动容器内容宽度（clientWidth - padding）。挂载/缩放/滚动时更新。
     let mut client_width = use_signal(|| 800.0f64);
     let last_scroll_width = use_signal(|| 0i32);
+    // 最近一次滚动的 (scrollTop, clientHeight)：面板开合前据此计算阅读锚点。
+    let last_scroll = use_signal(|| (0.0f64, 0.0f64));
+    // 面板开合待恢复的锚点 (页, 视口中心在该页中的比例)；由开合动作同步写入。
+    let layout_anchor = use_signal(|| Option::<(u32, f64)>::None);
     // (连续点击次数, 页, 层, 词索引, 代数, 最后点击时间)
     let click_state = use_signal(|| {
         (
@@ -4337,8 +4490,9 @@ pub fn ReaderPanel(
     let book_id_for_handler = book_id.clone();
     let project_id_for_handler = project_id.clone();
 
-    // 书签/对话/搜索面板切换会改变阅读区宽度：等布局稳定后跳回当前页。
-    let mut panel_layout = use_signal(|| (false, false, false));
+    // 书签/对话/搜索面板切换会改变阅读区宽度：等布局稳定后按锚点恢复阅读位置。
+    // 初始值必须与各面板初始状态一致，否则挂载时会误触发一次跳转。
+    let mut panel_layout = use_signal(|| (false, false, true));
     let desktop_panel = desktop.clone();
     use_effect(move || {
         let now = (
@@ -4355,12 +4509,33 @@ pub fn ReaderPanel(
         let page_loading = page_loading;
         let zoom = zoom;
         let current_page = current_page;
+        let mut anchor = layout_anchor;
         spawn(async move {
+            // 开合动作已在 begin_panel_switch 里同步写入锚点并加锁：
+            // 布局变化引发的 scroll 事件不会把 current_page 带偏。此处只等
+            // 布局稳定后按锚点（页 + 页内比例）恢复，不依赖 current_page。
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            let page = current_page();
-            request_jump(session, desktop, page, page_loading, zoom);
+            match anchor.write().take() {
+                Some((page, frac)) => {
+                    reanchor_to_anchor(session, desktop, page, frac, page_loading, zoom)
+                }
+                None => request_jump(session, desktop, current_page(), page_loading, zoom),
+            }
         });
     });
+
+    // 所有会改变阅读区宽度的开关（目录/对话/搜索）在改状态前都要调用：
+    // 同步记录锚点并锁住滚动重算，等布局稳定后由上面的 effect 恢复。
+    let begin_panel_switch = move || {
+        begin_panel_transition(
+            session,
+            client_width,
+            current_page,
+            last_scroll,
+            zoom(),
+            layout_anchor,
+        );
+    };
 
     // 书旁对话不再与书绑定：列出来源学习计划的对话，由用户选择。
     let source_project =
@@ -4640,6 +4815,9 @@ pub fn ReaderPanel(
     });
 
     let on_explain_prompt = Callback::new(move |prompt: String| {
+        if !*chat_open.read() {
+            begin_panel_switch();
+        }
         chat_open.set(true);
         send_chat_message.call(prompt);
     });
@@ -5017,10 +5195,12 @@ pub fn ReaderPanel(
         let page_input = page_input;
         let session = session;
         let last_scroll_width = last_scroll_width;
+        let mut last_scroll = last_scroll;
         move |evt: ScrollEvent| {
             let top = evt.scroll_top();
             let ch = evt.client_height() as f64;
             let cw = evt.client_width();
+            last_scroll.set((top, ch));
             if (*client_width.read() - cw as f64).abs() > 0.5 {
                 client_width.set(cw as f64);
             }
@@ -5253,6 +5433,7 @@ pub fn ReaderPanel(
         .unwrap_or((0.0, 0.0));
 
     let on_toggle_toc = move |_| {
+        begin_panel_switch();
         let mut t = toc_open;
         let cur = *t.read();
         t.set(!cur);
@@ -5420,7 +5601,9 @@ pub fn ReaderPanel(
                         class: "btn btn-cancel reader-chat-toggle",
                         onclick: {
                             let mut chat_open = chat_open;
+                            let begin = begin_panel_switch;
                             move |_| {
+                                begin();
                                 let open = *chat_open.read();
                                 chat_open.set(!open);
                             }
@@ -5431,7 +5614,9 @@ pub fn ReaderPanel(
                         class: "btn btn-cancel reader-search-toggle",
                         onclick: {
                             let mut search_open = search_open;
+                            let begin = begin_panel_switch;
                             move |_| {
+                                begin();
                                 let open = *search_open.read();
                                 search_open.set(!open);
                             }
@@ -5715,12 +5900,16 @@ pub fn ReaderPanel(
                         onscroll: on_scroll,
                         onmounted: move |evt: MountedEvent| {
                             let mut client_width = client_width;
+                            let mut last_scroll = last_scroll;
                             spawn(async move {
                                 if let Ok(rect) = evt.data.get_client_rect().await {
                                     let cw = rect.width();
                                     if (*client_width.read() - cw).abs() > 0.5 {
                                         client_width.set(cw);
                                     }
+                                    // 尚无滚动事件时，锚点计算也需要视口高度。
+                                    let (top, _) = *last_scroll.read();
+                                    last_scroll.set((top, rect.height()));
                                 }
                             });
                         },
@@ -6061,6 +6250,7 @@ pub fn ReaderPanel(
                             class: "reader-chat-side__close",
                             onclick: move |_| {
                                 let mut chat_open = chat_open;
+                                begin_panel_switch();
                                 chat_open.set(false);
                             },
                             "✕"
@@ -6995,6 +7185,54 @@ mod tests {
         assert_eq!(steps[1].hi, 1);
     }
 
+    /// 回归:Aluffi《Algebra: Notes from the Underground》p.147 —— ¶1 末行为
+    /// `(Richard Taylor … in the proof.)`,末尾是 `proof.)`(括号跟在句点后)。
+    /// 修复前 `line_ends_sentence` 不认 `)` 结尾,把缩进的下一段并入本段,
+    /// Cmd+双击一次选中两段;修复后应只选到 ¶1。
+    #[test]
+    fn paragraph_walk_stops_at_boundary_after_paren_sentence() {
+        let flat = vec![
+            fw(0, "Theorem.", 10.0, 0.0, 2.0),
+            fw(1, "proof.)", 10.0, 2.5, 2.0),
+            fw(2, "Are", 11.5, 5.0, 2.0), // 下一段首行缩进(11.5 - 10 > 1.0,且 < 列距 2.0)
+            fw(2, "we", 13.0, 5.0, 2.0),
+            fw(2, "going", 15.0, 5.0, 2.0),
+            fw(3, "chance.", 10.0, 7.5, 2.0),
+        ];
+        // 锚在 ¶1 末行:只应选中 ¶1(0..=1)
+        let steps = paragraph_walk(&flat, 1, None, None, 0);
+        assert_eq!(steps.len(), 1, "段末括号行后不应再并入下一段");
+        assert_eq!((steps[0].lo, steps[0].hi), (0, 1));
+        // 锚在 ¶2 首行:只应选中 ¶2(2..=5)
+        let steps = paragraph_walk(&flat, 2, None, None, 0);
+        assert_eq!(steps.len(), 1);
+        assert_eq!((steps[0].lo, steps[0].hi), (2, 5));
+    }
+
+    #[test]
+    fn line_ends_sentence_strips_closing_delimiters() {
+        let flat = vec![fw(0, "proof.)", 0.0, 0.0, 1.0)];
+        assert!(line_ends_sentence(&flat, 0), "`.)` 应算句子结束");
+        let flat = vec![fw(0, "question?”", 0.0, 0.0, 1.0)];
+        assert!(line_ends_sentence(&flat, 0), "`?”` 应算句子结束");
+        let flat = vec![fw(0, "chance.", 0.0, 0.0, 1.0)];
+        assert!(line_ends_sentence(&flat, 0));
+        let flat = vec![fw(0, "Wiles", 0.0, 0.0, 1.0)];
+        assert!(!line_ends_sentence(&flat, 0));
+        let flat = vec![fw(0, "ring,", 0.0, 0.0, 1.0)];
+        assert!(!line_ends_sentence(&flat, 0), "逗号不算句子结束");
+    }
+
+    #[test]
+    fn scan_word_boundary_treats_closed_paren_as_sentence_end() {
+        let mut depth = 0usize;
+        assert!(scan_word_boundary("proof.)", &mut depth, None));
+        let mut depth = 0usize;
+        assert!(scan_word_boundary("ring.", &mut depth, None));
+        let mut depth = 0usize;
+        assert!(!scan_word_boundary("Wiles’", &mut depth, None));
+    }
+
     #[test]
     fn classify_words_splits_body_and_small() {
         // 判定依据是真实字号:脚注字形盒高度与正文相同(2.0),但字号 8pt
@@ -7314,6 +7552,38 @@ mod tests {
         // 视口中心超过最后页 → 停在末页
         assert_eq!(
             current_page_from_prefix(&prefix, 1.0, 28.0, 99999.0, 400.0),
+            3
+        );
+    }
+
+    #[test]
+    fn layout_anchor_preserves_position_across_width_change() {
+        // 三页比例 1.0/1.0/0.625。读者停在第 2 页中段（页内 30%）。
+        let prefix = vec![0.0, 1.0, 2.0, 2.625];
+        let (page_w_old, gap, pad, view_h) = (1000.0, 28.0, 28.0, 800.0);
+        // 第 2 页顶 = 28 + 1000*1 + 28 = 1056；视口中心落在页内 300 处。
+        let page2_top = pad + page_w_old * prefix[1] + gap;
+        let scroll_top = page2_top + 300.0 - view_h / 2.0;
+        let (page, frac) =
+            compute_layout_anchor(&prefix, 2, page_w_old, gap, pad, scroll_top, view_h);
+        assert_eq!(page, 2);
+        assert!((frac - 0.3).abs() < 1e-9, "页内比例应为 0.3，实际 {frac}");
+
+        // 打开目录：宽度减半 → page_w=500，各页高度等比缩小。
+        let page_w_new = 500.0;
+        let top_new = pad + page_w_new * prefix[1] + gap;
+        let h_new = page_w_new * (prefix[2] - prefix[1]);
+        let target = top_new + frac * h_new - view_h / 2.0;
+        // 按锚点恢复后，视口中心仍落在第 2 页同一比例处。
+        let recovered = (target + view_h / 2.0 - top_new) / h_new;
+        assert!((recovered - frac).abs() < 1e-9);
+        assert_eq!(
+            current_page_from_prefix(&prefix, page_w_new, gap, target, view_h),
+            2
+        );
+        // 反例：若沿用旧 scrollTop 不重新落位，几何缩小后会被算成第 3 页（跳页）。
+        assert_eq!(
+            current_page_from_prefix(&prefix, page_w_new, gap, scroll_top, view_h),
             3
         );
     }

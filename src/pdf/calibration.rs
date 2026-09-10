@@ -299,7 +299,18 @@ fn collect_line_stats(overlay: &[OverlayLine], page_w: f64, page_h: f64) -> Vec<
 }
 
 fn line_ends_sentence(text: &str) -> bool {
-    let t = text.trim_end();
+    // 先剥离词尾闭合符再判断句读:`proof.)`、`book."` 也视为句子结束,
+    // 否则含括注的段末行不会被采进"缩进样本",段落缩进阈值会偏低。
+    let mut t = text.trim_end();
+    loop {
+        match t.chars().last() {
+            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"')
+            | Some('\'') | Some('»') | Some('›') => {
+                t = &t[..t.len() - t.chars().last().unwrap().len_utf8()];
+            }
+            _ => break,
+        }
+    }
     t.ends_with('.')
         || t.ends_with('!')
         || t.ends_with('?')
@@ -415,6 +426,15 @@ mod tests {
         }
         let cal = compute_from_lines(&[(lines, 100.0, 100.0)]);
         assert!(cal.column_gap_cqw > 1.5 && cal.column_gap_cqw < 4.0);
+    }
+
+    #[test]
+    fn line_ends_sentence_strips_closing_paren() {
+        assert!(line_ends_sentence("proof.)"), "`.)` 应算句子结束");
+        assert!(line_ends_sentence("quoted.”"));
+        assert!(line_ends_sentence("chance."));
+        assert!(!line_ends_sentence("Wiles"));
+        assert!(!line_ends_sentence("ring,"));
     }
 
     #[test]

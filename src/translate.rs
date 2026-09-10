@@ -2,8 +2,8 @@
 //
 // 翻译输入是文本：正文按阅读顺序抽取，公式片段由阅读器替换成 [公式N]
 // 占位符；译文返回后由 reinsert_formulas 原样回填公式文本，模型不直接
-// 处理公式。本地/远程 OpenAI 兼容服务（含自定义 provider）走
-// /v1/chat/completions，复用现有 llm::OpenAiProvider，不新增依赖。
+// 处理公式。走 /v1/chat/completions，固定用通用 OpenAI 兼容实现
+// （llm::OpenAiProvider），不承接百炼 Coding Plan 专用端点。
 
 use llm::Provider;
 
@@ -318,13 +318,15 @@ pub async fn translation_stream(
     source: &str,
 ) -> Result<llm::provider::ChunkStream, String> {
     // 与完整 Agent 共用同一份配置解析(SubAgent 实时从实例解析 base_url/api_key)。
+    // 翻译固定走通用 OpenAI 兼容实现：百炼 Coding Plan 端点只用于编码任务，
+    // 不承接阅读器选区翻译。
     let cfg = crate::agent::manager::AgentManager::read_agent_config(&agent.id)
         .map_err(|e| format!("{e}"))?;
     let provider = llm::OpenAiProvider::new(
         "translation".to_string(),
-        cfg.base_url,
-        cfg.model,
-        cfg.api_key,
+        cfg.base_url.clone(),
+        cfg.model.clone(),
+        cfg.api_key.clone(),
         None,
         false,
         None,

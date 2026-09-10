@@ -105,6 +105,48 @@ static PRESETS: &[ProviderPreset] = &[
         ],
         models_url: "",
     },
+    // ── Qwen Coding Plan / Token Plan (阿里云百炼,CN) ──
+    // 独立 provider 实现(llm::QwenCodingPlanProvider),按 kind 路由。
+    // 国内专有端点为 token-plan.<region>.maas.aliyuncs.com/compatible-mode/v1
+    // (北京:https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1),
+    // 工具调用增量格式与通用 OpenAI 兼容端点不同(缺 id / index 漂移等)。
+    ProviderPreset {
+        id: "qwen-coding-plan",
+        name: "Qwen Coding Plan (CN)",
+        kind: "qwen-coding-plan",
+        base_url: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        models: &[
+            "qwen3-coder-plus",
+            "qwen3-coder-next",
+            "qwen3.7-plus",
+            "qwen3.6-plus",
+            "qwen3.5-plus",
+            "glm-5",
+            "glm-4.7",
+            "kimi-k2.5",
+            "MiniMax-M2.5",
+        ],
+        models_url: "",
+    },
+    // ── Qwen Coding Plan (国际版) ──
+    ProviderPreset {
+        id: "qwen-coding-plan-intl",
+        name: "Qwen Coding Plan (Global)",
+        kind: "qwen-coding-plan",
+        base_url: "https://coding-intl.dashscope.aliyuncs.com/v1",
+        models: &[
+            "qwen3-coder-plus",
+            "qwen3-coder-next",
+            "qwen3.7-plus",
+            "qwen3.6-plus",
+            "qwen3.5-plus",
+            "glm-5",
+            "glm-4.7",
+            "kimi-k2.5",
+            "MiniMax-M2.5",
+        ],
+        models_url: "",
+    },
     // ── Qwen Global ──
     ProviderPreset {
         id: "qwen-global",

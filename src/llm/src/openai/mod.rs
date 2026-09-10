@@ -3,6 +3,7 @@
 //! 单文件实现 DeepSeek / MiMo / MiniMax / 通用 OpenAI 兼容端点。
 //! DeepSeek: thinking.type="enabled" + reasoning_effort
 //! MiniMax:  thinking.type="adaptive"|"disabled" (无 effort 标尺)
+//! 阿里云百炼「Coding Plan」是独立实现: [QwenCodingPlanProvider](qwen_coding_plan)。
 
 use reqwest::Client;
 use serde::Deserialize;
@@ -17,6 +18,9 @@ use crate::retry;
 
 mod stream;
 use stream::stream_with_reconnect;
+
+pub mod qwen_coding_plan;
+pub use qwen_coding_plan::QwenCodingPlanProvider;
 
 // ── Provider 工厂 ──────────────────────────────────────────────────────────
 

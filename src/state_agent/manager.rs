@@ -13,7 +13,7 @@ use crate::db::metadata::agent_config::AgentConfigRow;
 use crate::tools::Registry;
 use crate::tools::register_builtins;
 
-use llm::OpenAiProvider;
+use llm;
 
 /// Agent 运行时配置（从 AgentConfigRow 转换而来）
 #[derive(Clone)]
@@ -21,6 +21,8 @@ pub struct AgentConfig {
     pub model: String,
     pub base_url: String,
     pub api_key: String,
+    /// provider 的 kind（openai | qwen-coding-plan …），决定用哪个 provider 实现。
+    pub provider_kind: String,
     pub system_prompt: String,
     pub temperature: f64,
     pub max_tokens: Option<u32>,
@@ -46,6 +48,7 @@ impl AgentConfig {
             model: row.model.clone(),
             base_url: row.base_url.clone(),
             api_key: decoded_key,
+            provider_kind: "openai".to_string(), // 行内快照配置无 kind,按通用 OpenAI 兼容处理
             system_prompt: row.system_prompt.clone(),
             temperature: row.temperature,
             max_tokens: row.max_tokens,
@@ -90,16 +93,47 @@ impl AgentManager {
             "building agent"
         );
 
-        let provider = OpenAiProvider::new(
-            cfg.model.clone(),
-            cfg.base_url.clone(),
-            cfg.model.clone(),
-            cfg.api_key.clone(),
-            None,
-            false,
-            None,
-        )
-        .map_err(|e| format!("provider error: {e}"))?;
+        // 阅读助手对话（书旁对话/解释）：只注册读书/搜索/引用工具。
+        // 其 provider 固定走通用 OpenAI 兼容实现——百炼 Coding Plan 端点只
+        // 用于编码任务，接一般性问答（解释书籍内容）会不返回；QwenCodingPlanProvider
+        // 仅用于主 Agent 等编码场景（由 build_agent_inner 下方的 kind 路由决定）。
+        let book_chat = crate::db::with_db(|conn| {
+            crate::db::metadata::conversation::get(conn, &conversation_id)
+                .ok()
+                .flatten()
+                .and_then(|c| c.agent_config_id)
+                .as_deref()
+                == Some(crate::book_chat::READ_HELPER_AGENT_ID)
+        });
+
+        let provider: Box<dyn llm::Provider> = if book_chat {
+            Box::new(
+                llm::OpenAiProvider::new(
+                    cfg.model.clone(),
+                    cfg.base_url.clone(),
+                    cfg.model.clone(),
+                    cfg.api_key.clone(),
+                    None,
+                    false,
+                    None,
+                )
+                .map_err(|e| format!("provider error: {e}"))?,
+            )
+        } else {
+            // 按 provider kind 选择实现：qwen-coding-plan → QwenCodingPlanProvider，
+            // 其余走通用 OpenAiProvider。
+            llm::build_openai_compatible_provider(
+                &cfg.provider_kind,
+                cfg.model.clone(),
+                cfg.base_url.clone(),
+                cfg.model.clone(),
+                cfg.api_key.clone(),
+                None,
+                false,
+                None,
+            )
+            .map_err(|e| format!("provider error: {e}"))?
+        };
 
         let registry = Registry::new();
         let pid = project_id
@@ -114,15 +148,6 @@ impl AgentManager {
 
         let project_path = PathBuf::from(project_row.path);
 
-        // 阅读助手对话只注册读书/搜索/引用工具；普通对话注册全部内置工具。
-        let book_chat = crate::db::with_db(|conn| {
-            crate::db::metadata::conversation::get(conn, &conversation_id)
-                .ok()
-                .flatten()
-                .and_then(|c| c.agent_config_id)
-                .as_deref()
-                == Some(crate::book_chat::READ_HELPER_AGENT_ID)
-        });
         if book_chat {
             crate::tools::register_book_tools(&registry);
         } else {
@@ -155,7 +180,7 @@ impl AgentManager {
         };
 
         let mut agent = AgentCore::new(
-            Box::new(provider),
+            provider, // 已是 Box<dyn Provider>（按 kind 选择的实现）
             registry,
             project_path,
             project_id,
@@ -355,7 +380,7 @@ impl AgentManager {
                 }
                 (default_model, default_inst)
             };
-            let (base_url, api_key) = Self::resolve_instance_credentials(&inst_id);
+            let (base_url, api_key, provider_kind) = Self::resolve_instance_credentials(&inst_id);
             if base_url.is_empty() {
                 return Err(format!(
                     "子 Agent '{}' 的 provider 实例不存在或未配置:{inst_id}",
@@ -366,6 +391,7 @@ impl AgentManager {
                 model,
                 base_url,
                 api_key,
+                provider_kind,
                 system_prompt: row.system_prompt,
                 temperature: row.temperature,
                 max_tokens: row.max_tokens,
@@ -380,8 +406,8 @@ impl AgentManager {
         AgentConfig::from_row(&row).map_err(|e| format!("{e}"))
     }
 
-    /// 从 provider 实例解析 base_url 与解码后的 api_key(本地服务允许空 key)。
-    fn resolve_instance_credentials(inst_id: &str) -> (String, String) {
+    /// 从 provider 实例解析 base_url、解码后的 api_key（本地服务允许空 key）与 provider kind。
+    fn resolve_instance_credentials(inst_id: &str) -> (String, String, String) {
         crate::db::with_db(|conn| {
             let inst = crate::db::metadata::provider_instance::get(conn, inst_id)
                 .ok()
@@ -390,11 +416,16 @@ impl AgentManager {
                 Some(ref i) => (i.api_key.clone(), i.provider_id.clone()),
                 None => (String::new(), String::new()),
             };
-            let url = crate::db::metadata::provider::get(conn, &prov_id)
+            let prov = crate::db::metadata::provider::get(conn, &prov_id)
                 .ok()
-                .flatten()
-                .map(|p| p.base_url)
+                .flatten();
+            let url = prov
+                .as_ref()
+                .map(|p| p.base_url.clone())
                 .unwrap_or_default();
+            let kind = prov
+                .map(|p| p.kind)
+                .unwrap_or_else(|| "openai".to_string());
             let decoded_key = if !raw_key.is_empty() {
                 use base64::Engine;
                 base64::engine::general_purpose::STANDARD
@@ -405,7 +436,7 @@ impl AgentManager {
             } else {
                 String::new()
             };
-            (url, decoded_key)
+            (url, decoded_key, kind)
         })
     }
 
