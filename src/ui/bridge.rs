@@ -285,6 +285,15 @@ pub async fn run_agent_loop(ctx: BridgeContext) {
     // system_preamble 先于用户消息入史，供 Agent 感知当前阅读环境。
     let mut input = Vec::new();
     if let Some(preamble) = system_preamble {
+        // 阅读环境每对话只保留最新一条：先降活旧环境消息，避免逐轮累积、
+        // 也避免 agent 重建时把历史环境整批回载。
+        let _ = crate::db::with_db(|conn| {
+            crate::db::metadata::message::deactivate_env_messages(
+                conn,
+                &conversation_id,
+                crate::book_chat::READING_ENV_MARKER,
+            )
+        });
         input.push(llm::Message {
             role: llm::Role::System,
             content: Some(preamble),

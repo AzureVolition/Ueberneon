@@ -57,10 +57,31 @@ pub struct ReadingEnvSnapshot {
     pub plan_id: String,
     pub plan_name: String,
     pub plan_books: Vec<(String, String)>,
+    /// 易变：仅在发送那一刻填充的当前页码。
+    pub page: Option<u32>,
+    /// 易变：仅在发送那一刻填充的选中文本（公式已用占位符呈现）。
+    pub selection: Option<String>,
+}
+
+/// 环境消息里选中文本的最大长度，超出截断（避免把整页当"选中"灌进上下文）。
+const MAX_SELECTION_CHARS: usize = 2000;
+
+/// 按字符数截断，追加省略提示。
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in text.chars().enumerate() {
+        if i >= max {
+            out.push_str("\n…(已截断)");
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 impl ReadingEnvSnapshot {
     /// 从 DB 组装快照：当前书、学习计划、计划引用的书籍。
+    /// 页码/选区是发送时才写入的易变字段，这里置空。
     pub fn from_ids(book_id: &str, project_id: Option<&str>) -> Self {
         let book = crate::db::with_db(|conn| {
             crate::books::get(conn, book_id).ok().flatten()
@@ -90,6 +111,8 @@ impl ReadingEnvSnapshot {
                 .into_iter()
                 .map(|b| (b.id, b.name))
                 .collect(),
+            page: None,
+            selection: None,
         }
     }
 
@@ -105,6 +128,19 @@ impl ReadingEnvSnapshot {
             for (id, name) in &self.plan_books {
                 out.push_str(&format!("- 《{name}》（书 ID:{id}）\n"));
             }
+        }
+        if let Some(page) = self.page {
+            out.push_str(&format!("\n当前页码：第 {page} 页\n"));
+        }
+        if let Some(sel) = self
+            .selection
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str("\n当前选中文本（用户说「这段/这里」即指此处）：\n<<<\n");
+            out.push_str(&truncate_chars(sel, MAX_SELECTION_CHARS));
+            out.push_str("\n>>>\n");
         }
         out
     }
@@ -129,6 +165,18 @@ impl ReadingEnvState {
     /// 更新快照（内容变化后，下一次 take_preamble 会重新发送）。
     pub fn update(&mut self, snapshot: ReadingEnvSnapshot) {
         self.snapshot = snapshot;
+    }
+
+    /// 只更新易变的位置字段（页码/选中），保留已加载的书/计划，不重新查库。
+    /// 在发送那一刻调用，因此滚动翻页本身不会产生任何记录。
+    pub fn update_position(&mut self, page: Option<u32>, selection: Option<String>) {
+        self.snapshot.page = page;
+        self.snapshot.selection = selection;
+    }
+
+    /// 用库中已有的环境消息回填"上次已发送"基准，避免重启后把同一环境重复发一遍。
+    pub fn prime_previous(&mut self, previous: Option<String>) {
+        self.previous_message = previous;
     }
 
     /// 取本轮应发送的 system 前置消息：
@@ -251,44 +299,84 @@ mod tests {
         assert!(p.contains("暂未引入书籍"), "{p}");
     }
 
-    #[test]
-    fn reading_env_system_message_contains_snapshot_context() {
-        let snapshot = ReadingEnvSnapshot {
-            book_id: "book-42".into(),
+    fn snap(book_id: &str, page: Option<u32>, selection: Option<&str>) -> ReadingEnvSnapshot {
+        ReadingEnvSnapshot {
+            book_id: book_id.into(),
             book_name: "高等数学".into(),
             plan_id: "plan-9".into(),
             plan_name: "代数学习计划".into(),
             plan_books: vec![("book-a".into(), "代数".into())],
-        };
-        let msg = snapshot.system_message();
+            page,
+            selection: selection.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn reading_env_system_message_contains_snapshot_context() {
+        let msg = snap("book-42", Some(12), Some("群是一个非空集合")).system_message();
         assert!(msg.starts_with(READING_ENV_MARKER), "{msg}");
         assert!(msg.contains("book-42"), "{msg}");
         assert!(msg.contains("高等数学"), "{msg}");
         assert!(msg.contains("代数学习计划"), "{msg}");
         assert!(msg.contains("《代数》"), "{msg}");
+        assert!(msg.contains("当前页码：第 12 页"), "{msg}");
+        assert!(msg.contains("当前选中文本"), "{msg}");
+        assert!(msg.contains("群是一个非空集合"), "{msg}");
+    }
+
+    #[test]
+    fn reading_env_system_message_omits_absent_position() {
+        // 无页无选区：不应出现页码/选中段落。
+        let msg = snap("b1", None, None).system_message();
+        assert!(!msg.contains("当前页码"), "{msg}");
+        assert!(!msg.contains("当前选中文本"), "{msg}");
+        // 只有页码。
+        let msg = snap("b1", Some(3), None).system_message();
+        assert!(msg.contains("当前页码：第 3 页"), "{msg}");
+        assert!(!msg.contains("当前选中文本"), "{msg}");
+        // 选区全空白视同没有。
+        let msg = snap("b1", Some(3), Some("   \n  ")).system_message();
+        assert!(!msg.contains("当前选中文本"), "{msg}");
+    }
+
+    #[test]
+    fn reading_env_system_message_truncates_long_selection() {
+        let long = "字".repeat(MAX_SELECTION_CHARS + 100);
+        let msg = snap("b1", None, Some(&long)).system_message();
+        assert!(msg.contains("已截断"), "超长选区应标注截断");
+        assert!(!msg.contains(&long), "不应把完整长文塞进环境消息");
+        // 截断保留的字符数不超过上限 + 少量标题/标记开销。
+        assert!(msg.chars().count() <= MAX_SELECTION_CHARS + 200, "{}", msg.chars().count());
     }
 
     #[test]
     fn reading_env_take_preamble_only_on_first_or_change() {
-        let s1 = ReadingEnvSnapshot {
-            book_id: "book-1".into(),
-            book_name: "书一".into(),
-            plan_id: String::new(),
-            plan_name: String::new(),
-            plan_books: Vec::new(),
-        };
-        let s2 = ReadingEnvSnapshot {
-            book_id: "book-2".into(),
-            book_name: "书二".into(),
-            plan_id: String::new(),
-            plan_name: String::new(),
-            plan_books: Vec::new(),
-        };
-        let mut env = ReadingEnvState::new(s1);
+        let mut env = ReadingEnvState::new(snap("book-1", Some(1), None));
         assert!(env.take_preamble().is_some(), "首次应发送");
         assert!(env.take_preamble().is_none(), "同一内容未变化不发送");
-        env.update(s2);
-        assert!(env.take_preamble().is_some(), "环境变化应重发");
-        assert!(env.take_preamble().is_none(), "重发后回到未变化");
+
+        env.update_position(Some(2), None);
+        assert!(env.take_preamble().is_some(), "换页应重发");
+        assert!(env.take_preamble().is_none());
+
+        env.update_position(Some(2), Some("选中的一段".to_string()));
+        assert!(env.take_preamble().is_some(), "同页但选区变化应重发");
+        assert!(env.take_preamble().is_none());
+
+        env.update_position(Some(2), None);
+        assert!(env.take_preamble().is_some(), "取消选区应重发");
+    }
+
+    #[test]
+    fn reading_env_prime_previous_suppresses_duplicate_after_restart() {
+        // 模拟重启：新状态无内存基准，但库里已有同样内容的环境消息。
+        let existing = snap("book-1", Some(7), None).system_message();
+        let mut env = ReadingEnvState::new(snap("book-1", Some(7), None));
+        env.prime_previous(Some(existing));
+        assert!(env.take_preamble().is_none(), "已回填基准时不应重复注入");
+
+        // 位置变化后仍会正常发送。
+        env.update_position(Some(8), None);
+        assert!(env.take_preamble().is_some());
     }
 }

@@ -1312,6 +1312,27 @@ fn selection_translation_input<'a>(
     Some((parts.join("\n"), formulas))
 }
 
+/// 当前选区的 (所在页, 文本)，供阅读环境快照使用；无选区返回 (None, None)。
+/// 文本用与翻译一致的抽取方式（连续公式折叠成占位符）。
+fn selection_snapshot_text(
+    session: Signal<Option<ReaderSession>>,
+) -> (Option<u32>, Option<String>) {
+    let guard = session.read();
+    let Some(inner) = guard.as_ref() else {
+        return (None, None);
+    };
+    let Some(sel) = inner.selection.as_ref() else {
+        return (None, None);
+    };
+    let page = sel.steps.first().map(|s| s.page);
+    let layer = sel.layer;
+    let flat_of = |p: u32| inner.cache.get(&p).map(|r| layer_flat(r, layer));
+    let text = selection_translation_input(sel, flat_of)
+        .map(|(text, _)| text)
+        .filter(|text| !text.trim().is_empty());
+    (page, text)
+}
+
 /// 单步翻译文本:与 copy_text_filtered 同款列过滤与换行语义,
 /// 公式词运行(含其间的空格词)折叠成占位符。
 fn translation_step_text(
@@ -4751,7 +4772,19 @@ pub fn ReaderPanel(
     });
 
     let chat_streaming_states_send = chat_streaming_states.clone();
+    // 阅读环境快照：只在发送那一刻写入页码/选区。
+    // `env_primed_for` 记录已回填过去重基准的对话；`skip_position_once` 供
+    // 解释/翻译触发的发送跳过位置填充（其用户消息里已含页码与选区）。
+    let env_primed_for = use_signal(|| Option::<String>::None);
+    let skip_position_once = use_signal(|| false);
+    let env_session = session;
+    let env_current_page = current_page;
+
     let send_chat_message = Callback::new(move |input: String| {
+        let session = env_session;
+        let current_page = env_current_page;
+        let mut env_primed_for = env_primed_for;
+        let mut skip_position_once = skip_position_once;
         let input = input.trim().to_string();
         if input.is_empty() {
             return;
@@ -4823,6 +4856,28 @@ pub fn ReaderPanel(
         let atx = chat_approval_tx;
         let pid = crate::db::DEFAULT_PROJECT_ID.to_string();
         let mut env_sig = reading_env;
+        // 解释/翻译触发的发送：其用户消息里已内嵌页码与选区，跳过位置填充以免重复。
+        let with_position = !std::mem::replace(&mut *skip_position_once.write(), false);
+        if with_position {
+            let (sel_page, sel_text) = selection_snapshot_text(session);
+            let page = sel_page.or_else(|| Some(current_page()));
+            env_sig.write().update_position(page, sel_text);
+            // 首次为该对话发送时，用库里已有环境行回填"上次已发送"基准，
+            // 避免重启后把同一环境重复注入一遍。
+            if env_primed_for.read().as_deref() != Some(cid.as_str()) {
+                let latest = crate::db::with_db(|conn| {
+                    crate::db::metadata::message::latest_env_message(
+                        conn,
+                        &cid,
+                        crate::book_chat::READING_ENV_MARKER,
+                    )
+                    .ok()
+                    .flatten()
+                });
+                env_sig.write().prime_previous(latest);
+                env_primed_for.set(Some(cid.clone()));
+            }
+        }
         let system_preamble = env_sig.write().take_preamble();
         spawn(async move {
             crate::ui::bridge::run_agent_loop(crate::ui::bridge::BridgeContext {
@@ -4845,6 +4900,9 @@ pub fn ReaderPanel(
     });
 
     let on_explain_prompt = Callback::new(move |prompt: String| {
+        let mut skip_position_once = skip_position_once;
+        // 解释 prompt 自身已带页码/选区，跳过环境块里的位置填充。
+        skip_position_once.set(true);
         if !*chat_open.read() {
             begin_panel_switch();
         }

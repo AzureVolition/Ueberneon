@@ -261,6 +261,42 @@ pub fn mark_compressed_before(conn: &Connection, conversation_id: &str, cutoff: 
     )
 }
 
+/// 把某对话下已有的环境 system 消息标记为 compressed。
+/// 在写入新一轮环境消息前调用，使每个对话始终只保留最新一条环境消息：
+/// 既让"当前页码/选区"不会逐轮累积，也避免 agent 重建时把历史环境整批回载。
+pub fn deactivate_env_messages(
+    conn: &Connection,
+    conversation_id: &str,
+    prefix: &str,
+) -> Result<usize> {
+    let like = format!("{prefix}%");
+    conn.execute(
+        "UPDATE messages SET active='compressed'
+         WHERE conversation_id = ?1 AND active = 'active'
+           AND role = 'system' AND content LIKE ?2",
+        params![conversation_id, like],
+    )
+}
+
+/// 取某对话下最新一条环境 system 消息内容（供重启后回填去重基准）。
+pub fn latest_env_message(
+    conn: &Connection,
+    conversation_id: &str,
+    prefix: &str,
+) -> Result<Option<String>> {
+    let like = format!("{prefix}%");
+    let mut stmt = conn.prepare(
+        "SELECT content FROM messages
+         WHERE conversation_id = ?1 AND active = 'active'
+           AND role = 'system' AND content LIKE ?2
+         ORDER BY timestamp DESC, id DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(params![conversation_id, like], |row| {
+        row.get::<_, Option<String>>(0)
+    })?;
+    Ok(rows.next().transpose()?.flatten())
+}
+
 // ── 行映射器 ───────────────────────────────────────────────────────────────
 
 fn row_mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
@@ -465,6 +501,44 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].content.as_deref(), Some("hi"));
         assert_eq!(msgs[1].content.as_deref(), Some("hello!"));
+    }
+
+    #[test]
+    fn env_messages_keep_only_latest_active() {
+        let conn = test_conn();
+        let pid = project::create(&conn, "p", "/p").unwrap();
+        let cid = conversation::create(&conn, &pid, "c", None, None).unwrap();
+        let prefix = "【阅读环境】";
+
+        create_test_msg(&conn, &cid, LlmRole::System, &format!("{prefix}第 1 页"));
+        create_test_msg(&conn, &cid, LlmRole::System, &format!("{prefix}第 2 页"));
+        create_test_msg(&conn, &cid, LlmRole::System, "其他 system 消息");
+
+        // 写入新环境消息前先降活旧环境消息。
+        deactivate_env_messages(&conn, &cid, prefix).unwrap();
+        let active = list_by_conversation(&conn, &cid).unwrap();
+        assert_eq!(active.len(), 1, "旧环境消息应被降活，非环境 system 消息保留");
+        assert_eq!(active[0].content.as_deref(), Some("其他 system 消息"));
+
+        // 新的环境消息进来后，active 里只多这一条。
+        create_test_msg(&conn, &cid, LlmRole::System, &format!("{prefix}第 3 页"));
+        let active = list_by_conversation(&conn, &cid).unwrap();
+        assert_eq!(active.len(), 2);
+        let latest = latest_env_message(&conn, &cid, prefix).unwrap().unwrap();
+        assert!(latest.contains("第 3 页"), "{latest}");
+    }
+
+    #[test]
+    fn latest_env_message_returns_none_then_newest() {
+        let conn = test_conn();
+        let pid = project::create(&conn, "p", "/p").unwrap();
+        let cid = conversation::create(&conn, &pid, "c", None, None).unwrap();
+        assert_eq!(latest_env_message(&conn, &cid, "【阅读环境】").unwrap(), None);
+
+        create_test_msg(&conn, &cid, LlmRole::System, "【阅读环境】第 1 页");
+        create_test_msg(&conn, &cid, LlmRole::System, "【阅读环境】第 2 页");
+        let latest = latest_env_message(&conn, &cid, "【阅读环境】").unwrap().unwrap();
+        assert!(latest.contains("第 2 页"), "{latest}");
     }
 
     #[test]
