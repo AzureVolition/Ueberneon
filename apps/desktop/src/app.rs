@@ -1373,6 +1373,36 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Turn a candidate in the plan's knowledge scope into a formal concept via
+    /// a proposal. The Agent proposes; the user approves in the 提案 tab.
+    fn promote_plan_candidate(&mut self, pk_id: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        let Some(candidate_id) = self
+            .plan_knowledge
+            .iter()
+            .find(|r| r.id == pk_id)
+            .and_then(|r| r.candidate_id.clone())
+        else {
+            return;
+        };
+        match self.material.store().propose_concept_from_candidate(
+            &candidate_id,
+            Some(&plan_id),
+            "从学习计划知识范围晋升为正式概念",
+        ) {
+            Ok(_) => {
+                self.status = "已生成晋升提案，去「提案」页签审核".into();
+                self.reload_plan_detail(ix, cx);
+                self.reload_proposals(cx);
+            }
+            Err(e) => self.status = format!("生成提案失败: {e}"),
+        }
+        cx.notify();
+    }
+
     /// Create a new note, or update the note being edited.
     fn save_working_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.open_plan else { return };
@@ -1572,6 +1602,29 @@ impl WorkspaceView {
             return;
         };
         let id = row.id.clone();
+        let is_create_concept = row.proposal_type == "create_concept";
+        if is_create_concept {
+            let title = row
+                .payload
+                .get("title")
+                .and_then(|t| t.as_str())
+                .unwrap_or("新概念")
+                .to_string();
+            match self.material.store().apply_create_concept_proposal(&id) {
+                Ok(report) => {
+                    self.status = format!("已创建正式概念「{title}」并写入 Wiki");
+                    let _ = report;
+                    self.reload_proposals(cx);
+                    self.reload(window, cx);
+                    if let Some(ix) = self.open_plan {
+                        self.reload_plan_detail(ix, cx);
+                    }
+                }
+                Err(e) => self.status = format!("应用失败: {e}"),
+            }
+            cx.notify();
+            return;
+        }
         let title = row.page_title.clone().unwrap_or_else(|| "页面".into());
         match self.material.store().apply_proposal(&id) {
             Ok(report) => {
@@ -2715,7 +2768,16 @@ impl WorkspaceView {
                     .p_2()
                     .gap_2()
                     .children(self.proposals.iter().enumerate().map(|(ix, row)| {
-                        let title = row.page_title.clone().unwrap_or_else(|| "（无页面）".into());
+                        let is_create_concept = row.proposal_type == "create_concept";
+                        let title = if is_create_concept {
+                            row.payload
+                                .get("title")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("新概念")
+                                .to_string()
+                        } else {
+                            row.page_title.clone().unwrap_or_else(|| "（无页面）".into())
+                        };
                         let reason = row
                             .payload
                             .get("reason")
@@ -2899,7 +2961,7 @@ impl WorkspaceView {
                                     .child(
                                         Button::new(("apply", ix))
                                             .xsmall()
-                                            .label("应用")
+                                            .label(if is_create_concept { "创建概念" } else { "应用" })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.apply_proposal(ix, window, cx);
                                             })),
@@ -3285,6 +3347,8 @@ impl WorkspaceView {
                 };
                 let pk_id = r.id.clone();
                 let pk_id2 = r.id.clone();
+                let pk_id3 = r.id.clone();
+                let is_candidate = r.candidate_id.is_some();
                 h_flex()
                     .gap_2()
                     .text_xs()
@@ -3321,6 +3385,16 @@ impl WorkspaceView {
                                 this.remove_plan_knowledge(pk_id2.clone(), cx);
                             })),
                     )
+                    .when(is_candidate, |this| {
+                        this.child(
+                            Button::new(format!("promote-pknow-{pk_id3}"))
+                                .xsmall()
+                                .label("晋升为概念")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.promote_plan_candidate(pk_id3.clone(), cx);
+                                })),
+                        )
+                    })
             }))
             .child(
                 h_flex().gap_2().child(
