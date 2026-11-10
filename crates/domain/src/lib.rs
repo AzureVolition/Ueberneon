@@ -379,7 +379,30 @@ pub enum ProposalStatus {
     Approved,
     Rejected,
     Applied,
+    /// The page changed after the proposal was generated.
     Conflict,
+}
+
+impl ProposalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProposalStatus::Pending => "pending",
+            ProposalStatus::Approved => "approved",
+            ProposalStatus::Rejected => "rejected",
+            ProposalStatus::Applied => "applied",
+            ProposalStatus::Conflict => "conflict",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "approved" => ProposalStatus::Approved,
+            "rejected" => ProposalStatus::Rejected,
+            "applied" => ProposalStatus::Applied,
+            "conflict" => ProposalStatus::Conflict,
+            _ => ProposalStatus::Pending,
+        }
+    }
 }
 
 /// A proposed change to the curated Wiki. Unlike candidates, proposals require

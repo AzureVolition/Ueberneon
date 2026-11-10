@@ -40,6 +40,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0005_learner_wiki",
         include_str!("../../../migrations/0005_learner_wiki.sql"),
     ),
+    (
+        "0006_derivations",
+        include_str!("../../../migrations/0006_derivations.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

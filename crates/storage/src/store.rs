@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
     Ability, AbilityScore, CandidateStatus, CandidateType, Concept, ConceptStatus, EvidenceType,
     Id, KnowledgeCandidate, KnowledgeRelation, KnowledgeRelationType, LearnerState, LearnerStatus,
-    LearningEvidence, RelationStatus, Timestamp, WikiPage,
+    LearningEvidence, ProposalStatus, RelationStatus, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -3174,5 +3174,496 @@ mod learner_dashboard_tests {
         for kind in EvidenceType::ALL {
             assert_eq!(EvidenceType::from_str_lossy(kind.as_str()), kind);
         }
+    }
+}
+
+// ── Change proposals & derivations (Level 3) ───────────────────────────────
+
+/// A pending (or decided) change to a curated page.
+#[derive(Debug, Clone)]
+pub struct ProposalRow {
+    pub id: Id,
+    pub proposal_type: String,
+    pub status: ProposalStatus,
+    pub page_id: Option<Id>,
+    pub page_title: Option<String>,
+    pub payload: serde_json::Value,
+    pub base_version: Option<i64>,
+    pub current_version: Option<i64>,
+    pub created_at: Timestamp,
+    pub reviewed_at: Option<Timestamp>,
+    pub error: Option<String>,
+}
+
+impl ProposalRow {
+    /// The page changed since the proposal was generated; applying it would
+    /// silently discard the user's edits.
+    pub fn is_stale(&self) -> bool {
+        match (self.base_version, self.current_version) {
+            (Some(base), Some(current)) => current != base,
+            _ => false,
+        }
+    }
+}
+
+/// Result of applying a proposal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyReport {
+    pub page_id: Id,
+    pub new_version: i64,
+    pub derivations_saved: usize,
+}
+
+impl Store {
+    /// Create a proposal. `base_version` is the page version the content was
+    /// generated from, so a later edit can be detected instead of overwritten.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_proposal(
+        &self,
+        proposal_type: &str,
+        page_id: Option<&str>,
+        payload: &serde_json::Value,
+        base_version: Option<i64>,
+        reason: &str,
+    ) -> Result<Id> {
+        let id = new_id("proposal");
+        let mut payload = payload.clone();
+        if let Some(map) = payload.as_object_mut() {
+            map.insert(
+                "reason".to_string(),
+                serde_json::Value::String(reason.to_string()),
+            );
+        }
+        self.conn().execute(
+            "INSERT INTO change_proposals
+                (id,proposal_type,status,payload_json,base_version,created_at,page_id)
+             VALUES (?1,?2,'pending',?3,?4,?5,?6)",
+            params![
+                id,
+                proposal_type,
+                payload.to_string(),
+                base_version,
+                ts(now()),
+                page_id
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn proposals(&self, only_pending: bool) -> Result<Vec<ProposalRow>> {
+        let rows = {
+            let conn = self.conn();
+            let sql = if only_pending {
+                "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
+                        p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
+                 FROM change_proposals p
+                 LEFT JOIN wiki_pages w ON w.id = p.page_id
+                 WHERE p.status = 'pending'
+                 ORDER BY p.created_at DESC"
+            } else {
+                "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
+                        p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
+                 FROM change_proposals p
+                 LEFT JOIN wiki_pages w ON w.id = p.page_id
+                 ORDER BY p.created_at DESC"
+            };
+            let mut stmt = conn.prepare(sql)?;
+            stmt.query_map([], |row| {
+                let payload: String = row.get(3)?;
+                Ok(ProposalRow {
+                    id: row.get(0)?,
+                    proposal_type: row.get(1)?,
+                    status: ProposalStatus::from_str_lossy(&row.get::<_, String>(2)?),
+                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+                    base_version: row.get(4)?,
+                    created_at: parse_ts(&row.get::<_, String>(5)?),
+                    reviewed_at: row.get::<_, Option<String>>(6)?.map(|s| parse_ts(&s)),
+                    page_id: row.get(7)?,
+                    error: row.get(8)?,
+                    page_title: row.get(9)?,
+                    current_version: row.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn get_proposal(&self, id: &str) -> Result<Option<ProposalRow>> {
+        Ok(self.proposals(false)?.into_iter().find(|p| p.id == id))
+    }
+
+    /// Apply a proposal: write the page body, bump the version, log it.
+    ///
+    /// Refuses when the page moved on since the proposal was generated —
+    /// overwriting a fresh user edit with stale model output is exactly the
+    /// failure mode the proposal flow exists to prevent.
+    pub fn apply_proposal(&self, id: &str) -> Result<ApplyReport> {
+        let proposal = self
+            .get_proposal(id)?
+            .ok_or_else(|| anyhow!("提案不存在: {id}"))?;
+        if proposal.status != ProposalStatus::Pending {
+            return Err(anyhow!("提案已处理: {}", proposal.status.as_str()));
+        }
+        if proposal.is_stale() {
+            let msg = format!(
+                "页面已更新（提案基于 v{}，当前 v{}），请重新生成",
+                proposal.base_version.unwrap_or(0),
+                proposal.current_version.unwrap_or(0)
+            );
+            self.conn().execute(
+                "UPDATE change_proposals SET status='conflict', error=?2 WHERE id=?1",
+                params![id, msg],
+            )?;
+            return Err(anyhow!(msg));
+        }
+
+        let Some(page_id) = proposal.page_id.clone() else {
+            return Err(anyhow!("提案没有关联页面"));
+        };
+        let body = proposal
+            .payload
+            .get("body")
+            .and_then(|b| b.as_str())
+            .ok_or_else(|| anyhow!("提案缺少 body"))?;
+        let page = self
+            .get_page(&page_id)?
+            .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
+
+        let new_version = self.save_page_body(&page, body)?;
+
+        // Derivations carried by the proposal become first-class records.
+        let mut saved = 0usize;
+        if let Some(derivations) = proposal
+            .payload
+            .get("derivations")
+            .and_then(|d| d.as_array())
+        {
+            for derivation in derivations {
+                if self.save_derivation(&page_concept_of(&page_id, self)?, Some(id), derivation)? {
+                    saved += 1;
+                }
+            }
+        }
+
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE change_proposals SET status='applied', reviewed_at=?2, applied_version=?3
+             WHERE id=?1",
+            params![id, ts(now()), new_version],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (id,operation,target_id,created_at)
+             VALUES (?1,'apply_proposal',?2,?3)",
+            params![new_id("audit"), id, ts(now())],
+        )?;
+        tx.commit()?;
+
+        Ok(ApplyReport {
+            page_id,
+            new_version,
+            derivations_saved: saved,
+        })
+    }
+
+    pub fn reject_proposal(&self, id: &str) -> Result<()> {
+        let affected = self.conn().execute(
+            "UPDATE change_proposals SET status='rejected', reviewed_at=?2
+             WHERE id=?1 AND status='pending'",
+            params![id, ts(now())],
+        )?;
+        if affected == 0 {
+            return Err(anyhow!("提案不存在或已处理: {id}"));
+        }
+        Ok(())
+    }
+
+    /// Persist one derivation. Only structurally valid ones are stored, and the
+    /// status starts at `unverified`: a model-written proof is not a proof.
+    pub fn save_derivation(
+        &self,
+        concept_id: &str,
+        proposal_id: Option<&str>,
+        derivation: &serde_json::Value,
+    ) -> Result<bool> {
+        let steps = derivation
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if steps.is_empty() {
+            return Ok(false);
+        }
+        let conclusion = derivation
+            .get("conclusion")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string();
+        let premises = derivation
+            .get("premises")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+
+        self.conn().execute(
+            "INSERT INTO derivations
+                (id,concept_id,proposal_id,premises_json,steps_json,conclusion,
+                 verification_status,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,'unverified',?7)",
+            params![
+                new_id("deriv"),
+                concept_id,
+                proposal_id,
+                premises.to_string(),
+                serde_json::Value::Array(steps).to_string(),
+                conclusion,
+                ts(now()),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Derivations of a concept, newest first.
+    pub fn derivations(&self, concept_id: &str) -> Result<Vec<serde_json::Value>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,premises_json,steps_json,conclusion,verification_status,created_at
+             FROM derivations WHERE concept_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![concept_id], |row| {
+                Ok(serde_json::json!({
+                    "id": row.get::<_, String>(0)?,
+                    "premises": serde_json::from_str::<serde_json::Value>(
+                        &row.get::<_, String>(1)?).unwrap_or_default(),
+                    "steps": serde_json::from_str::<serde_json::Value>(
+                        &row.get::<_, String>(2)?).unwrap_or_default(),
+                    "conclusion": row.get::<_, String>(3)?,
+                    "verification_status": row.get::<_, String>(4)?,
+                    "created_at": row.get::<_, String>(5)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Record a verification verdict for a derivation (e.g. after a human
+    /// checked it, or a CAS/Lean run confirmed it).
+    pub fn set_derivation_status(
+        &self,
+        derivation_id: &str,
+        status: &str,
+        verifier: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE derivations SET verification_status=?2, verifier=?3 WHERE id=?1",
+            params![derivation_id, status, verifier],
+        )?;
+        Ok(())
+    }
+}
+
+fn page_concept_of(page_id: &str, store: &Store) -> Result<String> {
+    let concept = store.with_conn(|conn| {
+        conn.query_row(
+            "SELECT concept_id FROM page_concepts WHERE page_id = ?1 LIMIT 1",
+            [page_id],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    });
+    concept.ok_or_else(|| anyhow!("页面没有关联概念: {page_id}"))
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
+
+    fn page_with_concept(store: &Store) -> (String, String) {
+        let concept = store.create_concept("特征值", None, None).unwrap();
+        let page = store
+            .create_page("特征值", "# 特征值\n\n原内容\n", "knowledge")
+            .unwrap();
+        store
+            .link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+        (page.id, concept.id)
+    }
+
+    #[test]
+    fn apply_writes_the_body_and_bumps_version() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let payload = serde_json::json!({"body": "# 特征值\n\n新的严格定义\n"});
+        let id = s
+            .create_proposal(
+                "deepen_concept",
+                Some(&page_id),
+                &payload,
+                Some(1),
+                "Level 3 深度整理",
+            )
+            .unwrap();
+
+        let report = s.apply_proposal(&id).unwrap();
+        assert_eq!(report.new_version, 2);
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        assert_eq!(page.version, 2);
+        assert!(
+            s.page_body(&page).unwrap().contains("新的严格定义"),
+            "body must be written"
+        );
+
+        // Applying twice is refused.
+        assert!(s.apply_proposal(&id).is_err());
+    }
+
+    /// The failure mode the proposal flow exists to prevent: model output based
+    /// on v1 silently overwriting the user's v2 edit.
+    #[test]
+    fn apply_refuses_when_the_page_moved_on() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let payload = serde_json::json!({"body": "基于 v1 的内容"});
+        let id = s
+            .create_proposal("deepen_concept", Some(&page_id), &payload, Some(1), "r")
+            .unwrap();
+
+        // User edits the page meanwhile.
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        s.save_page_body(&page, "# 特征值\n\n用户手写的新内容\n")
+            .unwrap();
+
+        let err = s.apply_proposal(&id).unwrap_err().to_string();
+        assert!(err.contains("已更新"), "unexpected error: {err}");
+
+        // Content is untouched and the proposal is marked as conflicted.
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        assert!(s.page_body(&page).unwrap().contains("用户手写的新内容"));
+        let proposal = s.get_proposal(&id).unwrap().unwrap();
+        assert_eq!(proposal.status, ProposalStatus::Conflict);
+    }
+
+    #[test]
+    fn reject_marks_the_proposal_and_keeps_the_page() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let payload = serde_json::json!({"body": "不要这个"});
+        let id = s
+            .create_proposal("deepen_concept", Some(&page_id), &payload, Some(1), "r")
+            .unwrap();
+
+        s.reject_proposal(&id).unwrap();
+        assert!(s.proposals(true).unwrap().is_empty());
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        assert_eq!(page.version, 1, "rejection must not touch the page");
+        // Rejecting twice is an error, not a silent no-op.
+        assert!(s.reject_proposal(&id).is_err());
+    }
+
+    #[test]
+    fn proposal_carries_its_reason() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let payload = serde_json::json!({"body": "x"});
+        let id = s
+            .create_proposal(
+                "deepen_concept",
+                Some(&page_id),
+                &payload,
+                Some(1),
+                "因为需要",
+            )
+            .unwrap();
+        let proposal = s.get_proposal(&id).unwrap().unwrap();
+        assert_eq!(
+            proposal.payload.get("reason").and_then(|r| r.as_str()),
+            Some("因为需要")
+        );
+    }
+
+    /// Derivations start `unverified`. A model-written proof is a draft, not a
+    /// proof — the status column is what keeps that distinction queryable.
+    #[test]
+    fn applying_saves_derivations_as_unverified() {
+        let s = store();
+        let (page_id, concept_id) = page_with_concept(&s);
+        let payload = serde_json::json!({
+            "body": "# 特征值\n\n含推导\n",
+            "derivations": [{
+                "premises": ["Av = λv"],
+                "steps": [
+                    {"statement": "det(A-λI)=0", "rule": "行列式为零"},
+                    {"statement": "解出 λ", "rule": "特征方程"}
+                ],
+                "conclusion": "λ 是特征值"
+            }]
+        });
+        let id = s
+            .create_proposal("deepen_concept", Some(&page_id), &payload, Some(1), "r")
+            .unwrap();
+        let report = s.apply_proposal(&id).unwrap();
+        assert_eq!(report.derivations_saved, 1);
+
+        let derivations = s.derivations(&concept_id).unwrap();
+        assert_eq!(derivations.len(), 1);
+        assert_eq!(
+            derivations[0]
+                .get("verification_status")
+                .and_then(|v| v.as_str()),
+            Some("unverified")
+        );
+        assert_eq!(
+            derivations[0].get("conclusion").and_then(|c| c.as_str()),
+            Some("λ 是特征值")
+        );
+        assert_eq!(
+            derivations[0]
+                .get("steps")
+                .and_then(|s| s.as_array())
+                .map(|a| a.len()),
+            Some(2)
+        );
+    }
+
+    /// A "derivation" with no steps is not a derivation.
+    #[test]
+    fn empty_derivations_are_not_stored() {
+        let s = store();
+        let c = s.create_concept("x", None, None).unwrap();
+        assert!(
+            !s.save_derivation(&c.id, None, &serde_json::json!({"steps": []}))
+                .unwrap()
+        );
+        assert!(s.derivations(&c.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn derivation_status_can_be_recorded_with_a_verifier() {
+        let s = store();
+        let c = s.create_concept("x", None, None).unwrap();
+        s.save_derivation(
+            &c.id,
+            None,
+            &serde_json::json!({"steps": [{"statement": "s"}], "conclusion": "c"}),
+        )
+        .unwrap();
+        let id = s.derivations(&c.id).unwrap()[0]
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        s.set_derivation_status(&id, "verified", Some("human"))
+            .unwrap();
+        let after = &s.derivations(&c.id).unwrap()[0];
+        assert_eq!(
+            after.get("verification_status").and_then(|v| v.as_str()),
+            Some("verified")
+        );
     }
 }
