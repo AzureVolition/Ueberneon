@@ -227,12 +227,94 @@ fn proposed_relations_are_reviewable_end_to_end() {
     assert!(pending[0].evidence[0].1 >= 1, "1-based page");
 
     // Not in the learning path yet.
-    assert_eq!(knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(), 0);
+    assert_eq!(
+        knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(),
+        0
+    );
 
     // Accept → appears; pending list empties.
     knowledge.accept_relation(&pending[0].id).unwrap();
-    assert_eq!(knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(), 1);
+    assert_eq!(
+        knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(),
+        1
+    );
     assert!(knowledge.proposed_relations().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase 5 contract: a conversation turn persists with clickable citations, and
+/// the answer's citation indices match the chips the UI renders.
+#[test]
+fn chat_turns_persist_with_clickable_citations() {
+    use ueberneon_agent::chat::{
+        ChatReply, ContextOptions, Focus, SourceKind, build_context, cited_sources,
+        parse_citations, save_turn,
+    };
+    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
+
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let material = MaterialService::new(store.clone());
+    let knowledge = SqliteKnowledgeService::new(store.clone());
+
+    let report = material
+        .import(std::path::Path::new(FIXTURE))
+        .expect("import");
+
+    // Context: the page the user is looking at must be source #1.
+    let focus = Focus {
+        material_id: Some(report.material.id.clone()),
+        material_title: Some(report.material.title.clone()),
+        page: Some(1),
+        selection: None,
+    };
+    let sources = build_context(
+        &store,
+        &knowledge,
+        "这页讲了什么",
+        &focus,
+        &ContextOptions::default(),
+    )
+    .unwrap();
+    assert!(!sources.is_empty(), "imported material must yield context");
+    assert_eq!(sources[0].page, Some(1));
+    assert_eq!(sources[0].kind, SourceKind::MaterialPage);
+
+    // A model answer citing only source #2 is renumbered to chip 1.
+    let answer = if sources.len() > 1 {
+        "结论…[2]"
+    } else {
+        "结论…[1]"
+    };
+    let cited = cited_sources(answer, &sources);
+    assert_eq!(cited.len(), 1);
+    assert_eq!(cited[0].index, 1, "chips are renumbered for the UI");
+    assert!(cited[0].page.is_some(), "chip must be able to jump");
+    assert_eq!(parse_citations(answer).len(), 1);
+
+    // Persist the turn; citations survive as JSON.
+    let session = store
+        .get_or_create_session(Some(&report.material.id), &report.material.title)
+        .unwrap();
+    let reply = ChatReply {
+        answer: answer.into(),
+        sources: sources.clone(),
+        cited: cited.clone(),
+        used_all_sources: sources.len(),
+    };
+    save_turn(&store, &session, "这页讲了什么", &reply).unwrap();
+
+    let messages = store.messages(&session).unwrap();
+    assert_eq!(messages.len(), 2);
+    let stored: Vec<ueberneon_agent::chat::ContextSource> =
+        serde_json::from_str(&messages[1].citations_json).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].material_id.as_deref(),
+        Some(report.material.id.as_str())
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

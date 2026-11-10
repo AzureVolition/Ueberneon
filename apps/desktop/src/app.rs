@@ -22,6 +22,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ueberneon_agent::chat::{
+    self, ChatReply, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind,
+};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
@@ -38,12 +41,21 @@ pub enum CenterPane {
     Material,
     Candidates,
     Relations,
+    Chat,
 }
 
 pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
     pub status: LearnerStatus,
+}
+
+/// One rendered conversation turn.
+#[derive(Clone)]
+pub struct RenderedTurn {
+    pub role: String,
+    pub content: String,
+    pub citations: Vec<ContextSource>,
 }
 
 pub struct MaterialRow {
@@ -138,6 +150,13 @@ pub struct WorkspaceView {
     candidates: Vec<ueberneon_storage::store::CandidateRow>,
     /// Relations the Agent proposed and the user has not judged yet.
     pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
+
+    /// Conversation for the current material.
+    chat_messages: Vec<RenderedTurn>,
+    chat_input: Entity<InputState>,
+    chat_session: Option<String>,
+    asking: bool,
+    ask_task: Option<gpui::Task<()>>,
     /// True while a scan request is in flight.
     scanning: bool,
     /// Keeps the background task alive.
@@ -158,6 +177,7 @@ impl WorkspaceView {
         new_prereq: Entity<InputState>,
         import_path: Entity<InputState>,
         material_search: Entity<InputState>,
+        chat_input: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -184,6 +204,11 @@ impl WorkspaceView {
             sections: Vec::new(),
             candidates: Vec::new(),
             pending_relations: Vec::new(),
+            chat_messages: Vec::new(),
+            chat_input,
+            chat_session: None,
+            asking: false,
+            ask_task: None,
             scanning: false,
             scan_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
@@ -210,6 +235,17 @@ impl WorkspaceView {
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.reload(window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &view.chat_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.ask(cx);
                 }
             },
         )
@@ -688,6 +724,164 @@ impl WorkspaceView {
         }));
     }
 
+    fn reload_chat(&mut self, cx: &mut Context<Self>) {
+        let session = match self.current_material {
+            Some(ix) => {
+                let Some(row) = self.materials.get(ix) else {
+                    return;
+                };
+                match self
+                    .material
+                    .store()
+                    .get_or_create_session(Some(&row.material.id), &row.material.title)
+                {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        self.status = format!("打开会话失败: {e}");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+
+        self.chat_session = session;
+        self.chat_messages = self
+            .chat_session
+            .as_deref()
+            .and_then(|id| self.material.store().messages(id).ok())
+            .map(|messages| {
+                messages
+                    .into_iter()
+                    .map(|m| RenderedTurn {
+                        role: m.role.clone(),
+                        content: m.content,
+                        citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        cx.notify();
+    }
+
+    /// Ask the Agent about the current material, with the open page as focus.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        if self.asking {
+            return;
+        }
+        let question = self.chat_input.read(cx).value().trim().to_string();
+        if question.is_empty() {
+            return;
+        }
+        let config = match LlmConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("{e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_label = Some(config.label());
+
+        let focus = Focus {
+            material_id: self
+                .current_material
+                .and_then(|ix| self.materials.get(ix))
+                .map(|m| m.material.id.clone()),
+            material_title: self
+                .current_material
+                .and_then(|ix| self.materials.get(ix))
+                .map(|m| m.material.title.clone()),
+            page: (self.center == CenterPane::Material).then(|| self.page_index + 1),
+            selection: None,
+        };
+
+        let history: Vec<HistoryTurn> = self
+            .chat_messages
+            .iter()
+            .map(|t| HistoryTurn {
+                role: t.role.clone(),
+                content: t.content.clone(),
+            })
+            .collect();
+
+        self.asking = true;
+        self.center = CenterPane::Chat;
+        // Show the question immediately; it is not persisted until the reply lands.
+        self.chat_messages.push(RenderedTurn {
+            role: "user".into(),
+            content: question.clone(),
+            citations: Vec::new(),
+        });
+        self.status = "正在思考…".into();
+        cx.notify();
+
+        let store = self.material.store_arc();
+        let knowledge = self.knowledge.clone();
+        let session = self.chat_session.clone();
+
+        self.ask_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_with_llm(config, |provider| async move {
+                        chat::ask(
+                            store.clone(),
+                            knowledge.clone(),
+                            provider,
+                            &question,
+                            &focus,
+                            &history,
+                            &ContextOptions::default(),
+                        )
+                        .await
+                        .map(|reply| {
+                            // Persist the turn only after a successful answer.
+                            if let Some(session) = &session {
+                                let _ = chat::save_turn(&store, session, &question, &reply);
+                            }
+                            reply
+                        })
+                    })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                match result {
+                    Ok(reply) => {
+                        this.status = if reply.cited.is_empty() {
+                            "已回答（未引用来源）".into()
+                        } else {
+                            format!(
+                                "已回答 · 引用 {} 处来源（检索到 {} 条）",
+                                reply.cited.len(),
+                                reply.used_all_sources
+                            )
+                        };
+                        this.apply_reply(reply);
+                    }
+                    Err(e) => {
+                        // Roll back the optimistic user turn so the transcript
+                        // never contains a question that has no answer.
+                        this.chat_messages.pop();
+                        this.status = format!("提问失败: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn apply_reply(&mut self, reply: ChatReply) {
+        // Replace the optimistic turn's placeholder with the persisted pair by
+        // rebuilding from the store on the next reload; here we append the answer.
+        self.chat_messages.push(RenderedTurn {
+            role: "assistant".into(),
+            content: reply.answer,
+            citations: reply.cited,
+        });
+    }
+
     fn reload_pending_relations(&mut self, cx: &mut Context<Self>) {
         match self.knowledge.proposed_relations() {
             Ok(rows) => self.pending_relations = rows,
@@ -1159,6 +1353,12 @@ impl WorkspaceView {
                         cx,
                     ))
                     .child(self.tab_button(
+                        "对话",
+                        CenterPane::Chat,
+                        self.center == CenterPane::Chat,
+                        cx,
+                    ))
+                    .child(self.tab_button(
                         if self.pending_relations.is_empty() {
                             "关系审核".to_string()
                         } else {
@@ -1217,6 +1417,8 @@ impl WorkspaceView {
                 self.candidates_view(cx)
             } else if self.center == CenterPane::Relations {
                 self.relations_view(cx)
+            } else if self.center == CenterPane::Chat {
+                self.chat_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -1252,6 +1454,7 @@ impl WorkspaceView {
                     CenterPane::Material if this.pdf_page.is_none() => this.load_current_page(cx),
                     CenterPane::Candidates => this.reload_candidates(cx),
                     CenterPane::Relations => this.reload_pending_relations(cx),
+                    CenterPane::Chat => this.reload_chat(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1333,6 +1536,166 @@ impl WorkspaceView {
                         })),
                 )
             })
+    }
+
+    /// Conversation view. Answers show citation chips that jump to the source.
+    fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let material_name = self
+            .current_material
+            .and_then(|ix| self.materials.get(ix))
+            .map(|m| m.material.title.clone())
+            .unwrap_or_else(|| "未选择材料".into());
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("对话 · {material_name}")),
+                    )
+                    .child(
+                        div().ml_auto().text_color(theme.muted_foreground).child(
+                            self.llm_label
+                                .clone()
+                                .unwrap_or_else(|| "未配置模型".into()),
+                        ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("chat-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .children(self.chat_messages.iter().map(|turn| {
+                        let is_user = turn.role == "user";
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(if is_user { "你" } else { "Agent" }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p_2()
+                                    .rounded(px(6.))
+                                    .bg(if is_user {
+                                        theme.muted
+                                    } else {
+                                        theme.background
+                                    })
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_sm()
+                                    .child(turn.content.clone()),
+                            )
+                            .when(!turn.citations.is_empty(), |this| {
+                                this.child(h_flex().flex_wrap().gap_1().children(
+                                    turn.citations.iter().enumerate().map(|(ci, source)| {
+                                        let label = match source.kind {
+                                            SourceKind::MaterialPage => format!(
+                                                "[{}] 材料 p.{}",
+                                                source.index,
+                                                source.page.unwrap_or(0)
+                                            ),
+                                            SourceKind::WikiConcept => format!(
+                                                "[{}] Wiki · {}",
+                                                source.index, source.title
+                                            ),
+                                            SourceKind::LearnerState => {
+                                                format!("[{}] 学习者档案", source.index)
+                                            }
+                                        };
+                                        let material_id = source.material_id.clone();
+                                        let page = source.page;
+                                        let concept_id = source.concept_id.clone();
+                                        div()
+                                            .id(format!("cite-{}-{}", turn.content.len(), ci))
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.muted)
+                                            .cursor_pointer()
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let (Some(mid), Some(page)) =
+                                                    (&material_id, page)
+                                                {
+                                                    this.open_evidence(mid, page, cx);
+                                                } else if let Some(cid) = &concept_id {
+                                                    if let Ok(Some(concept)) =
+                                                        this.knowledge.get_concept(cid)
+                                                    {
+                                                        this.status = format!(
+                                                            "回答引用了 Wiki 概念「{}」",
+                                                            concept.title
+                                                        );
+                                                        if let Some(ix) =
+                                                            this.rows.iter().position(|r| {
+                                                                r.concept.id == concept.id
+                                                            })
+                                                        {
+                                                            this.center = CenterPane::Wiki;
+                                                            this.select(ix, window, cx);
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }))
+                                    }),
+                                ))
+                            })
+                    }))
+                    .when(self.chat_messages.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "还没有对话。在下方提问，Agent 会结合当前页、\
+                                     Wiki 概念与你的学习档案回答，并用 [1][2] 标注来源。",
+                                ),
+                        )
+                    })
+                    .when(self.asking, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("正在思考…"),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .p_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().child(Input::new(&self.chat_input).small()))
+                    .child(
+                        Button::new("send")
+                            .small()
+                            .label("发送")
+                            .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Review surface for Agent-proposed relations.
@@ -2036,6 +2399,7 @@ pub fn build(
     let new_prereq = cx.new(|cx| InputState::new(window, cx));
     let import_path = cx.new(|cx| InputState::new(window, cx));
     let material_search = cx.new(|cx| InputState::new(window, cx));
+    let chat_input = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -2046,6 +2410,7 @@ pub fn build(
             new_prereq,
             import_path,
             material_search,
+            chat_input,
             window,
             cx,
         )
