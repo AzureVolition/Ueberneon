@@ -1496,7 +1496,10 @@ mod prd_alignment_tests {
     fn migrations_run_once_even_when_they_use_alter_table() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let first = crate::apply_migrations(&conn).unwrap();
-        assert_eq!(first, vec!["0001_init", "0002_prd_alignment"]);
+        // Don't hardcode the list: assert against the source of truth so adding
+        // a migration never silently breaks this test.
+        let expected: Vec<&str> = crate::MIGRATIONS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(first, expected);
 
         // Second run must execute nothing — otherwise `ALTER TABLE ADD COLUMN`
         // would fail with "duplicate column name".
@@ -1515,5 +1518,523 @@ mod prd_alignment_tests {
         };
         assert!(cols.contains(&"aliases".to_string()));
         assert!(cols.contains(&"status".to_string()));
+    }
+}
+
+// ── Sections & full-text search ────────────────────────────────────────────
+
+/// A chapter/section node of a parsed material.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentSection {
+    pub id: Id,
+    pub processing_run_id: Id,
+    pub parent_id: Option<Id>,
+    pub title: Option<String>,
+    pub order: i64,
+    /// 1-based page where this section starts, derived from its first block.
+    pub start_page: Option<u32>,
+}
+
+/// A search hit: the block plus enough context to render and to jump to it.
+#[derive(Debug, Clone)]
+pub struct BlockHit {
+    pub block: MaterialBlock,
+    pub page: Option<u32>,
+    pub section_title: Option<String>,
+    /// Matched text with `[` `]` markers, or a plain prefix for LIKE fallback.
+    pub snippet: String,
+    /// BM25 score (lower is better); `None` for the LIKE fallback.
+    pub score: Option<f64>,
+    pub matched_by: SearchMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    /// FTS5 trigram: ranked, snippet with highlight.
+    FullText,
+    /// `LIKE`: used for 1–2 character CJK queries, which trigram cannot match
+    /// at all (trigram needs ≥ 3 characters).
+    Substring,
+}
+
+/// Minimum query length for the trigram index. Anything shorter *must* fall
+/// back to `LIKE`, otherwise 中文两字词（"空间"）silently return nothing.
+pub const FTS_MIN_CHARS: usize = 3;
+
+impl Store {
+    /// Insert the section tree for a parse run, returning it with generated ids.
+    /// `parents` indexes into `input` (None = top level).
+    pub fn insert_sections(
+        &self,
+        processing_run_id: &str,
+        input: &[(Option<String>, Option<usize>)],
+    ) -> Result<Vec<DocumentSection>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let mut out: Vec<DocumentSection> = Vec::with_capacity(input.len());
+        for (order, (title, parent_index)) in input.iter().enumerate() {
+            let parent_id = parent_index.and_then(|i| out.get(i)).map(|s| s.id.clone());
+            let section = DocumentSection {
+                id: new_id("section"),
+                processing_run_id: processing_run_id.to_string(),
+                parent_id,
+                title: title.clone(),
+                order: order as i64,
+                start_page: None,
+            };
+            tx.execute(
+                "INSERT INTO document_sections
+                    (id,processing_run_id,parent_id,title,section_order)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    section.id,
+                    section.processing_run_id,
+                    section.parent_id,
+                    section.title,
+                    section.order,
+                ],
+            )?;
+            out.push(section);
+        }
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Attach page blocks to sections: each block belongs to the deepest
+    /// section that starts at or before its page.
+    pub fn assign_blocks_to_sections(
+        &self,
+        processing_run_id: &str,
+        sections: &[DocumentSection],
+        section_start_pages: &[(String, u32)],
+    ) -> Result<usize> {
+        if sections.is_empty() {
+            return Ok(0);
+        }
+        // Ordered by page so "last section that started at or before this page"
+        // is a simple scan.
+        let mut starts: Vec<(u32, String)> = section_start_pages
+            .iter()
+            .map(|(id, page)| (*page, id.clone()))
+            .collect();
+        starts.sort_by_key(|(page, _)| *page);
+
+        let blocks = self.list_blocks_by_run(processing_run_id)?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let mut updated = 0usize;
+        for block in blocks {
+            let Some(page) = serde_json::from_str::<serde_json::Value>(&block.locator_json)
+                .ok()
+                .and_then(|v| v.get("page").and_then(|p| p.as_u64()))
+                .map(|p| p as u32)
+            else {
+                continue;
+            };
+            let owning = starts
+                .iter()
+                .filter(|(start, _)| *start <= page)
+                .max_by_key(|(start, _)| *start)
+                .map(|(_, id)| id.clone());
+            if let Some(section_id) = owning {
+                tx.execute(
+                    "UPDATE document_blocks SET section_id = ?2 WHERE id = ?1",
+                    params![block.id, section_id],
+                )?;
+                updated += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn list_sections(&self, material_id: &str) -> Result<Vec<DocumentSection>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT s.id,s.processing_run_id,s.parent_id,s.title,s.section_order,
+                    (SELECT MIN(CAST(json_extract(b.locator_json,'$.page') AS INTEGER))
+                       FROM document_blocks b WHERE b.section_id = s.id)
+             FROM document_sections s
+             JOIN processing_runs r ON r.id = s.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
+             WHERE v.material_id = ?1
+             ORDER BY s.section_order",
+        )?;
+        let rows = stmt
+            .query_map(params![material_id], |row| {
+                Ok(DocumentSection {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    title: row.get(3)?,
+                    order: row.get(4)?,
+                    start_page: row.get::<_, Option<i64>>(5)?.map(|p| p.max(0) as u32),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn list_blocks_by_run(&self, processing_run_id: &str) -> Result<Vec<MaterialBlock>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,processing_run_id,block_type,content,locator_json,block_order
+             FROM document_blocks WHERE processing_run_id = ?1 ORDER BY block_order",
+        )?;
+        let rows = stmt
+            .query_map(params![processing_run_id], |row| {
+                Ok(MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Hybrid full-text search over material blocks.
+    ///
+    /// * query length >= [`FTS_MIN_CHARS`] → FTS5 trigram, BM25 ranked, snippet
+    ///   with `[highlight]`.
+    /// * shorter → `LIKE`. This is not an optimisation fallback: trigram
+    ///   **cannot** match a 2-character CJK term at all.
+    pub fn search_block_hits(&self, query: &str, limit: usize) -> Result<Vec<BlockHit>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.max(1) as i64;
+        let chars = q.chars().count();
+
+        if chars >= FTS_MIN_CHARS {
+            match self.search_blocks_fts(q, limit) {
+                Ok(hits) if !hits.is_empty() => return Ok(hits),
+                // A very short but >=3-char query can still miss in trigram
+                // (e.g. punctuation-heavy); fall through rather than return
+                // an empty result the user cannot explain.
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("FTS5 查询失败，回落 LIKE: {e}");
+                }
+            }
+        }
+        self.search_blocks_like(q, limit)
+    }
+
+    fn search_blocks_fts(&self, query: &str, limit: i64) -> Result<Vec<BlockHit>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
+                    snippet(document_blocks_fts, 0, '[', ']', '…', 12),
+                    bm25(document_blocks_fts),
+                    s.title
+             FROM document_blocks_fts
+             JOIN document_blocks b ON b.rowid = document_blocks_fts.rowid
+             LEFT JOIN document_sections s ON s.id = b.section_id
+             WHERE document_blocks_fts MATCH ?1
+             ORDER BY bm25(document_blocks_fts)
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![quote_fts_query(query), limit], |row| {
+                let block = MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                };
+                let snippet: String = row.get(6)?;
+                let score: f64 = row.get(7)?;
+                let section_title: Option<String> = row.get(8)?;
+                Ok(BlockHit {
+                    page: page_of(&block.locator_json),
+                    block,
+                    section_title,
+                    snippet,
+                    score: Some(score),
+                    matched_by: SearchMode::FullText,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn search_blocks_like(&self, query: &str, limit: i64) -> Result<Vec<BlockHit>> {
+        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
+                    s.title
+             FROM document_blocks b
+             LEFT JOIN document_sections s ON s.id = b.section_id
+             WHERE b.content LIKE ?1 ESCAPE '\\' COLLATE NOCASE
+             ORDER BY b.block_order
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![pattern, limit], |row| {
+                let block = MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                };
+                let section_title: Option<String> = row.get(6)?;
+                let snippet = make_snippet(block.content.as_deref().unwrap_or(""), query);
+                Ok(BlockHit {
+                    page: page_of(&block.locator_json),
+                    block,
+                    section_title,
+                    snippet,
+                    score: None,
+                    matched_by: SearchMode::Substring,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
+fn page_of(locator_json: &str) -> Option<u32> {
+    serde_json::from_str::<serde_json::Value>(locator_json)
+        .ok()
+        .and_then(|v| v.get("page").and_then(|p| p.as_u64()))
+        .map(|p| p as u32)
+}
+
+/// Wrap the query as an FTS5 string literal so user input cannot inject
+/// operators (`AND`, `NEAR`, `*`, `:`) and break the query.
+fn quote_fts_query(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+/// LIKE fallback has no snippet() support, so build one by hand.
+fn make_snippet(text: &str, query: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = query.chars().collect();
+    if needle.is_empty() || chars.is_empty() {
+        return String::new();
+    }
+    let hit = chars
+        .windows(needle.len())
+        .position(|w| w.iter().eq(needle.iter()));
+    let Some(hit) = hit else {
+        return chars.iter().take(60).collect();
+    };
+    let start = hit.saturating_sub(20);
+    let end = (hit + needle.len() + 20).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..hit]);
+    out.push('[');
+    out.extend(&chars[hit..hit + needle.len()]);
+    out.push(']');
+    out.extend(&chars[hit + needle.len()..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    struct Fixture {
+        store: Store,
+        dir: PathBuf,
+        material_id: String,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let dir = std::env::temp_dir().join(format!("ueberneon-search-{}", new_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let store = Store::open(ws).unwrap();
+
+        let material_id = Store::next_id("material");
+        let (material, version) = store
+            .create_material(
+                &material_id,
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/x/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "cafe",
+                },
+            )
+            .unwrap();
+        let run = store
+            .start_processing_run(&version.id, "test", None)
+            .unwrap();
+
+        // Chapters, then pages, like a real book.
+        let sections = store
+            .insert_sections(
+                &run,
+                &[
+                    (Some("第 1 章 向量空间".into()), None),
+                    (Some("第 2 章 线性映射".into()), None),
+                ],
+            )
+            .unwrap();
+
+        let pages: [&str; 4] = [
+            "第1章 向量空间：设 V 是一个向量空间，其中的元素称为向量。",
+            "第1章 向量空间：线性组合与线性无关是向量空间的基本概念。",
+            "第2章 线性映射：设 T: V → W 满足加法性和数乘性，则称 T 为线性映射。",
+            "第2章 线性映射：线性映射的核与像都是子空间，这是秩-零化度定理的基础。",
+        ];
+        for (i, text) in pages.iter().enumerate() {
+            store
+                .add_block(
+                    &run,
+                    "page",
+                    Some(text),
+                    &format!(r#"{{"type":"pdf","page":{}}}"#, i + 1),
+                    i as i64,
+                )
+                .unwrap();
+        }
+
+        store
+            .assign_blocks_to_sections(
+                &run,
+                &sections,
+                &[(sections[0].id.clone(), 1), (sections[1].id.clone(), 3)],
+            )
+            .unwrap();
+
+        Fixture {
+            store,
+            dir,
+            material_id: material.id,
+        }
+    }
+
+    #[test]
+    fn sections_are_extracted_and_blocks_assigned() {
+        let f = fixture();
+        let sections = f.store.list_sections(&f.material_id).unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].title.as_deref(), Some("第 1 章 向量空间"));
+        assert_eq!(sections[0].start_page, Some(1));
+        assert_eq!(sections[1].start_page, Some(3));
+
+        // Page 2 (before chapter 2 starts) belongs to chapter 1.
+        let blocks = f.store.list_blocks(&f.material_id).unwrap();
+        let page2 = blocks
+            .iter()
+            .find(|b| b.locator_json.contains("\"page\":2"))
+            .unwrap();
+        let section_id: Option<String> = f.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT section_id FROM document_blocks WHERE id = ?1",
+                [&page2.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        assert_eq!(section_id, Some(sections[0].id.clone()));
+    }
+
+    #[test]
+    fn long_query_uses_ranked_full_text_search() {
+        let f = fixture();
+        let hits = f.store.search_block_hits("线性映射", 10).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].matched_by, SearchMode::FullText);
+        assert!(hits[0].score.is_some(), "FTS5 must produce a BM25 score");
+        // Snippet marks the match for highlighting.
+        assert!(
+            hits[0].snippet.contains("[线性映射]"),
+            "snippet should highlight: {}",
+            hits[0].snippet
+        );
+        // Each hit knows its page and chapter, so the UI can jump there.
+        // BM25 decides which of pages 3/4 ranks first — both are valid.
+        let pages: Vec<Option<u32>> = hits.iter().map(|h| h.page).collect();
+        assert!(pages.contains(&Some(3)), "expected page 3 in {pages:?}");
+        assert!(pages.contains(&Some(4)), "expected page 4 in {pages:?}");
+        for hit in &hits {
+            assert_eq!(
+                hit.section_title.as_deref(),
+                Some("第 2 章 线性映射"),
+                "all hits are from chapter 2"
+            );
+        }
+    }
+
+    /// The reason the fallback exists: trigram cannot match 2-character CJK.
+    #[test]
+    fn short_cjk_query_falls_back_to_substring_search() {
+        let f = fixture();
+
+        // Guard the premise: the trigram index really does fail here.
+        let raw_fts = f
+            .store
+            .search_blocks_fts("空间", 10)
+            .map(|h| h.len())
+            .unwrap_or(0);
+        assert_eq!(raw_fts, 0, "trigram must not match a 2-char CJK query");
+
+        // And the public API still returns correct results.
+        let hits = f.store.search_block_hits("空间", 10).unwrap();
+        assert!(!hits.is_empty(), "2-char CJK query must still work");
+        assert_eq!(hits[0].matched_by, SearchMode::Substring);
+        assert!(hits[0].snippet.contains("[空间]"), "{}", hits[0].snippet);
+    }
+
+    #[test]
+    fn fts_index_stays_in_sync_with_blocks() {
+        let f = fixture();
+        let before = f.store.search_block_hits("秩-零化度", 10).unwrap().len();
+        assert!(before > 0);
+
+        // Update a block's text; the trigger must remove the old terms.
+        f.store.with_conn(|conn| {
+            conn.execute(
+                "UPDATE document_blocks SET content = '无关内容' WHERE locator_json LIKE '%\"page\":4%'",
+                [],
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            f.store.search_block_hits("秩-零化度", 10).unwrap().len(),
+            0,
+            "stale FTS entries after UPDATE"
+        );
+        assert_eq!(f.store.search_block_hits("无关内容", 10).unwrap().len(), 1);
+    }
+
+    /// User input must not be able to inject FTS5 operators.
+    #[test]
+    fn query_operators_are_escaped_not_executed() {
+        let f = fixture();
+        for hostile in ["AND", "线性映射 OR 无关", "\"", "线性*", "NEAR(线性映射)"] {
+            let hits = f.store.search_block_hits(hostile, 10);
+            assert!(hits.is_ok(), "query {hostile:?} should not error: {hits:?}");
+        }
+        // A quoted phrase is treated as literal text, not as an operator.
+        assert!(f.store.search_block_hits("线性映射 AND 核", 10).is_ok());
     }
 }

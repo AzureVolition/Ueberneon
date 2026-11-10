@@ -20,6 +20,10 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ueberneon_domain::{Material, MaterialBlock, MaterialVersion, ProcessingStatus, Timestamp};
+// Re-exported so callers (the UI) do not need to depend on `ueberneon-storage`
+// just to name a search result.
+pub use ueberneon_storage::store::{BlockHit, DocumentSection, SearchMode};
+
 use ueberneon_storage::Store;
 
 // ── Document model ─────────────────────────────────────────────────────────
@@ -122,7 +126,22 @@ pub trait DocumentParser: Send + Sync {
 pub struct ParsedDocument {
     pub title: Option<String>,
     pub blocks: Vec<RawBlock>,
+    pub sections: Vec<RawSection>,
+    /// Real degradation (missing text layer, failed extraction) — degrades the
+    /// processing run to `Partial`.
     pub warnings: Vec<String>,
+    /// Informational observations that are *not* problems (e.g. a book legitimately
+    /// has no outline). Must not degrade the run.
+    pub notes: Vec<String>,
+}
+
+/// A chapter/section discovered in the material.
+pub struct RawSection {
+    pub title: String,
+    /// 1-based page where the section starts.
+    pub start_page: u32,
+    /// Index into the same `Vec<RawSection>`; `None` = top level.
+    pub parent: Option<usize>,
 }
 
 pub struct RawBlock {
@@ -156,6 +175,7 @@ impl DocumentParser for PdfParser {
 
         let mut blocks = Vec::with_capacity(page_count as usize);
         let mut warnings = Vec::new();
+        let mut notes = Vec::new();
         let mut empty_pages = 0;
 
         for index in 0..page_count {
@@ -184,10 +204,51 @@ impl DocumentParser for PdfParser {
             ));
         }
 
+        // Chapter tree from the PDF outline (bookmarks). A book without an
+        // outline simply gets no sections — we do not invent headings from
+        // font sizes, because a wrong chapter tree is worse than none.
+        let mut sections = Vec::new();
+        match doc.bookmarks() {
+            Ok(bookmarks) => {
+                // `level` is a tree depth; track the last section seen per level
+                // so children attach to the right parent.
+                let mut ancestors: Vec<Option<usize>> = Vec::new();
+                for bookmark in bookmarks {
+                    let Some(page_index) = bookmark.page_index else {
+                        continue; // outline entry with no target page
+                    };
+                    let level = bookmark.level as usize;
+                    ancestors.truncate(level + 1);
+                    let parent = if level == 0 {
+                        None
+                    } else {
+                        ancestors.get(level - 1).copied().flatten()
+                    };
+                    let index = sections.len();
+                    sections.push(RawSection {
+                        title: bookmark.title.trim().to_string(),
+                        start_page: page_index + 1,
+                        parent,
+                    });
+                    if ancestors.len() <= level {
+                        ancestors.resize(level + 1, None);
+                    }
+                    ancestors[level] = Some(index);
+                }
+                if sections.is_empty() {
+                    // Not a problem: outline-less PDFs are completely normal.
+                    notes.push("PDF 没有书签目录，未建立章节树".into());
+                }
+            }
+            Err(e) => warnings.push(format!("读取书签失败: {e}")),
+        }
+
         Ok(ParsedDocument {
             title: None,
             blocks,
+            sections,
             warnings,
+            notes,
         })
     }
 }
@@ -203,12 +264,25 @@ pub struct ImportReport {
     pub reused: bool,
     pub page_count: u32,
     pub block_count: u32,
+    pub section_count: u32,
     pub warnings: Vec<String>,
+    pub notes: Vec<String>,
     pub imported_at: Timestamp,
 }
 
 impl ImportReport {
+    /// One-line status for the UI: headline first, then the most relevant note.
     pub fn summary(&self) -> String {
+        let extra = self
+            .warnings
+            .first()
+            .or_else(|| self.notes.first())
+            .map(|s| format!("（{s}）"))
+            .unwrap_or_default();
+        format!("{}{extra}", self.headline())
+    }
+
+    fn headline(&self) -> String {
         if self.reused {
             format!(
                 "已存在相同内容的材料「{}」（{} 页），直接复用",
@@ -216,8 +290,8 @@ impl ImportReport {
             )
         } else {
             format!(
-                "已导入「{}」：{} 页，{} 个文本块",
-                self.material.title, self.page_count, self.block_count
+                "已导入「{}」：{} 页，{} 章，{} 个文本块",
+                self.material.title, self.page_count, self.section_count, self.block_count
             )
         }
     }
@@ -264,13 +338,16 @@ impl MaterialService {
         if let Some((material, version)) = self.store.find_version_by_sha256(&sha256)? {
             let page_count = self.store.page_count(&material.id)?;
             let block_count = self.store.list_blocks(&material.id)?.len() as u32;
+            let section_count = self.store.list_sections(&material.id)?.len() as u32;
             return Ok(ImportReport {
                 material,
                 version,
                 reused: true,
                 page_count,
                 block_count,
+                section_count,
                 warnings: Vec::new(),
+                notes: Vec::new(),
                 imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
             });
         }
@@ -336,6 +413,8 @@ impl MaterialService {
 
         let mut block_count = 0u32;
         let mut parse_error = None;
+        let mut warnings = parsed.warnings.clone();
+        let notes = parsed.notes.clone();
         for block in &parsed.blocks {
             let locator = serde_json::to_string(&block.locator)?;
             if let Err(e) = self.store.add_block(
@@ -351,11 +430,37 @@ impl MaterialService {
             block_count += 1;
         }
 
+        // Persist the chapter tree, then attach each page to its chapter.
+        let section_count = parsed.sections.len() as u32;
+        if !parsed.sections.is_empty() {
+            let input: Vec<(Option<String>, Option<usize>)> = parsed
+                .sections
+                .iter()
+                .map(|s| (Some(s.title.clone()), s.parent))
+                .collect();
+            match self.store.insert_sections(&run_id, &input) {
+                Ok(sections) => {
+                    let starts: Vec<(String, u32)> = sections
+                        .iter()
+                        .zip(parsed.sections.iter())
+                        .map(|(stored, raw)| (stored.id.clone(), raw.start_page))
+                        .collect();
+                    if let Err(e) = self
+                        .store
+                        .assign_blocks_to_sections(&run_id, &sections, &starts)
+                    {
+                        warnings.push(format!("章节归属失败: {e}"));
+                    }
+                }
+                Err(e) => warnings.push(format!("写入章节树失败: {e}")),
+            }
+        }
+
         // Partial is a first-class outcome: text was extracted for most pages
         // but not all, and the material is still perfectly readable.
         let status = match &parse_error {
             Some(_) => ProcessingStatus::Partial,
-            None if !parsed.warnings.is_empty() => ProcessingStatus::Partial,
+            None if !warnings.is_empty() => ProcessingStatus::Partial,
             None => ProcessingStatus::Completed,
         };
         self.store
@@ -367,7 +472,9 @@ impl MaterialService {
             version,
             reused: false,
             block_count,
-            warnings: parsed.warnings,
+            section_count,
+            warnings,
+            notes,
             imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
         })
     }
@@ -382,6 +489,19 @@ impl MaterialService {
 
     pub fn search(&self, query: &str) -> Result<Vec<MaterialBlock>> {
         self.store.search_blocks(query)
+    }
+
+    /// Ranked hybrid search with page/section context, for the reader UI.
+    ///
+    /// Long queries use FTS5(trigram) + BM25; 1–2 character CJK queries fall
+    /// back to substring matching because trigram cannot match them at all.
+    pub fn search_hits(&self, query: &str, limit: usize) -> Result<Vec<BlockHit>> {
+        self.store.search_block_hits(query, limit)
+    }
+
+    /// Chapter tree of a material (empty when the PDF has no outline).
+    pub fn sections(&self, material_id: &str) -> Result<Vec<DocumentSection>> {
+        self.store.list_sections(material_id)
     }
 
     /// Absolute path of a material's original file, for the PDF renderer.

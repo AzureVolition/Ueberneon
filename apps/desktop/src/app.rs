@@ -92,6 +92,14 @@ pub struct WorkspaceView {
     new_concept: Entity<InputState>,
     new_prereq: Entity<InputState>,
     import_path: Entity<InputState>,
+    material_search: Entity<InputState>,
+
+    /// Search hits over the current material's blocks.
+    hits: Vec<ueberneon_material::BlockHit>,
+    /// Index of the hit we jumped to, highlighted in the result list.
+    active_hit: Option<usize>,
+    /// 1-based pages of the current material's chapters, for the chapter list.
+    sections: Vec<ueberneon_material::DocumentSection>,
 
     center: CenterPane,
     status: String,
@@ -106,6 +114,7 @@ impl WorkspaceView {
         new_concept: Entity<InputState>,
         new_prereq: Entity<InputState>,
         import_path: Entity<InputState>,
+        material_search: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -126,6 +135,10 @@ impl WorkspaceView {
             new_concept,
             new_prereq,
             import_path,
+            material_search,
+            hits: Vec::new(),
+            active_hit: None,
+            sections: Vec::new(),
             center: CenterPane::Wiki,
             status: String::new(),
             dirty: false,
@@ -149,6 +162,17 @@ impl WorkspaceView {
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.reload(window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &view.material_search,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.run_material_search(cx);
                 }
             },
         )
@@ -372,6 +396,8 @@ impl WorkspaceView {
                 {
                     self.current_material = Some(ix);
                     self.page_index = 0;
+                    self.hits.clear();
+                    self.active_hit = None;
                     self.center = CenterPane::Material;
                 }
                 self.load_current_page(cx);
@@ -411,6 +437,64 @@ impl WorkspaceView {
         }
     }
 
+    /// Hybrid search over the current material's blocks.
+    fn run_material_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.material_search.read(cx).value().to_string();
+        self.active_hit = None;
+        if query.trim().is_empty() {
+            self.hits.clear();
+            cx.notify();
+            return;
+        }
+        match self.material.search_hits(&query, 50) {
+            Ok(hits) => {
+                let mode = hits
+                    .first()
+                    .map(|h| h.matched_by)
+                    .map(|m| match m {
+                        ueberneon_material::SearchMode::FullText => "倒排索引",
+                        ueberneon_material::SearchMode::Substring => "子串匹配",
+                    })
+                    .unwrap_or("");
+                self.status = if hits.is_empty() {
+                    format!("「{}」未命中", query.trim())
+                } else {
+                    format!("「{}」命中 {} 处（{}）", query.trim(), hits.len(), mode)
+                };
+                self.hits = hits;
+            }
+            Err(e) => {
+                self.hits.clear();
+                self.status = format!("搜索失败: {e}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Jump to the page of a search hit.
+    fn jump_to_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(index) else {
+            return;
+        };
+        let Some(page) = hit.page else {
+            self.status = "该结果没有页码定位".into();
+            cx.notify();
+            return;
+        };
+        // Copy what we need before mutating self (the borrow checker is right:
+        // `hit` borrows `self.hits`, and `load_current_page` needs `&mut self`).
+        let chapter = hit
+            .section_title
+            .clone()
+            .unwrap_or_else(|| "（无章节）".into());
+        self.active_hit = Some(index);
+        self.center = CenterPane::Material;
+        self.page_index = page.saturating_sub(1);
+        self.load_current_page(cx);
+        self.status = format!("跳转到第 {page} 页 · {chapter}");
+        cx.notify();
+    }
+
     fn load_current_page(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             return;
@@ -419,6 +503,7 @@ impl WorkspaceView {
             return;
         };
         let material_id = row.material.id.clone();
+        self.sections = self.material.sections(&material_id).unwrap_or_default();
 
         if row.pages == 0 {
             self.pdf_page = None;
@@ -695,6 +780,8 @@ impl WorkspaceView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.current_material = Some(ix);
                                 this.page_index = 0;
+                                this.hits.clear();
+                                this.active_hit = None;
                                 this.center = CenterPane::Material;
                                 this.load_current_page(cx);
                             }))
@@ -793,7 +880,11 @@ impl WorkspaceView {
                     .child(Textarea::new(&self.editor).h_full())
                     .into_any_element()
             } else {
-                self.material_view(cx)
+                v_flex()
+                    .size_full()
+                    .child(self.material_search_bar(cx))
+                    .child(self.material_view(cx))
+                    .into_any_element()
             })
     }
 
@@ -823,6 +914,83 @@ impl WorkspaceView {
                 }
                 cx.notify();
             }))
+    }
+
+    /// Search bar above the PDF, plus the hit list when a query is active.
+    fn material_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let has_hits = !self.hits.is_empty();
+
+        v_flex()
+            .w_full()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .child(Input::new(&self.material_search).small()),
+                    )
+                    .when(has_hits, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{} 处命中，点击跳页", self.hits.len())),
+                        )
+                    }),
+            )
+            .when(has_hits, |this| {
+                this.child(
+                    v_flex()
+                        .id("hit-list")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .py_1()
+                        .children(self.hits.iter().enumerate().map(|(ix, hit)| {
+                            let active = self.active_hit == Some(ix);
+                            let page = hit
+                                .page
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "?".into());
+                            let chapter = hit
+                                .section_title
+                                .clone()
+                                .unwrap_or_else(|| "（无章节）".into());
+                            h_flex()
+                                .id(("hit", ix))
+                                .w_full()
+                                .px_3()
+                                .py_1()
+                                .gap_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .when(active, |this| this.bg(theme.muted))
+                                .child(
+                                    div()
+                                        .w(px(48.))
+                                        .flex_shrink_0()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("p.{page}")),
+                                )
+                                .child(div().flex_1().overflow_hidden().child(hit.snippet.clone()))
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_shrink_0()
+                                        .text_color(theme.muted_foreground)
+                                        .child(chapter),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.jump_to_hit(ix, cx);
+                                }))
+                        })),
+                )
+            })
     }
 
     fn material_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1078,6 +1246,7 @@ pub fn build(
     let new_concept = cx.new(|cx| InputState::new(window, cx));
     let new_prereq = cx.new(|cx| InputState::new(window, cx));
     let import_path = cx.new(|cx| InputState::new(window, cx));
+    let material_search = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -1087,6 +1256,7 @@ pub fn build(
             new_concept,
             new_prereq,
             import_path,
+            material_search,
             window,
             cx,
         )

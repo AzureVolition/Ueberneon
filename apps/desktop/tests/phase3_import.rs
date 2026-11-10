@@ -92,3 +92,37 @@ fn import_is_a_level_one_operation() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Search + jump must work end to end: a hit carries the page number the reader
+/// needs, and the chapter it belongs to.
+#[test]
+fn search_hits_are_navigable() {
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let service = MaterialService::new(store);
+
+    let report = service
+        .import(std::path::Path::new(FIXTURE))
+        .expect("import");
+
+    // Anything present in the text layer must be findable and navigable.
+    let hits = service.search_hits("PDF", 20).unwrap();
+    for hit in &hits {
+        assert!(
+            hit.page.is_some(),
+            "a hit without a page cannot be jumped to"
+        );
+        assert!(!hit.snippet.is_empty());
+    }
+
+    // Short CJK queries must not error (trigram excludes them; LIKE covers them).
+    assert!(service.search_hits("线性", 20).is_ok());
+    assert!(service.search_hits("向量", 20).is_ok());
+
+    // The chapter tree is exposed even when the PDF has no outline.
+    let sections = service.sections(&report.material.id).unwrap();
+    assert!(sections.len() <= report.section_count as usize);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

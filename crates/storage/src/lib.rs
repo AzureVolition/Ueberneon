@@ -28,6 +28,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0002_prd_alignment",
         include_str!("../../../migrations/0002_prd_alignment.sql"),
     ),
+    (
+        "0003_sections_and_fts",
+        include_str!("../../../migrations/0003_sections_and_fts.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

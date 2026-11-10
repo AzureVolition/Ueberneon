@@ -9513,6 +9513,7 @@ dependencies = [
  "chrono",
  "rusqlite",
  "serde_json",
+ "tracing",
  "ueberneon-domain",
 ]
 

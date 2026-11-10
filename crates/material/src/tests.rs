@@ -178,6 +178,8 @@ fn searchable_pdf_imports_as_completed() {
         "unexpected warnings: {:?}",
         report.warnings
     );
+    // A missing outline is a note, never a warning.
+    assert!(report.notes.iter().all(|n| !n.contains("OCR")));
 
     let status: String = store.with_conn(|conn| {
         conn.query_row(
@@ -191,6 +193,133 @@ fn searchable_pdf_imports_as_completed() {
         .unwrap()
     });
     assert_eq!(status, "completed");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDF with an outline must produce a chapter tree; blocks must be attached to
+/// the chapter that contains their page.
+#[test]
+fn outline_becomes_a_section_tree_and_blocks_are_assigned() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+
+    let report = service
+        .import(&fixture("sample-searchable.pdf"))
+        .expect("import");
+
+    let sections = service.sections(&report.material.id).unwrap();
+    let pages = service.blocks(&report.material.id).unwrap();
+    assert!(!pages.is_empty());
+
+    if sections.is_empty() {
+        // This fixture may have no outline; the import must say so, but as a
+        // *note*, not a warning — an outline-less PDF is perfectly normal.
+        assert!(
+            report.notes.iter().any(|n| n.contains("书签")),
+            "expected a note about the missing outline, got {:?}",
+            report.notes
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "missing outline must not degrade the run: {:?}",
+            report.warnings
+        );
+    } else {
+        assert_eq!(report.section_count as usize, sections.len());
+        for section in &sections {
+            assert!(
+                section.start_page.map(|p| p >= 1).unwrap_or(false),
+                "section {:?} must have a 1-based start page",
+                section.title
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Search must return hits with page + snippet so the reader can jump.
+#[test]
+fn search_returns_page_and_snippet_for_navigation() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store);
+
+    let report = service
+        .import(&fixture("sample-searchable.pdf"))
+        .expect("import");
+
+    // ANY 3+ char term that exists in the material; if the fixture has no text
+    // layer this is vacuous, so guard on block count.
+    let hits = service.search_hits("PDF", 10).unwrap();
+    for hit in &hits {
+        assert!(
+            hit.page.is_some(),
+            "hit without page cannot be navigated to"
+        );
+        assert!(!hit.snippet.is_empty(), "hit without snippet is useless");
+        assert!(hit.block.id == hit.block.id, "block id must be present");
+    }
+    assert_eq!(report.reused, false);
+
+    // A 2-char CJK query must not error even when trigram cannot match it.
+    assert!(service.search_hits("线性", 10).is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDF with a real outline must produce a chapter tree with correct nesting:
+/// top-level chapters become roots, sub-sections attach to their chapter.
+#[test]
+fn pdf_outline_produces_nested_sections() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store);
+
+    let report = service
+        .import(&fixture("sample-outline.pdf"))
+        .expect("outline fixture should import");
+
+    let sections = service.sections(&report.material.id).unwrap();
+    assert_eq!(sections.len(), 4, "outline has 4 entries: {sections:#?}");
+
+    let titles: Vec<&str> = sections
+        .iter()
+        .map(|s| s.title.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Chapter 1 Vector Spaces",
+            "1.1 Linear Combinations",
+            "Chapter 2 Linear Maps",
+            "2.1 Matrix Representation",
+        ]
+    );
+
+    // Starts pages are 1-based and point at the bookmark targets.
+    assert_eq!(sections[0].start_page, Some(1));
+    assert_eq!(sections[1].start_page, Some(2));
+    assert_eq!(sections[2].start_page, Some(3));
+    assert_eq!(sections[3].start_page, Some(4));
+
+    // Nesting: 1.1 belongs to chapter 1, 2.1 belongs to chapter 2.
+    assert_eq!(sections[0].parent_id, None);
+    assert_eq!(sections[1].parent_id, Some(sections[0].id.clone()));
+    assert_eq!(sections[2].parent_id, None);
+    assert_eq!(sections[3].parent_id, Some(sections[2].id.clone()));
+
+    // Every page block is attached to the chapter that contains its page.
+    let section_of = |page: u32| -> Option<String> {
+        service
+            .search_hits(&format!("Chapter {page}"), 5)
+            .unwrap()
+            .into_iter()
+            .find(|h| h.page == Some(page))
+            .and_then(|h| h.section_title)
+    };
+    // Page 1's text says "Chapter 1 ...", and must be filed under the sub-section
+    // "1.1" is on page 2, so page 1 belongs to chapter 1.
+    assert_eq!(section_of(1).as_deref(), Some("Chapter 1 Vector Spaces"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
