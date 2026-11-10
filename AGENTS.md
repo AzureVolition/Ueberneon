@@ -1,0 +1,176 @@
+# AGENTS.md
+
+本文件是仓库级的 Agent 约定。任何自动化或人工协作者在提交代码前都必须遵守。
+
+---
+
+## 0. 最重要的一条：每次改动都必须提交
+
+**每一次改动都要产生一个 commit，不允许把多个不相关的改动堆在工作区里。**
+
+- 完成一个可描述的最小改动 → 立刻 `git commit`。
+- 不要留下 `git status` 有未提交改动的状态就结束工作。
+- 一个 commit 只做一件事。如果同时改了两件不相关的事，拆成两个 commit。
+- 改动被后续工作覆盖/推翻时，用新的 commit 修正，不要 amend 已推送的历史。
+
+### 提交前必须过的检查
+
+```bash
+cargo fmt -p <改动的包>          # 格式（见下方说明，不要用 --all）
+cargo check -p <改动的包>        # 至少覆盖改动的 crate
+cargo test  -p <改动的包>        # 有测试的包必须跑
+cargo check -p ueberneon         # 改动涉及公共依赖时，验证旧代码不回归
+```
+
+> ⚠️ **不要跑 `cargo fmt --all`**。遗留的 `src/` 并不是 rustfmt-clean，全量格式化会产生一堆与当前改动无关的 diff。只格式化**你实际改动的包**。
+
+规则：**HEAD 必须可编译**。测试失败要么修好，要么在 commit message 里明确写出「已知失败 + 原因」，不能默默提交。
+
+### Commit message 格式
+
+沿用仓库原有的中文短标题风格，但要求带类型前缀和作用域：
+
+```
+<type>(<scope>): <一句话说明>
+
+<可选的正文：为什么这么改、有什么取舍>
+```
+
+`type` 取值：
+
+| type | 用途 |
+|---|---|
+| `feat` | 新功能 / 新能力 |
+| `fix` | 修 bug |
+| `refactor` | 不改行为的结构调整 |
+| `perf` | 性能 |
+| `docs` | 文档 |
+| `test` | 只加/改测试 |
+| `chore` | 构建、依赖、工具链、gitignore |
+| `schema` | 数据库迁移 |
+
+`scope` 取值：`domain` / `storage` / `knowledge` / `learner` / `material` / `agent` / `pdf` / `desktop` / `workspace`。
+
+示例：
+
+```
+feat(storage): 前置知识递归查询带成环保护
+
+UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
+```
+
+---
+
+## 1. 项目定位
+
+**Personal Knowledge OS**：本地优先、由用户与 Agent 协作维护的**双 Wiki** 个人知识系统。
+
+两条不可动摇的原则：
+
+1. **Knowledge Wiki 描述世界，Learner Wiki 描述用户，Agent 负责让两者不断对齐。**
+2. **不要把 Wiki 的完整程度作为用户学习的前置条件。** 只导入一本书就能直接读、问、学；知识体系随使用生长。
+
+详细设计见 [`docs/refactor-plan.md`](./docs/refactor-plan.md)。
+
+---
+
+## 2. 架构红线
+
+违反以下任意一条的改动都必须先讨论，不能直接提交。
+
+### 2.1 Agent 不能直接写正式知识
+
+| 能力 | Agent 可否直接做 |
+|---|---|
+| 读知识 / 读材料 / 读学习者状态 / 生成候选 | ✅ |
+| 创建 `knowledge_candidates`（低摩擦、带置信度） | ✅ |
+| 创建 `change_proposals` | ✅ |
+| 写 `concepts` / `wiki_pages` / `learner_states` | ❌ 必须经 Proposal + 审批 |
+
+**候选知识（candidate）与修改提案（proposal）是两套东西**：前者自动生成、无需逐条审批；后者影响正式知识、必须审批。
+
+### 2.2 双真相，不要混淆
+
+- **Markdown 是 Wiki 正文的权威来源**（文件系统）。
+- **SQLite 是结构、关系、学习者状态、索引的权威来源**。
+- 向量/全文索引是**可重建的派生数据**。
+
+不允许把 Wiki 正文只存进 SQLite，也不允许只靠 Markdown 表达关系。
+
+### 2.3 `NULL ≠ 0`
+
+学习者能力分数 `score` 允许为 `NULL`，含义是**没有证据**；`0.0` 的含义是**有证据表明该项很弱**。任何把它们当同一个值的改动都是 bug。数据库已有 `CHECK` 约束，UI 也不能把 `NULL` 渲染成 0。
+
+### 2.4 导入材料 ≠ 建立 Wiki
+
+导入是**渐进式吸收**：`Import → Discover → Explore → Deepen → Curate → Learn`。导入阶段只做自动抽取（原文、章节、全文索引、候选知识），不得自动生成正式 Wiki 页面。
+
+### 2.5 服务层是同步的
+
+`storage` / `knowledge` / `learner` / `agent` 的工具接口是**同步**的：本地 SQLite 是亚毫秒级，`rusqlite::Connection` 是 `Send` 但非 `Sync`，套 `async` 只会在 `MutexGuard` 与 `Send` future 之间打转。异步只属于真正走网络的那一层（LLM）。
+
+### 2.6 中文检索用 `LIKE`，不要换成 FTS5
+
+FTS5 的 `trigram` 有最小查询长度限制，`unicode61` 对中日韩分词很差——两字查询（如「空间」）会直接失效。当前数据量下 `LIKE`（带转义）更简单也更正确。FTS5 只用于 `document_blocks`。
+
+---
+
+## 3. 仓库结构
+
+```
+ueberneon/
+├── apps/desktop/          # GPUI Kit 三栏知识工作台（新 UI）
+├── crates/
+│   ├── domain/            # 领域模型，不依赖 UI/DB/模型
+│   ├── storage/           # Store + Workspace + Markdown + SQLite
+│   ├── knowledge/         # KnowledgeService
+│   ├── learner/           # LearnerService
+│   ├── material/          # DocumentBlock / SourceLocator / DocumentParser
+│   ├── agent/             # AgentTools / ProposalService / CurationPolicy
+│   └── pdf/               # PDFium FFI（渲染 + 字符盒）
+├── migrations/            # SQLite schema
+├── src/                   # 旧代码（Legacy，保留不删）
+│   ├── llm/  pdf/  page_ocr/  formula_ocr/  permission/  tools/  ui/
+└── docs/refactor-plan.md
+```
+
+`src/` 是**遗留的编程 Agent**，保留可用但不在新 UI 暴露。不要在没有明确要求时删除或重写它。
+
+---
+
+## 4. 工具链
+
+`rust-toolchain.toml` 固定在 **1.99.1**。
+
+原因：`gpui-kit 0.9.1` → `gpui-pre 0.3.12` 使用了 `Option::map_or_default`，1.96 stable 上会报 `E0658`。旧代码在同一版本下同样通过。
+
+`gpui-kit` 的 GPUI 来自 **`gpui-pre`（Zed 快照 crate）**，不是 crates.io 的 `gpui`。升级时三个快照 crate（`gpui-pre` / `gpui-pre-platform` / `gpui-pre-macros`）必须一起升。
+
+---
+
+## 5. 常用命令
+
+```bash
+cargo run -p ueberneon-desktop                 # 启动三栏工作台
+cargo run -p ueberneon-desktop -- <path.pdf>   # 指定材料 PDF
+cargo test -p ueberneon-desktop                # PDFium 渲染 + Phase 1 验收
+cargo test -p ueberneon-storage                # schema / 约束 / 前置链 / Markdown
+cargo check -p ueberneon                       # 旧代码回归
+```
+
+本地数据目录：`~/.ueberneon/knowledge-os/`（与遗留的 `~/.ueberneon/data.db`、`books/` 并列，互不覆盖）。
+
+---
+
+## 6. 写测试的要求
+
+改动涉及以下任一内容时，**必须**带测试：
+
+- SQL / migration / 约束
+- 知识图谱遍历（前置链、环）
+- `NULL` 与 `0` 的语义
+- Markdown 读写与版本
+- 策展策略（何时需要人工介入）
+- 数据在**重启后仍然存在**
+
+已有测试是行为契约，改行为时同步改测试，不要为了通过而放宽断言。
