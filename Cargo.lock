@@ -9433,6 +9433,7 @@ dependencies = [
  "chrono",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "llm",
  "rfd",
  "serde_json",
@@ -9442,6 +9443,7 @@ dependencies = [
  "ueberneon-knowledge",
  "ueberneon-learner",
  "ueberneon-material",
+ "ueberneon-ocr",
  "ueberneon-pdf",
  "ueberneon-storage",
 ]
@@ -9502,6 +9504,19 @@ dependencies = [
  "ueberneon-domain",
  "ueberneon-pdf",
  "ueberneon-storage",
+]
+
+[[package]]
+name = "ueberneon-ocr"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "ndarray",
+ "ort",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

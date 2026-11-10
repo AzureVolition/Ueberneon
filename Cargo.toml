@@ -10,6 +10,7 @@ members = [
     "src/ueberneon-macros",
     "apps/desktop",
     "crates/pdf",
+    "crates/ocr",
     "crates/domain",
     "crates/knowledge",
     "crates/learner",

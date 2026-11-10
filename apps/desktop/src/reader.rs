@@ -65,6 +65,8 @@ impl Selection {
 pub struct RenderedPage {
     pub index: u32,
     pub image: Arc<Image>,
+    /// Raw PNG bytes, kept so a selection can be cropped and sent to OCR.
+    pub png: Arc<Vec<u8>>,
     /// Displayed size in CSS pixels.
     pub width: f32,
     pub height: f32,
@@ -104,14 +106,97 @@ pub fn render_page(
             h: ((c.top - c.bottom) as f32 * scale).max(1.0),
         })
         .collect::<Vec<_>>();
+    // Reorder into human reading order so multi-column pages select correctly.
+    let chars = in_reading_order(chars, width_pt * scale);
 
     Ok(RenderedPage {
         index,
-        image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png)),
+        image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())),
+        png: Arc::new(png),
         width: width_pt * scale,
         height: height_pt * scale,
         chars: Arc::new(chars),
     })
+}
+
+/// Detect vertical gutters between text columns.
+///
+/// Works on the glyph boxes rather than the bitmap: project every box onto the
+/// x axis, then a gutter is a gap that is empty across most of the page height.
+/// Returned ranges are candidate separators, widest first.
+///
+/// `min_gutter_ratio` is relative to page width (0.02 ≈ 2%).
+pub fn detect_gutters(
+    chars: &[CharBox],
+    page_width: f32,
+    min_gutter_ratio: f32,
+) -> Vec<(f32, f32)> {
+    if chars.len() < 4 || page_width <= 0.0 {
+        return Vec::new();
+    }
+    // Occupied x intervals.
+    let mut spans: Vec<(f32, f32)> = chars.iter().map(|c| (c.x, c.x + c.w)).collect();
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Merge overlapping spans; what remains between them are gaps.
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (lo, hi) in spans {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+
+    let min_gutter = page_width * min_gutter_ratio;
+    let mut gutters = Vec::new();
+    for pair in merged.windows(2) {
+        let gap = pair[1].0 - pair[0].1;
+        if gap >= min_gutter {
+            gutters.push((pair[0].1, pair[1].0));
+        }
+    }
+    gutters.sort_by(|a, b| {
+        (b.1 - b.0)
+            .partial_cmp(&(a.1 - a.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    gutters
+}
+
+/// Column index of a glyph, given the page's gutters.
+fn column_of(chars_gutters: &[(f32, f32)], center_x: f32) -> usize {
+    chars_gutters
+        .iter()
+        .filter(|(lo, hi)| center_x >= (*lo + *hi) / 2.0)
+        .count()
+}
+
+/// Sort glyph boxes into reading order.
+///
+/// Two-column layouts break the naive PDF order (which often interleaves
+/// columns line by line), so selection would produce nonsense. Sorting by
+/// (column, line, x) fixes the text and, transitively, hit-testing and
+/// highlighting.
+///
+/// Known limitation: a full-width heading is filed under column 0. It still
+/// sorts before the body, which is what matters for reading.
+pub fn in_reading_order(chars: Vec<CharBox>, page_width: f32) -> Vec<CharBox> {
+    let gutters = detect_gutters(&chars, page_width, 0.02);
+    let mut keyed: Vec<(usize, f32, f32, CharBox)> = chars
+        .into_iter()
+        .map(|c| {
+            let column = column_of(&gutters, c.x + c.w / 2.0);
+            (column, c.y, c.x, c)
+        })
+        .collect();
+    // Sort by column, then roughly by line (y is stable enough within a line),
+    // then left to right.
+    keyed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    keyed.into_iter().map(|(_, _, _, c)| c).collect()
 }
 
 /// Find the glyph under a page-local point.
@@ -258,6 +343,125 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
     out.trim().to_string()
 }
 
+/// Bounding box of the selection on one page, in page-local pixels.
+pub fn selection_bounds(
+    page: &RenderedPage,
+    selection: &Selection,
+) -> Option<(f32, f32, f32, f32)> {
+    let rects = selection_rects(page, selection);
+    let first = rects.first()?;
+    let mut x0 = first.0;
+    let mut y0 = first.1;
+    let mut x1 = first.0 + first.2;
+    let mut y1 = first.1 + first.3;
+    for (x, y, w, h) in rects {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x + w);
+        y1 = y1.max(y + h);
+    }
+    Some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// Does this selection look like a formula rather than prose?
+///
+/// A cheap heuristic on purpose: running OCR on every selection would be slow
+/// and often pointless, so the button is only offered where it is likely to
+/// help. Users can still ask the Agent about prose.
+pub fn looks_like_formula(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.is_empty() || chars.len() > 400 {
+        return false;
+    }
+    let math = chars
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                '=' | '∑'
+                    | '∏'
+                    | '∫'
+                    | '√'
+                    | '±'
+                    | '≤'
+                    | '≥'
+                    | '≠'
+                    | '≈'
+                    | '∞'
+                    | '∂'
+                    | '∇'
+                    | '∈'
+                    | '∉'
+                    | '⊂'
+                    | '⊆'
+                    | '→'
+                    | '⇒'
+                    | '⇔'
+                    | 'α'
+                    | 'β'
+                    | 'γ'
+                    | 'δ'
+                    | 'ε'
+                    | 'θ'
+                    | 'λ'
+                    | 'μ'
+                    | 'π'
+                    | 'σ'
+                    | 'φ'
+                    | 'ψ'
+                    | 'ω'
+                    | 'Δ'
+                    | 'Σ'
+                    | 'Ω'
+                    | '^'
+                    | '_'
+                    | '×'
+                    | '·'
+            )
+        })
+        .count();
+    let has_digit = chars.iter().any(|c| c.is_ascii_digit());
+    // Some maths signal, and not predominantly CJK prose.
+    let cjk = chars
+        .iter()
+        .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(*c))
+        .count();
+    let signal = math + usize::from(has_digit);
+    signal * 100 / chars.len().max(1) >= 8 && cjk * 2 < chars.len()
+}
+
+/// Crop the selection out of the page bitmap.
+///
+/// `dpi_scale` converts page-local CSS pixels back to bitmap pixels — the
+/// bitmap is rendered at exactly the display size, so they match, but the
+/// parameter keeps the intent explicit.
+pub fn crop_selection_png(
+    page: &RenderedPage,
+    selection: &Selection,
+    padding: f32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let (x, y, w, h) = selection_bounds(page, selection)?;
+    let image = image::load_from_memory(page.png.as_slice())
+        .ok()?
+        .to_rgba8();
+    let (img_w, img_h) = image.dimensions();
+
+    let x0 = (x - padding).max(0.0) as u32;
+    let y0 = (y - padding).max(0.0) as u32;
+    let x1 = ((x + w + padding).min(img_w as f32)).max(0.0) as u32;
+    let y1 = ((y + h + padding).min(img_h as f32)).max(0.0) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let cropped = image::imageops::crop_imm(&image, x0, y0, x1 - x0, y1 - y0).to_image();
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(cropped)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    Some((out, x1 - x0, y1 - y0))
+}
+
 /// Selection rectangles for one page: one rect per line, merged.
 ///
 /// Painting one quad per glyph would be thousands of quads; merging by line is
@@ -382,6 +586,7 @@ mod tests {
         RenderedPage {
             index,
             image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
+            png: Arc::new(Vec::new()),
             width: 100.0,
             height: 200.0,
             chars: Arc::new(chars),
@@ -516,5 +721,121 @@ mod tests {
         let sel = Selection::new(Pos { page: 0, ch: 0 }, Pos { page: 1, ch: 3 });
         assert!(!selection_rects(&pages[0], &sel).is_empty());
         assert!(!selection_rects(&pages[1], &sel).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn glyph(text: &str, x: f32, y: f32, w: f32) -> CharBox {
+        CharBox {
+            ch: text.chars().next().unwrap(),
+            x,
+            y,
+            w,
+            h: 12.0,
+        }
+    }
+
+    /// Build a 2-column page: left column x 40..240, right column 300..500.
+    fn two_columns() -> Vec<CharBox> {
+        let mut out = Vec::new();
+        for row in 0..3 {
+            let y = 100.0 + row as f32 * 20.0;
+            for (i, c) in "LEFT".chars().enumerate() {
+                out.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, y, 8.0));
+            }
+            for (i, c) in "RGHT".chars().enumerate() {
+                out.push(glyph(&c.to_string(), 300.0 + i as f32 * 10.0, y, 8.0));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn detects_the_gutter_between_columns() {
+        let chars = two_columns();
+        let gutters = detect_gutters(&chars, 560.0, 0.02);
+        assert_eq!(gutters.len(), 1, "one gutter expected, got {gutters:?}");
+        let (lo, hi) = gutters[0];
+        assert!(
+            lo >= 75.0 && hi <= 305.0,
+            "gutter between columns: {lo}..{hi}"
+        );
+    }
+
+    #[test]
+    fn single_column_has_no_gutter() {
+        let chars: Vec<CharBox> = (0..20)
+            .map(|i| glyph("字", 40.0 + i as f32 * 9.0, 100.0, 8.0))
+            .collect();
+        assert!(detect_gutters(&chars, 560.0, 0.02).is_empty());
+    }
+
+    /// The core fix: without reordering, a column-major drag selects
+    /// interleaved letters from both columns.
+    #[test]
+    fn reading_order_puts_column_one_before_column_two() {
+        // Interleave the input the way PDFium often does: L1 R1 L2 R2 …
+        let mut interleaved = Vec::new();
+        let rows = 3;
+        for row in 0..rows {
+            let y = 100.0 + row as f32 * 20.0;
+            for (i, c) in "LEFT".chars().enumerate() {
+                interleaved.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, y, 8.0));
+            }
+            for (i, c) in "RGHT".chars().enumerate() {
+                interleaved.push(glyph(&c.to_string(), 300.0 + i as f32 * 10.0, y, 8.0));
+            }
+        }
+        let ordered = in_reading_order(interleaved, 560.0);
+        let text: String = ordered.iter().map(|c| c.ch).collect();
+        assert_eq!(
+            text, "LEFTLEFTLEFTRGHTRGHTRGHT",
+            "all of column 1 must come before column 2"
+        );
+    }
+
+    #[test]
+    fn reading_order_keeps_single_column_layout() {
+        let mut chars = Vec::new();
+        for (i, c) in "abc".chars().enumerate() {
+            chars.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, 100.0, 8.0));
+        }
+        for (i, c) in "def".chars().enumerate() {
+            chars.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, 120.0, 8.0));
+        }
+        let text: String = in_reading_order(chars, 560.0)
+            .iter()
+            .map(|c| c.ch)
+            .collect();
+        assert_eq!(text, "abcdef");
+    }
+
+    /// Selecting a vertical span inside one column must not pick up the other.
+    #[test]
+    fn selection_inside_a_column_ignores_the_neighbour() {
+        let ordered = in_reading_order(two_columns(), 560.0);
+        let page = RenderedPage {
+            index: 0,
+            image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
+            png: Arc::new(Vec::new()),
+            width: 560.0,
+            height: 700.0,
+            chars: Arc::new(ordered),
+        };
+        // First column is chars 0..12, so select exactly it.
+        let sel = Selection {
+            start: Pos { page: 0, ch: 0 },
+            end: Pos { page: 0, ch: 12 },
+        };
+        let text = selected_text(&sel, std::slice::from_ref(&page));
+        assert_eq!(text, "LEFT\nLEFT\nLEFT");
+        assert!(
+            !text.contains('R'),
+            "must not bleed into column 2: {text:?}"
+        );
     }
 }

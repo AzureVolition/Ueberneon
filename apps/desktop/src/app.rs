@@ -149,6 +149,12 @@ pub struct WorkspaceView {
     /// Selection attached to that drafted question.
     chat_preset_selection: Option<String>,
 
+    /// LaTeX recognized from the current selection, if the user asked for it.
+    formula_latex: Option<String>,
+    /// True while an OCR request is in flight.
+    recognizing: bool,
+    ocr_task: Option<gpui::Task<()>>,
+
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
@@ -222,6 +228,9 @@ impl WorkspaceView {
             selection_text: String::new(),
             chat_preset_question: None,
             chat_preset_selection: None,
+            formula_latex: None,
+            recognizing: false,
+            ocr_task: None,
             editor,
             search,
             new_concept,
@@ -303,6 +312,9 @@ impl WorkspaceView {
         view.reload_pending_relations(cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
+        }
+        if view.current_material.is_some() {
+            view.defer_page_load(cx);
         }
 
         view
@@ -1126,6 +1138,21 @@ impl WorkspaceView {
     ///
     /// Loading three pages is what makes cross-page selection possible while
     /// staying cheap — rendering an 800-page book up front is not an option.
+    /// Load the page window *after* the first frame.
+    ///
+    /// Rendering three pages (bitmap + glyph boxes) takes ~100ms. Doing that
+    /// inside `WorkspaceView::new` made startup long enough to collide with a
+    /// platform event callback and abort the app ("RefCell already borrowed").
+    /// Deferring one frame removes the race and the startup jank.
+    fn defer_page_load(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Yield so the window can finish opening first.
+            cx.background_spawn(async {}).await;
+            let _ = this.update(cx, |this, cx| this.load_current_page(cx));
+        })
+        .detach();
+    }
+
     fn load_current_page(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             return;
@@ -1199,6 +1226,7 @@ impl WorkspaceView {
         self.selection = None;
         self.sel_anchor = None;
         self.selection_text.clear();
+        self.formula_latex = None;
         cx.notify();
     }
 
@@ -1259,6 +1287,95 @@ impl WorkspaceView {
             Some(selection) => reader::selected_text(&selection, &self.reader_pages),
             None => String::new(),
         };
+    }
+
+    /// Copy the current selection to the system clipboard.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection_text.is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.selection_text.clone()));
+        self.status = format!("已复制 {} 字", self.selection_text.chars().count());
+        cx.notify();
+    }
+
+    /// Recognise the current selection as a formula (UniMERNet → LaTeX).
+    ///
+    /// Blocking ONNX inference runs on GPUI's background executor; the UI stays
+    /// responsive and the result lands in `formula_latex`.
+    fn recognize_formula(&mut self, cx: &mut Context<Self>) {
+        if self.recognizing {
+            return;
+        }
+        let Some(selection) = self.selection else {
+            self.status = "先拖选公式".into();
+            cx.notify();
+            return;
+        };
+
+        // OCR the page that holds the selection's start.
+        let Some(page) = self
+            .reader_pages
+            .iter()
+            .find(|p| p.index == selection.start.page)
+        else {
+            self.status = "找不到对应页面".into();
+            cx.notify();
+            return;
+        };
+
+        // Selection may span pages; OCR only makes sense on one page's crop.
+        let cropped = reader::crop_selection_png(page, &selection, 6.0);
+        let Some((png, width, height)) = cropped else {
+            self.status = "选区太小，无法识别".into();
+            cx.notify();
+            return;
+        };
+
+        let backends = ueberneon_ocr::discover_models();
+        if backends.is_empty() {
+            self.status =
+                "未安装公式模型：把 UniMERNet 模型包放到 ~/.ueberneon/formula-models/".into();
+            cx.notify();
+            return;
+        }
+
+        self.recognizing = true;
+        self.formula_latex = None;
+        self.status = format!("正在识别公式（{}×{}）…", width, height);
+        cx.notify();
+
+        self.ocr_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let backend = ueberneon_ocr::backend_arc()
+                        .map_err(|e| anyhow::anyhow!("公式模型加载失败: {e}"))?;
+                    let image = image::load_from_memory(&png)
+                        .map_err(|e| anyhow::anyhow!("解码选区图像失败: {e}"))?;
+                    let rgba = image.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let raw = backend
+                        .recognize_rgba(rgba.as_raw(), w, h)
+                        .map_err(|e| anyhow::anyhow!("识别失败: {e}"))?;
+                    Ok::<String, anyhow::Error>(ueberneon_ocr::cleanup_latex(&raw))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.recognizing = false;
+                match result {
+                    Ok(latex) if !latex.trim().is_empty() => {
+                        this.status = "公式已识别，可复制 LaTeX".into();
+                        this.formula_latex = Some(latex);
+                    }
+                    Ok(_) => this.status = "模型没有返回内容".into(),
+                    Err(e) => this.status = format!("{e}"),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Send the selection to the Agent for explanation.
@@ -2690,8 +2807,48 @@ impl WorkspaceView {
                         format!("已选 {count} 字：{}", truncate(&self.selection_text, 60))
                     }),
             )
+            .when_some(self.formula_latex.clone(), |this, latex| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(theme.foreground)
+                                .child(format!("LaTeX: {}", truncate(&latex, 80))),
+                        )
+                        .child(Button::new("copy-latex").xsmall().label("复制").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    latex.clone(),
+                                ));
+                                this.status = "已复制 LaTeX".into();
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
             .when(count > 0, |this| {
                 this.child(div().ml_auto())
+                    .child(
+                        Button::new("copy-selection")
+                            .small()
+                            .label("复制")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
+                    )
+                    .when(reader::looks_like_formula(&self.selection_text), |this| {
+                        this.child(
+                            Button::new("formula-ocr")
+                                .small()
+                                .label(if self.recognizing {
+                                    "识别中…"
+                                } else {
+                                    "识别公式"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.recognize_formula(cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("explain-selection")
                             .small()

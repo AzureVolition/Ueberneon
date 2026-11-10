@@ -12,8 +12,8 @@ use ueberneon_domain::{
     Concept, ConceptStatus, KnowledgeRelation, KnowledgeRelationType, LearnerState, RelationStatus,
     WikiPage,
 };
-use ueberneon_storage::Store;
 use ueberneon_storage::store::ProposedRelationRow;
+use ueberneon_storage::Store;
 
 pub trait KnowledgeService: Send + Sync {
     fn create_concept(
@@ -372,7 +372,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use ueberneon_storage::Store;
-    use ueberneon_storage::store::ProposedRelationRow;
 
     fn service() -> SqliteKnowledgeService {
         SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))
@@ -427,7 +426,6 @@ mod promotion_tests {
     use std::sync::Arc;
     use ueberneon_domain::{CandidateStatus, CandidateType, KnowledgeCandidate};
     use ueberneon_storage::Store;
-    use ueberneon_storage::store::ProposedRelationRow;
 
     fn service() -> SqliteKnowledgeService {
         SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))

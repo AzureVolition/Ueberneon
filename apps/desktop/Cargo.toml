@@ -19,4 +19,6 @@ tokio = { workspace = true }
 ueberneon-pdf = { path = "../../crates/pdf" }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+ueberneon-ocr = { path = "../../crates/ocr" }
 rfd = "0.17"
