@@ -1,0 +1,433 @@
+# ueberneon → Personal Knowledge OS 重构计划
+
+> 版本：v1（含三个架构决策 + GPUI Kit 调研 + Progressive Ingestion）
+> 定位：本地优先、用户与 Agent 协作维护双 Wiki、知识随使用生长的个人知识系统。
+
+---
+
+## 1. 项目定位
+
+**Personal Knowledge OS**：由用户与 AI Agent 共同构建、维护和使用的个人知识操作系统。
+
+- **Knowledge Wiki 描述世界**，**Learner Wiki 描述用户**，**Agent 负责让两者不断对齐**。
+- 系统不只在用户提问时工作，还主动发现空白、冲突、可推导内容与值得学的新知识。
+- **产品原则：不要把 Wiki 的完整程度作为用户学习的前置条件。** 用户可以只导入一本书就直接阅读、提问、学习；知识体系随学习逐渐形成，而不是先完成庞大的整理工程。
+
+### 三个已确认的架构决策
+
+| 决策 | 选择 |
+|---|---|
+| 数据归属 | 完全本地优先 |
+| Agent 协作 | 协作模式（提案 + 审批，默认不可直接写正式 Wiki） |
+| Wiki 组织单位 | 文档与概念混合模式（文档保留原结构，概念独立建模） |
+
+### UI 技术栈决策
+
+| 项 | 决策 |
+|---|---|
+| UI | **GPUI Kit**（直接上，不保留 Dioxus 作为主 UI） |
+| UI 组件 | gpui-component（Dock / Markdown / Diff / Tree / 虚拟列表 / Table / Command） |
+| 旧代码 | **保留** `src/`（llm / pdf / ocr / permission / books / db 等），新 UI 不暴露，作为 Legacy |
+| 组织方式 | 新领域层作为**独立 crate**，与旧 `src/` 并存 |
+
+---
+
+## 2. GPUI Kit 调研结论（PDF / 组件）
+
+- **gpui-kit / gpui-component 没有 PDF 专用组件**（无 PDFium 绑定、无 PDF 页面渲染器）。
+- 有 `gpui-webview`（Wry 内核）：可内嵌 WebView 用 pdf.js 渲染 PDF —— 但会退回 WebView 路线，浪费现有 PDFium 代码。
+- 有原生 **Markdown / HTML 渲染、Dock 布局、Diff、Tree、虚拟列表、数据表格、Command palette**。
+
+**PDF 方案（自研）**：继续用现有 `src/pdf/pdfium.rs`（已封装 `render_page_png`，输出位图）+ GPUI `img`/`canvas` 显示位图 + 把现有 `toc / overlay / quote_locator / calibration` 选区逻辑重写为 GPUI 元素。
+
+**已知 gap**：数学公式**显示**（LaTeX 渲染）无现成组件。MVP 先用 Markdown 内 LaTeX 原文兜底，后续选型（KaTeX via webview / 转图 / 纯 Rust）。
+
+---
+
+## 3. 核心架构
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  GPUI Kit Desktop（四空间工作台）                              │
+│  知识工作区 · 学习者工作区 · 材料阅读器 · Agent 面板            │
+└─────────────────────────────┬────────────────────────────────┘
+                              │ Application Commands
+┌─────────────────────────────▼────────────────────────────────┐
+│  domain   knowledge   learner   material   agent   storage     │
+│  （全部 UI/模型无关；复用旧 src 的 llm/pdf/ocr/permission）     │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 三层次知识模型（Progressive Knowledge）
+
+| 层次 | 名称 | 主导 | 内容 |
+|---|---|---|---|
+| L1 | Raw Material | 自动 | 原始文件、文字/图片/公式提取、目录章节、全文检索 |
+| L2 | Provisional Knowledge | Agent 为主 | 候选概念、定义/定理/证明识别、初步关系、置信度标记 |
+| L3 | Curated Knowledge | 人机协作 | 正式 Knowledge Wiki + Learner Wiki |
+
+**核心原则**：导入 ≠ 建 Wiki。导入尽量自动化；真正的人机协作发生在用户阅读、学习、使用知识时。
+
+### 渐进式管线（6 阶段）
+
+```
+Import → Discover → Explore → Deepen → Curate → Learn
+ 导入     发现候选     使用材料     按需深化     沉淀 Wiki   更新 Learner
+```
+
+### 按需深化（三级深度）
+
+| Level | 名称 | 触发 | 产出 |
+|---|---|---|---|
+| L1 | 全书扫描 | 默认自动 | 目录、章节标题、关键词、基础概念、全文索引 |
+| L2 | 章节分析 | 学习某章时按需 | 定义、定理、公式、证明结构、前置知识、与 Wiki 关系 |
+| L3 | 深度整理 | 重点知识 | 严谨推导、证明检查、跨教材对照、完整 Wiki 页、能力评估 |
+
+---
+
+## 4. Knowledge Candidate（候选知识）
+
+**作用**：Agent 从材料中发现的「潜在知识」，可被查询、检索使用，但**不是**正式 Wiki。避免 Agent 初次解析产生的大量重复/错误/不完整内容直接污染正式知识体系。
+
+### 状态机
+
+| 状态 | 含义 | 需用户介入 |
+|---|---|---|
+| extracted | 从材料提取 | 否 |
+| matched | 匹配到已有 Concept | 否 |
+| proposed | Agent 提出新知识 | 暂不需要 |
+| uncertain | 歧义/低置信度 | 视使用情况 |
+| accepted | 确认进入正式知识体系 | 已处理 |
+| rejected | 确认无效，退出检索 | 已处理 |
+
+> 置信度只是 Agent 对抽取/匹配结果的估计，**不代表数学内容已被证明**。
+
+### 与正式知识的区别
+
+| 实体 | 含义 |
+|---|---|
+| knowledge_candidates | 待整理/未确认的知识 |
+| concepts | 正式知识体系中的概念 |
+| wiki_pages | 正式知识的文档表达 |
+
+候选可匹配已有 Concept、成为新 Concept、或被拒绝；**不必为每个候选生成 Markdown 页面**。
+
+### 两套"待处理"实体（重要区分）
+
+| 实体 | 成本 | 写入规则 |
+|---|---|---|
+| knowledge_candidates | 低，自动生成 | Agent 可直接创建，无需逐条审批 |
+| change_proposals | 高，影响正式 Wiki | 必须审批后才应用 |
+
+**晋升流程**：candidate 需要沉淀时 → 生成 `promote_candidate` 提案 → 审批 → 创建 Concept + WikiPage + 关系 + 证据 → candidate 标记 `accepted`。
+
+---
+
+## 5. 数据模型（SQLite，rusqlite）
+
+### A. Knowledge Wiki（Curated）
+
+- `concepts`：id, title, description, domain, created_at, updated_at
+- `wiki_pages`：id, title, path(UNIQUE), page_type, status, version, created_at, updated_at
+- `page_concepts`：page_id, concept_id, relation_type（多对多）
+- `knowledge_relations`：id, source_id, target_id, relation_type, confidence, created_at（CHECK source≠target）
+- `material_references`：page_id, material_id, locator
+
+### B. Learner Wiki
+
+- `learner_states`：id, concept_id(UNIQUE), status, confidence, updated_at
+- `learner_abilities`：id, learner_state_id, ability, score（NULL=无证据，CHECK 0≤score≤1，UNIQUE(state,ability)）
+- `learning_evidence`：id, concept_id, evidence_type, content, source_id, created_at
+- `learning_events`：id, type, started_at, completed_at
+
+能力维度：`recognize / explain / derive / apply / transfer`
+
+### C. Material
+
+- `materials`：id, title, material_type, created_at, updated_at
+- `material_versions`：id, material_id, version_number, original_path, file_name, mime_type, file_size, sha256, created_at（UNIQUE(material_id, version_number)）
+- `processing_runs`：id, material_version_id, parser_name, parser_version, status, config_json, error_message, started_at, completed_at
+- `document_sections`：id, processing_run_id, parent_id, title, section_order
+- `document_blocks`：id, processing_run_id, section_id, parent_id, block_type, content, locator_json, block_order
+- `material_assets`：id, processing_run_id, asset_type, file_path, locator_json, description
+- `material_concepts`：material_id, concept_id, confidence, evidence_block_id
+
+### D. Progressive Ingestion（新增）
+
+```sql
+CREATE TABLE knowledge_candidates (
+    id TEXT PRIMARY KEY,
+    material_id TEXT NOT NULL REFERENCES materials(id),
+    processing_run_id TEXT NOT NULL REFERENCES processing_runs(id),
+    candidate_type TEXT NOT NULL,          -- concept / proposition / relation / derivation
+    title TEXT NOT NULL,
+    description TEXT,
+    confidence REAL,
+    status TEXT NOT NULL DEFAULT 'extracted',
+    matched_concept_id TEXT REFERENCES concepts(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE candidate_relations (
+    id TEXT PRIMARY KEY,
+    source_candidate_id TEXT NOT NULL REFERENCES knowledge_candidates(id),
+    target_candidate_id TEXT NOT NULL REFERENCES knowledge_candidates(id),
+    relation_type TEXT NOT NULL,
+    confidence REAL,
+    created_at TEXT NOT NULL,
+    CHECK (source_candidate_id <> target_candidate_id)
+);
+
+CREATE TABLE candidate_evidence (
+    id TEXT PRIMARY KEY,
+    candidate_id TEXT NOT NULL REFERENCES knowledge_candidates(id),
+    block_id TEXT NOT NULL REFERENCES document_blocks(id),
+    evidence_type TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE analysis_jobs (
+    id TEXT PRIMARY KEY,
+    material_id TEXT NOT NULL REFERENCES materials(id),
+    job_type TEXT NOT NULL,                -- scan_book / analyze_chapter / deepen_concept
+    depth_level INTEGER NOT NULL DEFAULT 1, -- 1/2/3
+    target_section_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    progress REAL,
+    result_json TEXT,
+    started_at TEXT,
+    completed_at TEXT
+);
+
+CREATE TABLE analysis_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    depth_level INTEGER NOT NULL,
+    auto_extract INTEGER NOT NULL DEFAULT 1,
+    auto_match INTEGER NOT NULL DEFAULT 1,
+    intervention_policy TEXT NOT NULL DEFAULT 'deferred', -- none / deferred / immediate
+    created_at TEXT NOT NULL
+);
+```
+
+### E. Agent 与审批
+
+- `agent_runs`：id, task_type, status, input_json, output_json, started_at, completed_at
+- `change_proposals`：id, proposal_type, status, payload_json, base_version, created_at, reviewed_at
+- `proposal_operations`：proposal_id, target_type, operation
+- `audit_logs`：operation, target_id, created_at
+
+### 存储原则
+
+- Markdown 是 Wiki **正文**真相；SQLite 是结构/状态/索引真相；向量索引可重建。
+- 原始文件与解析结果分开版本管理（重新 OCR ≠ 原文件变化）。
+- 删除 Concept 不级联删证据，走归档 + 引用检查。
+
+---
+
+## 6. Agent 架构
+
+### Agent Runtime（统一 Runtime + 多 Workflow）
+
+初期一个 Runtime，通过任务类型 / 工具权限 / Prompt 区分能力，不拆多 Agent。
+
+### 工具权限边界
+
+| 能力 | Agent 可否直接调用 |
+|---|---|
+| 搜索知识 / 查询前置 / 读取材料 / 分析用户状态 / 生成建议 | ✅ 可以 |
+| 创建 knowledge_candidates（低置信度标记） | ✅ 可以（低摩擦） |
+| 创建 change_proposals | ✅ 可以 |
+| 修改正式 Wiki / 正式 Learner State | ❌ 不可（走 Proposal Service） |
+
+### Curation Policy（三级人工介入）
+
+| 级别 | 场景 | 行为 |
+|---|---|---|
+| 无需介入 | 章节标题、高确定性概念、与现有 Concept 高匹配 | 自动记录/生成/关联候选 |
+| 延迟介入 | 可能重复的概念、低置信度关系、新知识 | 存候选，使用时再审核 |
+| 立即介入 | 重大歧义、知识冲突、修改正式 Wiki | 提交用户审核 |
+
+### Workflows（按渐进管线组织）
+
+1. **Import**（L1 自动）：保存原文件 → 解析 → 目录/章节 → document_blocks → FTS5。
+2. **Discover**（自动）：抽取候选概念/定义/定理/关系 → 写 candidates + evidence，标置信度。
+3. **Explore / Deepen**（按需，L2/L3）：章节分析、前置知识、推导路径、与 Wiki 关系。
+4. **Curate**（审批）：promote_candidate → change_proposal → diff → 审批 → 写正式 Wiki + 审计。
+5. **Learn**（证据驱动）：验证理解 → learning_evidence → 更新 LearnerState（经 AssessmentProposal）。
+
+---
+
+## 7. 交互设计（阅读中协作，而非独立整理后台）
+
+- **主界面**：四空间工作台（GPUI Kit Dock 布局）：左侧知识树/材料目录，中间阅读器/编辑器，右侧 Agent 面板，底部任务/来源/日志。
+- **阅读中协作**：阅读器侧边栏显示「已匹配 / 已有知识 / 待检查」；Agent 建议按需展开或跳过。
+- **选中即处理**：用户选中一段文字 → Agent 局部处理（解释 / 提取概念 / 关联已有知识 / 检查前置 / 建 Wiki 页 / 记学习证据）。用户判断是否沉淀，无需决定整本书如何拆分。
+
+---
+
+## 8. 分阶段计划
+
+| Phase | 目标 | 关键任务 | 验收标准 |
+|---|---|---|---|
+| **0 GPUI 工作台基线** | 新壳跑通 | `apps/desktop` + `crates/*` 骨架；GPUI Kit 三栏 Dock；Markdown 渲染 spike；PDFium 位图显示 spike；migration + Workspace 目录 | 三栏可拖拽、Markdown 可渲染、PDFium 位图显示、重启数据仍在 |
+| **1 Knowledge Wiki** | 手动建知识库 | Concept/WikiPage/Markdown 读写；page_concepts；knowledge_relations；FTS5；前置查询；知识树 | 建"线性映射"+前置关系+反向查询 |
+| **2 Learner Wiki** | 理解用户 | learner_states/abilities/evidence；手动自评；状态历史 | 区分已掌握/待验证/未知，记录证据 |
+| **3 Material + Raw 层** | 自动导入 | books→materials 迁移；PDF 视图组件（位图+选区重写）；document_blocks；L1 全书扫描；材料全文搜索 | 导入 PDF 自动出目录+全文检索，**不产生正式 Wiki** |
+| **4 Progressive Knowledge** | 核心价值 | knowledge_candidates + candidate_evidence；Discover 抽取；Curation Policy；L2 章节分析；阅读中协作 | 导入后生成带置信度的候选，学习时按需深化 |
+| **5 Curate + 协作审批** | 共同维护 | promote_candidate 提案；diff 展示；接受/拒绝/应用；版本+审计+撤销；Learner 更新 | 候选→审批→正式 Wiki 写入+留痕 |
+
+### MVP 0.1（垂直切片）
+
+用户可：建概念 → 建 Markdown 页面 → 建前置关系 → 记录掌握情况 → 重启数据仍在。
+不包含：LLM、PDF、OCR、向量库、多 Agent、云同步。
+
+---
+
+## 9. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| UI 重写（GPUI Kit） | 领域层 UI 无关；Phase 0 先做 Dock+Markdown+PDFium 位图两个 spike |
+| PDF 无现成组件 | 自研：PDFium 位图 + GPUI img/canvas；选区交互重写 |
+| 数据迁移破坏旧库 | 新表与旧 data.db 并排；一次性映射脚本；可回滚 |
+| Agent 幻觉污染 Wiki | Candidate 隔离 + 置信度 + 提案审批 + 来源可追溯 + base_version 冲突检测 |
+| 范围蔓延 | PDF 阅读器/OCR 不在第一版做全；先打通双 Wiki + 渐进吸收 |
+
+---
+
+## 10. 下一步
+
+1. 本计划作为存档（`docs/refactor-plan.md`）。
+2. 开始 **Phase 0**：`apps/desktop`（GPUI Kit）+ `crates/*` 骨架 + 最小窗口。
+3. 两个 spike：Dock+Markdown、PDFium 位图显示。
+4. `migrations/` 新表 + Workspace 目录。
+
+---
+
+## 11. Phase 0 执行记录（已完成）
+
+### 11.1 调研补充结论
+
+| 项 | 结论 |
+|---|---|
+| gpui-kit 依赖的 GPUI | **`gpui-pre 0.3.12`**（Zed 快照 crate），**不是** crates.io 的 `gpui 0.2.2` |
+| 所需 Rust 版本 | **1.99.1**。`gpui-pre-macos 0.3.12` 用了 `Option::map_or_default`，1.96 stable 上会 E0658 |
+| PDF 组件 | 确认没有。`gpui-webview` 存在但会把 PDF 退回 WebView 路线 |
+| 公式渲染 | gpui-kit 无内置渲染器，但官方 markdown 示例给出了 **MathJax → SVG → `img()`** 的插件实现，可直接借鉴 |
+
+### 11.2 已落地
+
+```
+ueberneon/
+├── rust-toolchain.toml        # pin 1.99.1（gpui-pre 需要；旧代码同样通过）
+├── migrations/0001_init.sql   # 双 Wiki + Material + Progressive Ingestion + 提案/审计
+├── apps/desktop/              # GPUI Kit 三栏工作台
+├── crates/pdf/                # PDFium FFI（从 src/pdf/pdfium.rs 抽出，可复用）
+├── crates/domain/             # Concept/WikiPage/Relation/LearnerState/Evidence/Candidate/Proposal/Derivation
+├── crates/knowledge/          # KnowledgeService trait
+├── crates/learner/            # LearnerService trait
+├── crates/material/           # DocumentBlock + SourceLocator + DocumentParser + MaterialService
+├── crates/agent/              # KnowledgeTools/LearnerTools/ProposalService + CurationPolicy
+└── crates/storage/            # Workspace 布局 + migration runner + Markdown 原子写 + SQLite
+```
+
+### 11.3 Spike 结果
+
+| Spike | 状态 | 证据 |
+|---|---|---|
+| GPUI Kit 三栏布局 + Markdown 渲染 | ✅ | `resizable_panel` 三栏可拖拽；`TextView` 原生渲染中文 + LaTeX 源文 |
+| PDFium 位图 → GPUI `img` | ✅ | `pdfium_renders_sample_page_to_bitmap` 测试通过（真实 PDF 渲染） |
+| 旧代码不受影响 | ✅ | `cargo check -p ueberneon` 仍通过 |
+
+### 11.4 已知技术债
+
+1. **PDFium 代码重复**：`src/pdf/pdfium.rs` 与 `crates/pdf/src/lib.rs` 暂时并存。Phase 3 让旧 crate 依赖 `ueberneon-pdf` 后删除副本。
+2. **Dock 尚未使用**：Phase 0 用 `h_resizable` 三栏（更简单）。多面板/可存布局在需要 tab 时切到 `DockArea`。
+3. **公式渲染未接入**：当前 Markdown 里的 LaTeX 只是原文。接入 MathJax 插件（参考官方 markdown 示例）留给 Phase 1。
+4. **Selection 未实现**：PDF 文本层选区/高亮需重写为 GPUI hitbox + overlay，属 Phase 3。
+
+### 11.5 验收命令
+
+```bash
+cargo run  -p ueberneon-desktop     # 启动三栏工作台
+cargo test -p ueberneon-desktop     # PDFium 渲染 + migration 应用
+cargo test -p ueberneon-storage     # schema/约束/Markdown/Workspace（6 个）
+cargo check -p ueberneon            # 旧代码回归
+```
+
+---
+
+## 12. Phase 1 执行记录（已完成）
+
+### 12.1 一个重要的架构修订：服务接口改为同步
+
+Phase 0 把 `KnowledgeService` / `LearnerService` 写成了 `async_trait`。Phase 1 改成**同步**，原因：
+
+- 本地 SQLite 读写是**亚毫秒级**，`async` 在这里没有吞吐收益；
+- `rusqlite::Connection` 是 `Send` 但不是 `Sync`，跨 `async` 边界会在 `MutexGuard` 与 `Send` future 之间反复打转；
+- LLM/Agent 层仍保持 async（真正需要异步的是网络），它直接调用同步的 store。
+
+这是「本地优先」的直接推论：**本地存储不该伪装成远程服务**。
+
+### 12.2 已落地
+
+| 层 | 内容 |
+|---|---|
+| `storage::Store` | concepts / pages / relations / learner / evidence 全部 CRUD；`Mutex<Connection>` + WAL |
+| Markdown 权威 | `create_page` 写文件并建行（失败则回滚文件）；`save_page_body` 原子写 + 升版本，frontmatter 保留稳定 id |
+| 前置知识 | `direct_prerequisites`（1 跳）+ `transitive_prerequisites`（递归 CTE，`UNION` 去重 + depth 上限，成环不死循环） |
+| `knowledge` | `SqliteKnowledgeService`：去重创建、`ensure_concept`、概念页模板、前置链、页面读写 |
+| `learner` | `SqliteLearnerService`：状态、五项能力（`None` = 无证据）、证据追加 |
+| `agent` | `AgentTools`（只读）+ `ProposalService` + **CurationPolicy**（`decide()` 三级介入，带测试） |
+| UI | 左：搜索 + 新建概念 + 概念树（带版本/掌握徽标）；中：Markdown 编辑器（`Textarea`）+ 保存；右：直接前置 / 传递前置链 / 学习证据 |
+
+### 12.3 关键设计取舍
+
+**概念搜索用 `LIKE` 而不是 FTS5。**
+FTS5 的 `trigram` 分词器有最小查询长度限制，`unicode61` 对中日韩分词很差。中文两字查询（如「空间」）在 trigram 下直接失效。当前数据量下 `LIKE` 既更简单也更**正确**。FTS5 留给 `document_blocks`——那里文本量才真正需要倒排索引。已用测试固定这个行为（含 `%` 转义）。
+
+**概念标题唯一。**
+`create_concept` 遇到同名（大小写不敏感）直接报错，因为它会破坏「一个 Concept = 一个稳定身份」。需要幂等时用 `ensure_concept`。
+
+### 12.4 验收证据
+
+```
+apps/desktop/tests/phase1_acceptance.rs
+  ✓ builds_a_linear_algebra_wiki_and_survives_restart
+      建 6 个概念 + 6 个页面 + 5 条前置关系
+      反向查询：线性无关 ← 线性相关 ← 向量空间
+      编辑页面 v1 → v2，Markdown 正文落盘
+      重新打开 workspace：概念/关系/版本/正文/掌握状态全部还在
+  ✓ search_and_ensure_concept_behave_for_cjk
+
+crates/storage（12 个）：schema、约束、前置链成环保护、NULL vs 0、CJK 搜索、原子写
+crates/agent（3 个）：CurationPolicy 三级介入
+apps/desktop（2 个）：PDFium 渲染、越界不 panic
+```
+
+命令：
+
+```bash
+cargo run  -p ueberneon-desktop            # 三栏工作台
+cargo run  -p ueberneon-desktop -- <pdf>   # 指定材料 PDF（默认用 fixture）
+cargo test -p ueberneon-desktop -p ueberneon-storage
+```
+
+### 12.5 已知遗留
+
+1. 公式仍是 LaTeX 原文，未接 MathJax 渲染。
+2. `TextView` 预览与 `Textarea` 编辑尚未做成同一面板的双模式。
+3. 概念只能建、不能改名/归档（删除需先做引用检查，属 Phase 5）。
+4. 前置关系只能增，不能删。
+
+---
+
+## 13. 下一步（Phase 2：Learner Wiki）
+
+1. UI 接入掌握状态与五项能力（当前只有数据层 + 徽标）。
+2. 自评面板：`recognize/explain/derive/apply/transfer` 分别打分，`None` 表示“未评估”。
+3. 证据录入：把一次解释/推导/练习存为 `learning_evidence`，并显示历史。
+4. 掌握状态变更历史（`learning_events`）与时间线。
+5. 验收：能回答“哪些有证据、哪些未评估、哪些有薄弱环节、上次评估什么时候”。
