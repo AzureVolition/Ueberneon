@@ -1,0 +1,205 @@
+# PRD V1.0 对照表（Uberneon 实现现状）
+
+对照对象：`产品与技术总体设计文档 V1.0`（2026-11-10）
+生成日期：本文档
+结论标注：✅ 已实现 · 🟡 部分实现 · ⬜ 未实现 · ⚠️ 与文档冲突（需决策）
+
+> 产品名保持 **UeberNeon**（文档 UI 草图里写的 "Personal Knowledge OS" 是定位描述，不作为应用名）。
+
+---
+
+## 一、总体结论
+
+| 维度 | 状态 |
+|---|---|
+| 架构方向（四空间 / 双 Wiki / 提案制 / 本地优先） | ✅ 已按文档落地 |
+| 数据模型 | 🟡 主干表齐全，字段有缺口（见 §3） |
+| Phase 1 工程基础 | ✅ |
+| Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
+| Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
+| Phase 4 Progressive Ingestion | ⬜（表建好，无写入代码） |
+| Phase 5 Agent Workspace | ⬜ |
+| Phase 6 Proposal System | ⬜（表建好，无审批与应用） |
+| Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
+| Phase 8 高级能力 | ⬜ |
+
+代码量：新代码约 5.3k 行 / 26 个测试；遗留 `src/` 52.9k 行未改动。
+
+---
+
+## 二、阶段顺序：以文档为准，修正我的早期计划
+
+文档的「第一版闭环」（§18）是：
+
+```
+导入材料 → 保留页面视觉 + 搜索 → Agent 读选中内容 → Agent 解释并引用页码
+→ 提取候选知识 → 用户整理成正式 Wiki → 保存知识与来源
+```
+
+**这条链路里没有 Learner Wiki。** 我早期的计划把 Learner 排在 Phase 2，与文档冲突。
+
+**决定：采纳文档顺序。** Phase 7（Learner）后移，下一步做 Phase 3 收尾 → Phase 4 → Phase 5。
+
+---
+
+## 三、Schema 差异清单
+
+### 3.1 concepts —— 缺 2 个字段
+
+| 文档字段 | 现状 |
+|---|---|
+| `id, title, description, domain` | ✅ |
+| `aliases: string[]` | ⬜ 缺 |
+| `status: provisional \| active \| deprecated` | ⬜ 缺（文档里用于区分候选晋升前的临时概念） |
+
+### 3.2 wiki_pages —— 枚举值不匹配
+
+| 文档 | 现状 |
+|---|---|
+| `pageType: concept / theorem / definition / method / note / overview` | 🟡 自由文本，默认 `'knowledge'` |
+| `status: draft / published / archived` | 🟡 默认 `'active'`，无 `draft/published` |
+| `markdownPath` | ✅（列名 `path`） |
+
+需要一次迁移把既有 `'knowledge'` 映射成 `'concept'`，`'active'` 映射成 `'published'`。
+
+### 3.3 knowledge_relations —— 缺 2 个字段 + 2 种类型
+
+| 文档 | 现状 |
+|---|---|
+| 7 种类型：`prerequisite_of / derived_from / related_to / part_of / supported_by / contradicts / applied_in` | 🟡 5 种，缺 `supported_by`、`applied_in` |
+| `confidence` | ✅ |
+| `evidenceIds: string[]` | ⬜ 缺 —— **这条重要**：文档要求「重要关系必须保留证据，不能只存 Agent 的推断」 |
+| `status: proposed / accepted / rejected` | ⬜ 缺 |
+
+> ⚠️ 设计冲突待决策：文档允许关系以 `proposed` 状态存在，而我们已经用 `candidate_relations` 表达「未确认的关系」。两者职责重叠。
+> 建议：`knowledge_relations` 只存 accepted 关系；`candidate_relations` 承担 proposed 阶段。若采纳，则不必加 `status`，但必须加 `evidence` 关联（`candidate_evidence` 已有）。
+
+### 3.4 learner_states / learning_evidence
+
+| 文档 | 现状 |
+|---|---|
+| `learner_states.lastReviewedAt` / `nextReviewAt` | ⬜ 缺（复习功能是 Phase 7/8） |
+| `abilities` 五维 | ✅ 独立表 `learner_abilities`（比文档的固定列更好扩展） |
+| `learning_evidence.evidenceType`（7 种：reading/explanation/exercise/derivation/application/transfer/self_assessment） | 🟡 5 种：exercise/explanation/derivation/conversation/user_confirmation |
+| `ability`、`score`、`confidence` | ⬜ 缺 |
+| `sourceMaterialId` / `sourceBlockId` | 🟡 只有一个泛化 `source_id` |
+
+证据是 Learner Wiki 的立身之本，这些字段建议在 Phase 7 前补齐。
+
+### 3.5 表名对照
+
+| 文档 | 现状 | 说明 |
+|---|---|---|
+| `concept_page_links` | `page_concepts` | 同一实体，命名不同 |
+| `proposals` / `proposal_changes` / `change_history` | `change_proposals` / `proposal_operations` / `audit_logs` | 同一职责，命名不同 |
+| `knowledge_sources` | ⬜ | 缺（来源的独立实体） |
+| `review_records`、`learning_sessions` | ⬜ | 缺（Phase 7） |
+| `agent_sessions`、`agent_messages` | ⬜ | 缺（Phase 5） |
+
+保留现有命名，不重命名（迁移成本高、收益低）；在文档里注明对应关系即可。
+
+---
+
+## 四、功能差异
+
+### Phase 3 Material Storage
+
+| 文档要求 | 现状 |
+|---|---|
+| PDF 导入 / 原件保存 / SHA-256 去重 | ✅ |
+| MaterialVersion / ProcessingRun 分离 | ✅ |
+| PDF 页面渲染 | ✅（PDFium → PNG → GPUI） |
+| 文本抽取 | ✅ 逐页 |
+| Document / Section / **Block** | 🟡 有 Block（逐页），**`document_sections` 从未写入** —— 没有目录/章节树 |
+| 页码定位 | ✅（`{"type":"pdf","page":N}`，1-based） |
+| **FTS5 索引** | ⬜ 仍是 `LIKE`（决策见 §5.2） |
+| 搜索结果跳转原始页码 | 🟡 能翻页，但**点击搜索结果不能跳转** |
+
+### Phase 4 Progressive Ingestion
+
+Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候选提取。
+`knowledge_candidates` / `candidate_evidence` / `analysis_jobs` 三张表建好但**零写入**。
+
+### Phase 5–6 Agent / Proposal
+
+完全没有：Model Provider、Prompt、Context Builder、Agent Tools 的实际接线、Proposal UI 与应用。
+`crates/agent` 目前只有：`AgentTools` 只读封装、`ProposalService` trait、`CurationPolicy`（含测试）。
+
+### 十一、UI
+
+| 文档页面 | 现状 |
+|---|---|
+| Dashboard | ⬜ |
+| Knowledge Explorer（列表 + 图谱） | 🟡 只有列表 |
+| Learner Dashboard | ⬜ |
+| Material Library | ✅（左栏下半） |
+| Reading Workspace（PDF + Agent 双栏） | 🟡 只有 PDF，无 Agent |
+| Agent Workspace | ⬜ |
+| Proposal Center | ⬜ |
+
+当前是**单工作台三栏**，不是文档的 7 个页面。建议保持三栏为主，把其余页面做成切换视图（不新开窗口）。
+
+---
+
+## 五、需要你拍板的 4 个冲突
+
+### 5.1 SQLx vs rusqlite ⚠️
+
+文档 §11.1、§12.7 写 **SQLx**；实现用 **rusqlite**。
+
+理由（已写入 AGENTS.md）：本地 SQLite 是亚毫秒级，服务层同步；`rusqlite` 依赖轻、SQL 直白、migration 完全自控。SQLx 的收益主要在编译期 SQL 校验与异步，而我们的存储层是同步的。
+
+**建议维持 rusqlite**，并把文档改成 rusqlite。若你坚持 SQLx，现在改成本最低（Store 只有 1.2k 行），但要重做 migration 与异步边界。
+
+### 5.2 FTS5 时机 ⚠️
+
+文档 Phase 3 就要 FTS5；我目前用 `LIKE`。
+
+理由：中文两字查询在 FTS5 `trigram` 下失效，`unicode61` 分词差。
+
+**建议**：`document_blocks` 上建 FTS5（配合 `trigram` + 回退 `LIKE` 长查询），概念检索继续用 `LIKE`。也就是「按数据量分治」，不是二选一。
+
+### 5.3 关系状态归属 ⚠️
+
+见 §3.3：`knowledge_relations.status` **还是** `candidate_relations`？两者不要都做。
+
+### 5.4 概念别名与状态 ⚠️
+
+文档有 `aliases` 与 `status`，目前都没有。别名对「同一概念的多种叫法」（线性变换 / 线性映射 / linear transformation）很关键，建议 Phase 4 前补上，否则 Agent 匹配候选时会产生大量重复概念。
+
+---
+
+## 六、下一步任务清单（按文档顺序）
+
+### 3-A 收尾 Material（Phase 3 补完）
+
+1. 用 PDFium 书签 + 标题启发式生成 `document_sections`（章节树）。
+2. `document_blocks` 建 FTS5（trigram）+ 长查询回退 `LIKE`。
+3. 材料搜索面板：结果列表 → 点击跳页并高亮。
+
+### 4-A Progressive Ingestion Level 1
+
+4. `analysis_jobs` 表接线：`scan_book` 任务，状态机 pending→running→partial/completed。
+5. LLM 抽取候选概念 → `knowledge_candidates` + `candidate_evidence`（每候选必须挂 block 证据）。
+6. 候选列表 UI：按置信度排序、显示来源页、可接受/拒绝。
+
+### 5-A Agent Workspace 最小版
+
+7. Model Provider（复用遗留 `src/llm` 的 provider/streaming/retry）。
+8. Context Builder：Wiki 片段 + 材料片段 + 来源定位。
+9. 选区 → Agent 解释 → 回答带页码引用，点击跳转。
+10. 对话记录落 `agent_sessions` / `agent_messages`。
+
+### 6-A Proposal 最小版
+
+11. `promote_candidate` 提案：候选 → 概念 + 页面 + 关系。
+12. Diff 展示 + 接受/拒绝 + 应用 + 审计。
+
+---
+
+## 七、本文档不覆盖的内容
+
+- 视觉设计（配色、字体、动效）
+- Prompt 工程细节
+- 向量检索选型（Phase 8）
+- 多设备同步（非目标）
