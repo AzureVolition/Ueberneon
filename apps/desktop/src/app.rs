@@ -251,6 +251,9 @@ pub struct WorkspaceView {
     note_content_input: Entity<TextareaState>,
     /// When set, the next save updates this note instead of creating one.
     editing_note_id: Option<String>,
+    /// Sessions of the open plan, and the currently running one.
+    sessions: Vec<ueberneon_domain::LearningSession>,
+    active_session: Option<ueberneon_domain::LearningSession>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -354,6 +357,8 @@ impl WorkspaceView {
             note_title_input,
             note_content_input,
             editing_note_id: None,
+            sessions: Vec::new(),
+            active_session: None,
             editor,
             search,
             new_concept,
@@ -1004,6 +1009,8 @@ impl WorkspaceView {
             self.plan_resources.clear();
             self.plan_knowledge.clear();
             self.working_notes.clear();
+            self.sessions.clear();
+            self.active_session = None;
             return;
         };
         let store = self.material.store();
@@ -1012,6 +1019,8 @@ impl WorkspaceView {
         self.plan_resources = store.plan_resources(&row.plan.id).unwrap_or_default();
         self.plan_knowledge = store.plan_knowledge(&row.plan.id).unwrap_or_default();
         self.working_notes = store.working_notes(&row.plan.id).unwrap_or_default();
+        self.sessions = store.list_sessions(&row.plan.id).unwrap_or_default();
+        self.active_session = store.active_session(&row.plan.id).unwrap_or_default();
         self.plan_stages = stages
             .into_iter()
             .map(|stage| {
@@ -1444,6 +1453,38 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Start a study session on the open plan.
+    fn start_session(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        match self.material.store().start_session(&plan_id, None) {
+            Ok(session) => {
+                self.status = format!("学习会话已开始（{}）", session.id);
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("开始会话失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Close the running session on the open plan.
+    fn end_active_session(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        match self.material.store().end_session(&session_id, None, None) {
+            Ok(()) => {
+                self.status = "学习会话已结束".into();
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("结束会话失败: {e}"),
+        }
+        cx.notify();
+    }
+
     fn reload_proposals(&mut self, cx: &mut Context<Self>) {
         match self.material.store().proposals(true) {
             Ok(rows) => self.proposals = rows,
@@ -1635,6 +1676,15 @@ impl WorkspaceView {
                 .chat_preset_selection
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
+            // Anchor the answer to the plan the user is studying, if any.
+            learning_context: self.open_plan.and_then(|ix| self.plans.get(ix)).map(|row| {
+                let topic = row.plan.goal.topic.trim();
+                if topic.is_empty() {
+                    format!("学习计划「{}」", row.plan.title)
+                } else {
+                    format!("学习计划「{}」（{}）", row.plan.title, topic)
+                }
+            }),
         };
 
         let history: Vec<HistoryTurn> = self
@@ -3404,6 +3454,92 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Study sessions of the plan: start/stop one and see the history.
+    fn plan_sessions_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let running = self.active_session.is_some();
+
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child("学习会话"))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 次", self.sessions.len())),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(running, |this| {
+                        this.child(
+                            div()
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .bg(theme.green)
+                                .text_xs()
+                                .text_color(theme.background)
+                                .child("进行中"),
+                        )
+                    })
+                    .child(if running {
+                        Button::new("end-session")
+                            .small()
+                            .label("结束会话")
+                            .on_click(cx.listener(|this, _, _, cx| this.end_active_session(cx)))
+                    } else {
+                        Button::new("start-session")
+                            .small()
+                            .label("开始会话")
+                            .on_click(cx.listener(|this, _, _, cx| this.start_session(cx)))
+                    }),
+            )
+            .when(self.sessions.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有学习记录。开始一次会话，学习过程中的活动会记录在这里。"),
+                )
+            })
+            .children(self.sessions.iter().map(|s| {
+                let start = s
+                    .started_at
+                    .with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string();
+                let end = s
+                    .ended_at
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "进行中".into());
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{start} → {end}")),
+                    )
+                    .when_some(s.summary.clone(), |this, summary| {
+                        this.child(div().child(summary))
+                    })
+            }))
+            .into_any_element()
+    }
+
     /// One plan open: goal, outcomes, and the stage/task tree.
     fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3494,6 +3630,7 @@ impl WorkspaceView {
                     .child(self.plan_knowledge_section(cx))
                     .child(self.plan_notes_section(cx))
                     .child(self.plan_materials_section(cx))
+                    .child(self.plan_sessions_section(cx))
                     .children(self.plan_stages.iter().map(|block| {
                         let stage = &block.stage;
                         let sp = block.progress;
@@ -3981,6 +4118,9 @@ impl WorkspaceView {
                                             ),
                                             SourceKind::LearnerState => {
                                                 format!("[{}] 学习者档案", source.index)
+                                            }
+                                            SourceKind::LearningContext => {
+                                                format!("[{}] 学习计划", source.index)
                                             }
                                         };
                                         let material_id = source.material_id.clone();
