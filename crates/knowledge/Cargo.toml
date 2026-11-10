@@ -8,3 +8,4 @@ description = "Knowledge Wiki service (Concepts, WikiPages, relations)"
 ueberneon-domain = { path = "../domain" }
 ueberneon-storage = { path = "../storage" }
 anyhow = { workspace = true }
+chrono = { workspace = true }

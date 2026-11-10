@@ -58,6 +58,17 @@ pub trait KnowledgeService: Send + Sync {
     fn pages_for_concept(&self, concept_id: &str) -> anyhow::Result<Vec<WikiPage>>;
     fn get_page_content(&self, page_id: &str) -> anyhow::Result<String>;
 
+    /// Promote a candidate into the curated Wiki: create (or reuse) the
+    /// concept, create its page, and record the source page in the body.
+    ///
+    /// This is the *only* path from candidate → curated knowledge, and it is
+    /// invoked by an explicit user action. The Agent can never call it.
+    fn promote_candidate(
+        &self,
+        candidate: &ueberneon_domain::KnowledgeCandidate,
+        source_pages: &[u32],
+    ) -> anyhow::Result<(Concept, WikiPage)>;
+
     /// Save page body and bump its version.
     fn save_page_content(&self, page_id: &str, body: &str) -> anyhow::Result<i64>;
 
@@ -196,6 +207,71 @@ impl KnowledgeService for SqliteKnowledgeService {
         self.store.set_concept_status(concept_id, status)
     }
 
+    fn promote_candidate(
+        &self,
+        candidate: &ueberneon_domain::KnowledgeCandidate,
+        source_pages: &[u32],
+    ) -> anyhow::Result<(Concept, WikiPage)> {
+        // Reuse an existing concept when the candidate was `matched`; otherwise
+        // create one. Never silently merge into an unrelated concept.
+        let concept = match &candidate.matched_concept_id {
+            Some(id) => self
+                .store
+                .get_concept(id)?
+                .ok_or_else(|| anyhow::anyhow!("候选指向的概念已不存在: {id}"))?,
+            None => self.ensure_concept(&candidate.title)?,
+        };
+
+        // One page per concept by default; if the user already curated it, add
+        // to that page instead of creating a second one.
+        let existing_pages = self.store.pages_for_concept(&concept.id)?;
+        let page = match existing_pages.into_iter().next() {
+            Some(page) => page,
+            None => self.create_page_for_concept(&concept.id, &concept.title)?,
+        };
+
+        // Append the candidate's meaning plus its provenance, once.
+        //
+        // The guard is the section heading, not the title: a double-click (or a
+        // re-promotion) must not append the same block twice, and if the user
+        // already wrote their own section for this concept, theirs wins.
+        let mut body = self.store.page_body(&page)?;
+        let heading = format!("### {}", candidate.title);
+        if !body.contains(&heading) {
+            let pages = if source_pages.is_empty() {
+                "来源未记录".to_string()
+            } else {
+                format!(
+                    "来源材料页码：{}",
+                    source_pages
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            if let Some(description) = &candidate.description {
+                body.push_str(&format!(
+                    "\n\n### {}\n\n{}\n\n{}\n",
+                    candidate.title, description, pages
+                ));
+            }
+            self.store.save_page_body(&page, &body)?;
+        }
+
+        self.store
+            .set_concept_status(&concept.id, ueberneon_domain::ConceptStatus::Active)?;
+        self.store.set_candidate_status(
+            &candidate.id,
+            ueberneon_domain::CandidateStatus::Accepted,
+            Some(&concept.id),
+        )?;
+
+        let page = self.store.get_page(&page.id)?.unwrap_or(page);
+        let concept = self.store.get_concept(&concept.id)?.unwrap_or(concept);
+        Ok((concept, page))
+    }
+
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage> {
         let concept = self
             .store
@@ -287,5 +363,100 @@ mod tests {
             svc.set_concept_status("nope", ConceptStatus::Active)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod promotion_tests {
+    use super::*;
+    use std::sync::Arc;
+    use ueberneon_domain::{CandidateStatus, CandidateType, KnowledgeCandidate};
+    use ueberneon_storage::Store;
+
+    fn service() -> SqliteKnowledgeService {
+        SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))
+    }
+
+    fn candidate(title: &str, matched: Option<&str>) -> KnowledgeCandidate {
+        KnowledgeCandidate {
+            id: "cand-1".into(),
+            material_id: "m-1".into(),
+            candidate_type: CandidateType::Concept,
+            title: title.into(),
+            description: Some("来自教材的解释".into()),
+            confidence: Some(0.9),
+            status: CandidateStatus::Extracted,
+            matched_concept_id: matched.map(|s| s.to_string()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// The only path candidate -> curated: explicit promotion by the user.
+    #[test]
+    fn promote_creates_concept_page_and_records_source_pages() {
+        let svc = service();
+        let c = candidate("特征值", None);
+        let (concept, page) = svc.promote_candidate(&c, &[125, 126]).unwrap();
+
+        assert_eq!(concept.title, "特征值");
+        assert_eq!(concept.status, ConceptStatus::Active);
+        assert_eq!(page.title, "特征值");
+
+        let body = svc.get_page_content(&page.id).unwrap();
+        assert!(
+            body.contains("来自教材的解释"),
+            "description must be carried over"
+        );
+        assert!(
+            body.contains("125, 126"),
+            "provenance must be recorded: {body}"
+        );
+        assert!(body.contains("## Definition"), "template sections stay");
+    }
+
+    /// Promoting a matched candidate must extend the existing concept, not
+    /// create a near-duplicate.
+    #[test]
+    fn promote_matched_candidate_reuses_existing_concept() {
+        let svc = service();
+        let existing = svc
+            .create_concept("线性映射", Some("原有描述"), None)
+            .unwrap();
+        let page = svc
+            .create_page_for_concept(&existing.id, "线性映射")
+            .unwrap();
+        svc.save_page_content(&page.id, "# 线性映射\n\n手写内容\n")
+            .unwrap();
+
+        let c = candidate("线性变换", Some(&existing.id));
+        let (concept, promoted_page) = svc.promote_candidate(&c, &[42]).unwrap();
+
+        assert_eq!(concept.id, existing.id, "must reuse the matched concept");
+        assert_eq!(promoted_page.id, page.id, "must reuse the existing page");
+        assert_eq!(
+            svc.list_concepts().unwrap().len(),
+            1,
+            "no duplicate concept"
+        );
+
+        let body = svc.get_page_content(&page.id).unwrap();
+        assert!(body.contains("手写内容"), "user's text must survive");
+        assert!(body.contains("42"), "source page appended");
+    }
+
+    #[test]
+    fn promote_is_idempotent_enough_for_double_clicks() {
+        let svc = service();
+        let c = candidate("矩阵", None);
+        let (_, page) = svc.promote_candidate(&c, &[3]).unwrap();
+        let after_first = svc.get_page_content(&page.id).unwrap();
+
+        // Clicking again must not duplicate the concept or spawn a second page.
+        let (concept, page2) = svc.promote_candidate(&c, &[3]).unwrap();
+        assert_eq!(page2.id, page.id);
+        assert_eq!(svc.list_concepts().unwrap().len(), 1);
+        assert_eq!(concept.title, "矩阵");
+        assert_eq!(after_first, svc.get_page_content(&page.id).unwrap());
     }
 }
