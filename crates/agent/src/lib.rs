@@ -8,6 +8,7 @@
 //! plain call. The LLM client itself is async and lives in the legacy `llm`
 //! crate; workflow orchestration joins the two.
 
+pub mod scan;
 use std::sync::Arc;
 
 use ueberneon_domain::{ChangeProposal, Concept, LearnerState, LearningEvidence, WikiPage};
