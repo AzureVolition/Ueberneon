@@ -19,7 +19,7 @@
 | Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
 | Phase 4 Progressive Ingestion | 🟡 Level 1 全书扫描 + **Level 2 按章深化** + 候选沉淀闭环；缺 L3 |
 | Phase 5 Agent Workspace | 🟡 仅 LLM 客户端 + 扫描工作流；无对话/上下文组装 |
-| Phase 6 Proposal System | 🟡 候选沉淀走显式用户操作；无 diff/撤销 |
+| Phase 6 Proposal System | 🟡 候选沉淀 + **关系审核**（接受/拒绝）；无 diff/撤销 |
 | Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
 | Phase 8 高级能力 | ⬜ |
 
@@ -222,7 +222,22 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **关键约束**：proposed 关系不进入前置链遍历，测试 `prerequisites_become_proposed_relations_only` 固定了「提出 → 用户接受 → 才可遍历」这条路径。
 
-**未做**：Level 3 深度整理（严谨推导、证明检查、跨教材对照）、候选关系的审核 UI。
+**未做**：Level 3 深度整理（严谨推导、证明检查、跨教材对照）。
+
+### 4-C 关系审核面板 ✅ 已完成
+
+第四个页签「关系审核 (N)」：
+
+| 能力 | 实现 |
+|---|---|
+| 待审核列表 | `list_proposed_relations`，按置信度倒序，含概念标题 |
+| 语义展示 | 「A → 需要先学 → B」+ 人话解释（不同关系类型不同箭头/说明） |
+| 证据 | `(material_id, page)` 芯片，**点击跳转到原文页** |
+| 裁决 | 接受 → 进入前置链；拒绝 → 保留行、状态 `rejected`、不进图谱 |
+| 幂等 | 重复裁决报错，不静默改状态 |
+| 刷新 | 启动时计数；Level 2 结束后自动刷新 |
+
+不变量（有测试）：`direct_prerequisites` 在**接受之前看不到**这条边。
 
 ### 5-A Agent Workspace 最小版
 
