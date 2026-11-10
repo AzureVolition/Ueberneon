@@ -955,3 +955,82 @@ pub struct WorkingNote {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
+
+/// One actual study session on a plan. A session is the context container for
+/// learning events; `ended_at = None` means it is still running.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningSession {
+    pub id: Id,
+    pub plan_id: Id,
+    pub task_id: Option<Id>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    pub summary: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Timestamp,
+}
+
+/// What happened during a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEventType {
+    Reading,
+    Question,
+    Explanation,
+    Exercise,
+    Derivation,
+    CandidateCreated,
+    ProposalCreated,
+    EvidenceRecorded,
+}
+
+impl SessionEventType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionEventType::Reading => "reading",
+            SessionEventType::Question => "question",
+            SessionEventType::Explanation => "explanation",
+            SessionEventType::Exercise => "exercise",
+            SessionEventType::Derivation => "derivation",
+            SessionEventType::CandidateCreated => "candidate_created",
+            SessionEventType::ProposalCreated => "proposal_created",
+            SessionEventType::EvidenceRecorded => "evidence_recorded",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "question" => SessionEventType::Question,
+            "explanation" => SessionEventType::Explanation,
+            "exercise" => SessionEventType::Exercise,
+            "derivation" => SessionEventType::Derivation,
+            "candidate_created" => SessionEventType::CandidateCreated,
+            "proposal_created" => SessionEventType::ProposalCreated,
+            "evidence_recorded" => SessionEventType::EvidenceRecorded,
+            _ => SessionEventType::Reading,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionEventType::Reading => "阅读",
+            SessionEventType::Question => "提问",
+            SessionEventType::Explanation => "讲解",
+            SessionEventType::Exercise => "练习",
+            SessionEventType::Derivation => "推导",
+            SessionEventType::CandidateCreated => "候选",
+            SessionEventType::ProposalCreated => "提案",
+            SessionEventType::EvidenceRecorded => "证据",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionEvent {
+    pub id: Id,
+    pub session_id: Id,
+    pub event_type: SessionEventType,
+    pub reference_id: Option<Id>,
+    pub description: Option<String>,
+    pub created_at: Timestamp,
+}

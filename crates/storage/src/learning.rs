@@ -7,9 +7,9 @@
 use anyhow::{Result, anyhow};
 use rusqlite::{OptionalExtension, params};
 use ueberneon_domain::{
-    GoalConstraints, Id, LearningGoal, LearningOutcome, LearningPlan, LearningStage, LearningTask,
-    PlanKnowledgeRole, PlanKnowledgeStatus, PlanStatus, StageStatus, TaskStatus, TaskType,
-    Timestamp, WorkingNote,
+    GoalConstraints, Id, LearningGoal, LearningOutcome, LearningPlan, LearningSession,
+    LearningStage, LearningTask, PlanKnowledgeRole, PlanKnowledgeStatus, PlanStatus, SessionEvent,
+    SessionEventType, StageStatus, TaskStatus, TaskType, Timestamp, WorkingNote,
 };
 
 use crate::store::Store;
@@ -768,6 +768,125 @@ impl Store {
             .execute("DELETE FROM working_notes WHERE id = ?1", params![note_id])?;
         Ok(())
     }
+
+    // ── learning sessions ─────────────────────────────────────────────────
+
+    /// Start a study session. A plan can only have one running session at a
+    /// time; starting a new one while one is open is refused.
+    pub fn start_session(&self, plan_id: &str, task_id: Option<&str>) -> Result<LearningSession> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        if let Some(active) = self.active_session(plan_id)? {
+            return Err(anyhow!("已有进行中的会话，先结束它（{}）", active.id));
+        }
+        let session = LearningSession {
+            id: Store::next_id("session"),
+            plan_id: plan_id.to_string(),
+            task_id: task_id.map(str::to_string),
+            started_at: now(),
+            ended_at: None,
+            summary: None,
+            notes: None,
+            created_at: now(),
+        };
+        let t = ts(session.started_at);
+        self.conn().execute(
+            "INSERT INTO learning_sessions
+                (id,plan_id,task_id,started_at,ended_at,summary,notes,created_at)
+             VALUES (?1,?2,?3,?4,NULL,NULL,NULL,?4)",
+            params![session.id, session.plan_id, session.task_id, t],
+        )?;
+        Ok(session)
+    }
+
+    /// Close the running session for a plan.
+    pub fn end_session(
+        &self,
+        session_id: &str,
+        summary: Option<&str>,
+        notes: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE learning_sessions
+                SET ended_at = ?2, summary = ?3, notes = ?4
+             WHERE id = ?1",
+            params![session_id, ts(now()), summary, notes],
+        )?;
+        Ok(())
+    }
+
+    /// The still-running session of a plan, if any.
+    pub fn active_session(&self, plan_id: &str) -> Result<Option<LearningSession>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT id,plan_id,task_id,started_at,ended_at,summary,notes,created_at
+                 FROM learning_sessions WHERE plan_id = ?1 AND ended_at IS NULL
+                 ORDER BY started_at DESC LIMIT 1",
+                params![plan_id],
+                row_to_session,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_sessions(&self, plan_id: &str) -> Result<Vec<LearningSession>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,plan_id,task_id,started_at,ended_at,summary,notes,created_at
+             FROM learning_sessions WHERE plan_id = ?1 ORDER BY started_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![plan_id], row_to_session)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn record_session_event(
+        &self,
+        session_id: &str,
+        event_type: SessionEventType,
+        reference_id: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<String> {
+        let id = Store::next_id("sevent");
+        self.conn().execute(
+            "INSERT INTO session_events
+                (id,session_id,event_type,reference_id,description,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                id,
+                session_id,
+                event_type.as_str(),
+                reference_id,
+                description,
+                ts(now()),
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn session_events(&self, session_id: &str) -> Result<Vec<SessionEvent>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,session_id,event_type,reference_id,description,created_at
+             FROM session_events WHERE session_id = ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(SessionEvent {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    event_type: SessionEventType::from_str_lossy(&row.get::<_, String>(2)?),
+                    reference_id: row.get(3)?,
+                    description: row.get(4)?,
+                    created_at: parse_ts(&row.get::<_, String>(5)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
 }
 
 /// One row of a plan's knowledge scope, with the referenced title resolved.
@@ -795,6 +914,20 @@ fn row_to_plan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningPlan> {
         target_date: row.get(6)?,
         created_at: parse_ts(&row.get::<_, String>(7)?),
         updated_at: parse_ts(&row.get::<_, String>(8)?),
+    })
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningSession> {
+    let ended: Option<String> = row.get(4)?;
+    Ok(LearningSession {
+        id: row.get(0)?,
+        plan_id: row.get(1)?,
+        task_id: row.get(2)?,
+        started_at: parse_ts(&row.get::<_, String>(3)?),
+        ended_at: ended.map(|s| parse_ts(&s)),
+        summary: row.get(5)?,
+        notes: row.get(6)?,
+        created_at: parse_ts(&row.get::<_, String>(7)?),
     })
 }
 
@@ -1175,5 +1308,49 @@ mod tests {
         let _ = n2;
         s.delete_plan(&plan.id).unwrap();
         assert!(s.working_notes(&plan.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sessions_run_one_at_a_time_and_record_events() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Active)
+            .unwrap();
+        let task = s
+            .add_task(&plan.id, None, "读第 1 章", TaskType::Read, None, None)
+            .unwrap();
+
+        let session = s.start_session(&plan.id, Some(&task.id)).unwrap();
+        assert_eq!(session.task_id.as_deref(), Some(task.id.as_str()));
+        assert!(s.active_session(&plan.id).unwrap().is_some());
+
+        // A second session is refused while one is open.
+        assert!(s.start_session(&plan.id, None).is_err());
+
+        s.record_session_event(
+            &session.id,
+            SessionEventType::Reading,
+            None,
+            Some("读了第 1 页"),
+        )
+        .unwrap();
+        s.record_session_event(
+            &session.id,
+            SessionEventType::Question,
+            None,
+            Some("什么是向量空间"),
+        )
+        .unwrap();
+        let events = s.session_events(&session.id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].event_type, SessionEventType::Question);
+
+        s.end_session(&session.id, Some("读完第 1 章"), None)
+            .unwrap();
+        assert!(s.active_session(&plan.id).unwrap().is_none());
+        let sessions = s.list_sessions(&plan.id).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].summary.as_deref(), Some("读完第 1 章"));
+        assert!(sessions[0].ended_at.is_some());
     }
 }
