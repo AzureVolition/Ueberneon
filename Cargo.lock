@@ -9423,6 +9423,8 @@ dependencies = [
  "ueberneon-domain",
  "ueberneon-knowledge",
  "ueberneon-learner",
+ "ueberneon-material",
+ "ueberneon-providers",
  "ueberneon-storage",
  "ueberneon-verify",
 ]
@@ -9447,6 +9449,7 @@ dependencies = [
  "ueberneon-material",
  "ueberneon-ocr",
  "ueberneon-pdf",
+ "ueberneon-providers",
  "ueberneon-storage",
  "ueberneon-verify",
 ]

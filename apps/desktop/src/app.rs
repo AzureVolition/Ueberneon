@@ -235,6 +235,14 @@ pub struct WorkspaceView {
     plan_goal_input: Entity<InputState>,
     /// True while the Agent is generating a plan.
     planning: bool,
+    /// Legal-source material search within an open plan.
+    plan_material_query: Entity<InputState>,
+    plan_material_results: Vec<ueberneon_providers::MaterialCandidate>,
+    plan_material_searching: bool,
+    /// `provider:id` currently being downloaded, to prevent double-clicks.
+    plan_material_downloading: Option<String>,
+    /// Resources of the open plan (recommended and imported).
+    plan_resources: Vec<ueberneon_storage::learning::PlanResourceRow>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -289,6 +297,7 @@ impl WorkspaceView {
         chat_input: Entity<InputState>,
         evidence_input: Entity<InputState>,
         plan_goal_input: Entity<InputState>,
+        plan_material_query: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -325,6 +334,11 @@ impl WorkspaceView {
             plan_stages: Vec::new(),
             plan_goal_input,
             planning: false,
+            plan_material_query,
+            plan_material_results: Vec::new(),
+            plan_material_searching: false,
+            plan_material_downloading: None,
+            plan_resources: Vec::new(),
             editor,
             search,
             new_concept,
@@ -972,11 +986,13 @@ impl WorkspaceView {
     fn reload_plan_detail(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.plans.get(index) else {
             self.plan_stages.clear();
+            self.plan_resources.clear();
             return;
         };
         let store = self.material.store();
         let tasks = store.tasks(&row.plan.id).unwrap_or_default();
         let stages = store.stages(&row.plan.id).unwrap_or_default();
+        self.plan_resources = store.plan_resources(&row.plan.id).unwrap_or_default();
         self.plan_stages = stages
             .into_iter()
             .map(|stage| {
@@ -1111,6 +1127,161 @@ impl WorkspaceView {
                 self.reload_plans(cx);
             }
             Err(e) => self.status = format!("启动失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Search the legal-source providers for materials matching the query.
+    ///
+    /// Discovery is unrestricted; downloading is gated inside the providers.
+    fn search_plan_materials(&mut self, cx: &mut Context<Self>) {
+        if self.plan_material_searching {
+            return;
+        }
+        let query = self.plan_material_query.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            self.plan_material_results.clear();
+            self.status = "输入材料关键词再搜索".into();
+            cx.notify();
+            return;
+        }
+        self.plan_material_searching = true;
+        self.plan_material_results.clear();
+        self.status = format!("正在 OpenStax / Gutenberg 搜索「{query}」…");
+        cx.notify();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let q = query.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let hits =
+                        runtime.block_on(ueberneon_agent::materials::search_materials(&q, 12));
+                    Ok::<_, anyhow::Error>(hits)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.plan_material_searching = false;
+                match result {
+                    Ok(hits) => {
+                        this.plan_material_results = hits;
+                        this.status = if this.plan_material_results.is_empty() {
+                            format!("「{query}」没有找到开放材料")
+                        } else {
+                            format!(
+                                "「{query}」找到 {} 份开放材料",
+                                this.plan_material_results.len()
+                            )
+                        };
+                    }
+                    Err(e) => this.status = format!("搜索材料失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Download a candidate and import it into Material Space, then link it to
+    /// the open plan. Runs on the background executor; the import funnel
+    /// (`MaterialService::import`) is synchronous, so it lives inside the task.
+    fn download_plan_candidate(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.plan_material_downloading.is_some() {
+            return;
+        }
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        let Some(candidate) = self
+            .plan_material_results
+            .iter()
+            .find(|c| format!("{}:{}", c.provider, c.id) == key)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.plan_material_downloading = Some(key.clone());
+        self.status = format!("正在下载并导入《{}》…", candidate.title);
+        cx.notify();
+
+        let service = self.material.clone();
+        let store = self.material.store_arc();
+        let page_url = candidate.page_url.clone();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let imported = runtime.block_on(
+                        ueberneon_agent::materials::download_and_import(&service, &candidate),
+                    )?;
+                    store.link_plan_material(
+                        &plan_id,
+                        &imported.material_id,
+                        &imported.title,
+                        "book",
+                        page_url.as_deref(),
+                        Some("开放材料"),
+                    )?;
+                    Ok::<_, anyhow::Error>(imported)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.plan_material_downloading = None;
+                match result {
+                    Ok(imported) => {
+                        let verb = if imported.reused {
+                            "已存在，直接关联"
+                        } else {
+                            "已导入"
+                        };
+                        this.status = format!("《{}》{verb}", imported.title);
+                        if let Some(ix) = this.open_plan {
+                            this.reload_plan_detail(ix, cx);
+                        }
+                        this.reload_materials(cx);
+                    }
+                    Err(e) => this.status = format!("下载导入失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Add a candidate to the plan as a *discovered* resource without
+    /// downloading it — the "recommendation is unrestricted" half.
+    fn recommend_plan_candidate(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        let Some(candidate) = self
+            .plan_material_results
+            .iter()
+            .find(|c| format!("{}:{}", c.provider, c.id) == key)
+            .cloned()
+        else {
+            return;
+        };
+        match self.material.store().add_plan_resource(
+            &plan_id,
+            &candidate.title,
+            "book",
+            candidate.page_url.as_deref(),
+            Some("推荐材料"),
+        ) {
+            Ok(_) => {
+                self.status = format!("已把《{}》加入计划材料清单", candidate.title);
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("加入失败: {e}"),
         }
         cx.notify();
     }
@@ -2712,6 +2883,144 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Materials for the open plan: already-referenced resources, a search box
+    /// over the legal-source providers, and the results with download/import.
+    fn plan_materials_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let searching = self.plan_material_searching;
+
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child("学习材料"))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 项", self.plan_resources.len())),
+                    ),
+            )
+            // Already referenced resources (recommended or imported).
+            .when(self.plan_resources.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有材料。下面搜索，或让 Agent 在生成计划时推荐。"),
+                )
+            })
+            .children(self.plan_resources.iter().map(|r| {
+                let status = match r.acquisition_status.as_str() {
+                    "imported" => ("已导入", theme.green),
+                    "discovered" => ("待获取", theme.yellow),
+                    "requires_authorization" => ("需授权", theme.yellow),
+                    "unavailable" => ("不可得", theme.muted_foreground),
+                    _ => ("发现", theme.muted_foreground),
+                };
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().child(r.title.clone()))
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(status.1)
+                            .text_color(theme.background)
+                            .child(status.0),
+                    )
+            }))
+            // Search over legal sources.
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.plan_material_query).small()),
+                    )
+                    .child(
+                        Button::new("search-plan-materials")
+                            .small()
+                            .label(if searching {
+                                "搜索中…"
+                            } else {
+                                "搜索开放材料"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.search_plan_materials(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("来源：OpenStax（开放许可）、Project Gutenberg（公版）"),
+            )
+            // Results.
+            .children(self.plan_material_results.iter().map(|c| {
+                let key = format!("{}:{}", c.provider, c.id);
+                let key_dl = key.clone();
+                let key_rec = key.clone();
+                let license = c.license.as_deref().unwrap_or("");
+                let downloading = self.plan_material_downloading.as_deref() == Some(key.as_str());
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(theme.muted)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().font_semibold().child(c.title.clone()))
+                            .child(div().text_color(theme.muted_foreground).child(
+                                if license.is_empty() {
+                                    c.provider.clone()
+                                } else {
+                                    format!("{} · {license}", c.provider)
+                                },
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .when(c.download_url.is_some(), |this| {
+                                this.child(
+                                    Button::new(format!("download-{key_dl}"))
+                                        .xsmall()
+                                        .label(if downloading {
+                                            "下载中…"
+                                        } else {
+                                            "下载并导入"
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.download_plan_candidate(key_dl.clone(), cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new(format!("recommend-{key_rec}"))
+                                    .xsmall()
+                                    .label("加入清单")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.recommend_plan_candidate(key_rec.clone(), cx);
+                                    })),
+                            ),
+                    )
+            }))
+            .into_any_element()
+    }
+
     /// One plan open: goal, outcomes, and the stage/task tree.
     fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -2799,6 +3108,7 @@ impl WorkspaceView {
                                 })),
                         )
                     })
+                    .child(self.plan_materials_section(cx))
                     .children(self.plan_stages.iter().map(|block| {
                         let stage = &block.stage;
                         let sp = block.progress;
@@ -4346,6 +4656,7 @@ pub fn build(
     let chat_input = cx.new(|cx| InputState::new(window, cx));
     let evidence_input = cx.new(|cx| InputState::new(window, cx));
     let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
+    let plan_material_query = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -4359,6 +4670,7 @@ pub fn build(
             chat_input,
             evidence_input,
             plan_goal_input,
+            plan_material_query,
             window,
             cx,
         )
