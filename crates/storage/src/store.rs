@@ -3405,11 +3405,28 @@ impl Store {
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
 
+        // The verdict, when present, comes from the verifier that ran during
+        // generation. Absent → `unverified`, never a silent "verified".
+        let status = derivation
+            .get("verification_status")
+            .and_then(|s| s.as_str())
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "unverified" | "partially_verified" | "verified_algebraic" | "rejected"
+                )
+            })
+            .unwrap_or("unverified");
+        let verifier = derivation
+            .get("verifier")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none");
+
         self.conn().execute(
             "INSERT INTO derivations
                 (id,concept_id,proposal_id,premises_json,steps_json,conclusion,
-                 verification_status,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,'unverified',?7)",
+                 verification_status,verifier,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 new_id("deriv"),
                 concept_id,
@@ -3417,6 +3434,8 @@ impl Store {
                 premises.to_string(),
                 serde_json::Value::Array(steps).to_string(),
                 conclusion,
+                status,
+                verifier,
                 ts(now()),
             ],
         )?;
@@ -3665,5 +3684,65 @@ mod proposal_tests {
             after.get("verification_status").and_then(|v| v.as_str()),
             Some("verified")
         );
+    }
+}
+
+#[cfg(test)]
+mod derivation_verdict_tests {
+    use super::*;
+
+    #[test]
+    fn derivation_status_comes_from_the_proposal() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_concept("x", None, None).unwrap();
+
+        s.save_derivation(
+            &c.id,
+            None,
+            &serde_json::json!({
+                "steps": [{"statement": "s"}],
+                "conclusion": "c",
+                "verification_status": "verified_algebraic",
+                "verifier": "sympy 1.14.0",
+            }),
+        )
+        .unwrap();
+
+        let row: (String, Option<String>) = s.with_conn(|conn| {
+            conn.query_row(
+                "SELECT verification_status, verifier FROM derivations WHERE concept_id = ?1",
+                [&c.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(row.0, "verified_algebraic");
+        assert_eq!(row.1.as_deref(), Some("sympy 1.14.0"));
+    }
+
+    /// An unknown or missing status must never become "verified".
+    #[test]
+    fn unknown_status_falls_back_to_unverified() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_concept("x", None, None).unwrap();
+        for payload in [
+            serde_json::json!({"steps": [{"statement": "s"}], "conclusion": "c"}),
+            serde_json::json!({
+                "steps": [{"statement": "s"}], "conclusion": "c",
+                "verification_status": "probably_fine"
+            }),
+        ] {
+            s.save_derivation(&c.id, None, &payload).unwrap();
+        }
+        let statuses: Vec<String> = s.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT verification_status FROM derivations WHERE concept_id = ?1")
+                .unwrap();
+            stmt.query_map([&c.id], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        });
+        assert_eq!(statuses, vec!["unverified", "unverified"]);
     }
 }

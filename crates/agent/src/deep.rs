@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use ueberneon_domain::Concept;
 use ueberneon_knowledge::KnowledgeService;
 use ueberneon_storage::Store;
+use ueberneon_verify::{Check, DerivationVerdict, Substitution, Verdict, VerdictKind, Verifier};
 
 // ── Data ───────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,37 @@ pub struct DerivationStep {
     /// to `verified` automatically.
     #[serde(default)]
     pub confidence: Option<f64>,
+    /// Optional machine-checkable form of an **algebraic** step.
+    ///
+    /// This is what makes verification possible at all: natural language cannot
+    /// be checked, but `(A - lam*I)*v = A*v - lam*v` can. Only offer it for
+    /// scalar algebra — matrix/operator steps cannot be checked and must leave
+    /// this empty rather than fake it.
+    #[serde(default)]
+    pub check: Option<StepCheck>,
+}
+
+/// A step's algebraic claim, in SymPy-parseable form.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StepCheck {
+    Equivalence {
+        left: String,
+        right: String,
+    },
+    Identity {
+        expr: String,
+    },
+    Satisfies {
+        equation: String,
+        solution: Vec<StepSubstitution>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepSubstitution {
+    pub symbol: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,15 +230,44 @@ pub struct DeepCurationOutcome {
     pub misconceptions: usize,
     pub open_questions: usize,
     pub body_chars: usize,
+    /// Aggregated verdict per derivation, in the same order as the payload.
+    pub verdicts: Vec<DerivationVerdict>,
     pub warnings: Vec<String>,
 }
 
 impl DeepCurationOutcome {
     pub fn summary(&self, concept: &str) -> String {
+        let verification = if self.verdicts.is_empty() {
+            String::new()
+        } else {
+            let mut counts = (0, 0, 0);
+            for verdict in &self.verdicts {
+                match verdict {
+                    DerivationVerdict::AllStepsVerified => counts.0 += 1,
+                    DerivationVerdict::Rejected { .. } => counts.1 += 1,
+                    _ => counts.2 += 1,
+                }
+            }
+            let mut parts = Vec::new();
+            if counts.0 > 0 {
+                parts.push(format!("{} 段代数验证通过", counts.0));
+            }
+            if counts.1 > 0 {
+                parts.push(format!("{} 段被证伪", counts.1));
+            }
+            if counts.2 > 0 {
+                parts.push(format!("{} 段未能验证", counts.2));
+            }
+            format!("（{}）", parts.join("，"))
+        };
         format!(
-            "「{concept}」深度整理完成：{} 处原文依据，{} 段推导（待验证），{} 条常见误区，\
+            "「{concept}」深度整理完成：{} 处原文依据，{} 段推导{}，{} 条常见误区，\
              {} 个待确认问题 → 已生成修改提案，待你审核",
-            self.evidence_count, self.derivations, self.misconceptions, self.open_questions
+            self.evidence_count,
+            self.derivations,
+            verification,
+            self.misconceptions,
+            self.open_questions
         )
     }
 }
@@ -299,7 +360,13 @@ const DEEP_SYSTEM: &str = "\
 3. 无法确证的地方，写进 open_questions，不要编。
 4. 不同材料对同一概念的说法不一致时，写进 conflicts，并指出分歧点。
 5. misconceptions 写真实存在的误解，不要写凑数的。
-6. 不要声称任何推导已被证明；你产出的是草稿。";
+6. 不要声称任何推导已被证明；你产出的是草稿。
+7. 如果某一步是**标量代数变形**，请额外给出可机器校验的形式：
+   \"check\": {\"kind\":\"equivalence\",\"left\":\"...\",\"right\":\"...\"}
+   （用 Python/SymPy 语法：** 表示幂，* 表示乘，λ 直接写 λ 或 lam）
+   也支持 identity / satisfies 两种 kind。
+   涉及矩阵、算子、det、ker、rank 的步骤**不要**给 check —— 符号验证做不到，
+   留空比编造好。";
 
 fn deep_system_message() -> llm::Message {
     llm::Message {
@@ -404,6 +471,22 @@ pub fn parse_deepening(raw: &str) -> Result<ConceptDeepening> {
                 .filter(|r| !r.is_empty())
                 .map(|r| r.to_string());
             step.confidence = step.confidence.map(|c| c.clamp(0.0, 1.0));
+            // A check with an empty side is worse than no check: it looks
+            // verifiable but always errors.
+            if let Some(check) = &step.check {
+                let usable = match check {
+                    StepCheck::Equivalence { left, right } => {
+                        !left.trim().is_empty() && !right.trim().is_empty()
+                    }
+                    StepCheck::Identity { expr } => !expr.trim().is_empty(),
+                    StepCheck::Satisfies { equation, solution } => {
+                        !equation.trim().is_empty() && !solution.is_empty()
+                    }
+                };
+                if !usable {
+                    step.check = None;
+                }
+            }
         }
     }
 
@@ -483,6 +566,7 @@ pub async fn deep_curate(
     provider: Arc<dyn llm::Provider>,
     concept_id: &str,
     options: DeepOptions,
+    verifier: &mut dyn Verifier,
 ) -> Result<DeepCurationOutcome> {
     let concept = knowledge
         .get_concept(concept_id)?
@@ -530,19 +614,79 @@ pub async fn deep_curate(
         return Err(anyhow!("模型没有产出可用内容"));
     }
 
+    // Verify what can be verified. This runs before the proposal is built so the
+    // verdicts travel with it: the reviewer sees "step 2 is wrong" instead of
+    // having to check the algebra by hand.
+    let mut verdicts = Vec::new();
+    let step_verdicts: Vec<Vec<(usize, Option<Check>, Verdict)>> = deepening
+        .derivations
+        .iter()
+        .map(|derivation| {
+            derivation
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| {
+                    let check = step.check.as_ref().map(to_check);
+                    let verdict = match &check {
+                        Some(check) => verifier.verify(check),
+                        None => Verdict {
+                            kind: VerdictKind::Unverified,
+                            detail: "该步骤没有可验证的代数断言".into(),
+                            verifier: verifier.id(),
+                        },
+                    };
+                    (index, check, verdict)
+                })
+                .collect()
+        })
+        .collect();
+
+    for steps in &step_verdicts {
+        let flattened: Vec<(Option<Check>, Verdict)> = steps
+            .iter()
+            .map(|(_, check, verdict)| (check.clone(), verdict.clone()))
+            .collect();
+        verdicts.push(ueberneon_verify::verify_steps(&flattened, verifier));
+    }
+
     let body = deepening.to_markdown(&concept.title, &evidence);
     let derivations: Vec<serde_json::Value> = deepening
         .derivations
         .iter()
-        .map(|d| {
+        .enumerate()
+        .map(|(di, d)| {
+            let verdict = verdicts.get(di);
+            let steps: Vec<serde_json::Value> = d
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(si, step)| {
+                    let step_verdict = step_verdicts
+                        .get(di)
+                        .and_then(|s| s.get(si))
+                        .map(|(_, _, v)| v);
+                    serde_json::json!({
+                        "statement": step.statement,
+                        "rule": step.rule,
+                        "confidence": step.confidence,
+                        "check": step.check,
+                        "verdict": step_verdict.map(|v| v.kind),
+                        "verdict_detail": step_verdict.map(|v| v.detail.clone()),
+                    })
+                })
+                .collect();
             serde_json::json!({
                 "premises": d.premises,
-                "steps": d.steps.iter().map(|s| serde_json::json!({
-                    "statement": s.statement,
-                    "rule": s.rule,
-                    "confidence": s.confidence,
-                })).collect::<Vec<_>>(),
+                "steps": steps,
                 "conclusion": d.conclusion,
+                "verification_status": verdict.map(|v| v.status_str()).unwrap_or("unverified"),
+                "verification_summary": verdict.map(|v| v.summary()),
+                "verifier": if verdict.map(|v| *v != DerivationVerdict::Unverified).unwrap_or(false) {
+                    verifier.id()
+                } else {
+                    "none".to_string()
+                },
             })
         })
         .collect();
@@ -584,6 +728,7 @@ pub async fn deep_curate(
         misconceptions: deepening.misconceptions.len(),
         open_questions: deepening.open_questions.len(),
         body_chars: body.chars().count(),
+        verdicts,
         warnings: Vec::new(),
     })
 }
@@ -604,6 +749,26 @@ async fn complete(provider: &dyn llm::Provider, request: &llm::Request) -> Resul
         return Err(anyhow!("模型返回了空内容"));
     }
     Ok(out)
+}
+
+fn to_check(check: &StepCheck) -> Check {
+    match check {
+        StepCheck::Equivalence { left, right } => Check::Equivalence {
+            left: left.clone(),
+            right: right.clone(),
+        },
+        StepCheck::Identity { expr } => Check::Identity { expr: expr.clone() },
+        StepCheck::Satisfies { equation, solution } => Check::Satisfies {
+            equation: equation.clone(),
+            solution: solution
+                .iter()
+                .map(|s| Substitution {
+                    symbol: s.symbol.clone(),
+                    value: s.value.clone(),
+                })
+                .collect(),
+        },
+    }
 }
 
 fn status_label(status: ueberneon_domain::LearnerStatus) -> &'static str {
@@ -736,11 +901,13 @@ mod tests {
                         statement: "第一步".into(),
                         rule: Some("依据一".into()),
                         confidence: Some(0.9),
+                        check: None,
                     },
                     DerivationStep {
                         statement: "第二步".into(),
                         rule: None,
                         confidence: None,
+                        check: None,
                     },
                 ],
                 conclusion: "结论内容".into(),

@@ -33,6 +33,7 @@ use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_material::MaterialService;
 use ueberneon_storage::Store;
+use ueberneon_verify::{SympyVerifier, Verifier};
 
 use crate::reader::{self, Pos, Selection};
 
@@ -96,6 +97,42 @@ where
     })
 }
 
+/// Build the verifier once at startup.
+///
+/// Probe, don't assume: SymPy may be missing, and a missing verifier is a
+/// normal state (derivations stay `unverified`), not an error.
+fn build_verifier(workspace_root: &str) -> (Arc<std::sync::Mutex<Box<dyn Verifier>>>, String) {
+    let dir = std::path::Path::new(workspace_root)
+        .join(".app")
+        .join("verify");
+    match SympyVerifier::install(&dir, "python3") {
+        Ok(mut verifier) => {
+            if verifier.probe() {
+                let label = verifier.id();
+                (
+                    Arc::new(std::sync::Mutex::new(
+                        Box::new(verifier) as Box<dyn Verifier>
+                    )),
+                    label,
+                )
+            } else {
+                (
+                    Arc::new(std::sync::Mutex::new(
+                        Box::new(ueberneon_verify::NoopVerifier) as Box<dyn Verifier>,
+                    )),
+                    "未安装 sympy".to_string(),
+                )
+            }
+        }
+        Err(_) => (
+            Arc::new(std::sync::Mutex::new(
+                Box::new(ueberneon_verify::NoopVerifier) as Box<dyn Verifier>,
+            )),
+            "未安装 sympy".to_string(),
+        ),
+    }
+}
+
 pub struct Services {
     pub knowledge: Arc<dyn KnowledgeService>,
     pub learner: Arc<dyn LearnerService>,
@@ -103,6 +140,9 @@ pub struct Services {
     pub workspace_root: String,
     /// A file to import on startup (from the command line).
     pub pending_import: Option<PathBuf>,
+    /// Optional algebraic verifier plus its display label.
+    pub verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
+    pub verifier_label: String,
 }
 
 impl Services {
@@ -110,12 +150,15 @@ impl Services {
         let workspace = ueberneon_storage::filesystem::Workspace::default_local()?;
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
+        let (verifier, verifier_label) = build_verifier(&root);
         Ok(Self {
             knowledge: Arc::new(SqliteKnowledgeService::new(store.clone())),
             learner: Arc::new(SqliteLearnerService::new(store.clone())),
             material: Arc::new(MaterialService::new(store)),
             workspace_root: root,
             pending_import,
+            verifier,
+            verifier_label,
         })
     }
 }
@@ -163,6 +206,11 @@ pub struct WorkspaceView {
     deepening: bool,
     /// Body of the proposal currently expanded for inspection.
     open_proposal: Option<String>,
+
+    /// Optional algebraic verifier. Absent when SymPy is not installed — the app
+    /// keeps working, derivations simply stay unverified.
+    verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
+    verifier_label: String,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -219,6 +267,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let verifier_handle = services.verifier.clone();
+        let verifier_label = services.verifier_label.clone();
         let mut view = Self {
             knowledge: services.knowledge,
             learner: services.learner,
@@ -243,6 +293,8 @@ impl WorkspaceView {
             proposals: Vec::new(),
             deepening: false,
             open_proposal: None,
+            verifier: verifier_handle,
+            verifier_label,
             editor,
             search,
             new_concept,
@@ -897,22 +949,33 @@ impl WorkspaceView {
         };
         self.llm_label = Some(config.label());
         self.deepening = true;
-        self.status = format!("正在深度整理「{concept_title}」…");
+        self.status = format!(
+            "正在深度整理「{concept_title}」…（验证器：{}）",
+            self.verifier_label
+        );
         cx.notify();
 
         let store = self.material.store_arc();
         let knowledge = self.knowledge.clone();
+        let verifier = self.verifier.clone();
 
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     run_with_llm(config, |provider| async move {
+                        // Verification runs inside the same blocking task: SymPy
+                        // checks are fast, and serialising them avoids two
+                        // concurrent simplify() calls fighting over one sidecar.
+                        let mut guard = verifier
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         deep::deep_curate(
                             store,
                             knowledge,
                             provider,
                             &concept_id,
                             DeepOptions::default(),
+                            guard.as_mut(),
                         )
                         .await
                     })
@@ -2092,6 +2155,28 @@ impl WorkspaceView {
                             .and_then(|d| d.as_array())
                             .map(|a| a.len())
                             .unwrap_or(0);
+                        let verdicts = row
+                            .payload
+                            .get("derivations")
+                            .and_then(|d| d.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .map(|d| {
+                                        (
+                                            d.get("verification_status")
+                                                .and_then(|s| s.as_str())
+                                                .unwrap_or("unverified")
+                                                .to_string(),
+                                            d.get("verification_summary")
+                                                .and_then(|s| s.as_str())
+                                                .unwrap_or("")
+                                                .to_string(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
                         let stale = row.is_stale();
                         let expanded = self.open_proposal.as_deref() == Some(row.id.as_str());
 
@@ -2138,6 +2223,46 @@ impl WorkspaceView {
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(reason.clone()),
+                                )
+                            })
+                            .when(!verdicts.is_empty(), |this| {
+                                this.child(
+                                    v_flex()
+                                        .gap_1()
+                                        .children(verdicts.iter().enumerate().map(
+                                            |(di, (status, summary))| {
+                                                let (label, color) = match status.as_str() {
+                                                    "verified_algebraic" => {
+                                                        ("代数验证通过", theme.green)
+                                                    }
+                                                    "partially_verified" => {
+                                                        ("部分验证（不算证明）", theme.yellow)
+                                                    }
+                                                    "rejected" => ("被证伪", theme.red),
+                                                    _ => ("未验证", theme.muted_foreground),
+                                                };
+                                                h_flex()
+                                                    .gap_2()
+                                                    .text_xs()
+                                                    .child(
+                                                        div()
+                                                            .text_color(color)
+                                                            .child(format!(
+                                                                "推导 {}：{label}",
+                                                                di + 1
+                                                            )),
+                                                    )
+                                                    .when(!summary.is_empty(), |this| {
+                                                        this.child(
+                                                            div()
+                                                                .text_color(
+                                                                    theme.muted_foreground,
+                                                                )
+                                                                .child(summary.clone()),
+                                                        )
+                                                    })
+                                            },
+                                        )),
                                 )
                             })
                             .when(expanded, |this| {

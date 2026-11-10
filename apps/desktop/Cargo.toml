@@ -21,4 +21,5 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ueberneon-ocr = { path = "../../crates/ocr" }
+ueberneon-verify = { path = "../../crates/verify" }
 rfd = "0.17"

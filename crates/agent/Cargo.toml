@@ -9,6 +9,7 @@ ueberneon-domain = { path = "../domain" }
 ueberneon-storage = { path = "../storage" }
 ueberneon-knowledge = { path = "../knowledge" }
 ueberneon-learner = { path = "../learner" }
+ueberneon-verify = { path = "../verify" }
 llm = { path = "../../src/llm" }
 anyhow = { workspace = true }
 serde = { workspace = true }

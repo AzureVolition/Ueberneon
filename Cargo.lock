@@ -9424,6 +9424,7 @@ dependencies = [
  "ueberneon-knowledge",
  "ueberneon-learner",
  "ueberneon-storage",
+ "ueberneon-verify",
 ]
 
 [[package]]
@@ -9447,6 +9448,7 @@ dependencies = [
  "ueberneon-ocr",
  "ueberneon-pdf",
  "ueberneon-storage",
+ "ueberneon-verify",
 ]
 
 [[package]]
@@ -9541,6 +9543,16 @@ dependencies = [
  "serde_json",
  "tracing",
  "ueberneon-domain",
+]
+
+[[package]]
+name = "ueberneon-verify"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
