@@ -9427,9 +9427,12 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "gpui-pre",
+ "rfd",
+ "serde_json",
  "ueberneon-domain",
  "ueberneon-knowledge",
  "ueberneon-learner",
+ "ueberneon-material",
  "ueberneon-pdf",
  "ueberneon-storage",
 ]
@@ -9482,9 +9485,13 @@ name = "ueberneon-material"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
+ "chrono",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "ueberneon-domain",
+ "ueberneon-pdf",
+ "ueberneon-storage",
 ]
 
 [[package]]
