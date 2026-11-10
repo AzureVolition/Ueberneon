@@ -1,0 +1,11 @@
+[package]
+name = "ueberneon-material"
+version = "0.1.0"
+edition = "2024"
+description = "Material Space (import, parsing, document model, source location)"
+
+[dependencies]
+ueberneon-domain = { path = "../domain" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }

@@ -1,0 +1,13 @@
+[package]
+name = "ueberneon-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Agent Runtime: tools, workflows, curation policy"
+
+[dependencies]
+ueberneon-domain = { path = "../domain" }
+ueberneon-storage = { path = "../storage" }
+ueberneon-knowledge = { path = "../knowledge" }
+ueberneon-learner = { path = "../learner" }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
