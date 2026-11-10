@@ -17,9 +17,9 @@
 | Phase 1 工程基础 | ✅ |
 | Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
 | Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
-| Phase 4 Progressive Ingestion | ⬜（表建好，无写入代码） |
-| Phase 5 Agent Workspace | ⬜ |
-| Phase 6 Proposal System | ⬜（表建好，无审批与应用） |
+| Phase 4 Progressive Ingestion | 🟡 Level 1 扫描 + 候选 + 证据 + 沉淀闭环；缺 L2/L3 |
+| Phase 5 Agent Workspace | 🟡 仅 LLM 客户端 + 扫描工作流；无对话/上下文组装 |
+| Phase 6 Proposal System | 🟡 候选沉淀走显式用户操作；无 diff/撤销 |
 | Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
 | Phase 8 高级能力 | ⬜ |
 
@@ -197,11 +197,18 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 2. `document_blocks` 建 FTS5（trigram）+ 长查询回退 `LIKE`。
 3. 材料搜索面板：结果列表 → 点击跳页并高亮。
 
-### 4-A Progressive Ingestion Level 1
+### 4-A Progressive Ingestion Level 1 ✅ 已完成
 
-4. `analysis_jobs` 表接线：`scan_book` 任务，状态机 pending→running→partial/completed。
-5. LLM 抽取候选概念 → `knowledge_candidates` + `candidate_evidence`（每候选必须挂 block 证据）。
-6. 候选列表 UI：按置信度排序、显示来源页、可接受/拒绝。
+- `analysis_jobs`：`scan_book` 任务，进度 0→1，结束状态 completed/partial/failed
+- 扫描拆三层：`build_scan_request` / `parse_extracted` / `apply_extracted`，
+  后两者纯逻辑，16 个测试覆盖（含代码围栏、裸数组、字符串里的花括号、低置信度）
+- 候选必须带页码证据，否则丢弃：无证据的候选是不可验证的模型意见
+- 重扫按 (material_id, title) 去重；**用户已接受/拒绝的候选不被重置**
+- 别名匹配：候选名命中已有概念的别名 → `matched`，不产生重复概念
+- UI：候选页签 + 置信度/来源页/章节 + 「沉淀到 Wiki」/「拒绝」
+- 沉淀：候选 → 概念 + 页面 + 来源页码，唯一路径且由用户点击触发
+
+**未做**：Level 2 章节级分析、Level 3 深度整理、`candidate_relations`（候选间关系）。
 
 ### 5-A Agent Workspace 最小版
 
