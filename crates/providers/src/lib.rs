@@ -37,6 +37,24 @@ pub fn default_providers() -> Vec<Arc<dyn MaterialProvider>> {
     ]
 }
 
+/// Resolve a provider by its `name()` — the value stored on every candidate.
+pub fn resolve_provider(name: &str) -> Option<Arc<dyn MaterialProvider>> {
+    default_providers().into_iter().find(|p| p.name() == name)
+}
+
+/// Download a candidate by resolving its provider and calling `acquire`.
+///
+/// This is the one gated step: it only succeeds for sources the user has a
+/// right to download (public domain / open license).
+pub async fn acquire_candidate(
+    candidate: &MaterialCandidate,
+    format: Option<&str>,
+) -> Result<AcquiredMaterial, ProviderError> {
+    let provider = resolve_provider(&candidate.provider)
+        .ok_or_else(|| ProviderError::NotFound(format!("未知来源：{}", candidate.provider)))?;
+    provider.acquire(&candidate.id, format).await
+}
+
 /// Run a query against every provider concurrently, preserving per-provider
 /// results so the caller can show *where* each candidate came from (and whether
 /// it failed).
