@@ -408,3 +408,91 @@ impl ProcessingStatus {
         }
     }
 }
+
+// ── Candidate evidence ─────────────────────────────────────────────────────
+
+/// Why a candidate was extracted: which text block it came from.
+///
+/// This is not optional bookkeeping — a candidate without evidence is an
+/// unverifiable LLM opinion, and must not be promotable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateEvidence {
+    pub id: Id,
+    pub candidate_id: Id,
+    pub block_id: Id,
+    pub evidence_type: String,
+    pub created_at: Timestamp,
+}
+
+impl CandidateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CandidateStatus::Extracted => "extracted",
+            CandidateStatus::Matched => "matched",
+            CandidateStatus::Proposed => "proposed",
+            CandidateStatus::Uncertain => "uncertain",
+            CandidateStatus::Accepted => "accepted",
+            CandidateStatus::Rejected => "rejected",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "matched" => CandidateStatus::Matched,
+            "proposed" => CandidateStatus::Proposed,
+            "uncertain" => CandidateStatus::Uncertain,
+            "accepted" => CandidateStatus::Accepted,
+            "rejected" => CandidateStatus::Rejected,
+            _ => CandidateStatus::Extracted,
+        }
+    }
+
+    /// Candidates the user can still act on.
+    pub fn is_open(self) -> bool {
+        matches!(
+            self,
+            CandidateStatus::Extracted
+                | CandidateStatus::Matched
+                | CandidateStatus::Proposed
+                | CandidateStatus::Uncertain
+        )
+    }
+}
+
+impl CandidateType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CandidateType::Concept => "concept",
+            CandidateType::Proposition => "proposition",
+            CandidateType::Relation => "relation",
+            CandidateType::Derivation => "derivation",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "proposition" => CandidateType::Proposition,
+            "relation" => CandidateType::Relation,
+            "derivation" => CandidateType::Derivation,
+            _ => CandidateType::Concept,
+        }
+    }
+}
+
+/// Analysis job depth. Matches the three levels of progressive ingestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisDepth {
+    /// Whole-book scan: chapters, keywords, first-pass concept candidates.
+    Scan = 1,
+    /// Chapter analysis, on demand.
+    Chapter = 2,
+    /// Deep curation of one important concept.
+    Deepen = 3,
+}
+
+impl AnalysisDepth {
+    pub fn as_i64(self) -> i64 {
+        self as i64
+    }
+}

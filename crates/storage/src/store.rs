@@ -17,9 +17,9 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
-    Ability, AbilityScore, Concept, ConceptStatus, EvidenceType, Id, KnowledgeRelation,
-    KnowledgeRelationType, LearnerState, LearnerStatus, LearningEvidence, RelationStatus,
-    Timestamp, WikiPage,
+    Ability, AbilityScore, CandidateStatus, CandidateType, Concept, ConceptStatus, EvidenceType,
+    Id, KnowledgeCandidate, KnowledgeRelation, KnowledgeRelationType, LearnerState, LearnerStatus,
+    LearningEvidence, RelationStatus, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -75,6 +75,29 @@ fn uuid_v4() -> String {
     )
 }
 
+thread_local! {
+    /// True while this thread holds a `Store` connection guard.
+    static HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII wrapper that clears the reentrancy flag on drop.
+struct ConnGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Connection>,
+}
+
+impl std::ops::Deref for ConnGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.guard
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        HOLDING.with(|flag| flag.set(false));
+    }
+}
+
 /// Relation semantics: **`source` is a prerequisite of `target`**.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -118,22 +141,28 @@ impl Store {
 
     /// Acquire the connection guard.
     ///
-    /// Deliberately uses `try_lock`: `std::sync::Mutex` is **not reentrant**, and
-    /// a reentrant `lock()` deadlocks the calling thread forever with no output.
-    /// That failure mode cost real debugging time twice, so it is converted into
-    /// an immediate panic with an actionable message. The app is single-user and
-    /// single-threaded, so legitimate contention does not occur.
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        use std::sync::TryLockError;
-        match self.conn.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => panic!(
-                "reentrant Store lock: a method called another method that locks the \
-                 connection while already holding it. Scope the inner block (or drop \
-                 the guard) before calling a lock-taking method."
-            ),
-        }
+    /// `std::sync::Mutex` is **not reentrant**: locking twice on the same thread
+    /// blocks forever with no output. That cost real debugging time twice here
+    /// (`list_materials`, `proposed_relations`), so reentrancy is detected with a
+    /// thread-local flag and turned into an immediate, actionable panic.
+    ///
+    /// Cross-thread **contention is normal and must block**: the Agent scan runs
+    /// on a background thread while the UI thread reads, both through the same
+    /// `Arc<Store>`. (An earlier `try_lock` version wrongly panicked on that.)
+    fn conn(&self) -> ConnGuard<'_> {
+        let reentrant = HOLDING.with(|flag| flag.get());
+        assert!(
+            !reentrant,
+            "reentrant Store lock: a method locked the connection while already \
+             holding it on the same thread. Scope the inner block (or drop the \
+             guard) before calling a lock-taking method."
+        );
+        let guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        HOLDING.with(|flag| flag.set(true));
+        ConnGuard { guard }
     }
 
     // ── Concepts ───────────────────────────────────────────────────────────
@@ -2036,5 +2065,415 @@ mod search_tests {
         }
         // A quoted phrase is treated as literal text, not as an operator.
         assert!(f.store.search_block_hits("线性映射 AND 核", 10).is_ok());
+    }
+}
+
+// ── Analysis jobs & knowledge candidates (Progressive Ingestion) ───────────
+
+/// A stored candidate together with what the UI needs to judge it:
+/// how many text blocks back it, and the first page it appears on.
+#[derive(Debug, Clone)]
+pub struct CandidateRow {
+    pub candidate: KnowledgeCandidate,
+    pub evidence_count: i64,
+    pub first_page: Option<u32>,
+    pub section_title: Option<String>,
+}
+
+/// Result of applying extracted concepts, so the caller can report it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApplyOutcome {
+    pub created: usize,
+    pub updated: usize,
+    pub matched_existing: usize,
+    pub rejected_duplicates: usize,
+}
+
+impl Store {
+    /// Latest parse run of a material — candidates hang off the run that
+    /// produced the blocks they cite.
+    pub fn latest_processing_run(&self, material_id: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        let id = conn
+            .query_row(
+                "SELECT r.id FROM processing_runs r
+                 JOIN material_versions v ON v.id = r.material_version_id
+                 WHERE v.material_id = ?1
+                 ORDER BY r.started_at DESC LIMIT 1",
+                params![material_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// Map of `page -> block_id` for a material, used to attach evidence.
+    pub fn block_ids_by_page(
+        &self,
+        material_id: &str,
+    ) -> Result<std::collections::HashMap<u32, String>> {
+        let blocks = self.list_blocks(material_id)?;
+        let mut map = std::collections::HashMap::new();
+        for block in blocks {
+            if let Some(page) = page_of(&block.locator_json) {
+                map.entry(page).or_insert(block.id);
+            }
+        }
+        Ok(map)
+    }
+
+    // ── analysis_jobs ──────────────────────────────────────────────────────
+
+    pub fn start_analysis_job(
+        &self,
+        material_id: &str,
+        job_type: &str,
+        depth: u32,
+        target_section_id: Option<&str>,
+    ) -> Result<String> {
+        let id = new_id("job");
+        self.conn().execute(
+            "INSERT INTO analysis_jobs
+                (id,material_id,job_type,depth_level,target_section_id,status,progress,started_at)
+             VALUES (?1,?2,?3,?4,?5,'running',0,?6)",
+            params![
+                id,
+                material_id,
+                job_type,
+                depth,
+                target_section_id,
+                ts(now())
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn set_analysis_progress(&self, job_id: &str, progress: f64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE analysis_jobs SET progress = ?2 WHERE id = ?1",
+            params![job_id, progress],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_analysis_job(
+        &self,
+        job_id: &str,
+        status: &str,
+        result_json: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE analysis_jobs SET status = ?2, result_json = ?3, completed_at = ?4 WHERE id = ?1",
+            params![job_id, status, result_json, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn analysis_jobs(&self, material_id: &str) -> Result<Vec<(String, String, String, f64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,job_type,status,COALESCE(progress,0) FROM analysis_jobs
+             WHERE material_id = ?1 ORDER BY started_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![material_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ── knowledge_candidates ───────────────────────────────────────────────
+
+    /// Insert or update one candidate, keyed by `(material_id, title)`.
+    ///
+    /// Re-scanning a book must not duplicate candidates, and must not reset a
+    /// candidate the user already accepted or rejected — that would silently
+    /// undo their decisions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_candidate(
+        &self,
+        material_id: &str,
+        processing_run_id: &str,
+        candidate_type: &str,
+        title: &str,
+        description: Option<&str>,
+        confidence: Option<f64>,
+        matched_concept_id: Option<&str>,
+    ) -> Result<(KnowledgeCandidate, bool)> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("candidate title must not be empty"));
+        }
+        let existing: Option<(String, String)> = {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT id,status FROM knowledge_candidates
+                 WHERE material_id = ?1 AND title = ?2 COLLATE NOCASE",
+                params![material_id, title],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+        };
+
+        if let Some((id, status)) = existing {
+            let decided = matches!(status.as_str(), "accepted" | "rejected");
+            let conn = self.conn();
+            if decided {
+                // Only refresh the description/confidence, leave the decision.
+                conn.execute(
+                    "UPDATE knowledge_candidates
+                     SET description = COALESCE(?2, description), confidence = ?3, updated_at = ?4
+                     WHERE id = ?1",
+                    params![id, description, confidence, ts(now())],
+                )?;
+            } else {
+                let new_status = if matched_concept_id.is_some() {
+                    "matched"
+                } else {
+                    "extracted"
+                };
+                conn.execute(
+                    "UPDATE knowledge_candidates
+                     SET description = COALESCE(?2, description), confidence = ?3,
+                         status = ?5, matched_concept_id = COALESCE(?6, matched_concept_id),
+                         updated_at = ?4
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        description,
+                        confidence,
+                        ts(now()),
+                        new_status,
+                        matched_concept_id
+                    ],
+                )?;
+            }
+            drop(conn);
+            let candidate = self
+                .get_candidate(&id)?
+                .ok_or_else(|| anyhow!("candidate vanished: {id}"))?;
+            return Ok((candidate, false));
+        }
+
+        let candidate = KnowledgeCandidate {
+            id: new_id("cand"),
+            material_id: material_id.to_string(),
+            candidate_type: CandidateType::from_str_lossy(candidate_type),
+            title: title.to_string(),
+            description: description.map(|s| s.to_string()),
+            confidence,
+            status: if matched_concept_id.is_some() {
+                CandidateStatus::Matched
+            } else {
+                CandidateStatus::Extracted
+            },
+            matched_concept_id: matched_concept_id.map(|s| s.to_string()),
+            created_at: now(),
+            updated_at: now(),
+        };
+        self.conn().execute(
+            "INSERT INTO knowledge_candidates
+                (id,material_id,processing_run_id,candidate_type,title,description,
+                 confidence,status,matched_concept_id,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                candidate.id,
+                candidate.material_id,
+                processing_run_id,
+                candidate.candidate_type.as_str(),
+                candidate.title,
+                candidate.description,
+                candidate.confidence,
+                candidate.status.as_str(),
+                candidate.matched_concept_id,
+                ts(candidate.created_at),
+                ts(candidate.updated_at),
+            ],
+        )?;
+        Ok((candidate, true))
+    }
+
+    pub fn get_candidate(&self, id: &str) -> Result<Option<KnowledgeCandidate>> {
+        let conn = self.conn();
+        let c = conn
+            .query_row(
+                "SELECT id,material_id,candidate_type,title,description,confidence,status,
+                        matched_concept_id,created_at,updated_at
+                 FROM knowledge_candidates WHERE id = ?1",
+                params![id],
+                row_to_candidate,
+            )
+            .optional()?;
+        Ok(c)
+    }
+
+    pub fn set_candidate_status(
+        &self,
+        id: &str,
+        status: CandidateStatus,
+        matched_concept_id: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE knowledge_candidates
+             SET status = ?2, matched_concept_id = COALESCE(?3, matched_concept_id), updated_at = ?4
+             WHERE id = ?1",
+            params![id, status.as_str(), matched_concept_id, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// Candidates of a material, open ones first, best-confidence first.
+    pub fn list_candidates(&self, material_id: &str) -> Result<Vec<CandidateRow>> {
+        let rows = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT c.id,c.material_id,c.candidate_type,c.title,c.description,c.confidence,
+                        c.status,c.matched_concept_id,c.created_at,c.updated_at,
+                        (SELECT COUNT(*) FROM candidate_evidence e WHERE e.candidate_id = c.id),
+                        (SELECT MIN(CAST(json_extract(b.locator_json,'$.page') AS INTEGER))
+                           FROM candidate_evidence e JOIN document_blocks b ON b.id = e.block_id
+                          WHERE e.candidate_id = c.id),
+                        (SELECT s.title
+                           FROM candidate_evidence e
+                           JOIN document_blocks b ON b.id = e.block_id
+                           LEFT JOIN document_sections s ON s.id = b.section_id
+                          WHERE e.candidate_id = c.id LIMIT 1)
+                 FROM knowledge_candidates c
+                 WHERE c.material_id = ?1
+                 ORDER BY (c.status IN ('accepted','rejected')) ASC,
+                          c.confidence DESC, c.title COLLATE NOCASE",
+            )?;
+            stmt.query_map(params![material_id], |row| {
+                Ok((
+                    row_to_candidate(row)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, Option<i64>>(11)?.map(|p| p.max(0) as u32),
+                    row.get::<_, Option<String>>(12)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(candidate, evidence_count, first_page, section_title)| CandidateRow {
+                    candidate,
+                    evidence_count,
+                    first_page,
+                    section_title,
+                },
+            )
+            .collect())
+    }
+
+    /// Link a candidate to the block it was extracted from (idempotent).
+    pub fn add_candidate_evidence(
+        &self,
+        candidate_id: &str,
+        block_id: &str,
+        evidence_type: &str,
+    ) -> Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT OR IGNORE INTO candidate_evidence (id,candidate_id,block_id,evidence_type,created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![new_id("cev"), candidate_id, block_id, evidence_type, ts(now())],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Pages backing a candidate, for "show me where this came from".
+    pub fn candidate_evidence_pages(&self, candidate_id: &str) -> Result<Vec<u32>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT CAST(json_extract(b.locator_json,'$.page') AS INTEGER)
+             FROM candidate_evidence e
+             JOIN document_blocks b ON b.id = e.block_id
+             WHERE e.candidate_id = ?1 AND json_extract(b.locator_json,'$.page') IS NOT NULL
+             ORDER BY 1",
+        )?;
+        let rows = stmt
+            .query_map(params![candidate_id], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|p| p.max(0) as u32).collect())
+    }
+}
+
+fn row_to_candidate(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeCandidate> {
+    Ok(KnowledgeCandidate {
+        id: row.get(0)?,
+        material_id: row.get(1)?,
+        candidate_type: CandidateType::from_str_lossy(&row.get::<_, String>(2)?),
+        title: row.get(3)?,
+        description: row.get(4)?,
+        confidence: row.get(5)?,
+        status: CandidateStatus::from_str_lossy(&row.get::<_, String>(6)?),
+        matched_concept_id: row.get(7)?,
+        created_at: parse_ts(&row.get::<_, String>(8)?),
+        updated_at: parse_ts(&row.get::<_, String>(9)?),
+    })
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Cross-thread access is *normal*: the Agent scan runs on a background
+    /// thread while the UI thread reads. It must block, never panic.
+    ///
+    /// (An earlier `try_lock` implementation panicked here — this test is the
+    /// regression guard for that.)
+    #[test]
+    fn contented_access_from_two_threads_blocks_instead_of_panicking() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let store = store.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25 {
+                    store
+                        .create_concept(&format!("概念-{worker}-{i}"), None, None)
+                        .expect("concurrent create must not fail");
+                    store
+                        .list_concepts()
+                        .expect("concurrent read must not fail");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread must not panic");
+        }
+        assert_eq!(store.list_concepts().unwrap().len(), 100);
+    }
+
+    /// Reentrancy on one thread is a bug, and must fail loudly instead of
+    /// hanging the whole application.
+    #[test]
+    fn reentrant_access_is_detected_and_panics() {
+        let store = Store::open_in_memory().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.with_conn(|_| {
+                // Nested acquisition while already holding the guard.
+                store.with_conn(|_| ());
+            });
+        }));
+        let err = result.expect_err("reentrant lock must panic");
+        let msg = err
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            msg.contains("reentrant"),
+            "panic message must explain the cause, got: {msg}"
+        );
+
+        // The flag must be cleared by unwinding, so the store stays usable.
+        assert!(
+            store.create_concept("恢复可用", None, None).is_ok(),
+            "store must remain usable after a caught reentrancy panic"
+        );
     }
 }

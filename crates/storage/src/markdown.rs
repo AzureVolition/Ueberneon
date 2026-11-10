@@ -63,7 +63,10 @@ mod tests {
 
     #[test]
     fn atomic_write_replaces_content() {
-        let dir = std::env::temp_dir().join(format!("ueberneon-md-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "ueberneon-md-{}",
+            crate::store::Store::next_id("t")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("page.md");
 
