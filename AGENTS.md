@@ -109,7 +109,21 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 `storage` / `knowledge` / `learner` / `agent` 的工具接口是**同步**的：本地 SQLite 是亚毫秒级，`rusqlite::Connection` 是 `Send` 但非 `Sync`，套 `async` 只会在 `MutexGuard` 与 `Send` future 之间打转。异步只属于真正走网络的那一层（LLM）。
 
-### 2.6 中文检索用 `LIKE`，不要换成 FTS5
+### 2.6 只有 `accepted` 关系才进入知识图谱
+
+`knowledge_relations.status` 为 `proposed` 的关系**不能**参与前置知识遍历。Agent 的猜测一旦被当成事实，用户的学习路径就被悄悄改写了。
+
+### 2.7 数据库连接锁不可重入
+
+`Store::conn()` 用 `try_lock` 而不是 `lock`：重入会**立刻 panic 并给出提示**，而不是永久挂死。写新方法时，如果要在循环里逐条查附加数据，先把外层 guard 用 `{ }` 作用域释放掉。
+
+这个坑已经踩过两次（`list_materials`、`proposed_relations`）。
+
+### 2.8 迁移是只追加的
+
+`migrations/` 下的文件一旦提交就不再修改。`0001` 写成完全幂等；之后允许用 `ALTER TABLE`，靠 `schema_migrations` 保证只执行一次。
+
+### 2.9 中文检索用 `LIKE`，不要换成 FTS5
 
 FTS5 的 `trigram` 有最小查询长度限制，`unicode61` 对中日韩分词很差——两字查询（如「空间」）会直接失效。当前数据量下 `LIKE`（带转义）更简单也更正确。FTS5 只用于 `document_blocks`。
 

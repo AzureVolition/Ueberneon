@@ -72,7 +72,12 @@
 | `status: proposed / accepted / rejected` | ⬜ 缺 |
 
 > ⚠️ 设计冲突待决策：文档允许关系以 `proposed` 状态存在，而我们已经用 `candidate_relations` 表达「未确认的关系」。两者职责重叠。
-> 建议：`knowledge_relations` 只存 accepted 关系；`candidate_relations` 承担 proposed 阶段。若采纳，则不必加 `status`，但必须加 `evidence` 关联（`candidate_evidence` 已有）。
+> **已实施（迁移 0002）：**
+- `knowledge_relations.status`：`proposed / accepted / rejected`，默认 `accepted`
+- `knowledge_relation_evidence(relation_id, block_id)`：关系指向原文块
+- **前置知识遍历只走 `accepted`**，否则 Agent 的猜测会悄悄改写用户的学习路径
+
+`candidate_relations` 保留，负责「候选↔候选」这一层，两者职责不重叠。
 
 ### 3.4 learner_states / learning_evidence
 
@@ -141,9 +146,11 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 ---
 
-## 五、需要你拍板的 4 个冲突
+## 五、4 个冲突的决策结果（已拍板）
 
-### 5.1 SQLx vs rusqlite ⚠️
+### 5.1 SQLx vs rusqlite —— **维持 rusqlite** ✅
+
+**决定（用户，2026-11-10）：维持 rusqlite。** 文档 §11.1 / §12.7 的 SQLx 需要改写。
 
 文档 §11.1、§12.7 写 **SQLx**；实现用 **rusqlite**。
 
@@ -151,7 +158,7 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **建议维持 rusqlite**，并把文档改成 rusqlite。若你坚持 SQLx，现在改成本最低（Store 只有 1.2k 行），但要重做 migration 与异步边界。
 
-### 5.2 FTS5 时机 ⚠️
+### 5.2 FTS5 时机 —— **按数据量分治**（尚未实施）
 
 文档 Phase 3 就要 FTS5；我目前用 `LIKE`。
 
@@ -159,11 +166,15 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **建议**：`document_blocks` 上建 FTS5（配合 `trigram` + 回退 `LIKE` 长查询），概念检索继续用 `LIKE`。也就是「按数据量分治」，不是二选一。
 
-### 5.3 关系状态归属 ⚠️
+### 5.3 关系状态 —— **和文档一致：加在 knowledge_relations** ✅
+
+**决定（用户）：按文档做，`knowledge_relations` 增加 `status` 与证据关联。**
 
 见 §3.3：`knowledge_relations.status` **还是** `candidate_relations`？两者不要都做。
 
-### 5.4 概念别名与状态 ⚠️
+### 5.4 概念别名与状态 —— **已补上** ✅
+
+**决定（用户）：补上。已实施（迁移 0002）。**
 
 文档有 `aliases` 与 `status`，目前都没有。别名对「同一概念的多种叫法」（线性变换 / 线性映射 / linear transformation）很关键，建议 Phase 4 前补上，否则 Agent 匹配候选时会产生大量重复概念。
 
