@@ -16,6 +16,7 @@ members = [
     "crates/knowledge",
     "crates/learner",
     "crates/material",
+    "crates/providers",
     "crates/agent",
     "crates/storage",
 ]

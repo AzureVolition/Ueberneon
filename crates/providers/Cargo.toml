@@ -1,0 +1,12 @@
+[package]
+name = "ueberneon-providers"
+version = "0.1.0"
+edition = "2024"
+description = "Legal material sources (public domain + open license): discovery and download"
+
+[dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
