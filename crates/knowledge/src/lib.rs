@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use ueberneon_domain::{Concept, KnowledgeRelation, KnowledgeRelationType, LearnerState, WikiPage};
+use ueberneon_domain::{
+    Concept, ConceptStatus, KnowledgeRelation, KnowledgeRelationType, LearnerState, WikiPage,
+};
 use ueberneon_storage::Store;
 
 pub trait KnowledgeService: Send + Sync {
@@ -41,6 +43,13 @@ pub trait KnowledgeService: Send + Sync {
         prerequisite_id: &str,
         of_concept_id: &str,
     ) -> anyhow::Result<KnowledgeRelation>;
+
+    /// Replace a concept's aliases. Aliases are how the same knowledge entity
+    /// ("线性变换" / "线性映射" / "linear transformation") stays one Concept
+    /// instead of being re-extracted as duplicates.
+    fn set_aliases(&self, concept_id: &str, aliases: &[String]) -> anyhow::Result<()>;
+
+    fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()>;
 
     /// Create a Wiki page from the standard concept template and link it.
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage>;
@@ -153,8 +162,38 @@ impl KnowledgeService for SqliteKnowledgeService {
             prerequisite_id,
             of_concept_id,
             KnowledgeRelationType::PrerequisiteOf,
-            None,
         )
+    }
+
+    fn set_aliases(&self, concept_id: &str, aliases: &[String]) -> anyhow::Result<()> {
+        if self.store.get_concept(concept_id)?.is_none() {
+            anyhow::bail!("概念不存在: {concept_id}");
+        }
+        // Keep the list tidy: trimmed, non-empty, de-duplicated, and never
+        // equal to the canonical title (that would be a self-reference).
+        let title = self
+            .store
+            .get_concept(concept_id)?
+            .map(|c| c.title)
+            .unwrap_or_default();
+        let mut clean: Vec<String> = Vec::new();
+        for alias in aliases {
+            let alias = alias.trim();
+            if alias.is_empty() || alias == title {
+                continue;
+            }
+            if !clean.iter().any(|existing| existing == alias) {
+                clean.push(alias.to_string());
+            }
+        }
+        self.store.set_concept_aliases(concept_id, &clean)
+    }
+
+    fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()> {
+        if self.store.get_concept(concept_id)?.is_none() {
+            anyhow::bail!("概念不存在: {concept_id}");
+        }
+        self.store.set_concept_status(concept_id, status)
     }
 
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage> {
@@ -195,5 +234,58 @@ impl KnowledgeService for SqliteKnowledgeService {
 
     fn learner_state(&self, concept_id: &str) -> anyhow::Result<Option<LearnerState>> {
         self.store.get_learner_state(concept_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use ueberneon_storage::Store;
+
+    fn service() -> SqliteKnowledgeService {
+        SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))
+    }
+
+    /// Aliases exist so the same entity does not become three concepts when a
+    /// second material names it differently.
+    #[test]
+    fn ensure_concept_resolves_through_aliases() {
+        let svc = service();
+        let concept = svc
+            .create_concept("线性映射", None, Some("math/linalg"))
+            .unwrap();
+        svc.set_aliases(
+            &concept.id,
+            &[
+                "线性变换".to_string(),
+                "  linear transformation  ".to_string(),
+                "线性映射".to_string(), // same as title: dropped
+                "".to_string(),         // empty: dropped
+                "线性变换".to_string(), // duplicate: dropped
+            ],
+        )
+        .unwrap();
+
+        // Resolving by any alias returns the same concept instead of new ones.
+        let by_cn = svc.ensure_concept("线性变换").unwrap();
+        let by_en = svc.ensure_concept("Linear Transformation").unwrap();
+        assert_eq!(by_cn.id, concept.id);
+        assert_eq!(by_en.id, concept.id);
+        assert_eq!(svc.list_concepts().unwrap().len(), 1, "no duplicates");
+
+        // Cleaned up: title/empty/duplicate removed.
+        let stored = svc.get_concept(&concept.id).unwrap().unwrap();
+        assert_eq!(stored.aliases, vec!["线性变换", "linear transformation"]);
+    }
+
+    #[test]
+    fn aliases_cannot_be_set_on_missing_concept() {
+        let svc = service();
+        assert!(svc.set_aliases("nope", &["x".to_string()]).is_err());
+        assert!(
+            svc.set_concept_status("nope", ConceptStatus::Active)
+                .is_err()
+        );
     }
 }

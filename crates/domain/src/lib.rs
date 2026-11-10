@@ -13,12 +13,48 @@ pub type Confidence = f64;
 
 // ── Knowledge Wiki ─────────────────────────────────────────────────────────
 
+/// Lifecycle of a knowledge entity.
+///
+/// `Provisional` is what the Agent may create on its own initiative; it is not
+/// part of the curated graph until promoted. `Deprecated` keeps the row for
+/// history instead of deleting knowledge that evidence still points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConceptStatus {
+    Provisional,
+    Active,
+    Deprecated,
+}
+
+impl ConceptStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConceptStatus::Provisional => "provisional",
+            ConceptStatus::Active => "active",
+            ConceptStatus::Deprecated => "deprecated",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "provisional" => ConceptStatus::Provisional,
+            "deprecated" => ConceptStatus::Deprecated,
+            _ => ConceptStatus::Active,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Concept {
     pub id: Id,
     pub title: String,
     pub description: Option<String>,
     pub domain: Option<String>,
+    /// Alternative names for the same entity ("线性变换" / "linear
+    /// transformation"). Without these the same concept gets re-extracted as
+    /// several duplicates the moment a second material names it differently.
+    pub aliases: Vec<String>,
+    pub status: ConceptStatus,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -42,7 +78,70 @@ pub enum KnowledgeRelationType {
     DerivedFrom,
     RelatedTo,
     PartOf,
+    SupportedBy,
     Contradicts,
+    AppliedIn,
+    /// "concept X is represented by matrix M" — used when a material introduces
+    /// a representation rather than a new concept.
+    RepresentedBy,
+}
+
+impl KnowledgeRelationType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KnowledgeRelationType::PrerequisiteOf => "prerequisite_of",
+            KnowledgeRelationType::DerivedFrom => "derived_from",
+            KnowledgeRelationType::RelatedTo => "related_to",
+            KnowledgeRelationType::PartOf => "part_of",
+            KnowledgeRelationType::SupportedBy => "supported_by",
+            KnowledgeRelationType::Contradicts => "contradicts",
+            KnowledgeRelationType::AppliedIn => "applied_in",
+            KnowledgeRelationType::RepresentedBy => "represented_by",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "derived_from" => KnowledgeRelationType::DerivedFrom,
+            "related_to" => KnowledgeRelationType::RelatedTo,
+            "part_of" => KnowledgeRelationType::PartOf,
+            "supported_by" => KnowledgeRelationType::SupportedBy,
+            "contradicts" => KnowledgeRelationType::Contradicts,
+            "applied_in" => KnowledgeRelationType::AppliedIn,
+            "represented_by" => KnowledgeRelationType::RepresentedBy,
+            _ => KnowledgeRelationType::PrerequisiteOf,
+        }
+    }
+}
+
+/// Whether a relation is part of the curated graph.
+///
+/// **Only `Accepted` relations are traversed** by prerequisite queries and the
+/// knowledge graph. A `Proposed` relation is Agent output awaiting review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationStatus {
+    Proposed,
+    Accepted,
+    Rejected,
+}
+
+impl RelationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RelationStatus::Proposed => "proposed",
+            RelationStatus::Accepted => "accepted",
+            RelationStatus::Rejected => "rejected",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "proposed" => RelationStatus::Proposed,
+            "rejected" => RelationStatus::Rejected,
+            _ => RelationStatus::Accepted,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,6 +151,10 @@ pub struct KnowledgeRelation {
     pub target_id: Id,
     pub relation_type: KnowledgeRelationType,
     pub confidence: Option<Confidence>,
+    /// Documentation blocks that justify this relation. An important relation
+    /// must be traceable to text, not just to an Agent's opinion.
+    pub evidence_ids: Vec<Id>,
+    pub status: RelationStatus,
     pub created_at: Timestamp,
 }
 
