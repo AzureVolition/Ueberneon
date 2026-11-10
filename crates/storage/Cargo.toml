@@ -1,0 +1,11 @@
+[package]
+name = "ueberneon-storage"
+version = "0.1.0"
+edition = "2024"
+description = "Storage layer: SQLite + Markdown + filesystem"
+
+[dependencies]
+ueberneon-domain = { path = "../domain" }
+anyhow = { workspace = true }
+rusqlite = { workspace = true }
+chrono = { workspace = true }
