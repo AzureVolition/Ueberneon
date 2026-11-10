@@ -4,7 +4,28 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["", "src/llm", "src/ueberneon-macros"]
+members = [
+    "",
+    "src/llm",
+    "src/ueberneon-macros",
+    "apps/desktop",
+    "crates/pdf",
+    "crates/domain",
+    "crates/knowledge",
+    "crates/learner",
+    "crates/material",
+    "crates/agent",
+    "crates/storage",
+]
+
+[workspace.dependencies]
+gpui-kit = "0.9.1"
+anyhow = "1.0"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rusqlite = { version = "0.31", features = ["bundled"] }
 
 [dependencies]
 ambassador = "0.5.1"

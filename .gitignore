@@ -3,3 +3,6 @@ src/llm/target/
 .reasonix/
 .codegraph/
 .ueberneon/
+
+# Personal Knowledge OS local workspace (created at runtime)
+.knowledge-os/

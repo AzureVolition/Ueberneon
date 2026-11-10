@@ -1,0 +1,6 @@
+[toolchain]
+# gpui-kit 0.9.1 -> gpui-pre 0.3.12 needs `Option::map_or_default` / `Result::map_or_default`
+# stabilised in Rust 1.99. Legacy ueberneon code also builds on this toolchain.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-apple-darwin"]
