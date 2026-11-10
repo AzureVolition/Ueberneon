@@ -655,7 +655,10 @@ impl PlanStatus {
 
     /// A plan the user can study from.
     pub fn is_studyable(self) -> bool {
-        matches!(self, PlanStatus::Ready | PlanStatus::Active | PlanStatus::Paused)
+        matches!(
+            self,
+            PlanStatus::Ready | PlanStatus::Active | PlanStatus::Paused
+        )
     }
 }
 
@@ -849,4 +852,94 @@ pub struct LearningTask {
     pub order: i64,
     /// Titles (not ids) as generated; resolved to ids when stored.
     pub depends_on: Vec<Id>,
+}
+
+/// How a concept relates to a plan. The plan *references* the global concept;
+/// it never owns a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKnowledgeRole {
+    Target,
+    Prerequisite,
+    Supporting,
+    Optional,
+}
+
+impl PlanKnowledgeRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanKnowledgeRole::Target => "target",
+            PlanKnowledgeRole::Prerequisite => "prerequisite",
+            PlanKnowledgeRole::Supporting => "supporting",
+            PlanKnowledgeRole::Optional => "optional",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "prerequisite" => PlanKnowledgeRole::Prerequisite,
+            "supporting" => PlanKnowledgeRole::Supporting,
+            "optional" => PlanKnowledgeRole::Optional,
+            _ => PlanKnowledgeRole::Target,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanKnowledgeRole::Target => "目标",
+            PlanKnowledgeRole::Prerequisite => "前置",
+            PlanKnowledgeRole::Supporting => "支撑",
+            PlanKnowledgeRole::Optional => "可选",
+        }
+    }
+}
+
+/// Where the user is with a piece of plan knowledge. `NotStarted` is the
+/// default; `Verified` means the user demonstrated it (exercise, explanation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKnowledgeStatus {
+    NotStarted,
+    Learning,
+    Understood,
+    Verified,
+}
+
+impl PlanKnowledgeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanKnowledgeStatus::NotStarted => "not_started",
+            PlanKnowledgeStatus::Learning => "learning",
+            PlanKnowledgeStatus::Understood => "understood",
+            PlanKnowledgeStatus::Verified => "verified",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "learning" => PlanKnowledgeStatus::Learning,
+            "understood" => PlanKnowledgeStatus::Understood,
+            "verified" => PlanKnowledgeStatus::Verified,
+            _ => PlanKnowledgeStatus::NotStarted,
+        }
+    }
+
+    /// The next status in the natural progression, for a one-click advance.
+    pub fn next(self) -> Self {
+        match self {
+            PlanKnowledgeStatus::NotStarted => PlanKnowledgeStatus::Learning,
+            PlanKnowledgeStatus::Learning => PlanKnowledgeStatus::Understood,
+            PlanKnowledgeStatus::Understood => PlanKnowledgeStatus::Verified,
+            PlanKnowledgeStatus::Verified => PlanKnowledgeStatus::NotStarted,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanKnowledgeStatus::NotStarted => "未开始",
+            PlanKnowledgeStatus::Learning => "学习中",
+            PlanKnowledgeStatus::Understood => "已理解",
+            PlanKnowledgeStatus::Verified => "已验证",
+        }
+    }
 }

@@ -8,7 +8,8 @@ use anyhow::{Result, anyhow};
 use rusqlite::{OptionalExtension, params};
 use ueberneon_domain::{
     GoalConstraints, Id, LearningGoal, LearningOutcome, LearningPlan, LearningStage, LearningTask,
-    PlanStatus, StageStatus, TaskStatus, TaskType, Timestamp,
+    PlanKnowledgeRole, PlanKnowledgeStatus, PlanStatus, StageStatus, TaskStatus, TaskType,
+    Timestamp,
 };
 
 use crate::store::Store;
@@ -547,6 +548,153 @@ pub struct PlanResourceRow {
     pub material_id: Option<Id>,
 }
 
+impl Store {
+    // ── plan knowledge ────────────────────────────────────────────────────
+    //
+    // A plan *references* the global concept / candidate; it never owns a copy.
+    // Exactly one of concept_id / candidate_id is set (DB CHECK enforces it).
+
+    /// Link an existing global concept to a plan with a role.
+    pub fn add_plan_concept(
+        &self,
+        plan_id: &str,
+        concept_id: &str,
+        role: PlanKnowledgeRole,
+        priority: i64,
+    ) -> Result<String> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        if self.get_concept(concept_id)?.is_none() {
+            return Err(anyhow!("概念不存在: {concept_id}"));
+        }
+        // Re-adding the same concept+role is a no-op, not a duplicate.
+        let existing: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM plan_knowledge WHERE plan_id=?1 AND concept_id=?2 AND role=?3",
+                params![plan_id, concept_id, role.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+        let id = Store::next_id("pknow");
+        let now = ts(now());
+        self.conn().execute(
+            "INSERT INTO plan_knowledge
+                (id,plan_id,concept_id,candidate_id,role,priority,status,created_at,updated_at)
+             VALUES (?1,?2,?3,NULL,?4,?5,'not_started',?6,?6)",
+            params![id, plan_id, concept_id, role.as_str(), priority, now],
+        )?;
+        Ok(id)
+    }
+
+    /// Link a knowledge candidate to a plan (before it is promoted to a concept).
+    pub fn add_plan_candidate(
+        &self,
+        plan_id: &str,
+        candidate_id: &str,
+        role: PlanKnowledgeRole,
+        priority: i64,
+    ) -> Result<String> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        let exists: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM knowledge_candidates WHERE id = ?1",
+                params![candidate_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(anyhow!("候选知识不存在: {candidate_id}"));
+        }
+        let existing: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM plan_knowledge WHERE plan_id=?1 AND candidate_id=?2 AND role=?3",
+                params![plan_id, candidate_id, role.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+        let id = Store::next_id("pknow");
+        let now = ts(now());
+        self.conn().execute(
+            "INSERT INTO plan_knowledge
+                (id,plan_id,concept_id,candidate_id,role,priority,status,created_at,updated_at)
+             VALUES (?1,?2,NULL,?3,?4,?5,'not_started',?6,?6)",
+            params![id, plan_id, candidate_id, role.as_str(), priority, now],
+        )?;
+        Ok(id)
+    }
+
+    /// The plan's knowledge scope, with titles resolved from the referenced
+    /// concept or candidate.
+    pub fn plan_knowledge(&self, plan_id: &str) -> Result<Vec<PlanKnowledgeRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT pk.id, pk.concept_id, pk.candidate_id, pk.role, pk.priority, pk.status,
+                    COALESCE(c.title, kc.title, '')
+             FROM plan_knowledge pk
+             LEFT JOIN concepts c ON c.id = pk.concept_id
+             LEFT JOIN knowledge_candidates kc ON kc.id = pk.candidate_id
+             WHERE pk.plan_id = ?1
+             ORDER BY pk.priority DESC, pk.role, pk.created_at",
+        )?;
+        let rows = stmt
+            .query_map(params![plan_id], |row| {
+                Ok(PlanKnowledgeRow {
+                    id: row.get(0)?,
+                    concept_id: row.get(1)?,
+                    candidate_id: row.get(2)?,
+                    role: PlanKnowledgeRole::from_str_lossy(&row.get::<_, String>(3)?),
+                    priority: row.get(4)?,
+                    status: PlanKnowledgeStatus::from_str_lossy(&row.get::<_, String>(5)?),
+                    title: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_plan_knowledge_status(
+        &self,
+        pk_id: &str,
+        status: PlanKnowledgeStatus,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE plan_knowledge SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![pk_id, status.as_str(), ts(now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_plan_knowledge(&self, pk_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM plan_knowledge WHERE id = ?1", params![pk_id])?;
+        Ok(())
+    }
+}
+
+/// One row of a plan's knowledge scope, with the referenced title resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanKnowledgeRow {
+    pub id: Id,
+    pub concept_id: Option<Id>,
+    pub candidate_id: Option<Id>,
+    pub role: PlanKnowledgeRole,
+    pub priority: i64,
+    pub status: PlanKnowledgeStatus,
+    pub title: String,
+}
+
 fn row_to_plan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningPlan> {
     let goal_json: String = row.get(3)?;
     let goal = parse_goal(&goal_json);
@@ -845,5 +993,58 @@ mod tests {
             Some(material.id.as_str())
         );
         assert_eq!(resources[0].acquisition_status, "imported");
+    }
+
+    #[test]
+    fn plan_knowledge_links_global_concepts_with_roles() {
+        let s = store();
+        let concept = s.create_concept("向量空间", None, None).unwrap();
+        let concept2 = s.create_concept("线性映射", None, None).unwrap();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+
+        let id1 = s
+            .add_plan_concept(&plan.id, &concept.id, PlanKnowledgeRole::Prerequisite, 10)
+            .unwrap();
+        let id1_again = s
+            .add_plan_concept(&plan.id, &concept.id, PlanKnowledgeRole::Prerequisite, 10)
+            .unwrap();
+        assert_eq!(id1, id1_again, "same concept + role is a no-op");
+        s.add_plan_concept(&plan.id, &concept.id, PlanKnowledgeRole::Target, 0)
+            .unwrap();
+        s.add_plan_concept(&plan.id, &concept2.id, PlanKnowledgeRole::Target, 0)
+            .unwrap();
+
+        let rows = s.plan_knowledge(&plan.id).unwrap();
+        assert_eq!(rows.len(), 3);
+        // Higher priority sorts first.
+        assert_eq!(rows[0].role, PlanKnowledgeRole::Prerequisite);
+        assert_eq!(rows[0].title, "向量空间");
+        assert_eq!(rows[0].status, PlanKnowledgeStatus::NotStarted);
+
+        s.set_plan_knowledge_status(&rows[0].id, PlanKnowledgeStatus::Verified)
+            .unwrap();
+        let rows = s.plan_knowledge(&plan.id).unwrap();
+        assert_eq!(rows[0].status, PlanKnowledgeStatus::Verified);
+
+        s.remove_plan_knowledge(&rows[1].id).unwrap();
+        assert_eq!(s.plan_knowledge(&plan.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn plan_knowledge_rejects_unknown_concepts_and_candidates() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+        assert!(
+            s.add_plan_concept(&plan.id, "nope", PlanKnowledgeRole::Target, 0)
+                .is_err()
+        );
+        assert!(
+            s.add_plan_candidate(&plan.id, "nope", PlanKnowledgeRole::Target, 0)
+                .is_err()
+        );
     }
 }
