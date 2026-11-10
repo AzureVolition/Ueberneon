@@ -3214,6 +3214,13 @@ pub struct ApplyReport {
     pub derivations_saved: usize,
 }
 
+/// Result of applying a `create_concept` proposal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateConceptReport {
+    pub concept_id: Id,
+    pub page_id: Id,
+}
+
 impl Store {
     /// Create a proposal. `base_version` is the page version the content was
     /// generated from, so a later edit can be detected instead of overwritten.
@@ -3247,6 +3254,40 @@ impl Store {
                 page_id
             ],
         )?;
+        Ok(id)
+    }
+
+    /// Propose promoting a candidate into a formal concept + wiki page.
+    ///
+    /// The Agent may propose, never write: the concept is only created when the
+    /// user applies the proposal. The candidate is marked `proposed` so it is
+    /// clearly "in review" and not silently re-extracted.
+    pub fn propose_concept_from_candidate(
+        &self,
+        candidate_id: &str,
+        plan_id: Option<&str>,
+        reason: &str,
+    ) -> Result<Id> {
+        let candidate = self
+            .get_candidate(candidate_id)?
+            .ok_or_else(|| anyhow!("候选知识不存在: {candidate_id}"))?;
+        if candidate.status == CandidateStatus::Accepted {
+            return Err(anyhow!("该候选已经晋升为概念"));
+        }
+        let body = candidate.description.clone().unwrap_or_default();
+        let body = if body.trim().is_empty() {
+            format!("# {}\n", candidate.title)
+        } else {
+            format!("# {}\n\n{}", candidate.title, body)
+        };
+        let payload = serde_json::json!({
+            "candidate_id": candidate_id,
+            "plan_id": plan_id,
+            "title": candidate.title,
+            "body": body,
+        });
+        let id = self.create_proposal("create_concept", None, &payload, None, reason)?;
+        self.set_candidate_status(candidate_id, CandidateStatus::Proposed, None)?;
         Ok(id)
     }
 
@@ -3377,6 +3418,84 @@ impl Store {
             return Err(anyhow!("提案不存在或已处理: {id}"));
         }
         Ok(())
+    }
+
+    /// Apply a `create_concept` proposal: create the concept, its wiki page,
+    /// mark the candidate accepted, and re-point the plan's link from the
+    /// candidate to the new concept.
+    ///
+    /// Note: concept + page creation touch both SQLite and the Markdown file, so
+    /// this is not a single SQL transaction (consistent with `apply_proposal`).
+    /// The proposal status is committed in a transaction last.
+    pub fn apply_create_concept_proposal(&self, id: &str) -> Result<CreateConceptReport> {
+        let proposal = self
+            .get_proposal(id)?
+            .ok_or_else(|| anyhow!("提案不存在: {id}"))?;
+        if proposal.proposal_type != "create_concept" {
+            return Err(anyhow!("不是创建概念的提案"));
+        }
+        if proposal.status != ProposalStatus::Pending {
+            return Err(anyhow!("提案已处理: {}", proposal.status.as_str()));
+        }
+        let candidate_id = proposal
+            .payload
+            .get("candidate_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("提案缺少 candidate_id"))?;
+        let plan_id = proposal.payload.get("plan_id").and_then(|v| v.as_str());
+        let title = proposal
+            .payload
+            .get("title")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("提案缺少 title"))?;
+        let body = proposal
+            .payload
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let candidate = self
+            .get_candidate(candidate_id)?
+            .ok_or_else(|| anyhow!("候选知识不存在: {candidate_id}"))?;
+
+        // Reuse an already-matched concept instead of creating a duplicate.
+        let concept = if let Some(concept_id) = &candidate.matched_concept_id {
+            self.get_concept(concept_id)?
+                .ok_or_else(|| anyhow!("已匹配的概念不存在: {concept_id}"))?
+        } else {
+            self.create_concept(title, candidate.description.as_deref(), None)?
+        };
+
+        let page = self.create_page(title, body, "knowledge")?;
+        self.link_page_concept(&page.id, &concept.id, "describes")?;
+        self.set_candidate_status(candidate_id, CandidateStatus::Accepted, Some(&concept.id))?;
+
+        // The plan referenced the candidate; now it should reference the concept.
+        if let Some(plan_id) = plan_id {
+            self.conn().execute(
+                "UPDATE plan_knowledge SET concept_id = ?2, candidate_id = NULL, updated_at = ?3
+                 WHERE plan_id = ?1 AND candidate_id = ?4",
+                params![plan_id, concept.id, ts(now()), candidate_id],
+            )?;
+        }
+
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE change_proposals SET status='applied', reviewed_at=?2 WHERE id=?1",
+            params![id, ts(now())],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_logs (id,operation,target_id,created_at)
+             VALUES (?1,'apply_create_concept_proposal',?2,?3)",
+            params![new_id("audit"), id, ts(now())],
+        )?;
+        tx.commit()?;
+
+        Ok(CreateConceptReport {
+            concept_id: concept.id,
+            page_id: page.id,
+        })
     }
 
     /// Persist one derivation. Only structurally valid ones are stored, and the
@@ -3684,6 +3803,91 @@ mod proposal_tests {
             after.get("verification_status").and_then(|v| v.as_str()),
             Some("verified")
         );
+    }
+
+    #[test]
+    fn create_concept_proposal_promotes_a_candidate_into_the_wiki() {
+        let s = store();
+        // A material with one candidate, as the scan flow would leave it.
+        let (material, version) = s
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+        let (candidate, _) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "线性映射",
+                Some("向量空间之间的线性函数"),
+                Some(0.9),
+                None,
+            )
+            .unwrap();
+
+        // A plan references the candidate.
+        let goal = ueberneon_domain::LearningGoal {
+            topic: "线性代数".into(),
+            description: None,
+            outcomes: Vec::new(),
+            constraints: ueberneon_domain::GoalConstraints::default(),
+        };
+        let plan = s
+            .create_plan(
+                "线性代数系统学习",
+                None,
+                &goal,
+                ueberneon_domain::PlanStatus::Active,
+            )
+            .unwrap();
+        s.add_plan_candidate(
+            &plan.id,
+            &candidate.id,
+            ueberneon_domain::PlanKnowledgeRole::Target,
+            0,
+        )
+        .unwrap();
+
+        // Propose → apply.
+        let prop = s
+            .propose_concept_from_candidate(&candidate.id, Some(&plan.id), "晋升为正式概念")
+            .unwrap();
+        let report = s.apply_create_concept_proposal(&prop).unwrap();
+
+        let concept = s.get_concept(&report.concept_id).unwrap().unwrap();
+        assert_eq!(concept.title, "线性映射");
+        let page = s.get_page(&report.page_id).unwrap().unwrap();
+        assert!(s.page_body(&page).unwrap().contains("线性映射"));
+
+        let candidate_after = s.get_candidate(&candidate.id).unwrap().unwrap();
+        assert_eq!(
+            candidate_after.status,
+            ueberneon_domain::CandidateStatus::Accepted
+        );
+        assert_eq!(
+            candidate_after.matched_concept_id.as_deref(),
+            Some(concept.id.as_str())
+        );
+
+        // The plan now references the concept, not the candidate.
+        let rows = s.plan_knowledge(&plan.id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].concept_id.as_deref(), Some(concept.id.as_str()));
+        assert_eq!(rows[0].candidate_id, None);
+
+        // Applying twice is refused.
+        assert!(s.apply_create_concept_proposal(&prop).is_err());
     }
 }
 
