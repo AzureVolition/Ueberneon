@@ -245,6 +245,12 @@ pub struct WorkspaceView {
     plan_resources: Vec<ueberneon_storage::learning::PlanResourceRow>,
     /// Knowledge scope of the open plan (targets / prerequisites / etc.).
     plan_knowledge: Vec<ueberneon_storage::learning::PlanKnowledgeRow>,
+    /// Working notes of the open plan.
+    working_notes: Vec<ueberneon_domain::WorkingNote>,
+    note_title_input: Entity<InputState>,
+    note_content_input: Entity<TextareaState>,
+    /// When set, the next save updates this note instead of creating one.
+    editing_note_id: Option<String>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -300,6 +306,8 @@ impl WorkspaceView {
         evidence_input: Entity<InputState>,
         plan_goal_input: Entity<InputState>,
         plan_material_query: Entity<InputState>,
+        note_title_input: Entity<InputState>,
+        note_content_input: Entity<TextareaState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -342,6 +350,10 @@ impl WorkspaceView {
             plan_material_downloading: None,
             plan_resources: Vec::new(),
             plan_knowledge: Vec::new(),
+            working_notes: Vec::new(),
+            note_title_input,
+            note_content_input,
+            editing_note_id: None,
             editor,
             search,
             new_concept,
@@ -991,6 +1003,7 @@ impl WorkspaceView {
             self.plan_stages.clear();
             self.plan_resources.clear();
             self.plan_knowledge.clear();
+            self.working_notes.clear();
             return;
         };
         let store = self.material.store();
@@ -998,6 +1011,7 @@ impl WorkspaceView {
         let stages = store.stages(&row.plan.id).unwrap_or_default();
         self.plan_resources = store.plan_resources(&row.plan.id).unwrap_or_default();
         self.plan_knowledge = store.plan_knowledge(&row.plan.id).unwrap_or_default();
+        self.working_notes = store.working_notes(&row.plan.id).unwrap_or_default();
         self.plan_stages = stages
             .into_iter()
             .map(|stage| {
@@ -1346,6 +1360,86 @@ impl WorkspaceView {
         match self.material.store().remove_plan_knowledge(&pk_id) {
             Ok(()) => self.reload_plan_detail(ix, cx),
             Err(e) => self.status = format!("移除失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Create a new note, or update the note being edited.
+    fn save_working_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        let title = self.note_title_input.read(cx).value().trim().to_string();
+        let content = self.note_content_input.read(cx).value().to_string();
+        let title = if title.is_empty() { None } else { Some(title) };
+
+        let result = match self.editing_note_id.as_deref() {
+            Some(id) => self
+                .material
+                .store()
+                .update_working_note(id, title.as_deref(), &content),
+            None => self
+                .material
+                .store()
+                .add_working_note(&plan_id, title.as_deref(), &content)
+                .map(|_| ()),
+        };
+        match result {
+            Ok(()) => {
+                self.status = "笔记已保存".into();
+                self.editing_note_id = None;
+                self.note_title_input.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                });
+                self.note_content_input.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                });
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("保存笔记失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Load an existing note into the form for editing.
+    fn start_edit_note(&mut self, note_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.working_notes.iter().find(|n| n.id == note_id) else {
+            return;
+        };
+        let title = note.title.clone().unwrap_or_default();
+        let content = note.content.clone();
+        self.editing_note_id = Some(note_id);
+        self.note_title_input.update(cx, |s, cx| {
+            s.set_value(title, window, cx);
+        });
+        self.note_content_input.update(cx, |s, cx| {
+            s.set_value(content, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn cancel_edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_note_id = None;
+        self.note_title_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.note_content_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    fn delete_working_note(&mut self, note_id: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        match self.material.store().delete_working_note(&note_id) {
+            Ok(()) => {
+                if self.editing_note_id.as_deref() == Some(note_id.as_str()) {
+                    self.editing_note_id = None;
+                }
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("删除笔记失败: {e}"),
         }
         cx.notify();
     }
@@ -3191,6 +3285,125 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Working notes: free-form text captured during study. Not structured
+    /// knowledge — the Agent can help turn these into candidates later.
+    fn plan_notes_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let editing = self.editing_note_id.is_some();
+
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child("临时笔记"))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 条", self.working_notes.len())),
+                    ),
+            )
+            .when(self.working_notes.is_empty() && !editing, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有笔记。学习时的疑问、不成熟的理解随手记在这里。"),
+                )
+            })
+            .children(self.working_notes.iter().map(|n| {
+                let note_id = n.id.clone();
+                let note_id_del = n.id.clone();
+                let title = n.title.clone().unwrap_or_else(|| "（无标题）".into());
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(theme.muted)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_xs().font_semibold().child(title))
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        n.updated_at
+                                            .with_timezone(&chrono::Local)
+                                            .format("%m-%d %H:%M")
+                                            .to_string(),
+                                    ),
+                            ),
+                    )
+                    .child(div().text_xs().child(n.content.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new(format!("edit-note-{note_id}"))
+                                    .xsmall()
+                                    .label("编辑")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_edit_note(note_id.clone(), window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(format!("del-note-{note_id_del}"))
+                                    .xsmall()
+                                    .label("删除")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_working_note(note_id_del.clone(), cx);
+                                    })),
+                            ),
+                    )
+            }))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.note_title_input).small()),
+                    )
+                    .child(Textarea::new(&self.note_content_input).h(px(72.)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("save-note")
+                                    .small()
+                                    .label(if editing {
+                                        "更新笔记"
+                                    } else {
+                                        "保存笔记"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_working_note(window, cx);
+                                    })),
+                            )
+                            .when(editing, |this| {
+                                this.child(
+                                    Button::new("cancel-edit-note")
+                                        .small()
+                                        .label("取消")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_edit_note(window, cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// One plan open: goal, outcomes, and the stage/task tree.
     fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3279,6 +3492,7 @@ impl WorkspaceView {
                         )
                     })
                     .child(self.plan_knowledge_section(cx))
+                    .child(self.plan_notes_section(cx))
                     .child(self.plan_materials_section(cx))
                     .children(self.plan_stages.iter().map(|block| {
                         let stage = &block.stage;
@@ -4828,6 +5042,8 @@ pub fn build(
     let evidence_input = cx.new(|cx| InputState::new(window, cx));
     let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
     let plan_material_query = cx.new(|cx| InputState::new(window, cx));
+    let note_title_input = cx.new(|cx| InputState::new(window, cx));
+    let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -4842,6 +5058,8 @@ pub fn build(
             evidence_input,
             plan_goal_input,
             plan_material_query,
+            note_title_input,
+            note_content_input,
             window,
             cx,
         )
