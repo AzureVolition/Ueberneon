@@ -17,9 +17,9 @@
 | Phase 1 工程基础 | ✅ |
 | Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
 | Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
-| Phase 4 Progressive Ingestion | 🟡 Level 1 全书扫描 + **Level 2 按章深化** + 候选沉淀闭环；缺 L3 |
+| Phase 4 Progressive Ingestion | ✅ Level 1 全书扫描 + Level 2 按章深化 + **Level 3 深度整理** |
 | Phase 5 Agent Workspace | 🟡 **对话 + 上下文组装 + 页码引用**；无真选区、无工具调用 |
-| Phase 6 Proposal System | 🟡 候选沉淀 + **关系审核**（接受/拒绝）；无 diff/撤销 |
+| Phase 6 Proposal System | 🟡 提案生成/应用/拒绝/冲突检测 ✅；无逐行 diff、无撤销 |
 | Phase 7 Learner Wiki | ✅ 五项能力自评 + 证据录入 + 仪表盘 + 复习字段 |
 | Phase 8 高级能力 | ⬜ |
 
@@ -238,7 +238,24 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **关键约束**：proposed 关系不进入前置链遍历，测试 `prerequisites_become_proposed_relations_only` 固定了「提出 → 用户接受 → 才可遍历」这条路径。
 
-**未做**：Level 3 深度整理（严谨推导、证明检查、跨教材对照）。
+### 4-D Level 3 深度整理 ✅ 已完成
+
+针对**单个概念**，不针对章节：
+
+| 能力 | 实现 |
+|---|---|
+| 跨材料依据 | `gather_evidence` 扫所有材料的命中（含别名），按 (材料, 页) 去重 |
+| 严谨推导 | 每步带 `rule`（用了哪条定义/定理）；无 rule 的「显然」不被鼓励 |
+| 证明状态 | `derivations.verification_status` 独立列，写入一律 `unverified` |
+| 常见误区 | 单独章节 |
+| 跨材料分歧 | `conflicts` 章节，明确指出分歧点 |
+| 待确认 | `open_questions`，模型不确定的地方必须落在这里而不是编 |
+| 产出 | **change_proposal**（body + derivations + evidence + base_version） |
+| 应用 | 版本冲突检测 + 审计日志 |
+
+**关键诚实性设计**：页面正文自带一行 `> ⚠️ 以上推导由 Agent 生成，尚未验证` —— 只读页面的人不会误以为那是已证明的结论。`parse_deepening` 会丢弃没有 steps 或没有 conclusion 的「推导」。
+
+**未做**：形式化验证器接入（SymPy / Lean）、逐行 diff 展示、撤销。
 
 ### 4-C 关系审核面板 ✅ 已完成
 
