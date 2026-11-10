@@ -37,6 +37,7 @@ pub enum CenterPane {
     Wiki,
     Material,
     Candidates,
+    Relations,
 }
 
 pub struct ConceptRow {
@@ -135,6 +136,8 @@ pub struct WorkspaceView {
 
     /// Proxy for the Agent scan over the current material.
     candidates: Vec<ueberneon_storage::store::CandidateRow>,
+    /// Relations the Agent proposed and the user has not judged yet.
+    pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
     /// True while a scan request is in flight.
     scanning: bool,
     /// Keeps the background task alive.
@@ -180,6 +183,7 @@ impl WorkspaceView {
             active_hit: None,
             sections: Vec::new(),
             candidates: Vec::new(),
+            pending_relations: Vec::new(),
             scanning: false,
             scan_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
@@ -228,6 +232,7 @@ impl WorkspaceView {
         }
 
         view.reload_materials(cx);
+        view.reload_pending_relations(cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
@@ -674,12 +679,67 @@ impl WorkspaceView {
                     Ok(outcome) => {
                         this.status = outcome.summary(&chapter);
                         this.reload_candidates(cx);
+                        this.reload_pending_relations(cx);
                     }
                     Err(e) => this.status = format!("深化失败: {e}"),
                 }
                 cx.notify();
             });
         }));
+    }
+
+    fn reload_pending_relations(&mut self, cx: &mut Context<Self>) {
+        match self.knowledge.proposed_relations() {
+            Ok(rows) => self.pending_relations = rows,
+            Err(e) => {
+                self.pending_relations.clear();
+                self.status = format!("读取待审核关系失败: {e}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn review_relation(&mut self, index: usize, accept: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.pending_relations.get(index) else {
+            return;
+        };
+        let id = row.id.clone();
+        let label = format!("{} → {}", row.source_title, row.target_title);
+        let result = if accept {
+            self.knowledge.accept_relation(&id)
+        } else {
+            self.knowledge.reject_relation(&id)
+        };
+        match result {
+            Ok(()) => {
+                self.status = if accept {
+                    format!("已接受「{label}」，现在可以从前置链看到它")
+                } else {
+                    format!("已拒绝「{label}」")
+                };
+            }
+            Err(e) => self.status = format!("审核失败: {e}"),
+        }
+        self.reload_pending_relations(cx);
+        cx.notify();
+    }
+
+    /// Jump to the material page backing a proposed relation.
+    fn open_evidence(&mut self, material_id: &str, page: u32, cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .materials
+            .iter()
+            .position(|m| m.material.id == material_id)
+        {
+            self.current_material = Some(ix);
+            self.page_index = page.saturating_sub(1);
+            self.center = CenterPane::Material;
+            self.load_current_page(cx);
+            self.status = format!("跳转到第 {page} 页");
+        } else {
+            self.status = "该证据所属材料不在材料库中".into();
+        }
+        cx.notify();
     }
 
     fn promote_candidate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,6 +1158,16 @@ impl WorkspaceView {
                         self.center == CenterPane::Candidates,
                         cx,
                     ))
+                    .child(self.tab_button(
+                        if self.pending_relations.is_empty() {
+                            "关系审核".to_string()
+                        } else {
+                            format!("关系审核 ({})", self.pending_relations.len())
+                        },
+                        CenterPane::Relations,
+                        self.center == CenterPane::Relations,
+                        cx,
+                    ))
                     .when(is_material, |this| {
                         this.child(
                             h_flex()
@@ -1145,6 +1215,8 @@ impl WorkspaceView {
                     .into_any_element()
             } else if self.center == CenterPane::Candidates {
                 self.candidates_view(cx)
+            } else if self.center == CenterPane::Relations {
+                self.relations_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -1156,14 +1228,15 @@ impl WorkspaceView {
 
     fn tab_button(
         &self,
-        label: &'static str,
+        label: impl Into<gpui::SharedString>,
         target: CenterPane,
         active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let label = label.into();
         div()
-            .id(label)
+            .id(label.clone())
             .px_2()
             .py_1()
             .rounded(px(4.))
@@ -1178,6 +1251,7 @@ impl WorkspaceView {
                 match target {
                     CenterPane::Material if this.pdf_page.is_none() => this.load_current_page(cx),
                     CenterPane::Candidates => this.reload_candidates(cx),
+                    CenterPane::Relations => this.reload_pending_relations(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1259,6 +1333,165 @@ impl WorkspaceView {
                         })),
                 )
             })
+    }
+
+    /// Review surface for Agent-proposed relations.
+    ///
+    /// This is the human half of the collaboration contract: the Agent proposes,
+    /// and nothing enters the learning path until it is accepted here.
+    fn relations_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} 条待审核 · 接受后才会进入前置链",
+                                self.pending_relations.len()
+                            )),
+                    )
+                    .child(
+                        Button::new("reload-relations")
+                            .small()
+                            .label("刷新")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reload_pending_relations(cx);
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("relation-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_1()
+                    .children(self.pending_relations.iter().enumerate().map(|(ix, row)| {
+                        let kind = relation_type_label(row.relation_type);
+                        let confidence = row
+                            .confidence
+                            .map(|c| format!("{c:.2}"))
+                            .unwrap_or_else(|| "-".into());
+                        let evidence = row.evidence.clone();
+
+                        v_flex()
+                            .w_full()
+                            .p_2()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(row.source_title.clone()),
+                                    )
+                                    .child(div().text_xs().child(kind.arrow()))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(row.target_title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.muted)
+                                            .text_color(theme.muted_foreground)
+                                            .child(kind.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .ml_auto()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("置信度 {confidence}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(kind.explain()),
+                            )
+                            .when(!evidence.is_empty(), |this| {
+                                this.child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(evidence.into_iter().enumerate().map(
+                                            |(ei, (material_id, page))| {
+                                                div()
+                                                    .id(format!("ev-{ix}-{ei}"))
+                                                    .text_xs()
+                                                    .px_1p5()
+                                                    .rounded(px(4.))
+                                                    .bg(theme.muted)
+                                                    .cursor_pointer()
+                                                    .child(format!("p.{page}"))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.open_evidence(
+                                                                &material_id, page, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            },
+                                        )),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .pt_1()
+                                    .child(
+                                        Button::new(("accept", ix))
+                                            .small()
+                                            .label("接受")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.review_relation(ix, true, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("reject-rel", ix))
+                                            .small()
+                                            .label("拒绝")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.review_relation(ix, false, cx);
+                                            })),
+                                    ),
+                            )
+                    }))
+                    .when(self.pending_relations.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "没有待审核的关系。对某一章做 Level 2 深化后，                                     Agent 提出的前置知识会出现在这里。",
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     /// Candidate list: what the Agent found, with provenance and a decision.
@@ -1686,6 +1919,71 @@ fn status_badge(
         LearnerStatus::Mastered => ("熟练", theme.green),
     };
     Some(pair)
+}
+
+/// Human-readable form of a relation type, for the review panel.
+struct RelationKind {
+    name: &'static str,
+    arrow: &'static str,
+    explanation: &'static str,
+}
+
+impl RelationKind {
+    fn label(&self) -> &'static str {
+        self.name
+    }
+    fn arrow(&self) -> &'static str {
+        self.arrow
+    }
+    fn explain(&self) -> &'static str {
+        self.explanation
+    }
+}
+
+fn relation_type_label(kind: ueberneon_domain::KnowledgeRelationType) -> RelationKind {
+    use ueberneon_domain::KnowledgeRelationType as K;
+    match kind {
+        K::PrerequisiteOf => RelationKind {
+            name: "前置",
+            arrow: "→ 需要先学 →",
+            explanation: "左边是学右边之前需要掌握的知识。接受后会进入前置链。",
+        },
+        K::DerivedFrom => RelationKind {
+            name: "推导",
+            arrow: "← 由…推出 ←",
+            explanation: "左边由右边推导而来。",
+        },
+        K::RelatedTo => RelationKind {
+            name: "相关",
+            arrow: "↔",
+            explanation: "两者相关，但没有方向性依赖。",
+        },
+        K::PartOf => RelationKind {
+            name: "属于",
+            arrow: "⊂",
+            explanation: "左边是右边的一部分。",
+        },
+        K::SupportedBy => RelationKind {
+            name: "支持",
+            arrow: "← 支持 ←",
+            explanation: "左边得到右边支持。",
+        },
+        K::Contradicts => RelationKind {
+            name: "矛盾",
+            arrow: "✕",
+            explanation: "两者存在冲突，需要人工判断。",
+        },
+        K::AppliedIn => RelationKind {
+            name: "应用",
+            arrow: "⇒",
+            explanation: "左边应用于右边。",
+        },
+        K::RepresentedBy => RelationKind {
+            name: "表示",
+            arrow: "≡",
+            explanation: "左边可以用右边表示。",
+        },
+    }
 }
 
 /// Badge label + colour for a candidate status. `accepted` is the only state

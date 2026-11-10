@@ -182,3 +182,57 @@ fn scan_applies_candidates_without_curating_knowledge() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// End-to-end review of an Agent-proposed relation: a proposed prerequisite is
+/// invisible to the learning path until the user accepts it.
+#[test]
+fn proposed_relations_are_reviewable_end_to_end() {
+    use ueberneon_domain::KnowledgeRelationType;
+    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
+
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let material = MaterialService::new(store.clone());
+    let knowledge = SqliteKnowledgeService::new(store.clone());
+
+    // Import so we have a real block to attach as evidence.
+    let report = material
+        .import(std::path::Path::new(FIXTURE))
+        .expect("import");
+    let block = material.blocks(&report.material.id).unwrap()[0].clone();
+
+    let determinant = knowledge.create_concept("行列式", None, None).unwrap();
+    let eigenvalue = knowledge.create_concept("特征值", None, None).unwrap();
+
+    // The Agent proposes; nothing is accepted.
+    store
+        .add_relation_full(
+            &determinant.id,
+            &eigenvalue.id,
+            KnowledgeRelationType::PrerequisiteOf,
+            Some(0.9),
+            ueberneon_domain::RelationStatus::Proposed,
+            std::slice::from_ref(&block.id),
+        )
+        .unwrap();
+
+    // Pending list shows titles and a jumpable page.
+    let pending = knowledge.proposed_relations().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source_title, "行列式");
+    assert_eq!(pending[0].target_title, "特征值");
+    assert_eq!(pending[0].evidence.len(), 1);
+    assert_eq!(pending[0].evidence[0].0, report.material.id);
+    assert!(pending[0].evidence[0].1 >= 1, "1-based page");
+
+    // Not in the learning path yet.
+    assert_eq!(knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(), 0);
+
+    // Accept → appears; pending list empties.
+    knowledge.accept_relation(&pending[0].id).unwrap();
+    assert_eq!(knowledge.get_prerequisites(&eigenvalue.id).unwrap().len(), 1);
+    assert!(knowledge.proposed_relations().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
