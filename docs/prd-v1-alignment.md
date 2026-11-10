@@ -255,7 +255,31 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **关键诚实性设计**：页面正文自带一行 `> ⚠️ 以上推导由 Agent 生成，尚未验证` —— 只读页面的人不会误以为那是已证明的结论。`parse_deepening` 会丢弃没有 steps 或没有 conclusion 的「推导」。
 
-**未做**：形式化验证器接入（SymPy / Lean）、逐行 diff 展示、撤销。
+### 4-E 推导验证（SymPy sidecar）✅ 已完成
+
+Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提案前跑一遍符号验证。
+
+| 项 | 实现 |
+|---|---|
+| 形态 | 长驻 `python3` 子进程，行分隔 JSON；不每次 shell out（省 1~2s/次） |
+| 进程管理 | 握手探活、10s 超时、失败自动重启一次、退出即 kill |
+| 状态 | `verified_algebraic` / `partially_verified` / `rejected` / `unverified` |
+| 降级 | 未装 sympy → `NoopVerifier`，系统照常工作 |
+| 注入防护 | 收窄 global_dict、禁 `__builtins__`、拒 `__` 与属性访问 |
+
+**实测踩出的 4 个坑**（都已修 + 有测试）：
+
+| 坑 | 现象 | 修法 |
+|---|---|---|
+| `lambda` 是 Python 关键字 | `A - λ*I` → `invalid syntax` | λ → `lam` 映射 |
+| 隐式乘法 | `lam` 被拆成 `l*a*m` | 关掉 implicit multiplication |
+| `I`/`E` 绑成常量 | 单位矩阵被当成虚数单位 | 从命名空间移除 |
+| `sqrt(x²)=abs(x)` 只在实数域成立 | 误判 rejected | 失败后带 `real=True` 重试 |
+
+**能验**：标量代数等价、恒为零、解代入、小网格反例搜索。
+**不能验**：矩阵/算子（`det`/`ker`/`rank`）、推理规则、缺假设的等式 —— 遇到会给明确错误而不是假装通过。
+
+**未做**：Lean（形式化证明）、逐行 diff、撤销。
 
 ### 4-C 关系审核面板 ✅ 已完成
 
