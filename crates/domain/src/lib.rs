@@ -1,4 +1,4 @@
-//! Core domain model for Personal Knowledge OS.
+//! Uberneon core domain model.
 //!
 //! This crate is UI-agnostic, DB-agnostic and model-agnostic. It expresses
 //! business meaning (enums) rather than storage representation (strings), so

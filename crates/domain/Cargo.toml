@@ -2,7 +2,7 @@
 name = "ueberneon-domain"
 version = "0.1.0"
 edition = "2024"
-description = "Core domain model for Personal Knowledge OS (UI/DB/model agnostic)"
+description = "Uberneon core domain model (UI/DB/model agnostic)"
 
 [dependencies]
 chrono = { workspace = true }
