@@ -188,6 +188,7 @@ fn scan_applies_candidates_without_curating_knowledge() {
 #[test]
 fn proposed_relations_are_reviewable_end_to_end() {
     use ueberneon_domain::KnowledgeRelationType;
+    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 
     let dir = temp_ws();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -250,6 +251,7 @@ fn chat_turns_persist_with_clickable_citations() {
         ChatReply, ContextOptions, Focus, SourceKind, build_context, cited_sources,
         parse_citations, save_turn,
     };
+    use ueberneon_knowledge::SqliteKnowledgeService;
 
     let dir = temp_ws();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -322,6 +324,7 @@ fn chat_turns_persist_with_clickable_citations() {
 #[test]
 fn learner_dashboard_answers_the_four_questions() {
     use ueberneon_domain::{Ability, EvidenceType, LearnerStatus};
+    use ueberneon_knowledge::KnowledgeService;
     use ueberneon_learner::{LearnerService, SqliteLearnerService};
 
     let dir = temp_ws();
