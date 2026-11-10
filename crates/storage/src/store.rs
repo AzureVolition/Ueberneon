@@ -1031,6 +1031,8 @@ mod tests {
 
 use ueberneon_domain::{Material, MaterialBlock, MaterialVersion, ProcessingStatus};
 
+pub use ueberneon_domain::MaterialBlock as BlockRecord;
+
 impl Store {
     /// Absolute path of a material's original file.
     pub fn original_path(&self, version: &MaterialVersion) -> PathBuf {
@@ -2475,5 +2477,157 @@ mod concurrency_tests {
             store.create_concept("恢复可用", None, None).is_ok(),
             "store must remain usable after a caught reentrancy panic"
         );
+    }
+}
+
+// ── Chapter-scoped reading (Level 2) ───────────────────────────────────────
+
+/// A candidate-to-candidate relation, as discovered inside one chapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CandidateRelationRow {
+    pub id: Id,
+    pub source_candidate_id: Id,
+    pub target_candidate_id: Id,
+    pub source_title: String,
+    pub target_title: String,
+    pub relation_type: String,
+    pub confidence: Option<f64>,
+}
+
+impl Store {
+    /// Blocks belonging to one chapter, in reading order.
+    pub fn blocks_in_section(&self, section_id: &str) -> Result<Vec<MaterialBlock>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,processing_run_id,block_type,content,locator_json,block_order
+             FROM document_blocks WHERE section_id = ?1 ORDER BY block_order",
+        )?;
+        let rows = stmt
+            .query_map(params![section_id], |row| {
+                Ok(MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_section(&self, section_id: &str) -> Result<Option<DocumentSection>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT s.id,s.processing_run_id,s.parent_id,s.title,s.section_order,
+                        (SELECT MIN(CAST(json_extract(b.locator_json,'$.page') AS INTEGER))
+                           FROM document_blocks b WHERE b.section_id = s.id)
+                 FROM document_sections s WHERE s.id = ?1",
+                params![section_id],
+                |row| {
+                    Ok(DocumentSection {
+                        id: row.get(0)?,
+                        processing_run_id: row.get(1)?,
+                        parent_id: row.get(2)?,
+                        title: row.get(3)?,
+                        order: row.get(4)?,
+                        start_page: row.get::<_, Option<i64>>(5)?.map(|p| p.max(0) as u32),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Insert a candidate→candidate relation (idempotent on the triple).
+    pub fn add_candidate_relation(
+        &self,
+        source_candidate_id: &str,
+        target_candidate_id: &str,
+        relation_type: &str,
+        confidence: Option<f64>,
+    ) -> Result<bool> {
+        if source_candidate_id == target_candidate_id {
+            return Ok(false);
+        }
+        let changed = self.conn().execute(
+            "INSERT INTO candidate_relations
+                (id,source_candidate_id,target_candidate_id,relation_type,confidence,created_at)
+             SELECT ?1,?2,?3,?4,?5,?6
+             WHERE NOT EXISTS (
+                SELECT 1 FROM candidate_relations
+                 WHERE source_candidate_id = ?2 AND target_candidate_id = ?3
+                   AND relation_type = ?4
+             )",
+            params![
+                new_id("crel"),
+                source_candidate_id,
+                target_candidate_id,
+                relation_type,
+                confidence,
+                ts(now())
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Candidate relations touching any candidate of this material.
+    pub fn candidate_relations(&self, material_id: &str) -> Result<Vec<CandidateRelationRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT r.id,r.source_candidate_id,r.target_candidate_id,
+                    s.title,t.title,r.relation_type,r.confidence
+             FROM candidate_relations r
+             JOIN knowledge_candidates s ON s.id = r.source_candidate_id
+             JOIN knowledge_candidates t ON t.id = r.target_candidate_id
+             WHERE s.material_id = ?1
+             ORDER BY r.confidence DESC, s.title",
+        )?;
+        let rows = stmt
+            .query_map(params![material_id], |row| {
+                Ok(CandidateRelationRow {
+                    id: row.get(0)?,
+                    source_candidate_id: row.get(1)?,
+                    target_candidate_id: row.get(2)?,
+                    source_title: row.get(3)?,
+                    target_title: row.get(4)?,
+                    relation_type: row.get(5)?,
+                    confidence: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Find a candidate of this material by title (case-insensitive).
+    pub fn find_candidate_by_title(
+        &self,
+        material_id: &str,
+        title: &str,
+    ) -> Result<Option<KnowledgeCandidate>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT id,material_id,candidate_type,title,description,confidence,status,
+                        matched_concept_id,created_at,updated_at
+                 FROM knowledge_candidates
+                 WHERE material_id = ?1 AND title = ?2 COLLATE NOCASE",
+                params![material_id, title.trim()],
+                row_to_candidate,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Relations proposed by the Agent that await review.
+    pub fn proposed_relation_count(&self) -> Result<i64> {
+        let count = self.conn().query_row(
+            "SELECT COUNT(*) FROM knowledge_relations WHERE status = 'proposed'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count)
     }
 }
