@@ -32,6 +32,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0003_sections_and_fts",
         include_str!("../../../migrations/0003_sections_and_fts.sql"),
     ),
+    (
+        "0004_agent_workspace",
+        include_str!("../../../migrations/0004_agent_workspace.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

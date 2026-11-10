@@ -2721,3 +2721,118 @@ impl Store {
         Ok(count)
     }
 }
+
+// ── Agent conversations ────────────────────────────────────────────────────
+
+/// One turn in a conversation.
+#[derive(Debug, Clone)]
+pub struct ChatMessageRecord {
+    pub id: Id,
+    pub role: String,
+    pub content: String,
+    /// Sources this turn cites; stored as returned so chips stay clickable
+    /// after a restart.
+    pub citations_json: String,
+    pub created_at: Timestamp,
+}
+
+impl Store {
+    /// One conversation per material; reuse it across sessions.
+    pub fn get_or_create_session(&self, material_id: Option<&str>, title: &str) -> Result<String> {
+        if let Some(material_id) = material_id {
+            let existing: Option<String> = {
+                let conn = self.conn();
+                conn.query_row(
+                    "SELECT id FROM agent_sessions WHERE material_id = ?1",
+                    params![material_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+            };
+            if let Some(id) = existing {
+                return Ok(id);
+            }
+        }
+
+        let id = new_id("session");
+        self.conn().execute(
+            "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?4)",
+            params![id, material_id, title, ts(now())],
+        )?;
+        Ok(id)
+    }
+
+    pub fn append_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        citations_json: Option<&str>,
+    ) -> Result<ChatMessageRecord> {
+        let record = ChatMessageRecord {
+            id: new_id("msg"),
+            role: role.to_string(),
+            content: content.to_string(),
+            citations_json: citations_json.unwrap_or("[]").to_string(),
+            created_at: now(),
+        };
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO agent_messages (id,session_id,role,content,citations_json,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                record.id,
+                session_id,
+                record.role,
+                record.content,
+                record.citations_json,
+                ts(record.created_at),
+            ],
+        )?;
+        tx.execute(
+            "UPDATE agent_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![session_id, ts(record.created_at)],
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Full history of a session, oldest first.
+    pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessageRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,role,content,citations_json,created_at
+             FROM agent_messages WHERE session_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(ChatMessageRecord {
+                    id: row.get(0)?,
+                    role: row.get(1)?,
+                    content: row.get(2)?,
+                    citations_json: row.get(3)?,
+                    created_at: parse_ts(&row.get::<_, String>(4)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Drop a conversation (used when the user wants a clean slate).
+    pub fn clear_session(&self, session_id: &str) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM agent_messages WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "UPDATE agent_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![session_id, ts(now())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
