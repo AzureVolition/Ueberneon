@@ -243,6 +243,8 @@ pub struct WorkspaceView {
     plan_material_downloading: Option<String>,
     /// Resources of the open plan (recommended and imported).
     plan_resources: Vec<ueberneon_storage::learning::PlanResourceRow>,
+    /// Knowledge scope of the open plan (targets / prerequisites / etc.).
+    plan_knowledge: Vec<ueberneon_storage::learning::PlanKnowledgeRow>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -339,6 +341,7 @@ impl WorkspaceView {
             plan_material_searching: false,
             plan_material_downloading: None,
             plan_resources: Vec::new(),
+            plan_knowledge: Vec::new(),
             editor,
             search,
             new_concept,
@@ -987,12 +990,14 @@ impl WorkspaceView {
         let Some(row) = self.plans.get(index) else {
             self.plan_stages.clear();
             self.plan_resources.clear();
+            self.plan_knowledge.clear();
             return;
         };
         let store = self.material.store();
         let tasks = store.tasks(&row.plan.id).unwrap_or_default();
         let stages = store.stages(&row.plan.id).unwrap_or_default();
         self.plan_resources = store.plan_resources(&row.plan.id).unwrap_or_default();
+        self.plan_knowledge = store.plan_knowledge(&row.plan.id).unwrap_or_default();
         self.plan_stages = stages
             .into_iter()
             .map(|stage| {
@@ -1282,6 +1287,65 @@ impl WorkspaceView {
                 self.reload_plan_detail(ix, cx);
             }
             Err(e) => self.status = format!("加入失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Link the concept selected in the left sidebar into the open plan as a
+    /// target. The plan references the global concept, never copies it.
+    fn add_selected_concept_to_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        let Some(concept) = self.selected_row().map(|r| r.concept.clone()) else {
+            self.status = "先在左栏选择一个概念".into();
+            cx.notify();
+            return;
+        };
+        match self.material.store().add_plan_concept(
+            &plan_id,
+            &concept.id,
+            ueberneon_domain::PlanKnowledgeRole::Target,
+            0,
+        ) {
+            Ok(_) => {
+                self.status = format!("已把「{}」加入计划知识范围", concept.title);
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("加入失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// One-click advance through 未开始 → 学习中 → 已理解 → 已验证.
+    fn advance_plan_knowledge(&mut self, pk_id: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(current) = self
+            .plan_knowledge
+            .iter()
+            .find(|r| r.id == pk_id)
+            .map(|r| r.status)
+        else {
+            return;
+        };
+        let next = current.next();
+        match self
+            .material
+            .store()
+            .set_plan_knowledge_status(&pk_id, next)
+        {
+            Ok(()) => self.reload_plan_detail(ix, cx),
+            Err(e) => self.status = format!("更新失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn remove_plan_knowledge(&mut self, pk_id: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        match self.material.store().remove_plan_knowledge(&pk_id) {
+            Ok(()) => self.reload_plan_detail(ix, cx),
+            Err(e) => self.status = format!("移除失败: {e}"),
         }
         cx.notify();
     }
@@ -3021,6 +3085,112 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Knowledge scope of the plan: the concepts it targets and relies on.
+    /// References the global Wiki, never a copy.
+    fn plan_knowledge_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected = self
+            .selected_row()
+            .map(|r| r.concept.title.clone())
+            .unwrap_or_else(|| "（未选择）".into());
+
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child("知识范围"))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 个概念", self.plan_knowledge.len())),
+                    ),
+            )
+            .when(self.plan_knowledge.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有关联概念。把左栏选中的概念加进来，学习时逐条推进状态。"),
+                )
+            })
+            .children(self.plan_knowledge.iter().map(|r| {
+                let (role_label, role_color) = match r.role {
+                    ueberneon_domain::PlanKnowledgeRole::Target => ("目标", theme.blue),
+                    ueberneon_domain::PlanKnowledgeRole::Prerequisite => ("前置", theme.yellow),
+                    ueberneon_domain::PlanKnowledgeRole::Supporting => {
+                        ("支撑", theme.muted_foreground)
+                    }
+                    ueberneon_domain::PlanKnowledgeRole::Optional => {
+                        ("可选", theme.muted_foreground)
+                    }
+                };
+                let (status_label, status_color) = match r.status {
+                    ueberneon_domain::PlanKnowledgeStatus::NotStarted => {
+                        ("未开始", theme.muted_foreground)
+                    }
+                    ueberneon_domain::PlanKnowledgeStatus::Learning => ("学习中", theme.blue),
+                    ueberneon_domain::PlanKnowledgeStatus::Understood => ("已理解", theme.green),
+                    ueberneon_domain::PlanKnowledgeStatus::Verified => ("已验证", theme.green),
+                };
+                let pk_id = r.id.clone();
+                let pk_id2 = r.id.clone();
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().font_semibold().child(r.title.clone()))
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(role_color)
+                            .text_color(theme.background)
+                            .child(role_label),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(status_color)
+                            .text_color(theme.background)
+                            .child(status_label),
+                    )
+                    .child(
+                        Button::new(format!("advance-pknow-{pk_id}"))
+                            .xsmall()
+                            .label(r.status.next().label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.advance_plan_knowledge(pk_id.clone(), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("remove-pknow-{pk_id2}"))
+                            .xsmall()
+                            .label("移除")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_plan_knowledge(pk_id2.clone(), cx);
+                            })),
+                    )
+            }))
+            .child(
+                h_flex().gap_2().child(
+                    Button::new("add-selected-to-plan")
+                        .small()
+                        .label(format!("把选中概念「{selected}」加入计划"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_selected_concept_to_plan(cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// One plan open: goal, outcomes, and the stage/task tree.
     fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3108,6 +3278,7 @@ impl WorkspaceView {
                                 })),
                         )
                     })
+                    .child(self.plan_knowledge_section(cx))
                     .child(self.plan_materials_section(cx))
                     .children(self.plan_stages.iter().map(|block| {
                         let stage = &block.stage;
