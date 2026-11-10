@@ -17,7 +17,7 @@
 | Phase 1 工程基础 | ✅ |
 | Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
 | Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
-| Phase 4 Progressive Ingestion | 🟡 Level 1 扫描 + 候选 + 证据 + 沉淀闭环；缺 L2/L3 |
+| Phase 4 Progressive Ingestion | 🟡 Level 1 全书扫描 + **Level 2 按章深化** + 候选沉淀闭环；缺 L3 |
 | Phase 5 Agent Workspace | 🟡 仅 LLM 客户端 + 扫描工作流；无对话/上下文组装 |
 | Phase 6 Proposal System | 🟡 候选沉淀走显式用户操作；无 diff/撤销 |
 | Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
@@ -208,7 +208,21 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 - UI：候选页签 + 置信度/来源页/章节 + 「沉淀到 Wiki」/「拒绝」
 - 沉淀：候选 → 概念 + 页面 + 来源页码，唯一路径且由用户点击触发
 
-**未做**：Level 2 章节级分析、Level 3 深度整理、`candidate_relations`（候选间关系）。
+### 4-B Level 2 按章深化 ✅ 已完成
+
+| 能力 | 实现 |
+|---|---|
+| 作用域 | 单个 `document_sections` 章节（按章取块，长章按段落切分） |
+| 抽取 | 概念 + **命题/定理**（显式 `type` 字段） |
+| 概念关系 | `candidate_relations`（source/target 必须是本次抽到的概念，否则丢弃） |
+| 前置知识 | 提交为 **`proposed`** `knowledge_relations`；Wiki 缺概念则计入跳过 |
+| 上下文 | 把现有 Wiki 概念名与已抽候选名一起喂给模型，减少重复概念 |
+| 幂等 | 重复深化不重复建关系；候选按 (material,title) upsert |
+| 触发 | 候选页签的章节芯片，用户点击 |
+
+**关键约束**：proposed 关系不进入前置链遍历，测试 `prerequisites_become_proposed_relations_only` 固定了「提出 → 用户接受 → 才可遍历」这条路径。
+
+**未做**：Level 3 深度整理（严谨推导、证明检查、跨教材对照）、候选关系的审核 UI。
 
 ### 5-A Agent Workspace 最小版
 
