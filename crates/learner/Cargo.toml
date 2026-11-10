@@ -1,0 +1,10 @@
+[package]
+name = "ueberneon-learner"
+version = "0.1.0"
+edition = "2024"
+description = "Learner Wiki service (states, abilities, evidence)"
+
+[dependencies]
+ueberneon-domain = { path = "../domain" }
+ueberneon-storage = { path = "../storage" }
+anyhow = { workspace = true }

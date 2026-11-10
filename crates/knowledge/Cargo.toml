@@ -1,0 +1,10 @@
+[package]
+name = "ueberneon-knowledge"
+version = "0.1.0"
+edition = "2024"
+description = "Knowledge Wiki service (Concepts, WikiPages, relations)"
+
+[dependencies]
+ueberneon-domain = { path = "../domain" }
+ueberneon-storage = { path = "../storage" }
+anyhow = { workspace = true }
