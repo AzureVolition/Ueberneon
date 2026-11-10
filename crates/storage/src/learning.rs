@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use ueberneon_domain::{
     GoalConstraints, Id, LearningGoal, LearningOutcome, LearningPlan, LearningStage, LearningTask,
     PlanKnowledgeRole, PlanKnowledgeStatus, PlanStatus, StageStatus, TaskStatus, TaskType,
-    Timestamp,
+    Timestamp, WorkingNote,
 };
 
 use crate::store::Store;
@@ -681,6 +681,93 @@ impl Store {
             .execute("DELETE FROM plan_knowledge WHERE id = ?1", params![pk_id])?;
         Ok(())
     }
+
+    // ── working notes ─────────────────────────────────────────────────────
+    //
+    // Free-form study notes. Not structured knowledge: the user writes, the
+    // Agent can later help turn notes into candidates or proposals.
+
+    pub fn add_working_note(
+        &self,
+        plan_id: &str,
+        title: Option<&str>,
+        content: &str,
+    ) -> Result<WorkingNote> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        let content = content.trim();
+        if content.is_empty() {
+            return Err(anyhow!("笔记内容不能为空"));
+        }
+        let note = WorkingNote {
+            id: Store::next_id("note"),
+            plan_id: plan_id.to_string(),
+            title: title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            content: content.to_string(),
+            created_at: now(),
+            updated_at: now(),
+        };
+        let t = ts(now());
+        self.conn().execute(
+            "INSERT INTO working_notes (id,plan_id,title,content,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?5)",
+            params![note.id, note.plan_id, note.title, note.content, t],
+        )?;
+        Ok(note)
+    }
+
+    pub fn working_notes(&self, plan_id: &str) -> Result<Vec<WorkingNote>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,plan_id,title,content,created_at,updated_at
+             FROM working_notes WHERE plan_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![plan_id], |row| {
+                Ok(WorkingNote {
+                    id: row.get(0)?,
+                    plan_id: row.get(1)?,
+                    title: row.get(2)?,
+                    content: row.get(3)?,
+                    created_at: parse_ts(&row.get::<_, String>(4)?),
+                    updated_at: parse_ts(&row.get::<_, String>(5)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_working_note(
+        &self,
+        note_id: &str,
+        title: Option<&str>,
+        content: &str,
+    ) -> Result<()> {
+        let content = content.trim();
+        if content.is_empty() {
+            return Err(anyhow!("笔记内容不能为空"));
+        }
+        self.conn().execute(
+            "UPDATE working_notes SET title = ?2, content = ?3, updated_at = ?4 WHERE id = ?1",
+            params![
+                note_id,
+                title.map(str::trim).filter(|s| !s.is_empty()),
+                content,
+                ts(now()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_working_note(&self, note_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM working_notes WHERE id = ?1", params![note_id])?;
+        Ok(())
+    }
 }
 
 /// One row of a plan's knowledge scope, with the referenced title resolved.
@@ -1046,5 +1133,47 @@ mod tests {
             s.add_plan_candidate(&plan.id, "nope", PlanKnowledgeRole::Target, 0)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn working_notes_round_trip_and_cascade_with_the_plan() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+
+        let note = s
+            .add_working_note(
+                &plan.id,
+                Some("对特征值的理解"),
+                "特征值描述线性变换对某个特殊方向的缩放。",
+            )
+            .unwrap();
+        assert_eq!(note.title.as_deref(), Some("对特征值的理解"));
+
+        let notes = s.working_notes(&plan.id).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].content, "特征值描述线性变换对某个特殊方向的缩放。");
+
+        s.update_working_note(
+            &note.id,
+            Some("对特征值的理解"),
+            "修正：特征值是标量，不是方向。",
+        )
+        .unwrap();
+        let notes = s.working_notes(&plan.id).unwrap();
+        assert_eq!(notes[0].content, "修正：特征值是标量，不是方向。");
+
+        s.delete_working_note(&note.id).unwrap();
+        assert!(s.working_notes(&plan.id).unwrap().is_empty());
+
+        // Empty content is refused.
+        assert!(s.add_working_note(&plan.id, None, "  ").is_err());
+
+        // Deleting the plan cascades its notes away.
+        let n2 = s.add_working_note(&plan.id, None, "临时").unwrap();
+        let _ = n2;
+        s.delete_plan(&plan.id).unwrap();
+        assert!(s.working_notes(&plan.id).unwrap().is_empty());
     }
 }

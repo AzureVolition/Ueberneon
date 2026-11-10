@@ -943,3 +943,15 @@ impl PlanKnowledgeStatus {
         }
     }
 }
+
+/// A free-form note captured during study. Not structured knowledge — the
+/// Agent can later help turn it into candidates or proposals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkingNote {
+    pub id: Id,
+    pub plan_id: Id,
+    pub title: Option<String>,
+    pub content: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
