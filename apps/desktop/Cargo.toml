@@ -1,0 +1,15 @@
+[package]
+name = "ueberneon-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Personal Knowledge OS — GPUI Kit desktop app"
+
+[dependencies]
+gpui-kit = { workspace = true }
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+anyhow = { workspace = true }
+ueberneon-domain = { path = "../../crates/domain" }
+ueberneon-storage = { path = "../../crates/storage" }
+ueberneon-knowledge = { path = "../../crates/knowledge" }
+ueberneon-learner = { path = "../../crates/learner" }
+ueberneon-pdf = { path = "../../crates/pdf" }
