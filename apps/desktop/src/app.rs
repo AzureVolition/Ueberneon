@@ -27,6 +27,7 @@ use ueberneon_agent::chat::{
 };
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
+use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
 use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
@@ -46,12 +47,26 @@ pub enum CenterPane {
     Chat,
     Learner,
     Proposals,
+    Learning,
 }
 
 pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
     pub status: LearnerStatus,
+}
+
+/// A learning plan plus its derived progress.
+pub struct PlanRow {
+    pub plan: ueberneon_domain::LearningPlan,
+    pub progress: ueberneon_storage::learning::Progress,
+}
+
+/// A stage with its tasks, ready to render.
+pub struct StageBlock {
+    pub stage: ueberneon_domain::LearningStage,
+    pub tasks: Vec<ueberneon_domain::LearningTask>,
+    pub progress: ueberneon_storage::learning::Progress,
 }
 
 /// One rendered conversation turn.
@@ -212,6 +227,15 @@ pub struct WorkspaceView {
     verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
     verifier_label: String,
 
+    // ── Learning Space ──
+    plans: Vec<PlanRow>,
+    /// Currently open plan (index into `plans`).
+    open_plan: Option<usize>,
+    plan_stages: Vec<StageBlock>,
+    plan_goal_input: Entity<InputState>,
+    /// True while the Agent is generating a plan.
+    planning: bool,
+
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
@@ -264,6 +288,7 @@ impl WorkspaceView {
         material_search: Entity<InputState>,
         chat_input: Entity<InputState>,
         evidence_input: Entity<InputState>,
+        plan_goal_input: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -295,6 +320,11 @@ impl WorkspaceView {
             open_proposal: None,
             verifier: verifier_handle,
             verifier_label,
+            plans: Vec::new(),
+            open_plan: None,
+            plan_stages: Vec::new(),
+            plan_goal_input,
+            planning: false,
             editor,
             search,
             new_concept,
@@ -374,6 +404,7 @@ impl WorkspaceView {
 
         view.reload_materials(cx);
         view.reload_pending_relations(cx);
+        view.reload_plans(cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
@@ -911,6 +942,175 @@ impl WorkspaceView {
                 self.reload_learner(cx);
             }
             Err(e) => self.status = format!("记录证据失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn reload_plans(&mut self, cx: &mut Context<Self>) {
+        match self.material.store().list_plans() {
+            Ok(plans) => {
+                self.plans = plans
+                    .into_iter()
+                    .map(|plan| {
+                        let progress = self
+                            .material
+                            .store()
+                            .plan_progress(&plan.id)
+                            .unwrap_or_default();
+                        PlanRow { plan, progress }
+                    })
+                    .collect();
+            }
+            Err(e) => self.status = format!("读取学习计划失败: {e}"),
+        }
+        if let Some(ix) = self.open_plan {
+            self.reload_plan_detail(ix, cx);
+        }
+        cx.notify();
+    }
+
+    fn reload_plan_detail(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.plans.get(index) else {
+            self.plan_stages.clear();
+            return;
+        };
+        let store = self.material.store();
+        let tasks = store.tasks(&row.plan.id).unwrap_or_default();
+        let stages = store.stages(&row.plan.id).unwrap_or_default();
+        self.plan_stages = stages
+            .into_iter()
+            .map(|stage| {
+                let stage_tasks: Vec<_> = tasks
+                    .iter()
+                    .filter(|t| t.stage_id.as_deref() == Some(stage.id.as_str()))
+                    .cloned()
+                    .collect();
+                let progress = store.stage_progress(&stage.id).unwrap_or_default();
+                StageBlock {
+                    stage,
+                    tasks: stage_tasks,
+                    progress,
+                }
+            })
+            .collect();
+        cx.notify();
+    }
+
+    fn open_plan(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.open_plan = Some(index);
+        self.reload_plan_detail(index, cx);
+        cx.notify();
+    }
+
+    fn toggle_task(&mut self, task_id: &str, done: bool, cx: &mut Context<Self>) {
+        use ueberneon_domain::TaskStatus;
+        let status = if done {
+            TaskStatus::Completed
+        } else {
+            TaskStatus::Available
+        };
+        match self.material.store().set_task_status(task_id, status) {
+            Ok(()) => {
+                if let Some(ix) = self.open_plan {
+                    self.reload_plans(cx);
+                    self.reload_plan_detail(ix, cx);
+                }
+            }
+            Err(e) => self.status = format!("更新任务失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Ask the Agent to turn the typed goal into a plan draft.
+    fn generate_plan(&mut self, cx: &mut Context<Self>) {
+        if self.planning {
+            return;
+        }
+        let goal_text = self.plan_goal_input.read(cx).value().trim().to_string();
+        if goal_text.is_empty() {
+            self.status = "先写一句学习目标".into();
+            cx.notify();
+            return;
+        }
+        let config = match LlmConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("{e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_label = Some(config.label());
+        self.planning = true;
+        self.status = format!("正在为「{goal_text}」规划学习路径…");
+        cx.notify();
+
+        let store = self.material.store_arc();
+        let knowledge = self.knowledge.clone();
+        let goal = ueberneon_domain::LearningGoal {
+            topic: goal_text.clone(),
+            description: None,
+            outcomes: Vec::new(),
+            constraints: ueberneon_domain::GoalConstraints::default(),
+        };
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_with_llm(config, |provider| async move {
+                        plan_gen::generate_plan(
+                            store,
+                            knowledge,
+                            provider,
+                            &goal,
+                            PlanOptions::default(),
+                        )
+                        .await
+                    })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.planning = false;
+                match result {
+                    Ok((outcome, _draft)) => {
+                        this.status = outcome.summary(&goal_text);
+                        // Cannot clear the input here (no `Window` in this
+                        // callback); the field is cleared by the user or reused
+                        // as-is, which is harmless — the plan is already made.
+                        this.reload_plans(cx);
+                        if let Some(ix) =
+                            this.plans.iter().position(|r| r.plan.id == outcome.plan_id)
+                        {
+                            this.open_plan = Some(ix);
+                            this.reload_plan_detail(ix, cx);
+                        }
+                        this.center = CenterPane::Learning;
+                    }
+                    Err(e) => this.status = format!("生成计划失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Activate a draft so it can be studied.
+    fn activate_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(row) = self.plans.get(ix) else {
+            return;
+        };
+        let id = row.plan.id.clone();
+        match self
+            .material
+            .store()
+            .set_plan_status(&id, ueberneon_domain::PlanStatus::Active)
+        {
+            Ok(()) => {
+                self.status = "计划已启动".into();
+                self.reload_plans(cx);
+            }
+            Err(e) => self.status = format!("启动失败: {e}"),
         }
         cx.notify();
     }
@@ -1643,6 +1843,7 @@ impl WorkspaceView {
                     .child("Knowledge")
                     .child("Learner")
                     .child("Materials")
+                    .child("Learning")
                     .child("Agent"),
             )
     }
@@ -1841,6 +2042,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let is_wiki = self.center == CenterPane::Wiki;
         let is_material = self.center == CenterPane::Material;
+        let is_learning = self.center == CenterPane::Learning;
         let title = self
             .selected_row()
             .map(|r| match &r.page {
@@ -1884,6 +2086,7 @@ impl WorkspaceView {
                         self.center == CenterPane::Candidates,
                         cx,
                     ))
+                    .child(self.tab_button("学习", CenterPane::Learning, is_learning, cx))
                     .child(self.tab_button(
                         "对话",
                         CenterPane::Chat,
@@ -1955,6 +2158,8 @@ impl WorkspaceView {
                 self.learner_view(cx)
             } else if self.center == CenterPane::Proposals {
                 self.proposals_view(cx)
+            } else if is_learning {
+                self.learning_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -1995,6 +2200,7 @@ impl WorkspaceView {
                     CenterPane::Chat => this.reload_chat(cx),
                     CenterPane::Learner => this.reload_learner(cx),
                     CenterPane::Proposals => this.reload_proposals(cx),
+                    CenterPane::Learning => this.reload_plans(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -2338,6 +2544,349 @@ impl WorkspaceView {
                                 .child(format!(
                                     "没有待审提案。选中一个概念后点「深度整理当前概念」                                     （当前选中：{selected_title}），Agent 会收集所有材料里的                                     相关段落、写出推导与常见误区，然后生成提案等你审核。"
                                 )),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Learning Space: goal → plan → stages/tasks → material references.
+    ///
+    /// The plan is a *draft* until the user activates it, and tasks are the
+    /// only thing that drive progress here — curated knowledge lives elsewhere.
+    fn learning_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let open = self.open_plan;
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .when_some(open, |this, _| {
+                        this.child(
+                            Button::new("back-to-plans")
+                                .small()
+                                .label("← 计划列表")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_plan = None;
+                                    this.reload_plans(cx);
+                                })),
+                        )
+                    })
+                    .when(open.is_none(), |this| {
+                        this.child(
+                            div()
+                                .w(px(320.))
+                                .child(Input::new(&self.plan_goal_input).small()),
+                        )
+                        .child(
+                            Button::new("generate-plan")
+                                .small()
+                                .label(if self.planning {
+                                    "规划中…"
+                                } else {
+                                    "生成计划"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.generate_plan(cx))),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child("输入一句学习目标，Agent 研究主题并给出可执行计划"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 个计划", self.plans.len())),
+                    ),
+            )
+            .child(match open {
+                Some(ix) => self.learning_detail(ix, cx),
+                None => self.learning_list(cx),
+            })
+            .into_any_element()
+    }
+
+    /// Plan list: the entry point. No plan is auto-activated.
+    fn learning_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+
+        v_flex()
+            .id("plan-list")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_2()
+            .when(self.plans.is_empty(), |this| {
+                this.child(
+                    div()
+                        .p_3()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "还没有学习计划。输入一个主题，Agent 会研究该领域并生成阶段与任务草案。",
+                        ),
+                )
+            })
+            .children(self.plans.iter().enumerate().map(|(ix, row)| {
+                let (label, color) = plan_status_badge(row.plan.status, cx);
+                let p = row.progress;
+                let topic = row
+                    .plan
+                    .goal
+                    .topic
+                    .clone();
+                h_flex()
+                    .id(("plan", ix))
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .justify_between()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(row.plan.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(color)
+                                            .text_color(theme.background)
+                                            .child(label),
+                                    ),
+                            )
+                            .when(!topic.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(topic),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} / {} 任务", p.done, p.total)),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(if p.is_complete() {
+                                        theme.green
+                                    } else {
+                                        theme.blue
+                                    })
+                                    .child(format!("{}%", p.percent())),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_plan(ix, cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// One plan open: goal, outcomes, and the stage/task tree.
+    fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(row) = self.plans.get(index) else {
+            return v_flex()
+                .size_full()
+                .child(div().p_3().text_xs().child("计划不存在"))
+                .into_any_element();
+        };
+        let plan = row.plan.clone();
+        let (label, color) = plan_status_badge(plan.status, cx);
+        let is_draft = plan.status == ueberneon_domain::PlanStatus::Draft;
+        let p = row.progress;
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_base().font_semibold().child(plan.title.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(color)
+                            .text_color(theme.background)
+                            .child(label),
+                    )
+                    .when(is_draft, |this| {
+                        this.child(
+                            Button::new("activate-plan")
+                                .small()
+                                .label("启动计划")
+                                .on_click(cx.listener(|this, _, _, cx| this.activate_plan(cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} / {} 任务 · {}%", p.done, p.total, p.percent())),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("plan-detail")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .when_some(plan.description.clone(), |this, desc| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(desc),
+                        )
+                    })
+                    .when(!plan.goal.outcomes.is_empty(), |this| {
+                        this.child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_xs().font_semibold().child("学习成果"))
+                                .children(plan.goal.outcomes.iter().map(|o| {
+                                    h_flex()
+                                        .gap_2()
+                                        .text_xs()
+                                        .child(div().child("·"))
+                                        .child(div().child(o.description.clone()))
+                                        .when_some(o.target_ability, |this, a| {
+                                            this.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .rounded(px(4.))
+                                                    .bg(theme.muted)
+                                                    .child(ability_label(a)),
+                                            )
+                                        })
+                                })),
+                        )
+                    })
+                    .children(self.plan_stages.iter().map(|block| {
+                        let stage = &block.stage;
+                        let sp = block.progress;
+                        v_flex()
+                            .gap_2()
+                            .p_3()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().font_semibold().child(format!(
+                                        "{}. {}",
+                                        stage.order + 1,
+                                        stage.title
+                                    )))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.muted)
+                                            .child(stage_status_label(stage.status)),
+                                    )
+                                    .child(
+                                        div()
+                                            .ml_auto()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("{} / {}", sp.done, sp.total)),
+                                    ),
+                            )
+                            .when(!stage.objective.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(stage.objective.clone()),
+                                )
+                            })
+                            .children(block.tasks.iter().map(|task| {
+                                let done = task.status.is_done();
+                                let task_id = task.id.clone();
+                                h_flex()
+                                    .gap_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .child(
+                                        Button::new(format!("task-toggle-{task_id}"))
+                                            .xsmall()
+                                            .label(if done { "✓" } else { "○" })
+                                            .when(done, |b| b.primary())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_task(&task_id, !done, cx);
+                                            })),
+                                    )
+                                    .child(div().child(task.title.clone()))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.muted)
+                                            .child(task.task_type.label()),
+                                    )
+                                    .when_some(task.estimated_minutes, |this, m| {
+                                        this.child(
+                                            div()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{m} 分钟")),
+                                        )
+                                    })
+                                    .when(!task.depends_on.is_empty(), |this| {
+                                        this.child(
+                                            div().text_color(theme.muted_foreground).child(
+                                                format!("前置 {} 项", task.depends_on.len()),
+                                            ),
+                                        )
+                                    })
+                            }))
+                    }))
+                    .when(self.plan_stages.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("这个计划还没有阶段。生成计划时 Agent 会填充阶段与任务。"),
                         )
                     }),
             )
@@ -3641,6 +4190,33 @@ fn learner_status_label(status: ueberneon_domain::LearnerStatus) -> &'static str
     }
 }
 
+fn plan_status_badge(
+    status: ueberneon_domain::PlanStatus,
+    cx: &mut Context<WorkspaceView>,
+) -> (&'static str, gpui::Hsla) {
+    use ueberneon_domain::PlanStatus as P;
+    let theme = cx.theme();
+    match status {
+        P::Draft => ("草稿", theme.muted_foreground),
+        P::Planning => ("规划中", theme.blue),
+        P::Ready => ("就绪", theme.blue),
+        P::Active => ("进行中", theme.green),
+        P::Paused => ("已暂停", theme.yellow),
+        P::Completed => ("已完成", theme.green),
+        P::Archived => ("已归档", theme.muted_foreground),
+    }
+}
+
+fn stage_status_label(status: ueberneon_domain::StageStatus) -> &'static str {
+    use ueberneon_domain::StageStatus as S;
+    match status {
+        S::Locked => "未解锁",
+        S::Available => "可开始",
+        S::Active => "进行中",
+        S::Completed => "已完成",
+    }
+}
+
 fn ability_label(ability: ueberneon_domain::Ability) -> &'static str {
     use ueberneon_domain::Ability as A;
     match ability {
@@ -3769,6 +4345,7 @@ pub fn build(
     let material_search = cx.new(|cx| InputState::new(window, cx));
     let chat_input = cx.new(|cx| InputState::new(window, cx));
     let evidence_input = cx.new(|cx| InputState::new(window, cx));
+    let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -3781,6 +4358,7 @@ pub fn build(
             material_search,
             chat_input,
             evidence_input,
+            plan_goal_input,
             window,
             cx,
         )
