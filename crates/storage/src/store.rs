@@ -2631,3 +2631,93 @@ impl Store {
         Ok(count)
     }
 }
+
+// ── Reviewing proposed relations ───────────────────────────────────────────
+
+/// A proposed relation, resolved for review: concept titles instead of ids, and
+/// the原文 pages that justify it.
+#[derive(Debug, Clone)]
+pub struct ProposedRelationRow {
+    pub id: Id,
+    pub source_id: Id,
+    pub source_title: String,
+    pub target_id: Id,
+    pub target_title: String,
+    pub relation_type: KnowledgeRelationType,
+    pub confidence: Option<f64>,
+    pub created_at: Timestamp,
+    /// `(material_id, page)` pairs, so the reviewer can jump to the source.
+    pub evidence: Vec<(Id, u32)>,
+}
+
+impl Store {
+    /// Proposed relations with titles and evidence pages, newest first.
+    pub fn list_proposed_relations(&self) -> Result<Vec<ProposedRelationRow>> {
+        let rows = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT r.id,r.source_id,s.title,r.target_id,t.title,r.relation_type,
+                        r.confidence,r.created_at
+                 FROM knowledge_relations r
+                 JOIN concepts s ON s.id = r.source_id
+                 JOIN concepts t ON t.id = r.target_id
+                 WHERE r.status = 'proposed'
+                 ORDER BY r.created_at DESC",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(ProposedRelationRow {
+                    id: row.get(0)?,
+                    source_id: row.get(1)?,
+                    source_title: row.get(2)?,
+                    target_id: row.get(3)?,
+                    target_title: row.get(4)?,
+                    relation_type: KnowledgeRelationType::from_str_lossy(&row.get::<_, String>(5)?),
+                    confidence: row.get(6)?,
+                    created_at: parse_ts(&row.get::<_, String>(7)?),
+                    evidence: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut out = Vec::with_capacity(rows.len());
+        for mut relation in rows {
+            relation.evidence = self.relation_evidence_pages(&relation.id)?;
+            out.push(relation);
+        }
+        Ok(out)
+    }
+
+    /// `(material_id, page)` for each evidence block of a relation.
+    pub fn relation_evidence_pages(&self, relation_id: &str) -> Result<Vec<(Id, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT v.material_id, CAST(json_extract(b.locator_json,'$.page') AS INTEGER)
+             FROM knowledge_relation_evidence e
+             JOIN document_blocks b ON b.id = e.block_id
+             JOIN processing_runs r ON r.id = b.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
+             WHERE e.relation_id = ?1
+               AND json_extract(b.locator_json,'$.page') IS NOT NULL
+             ORDER BY 2",
+        )?;
+        let rows = stmt
+            .query_map(params![relation_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(m, p)| (m, p.max(0) as u32))
+            .collect())
+    }
+
+    pub fn proposed_relation_total(&self) -> Result<i64> {
+        let count = self.conn().query_row(
+            "SELECT COUNT(*) FROM knowledge_relations WHERE status = 'proposed'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    }
+}
