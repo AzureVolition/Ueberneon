@@ -6,6 +6,10 @@ description = "Material Space (import, parsing, document model, source location)
 
 [dependencies]
 ueberneon-domain = { path = "../domain" }
+ueberneon-storage = { path = "../storage" }
+ueberneon-pdf = { path = "../pdf" }
 anyhow = { workspace = true }
-async-trait = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"

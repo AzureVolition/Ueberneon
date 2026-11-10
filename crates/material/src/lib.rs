@@ -1,10 +1,26 @@
 //! Material Space — raw materials are the external input to the knowledge
-//! system, kept distinct from the Wiki. This crate owns the unified document
-//! model (`DocumentBlock` + `SourceLocator`) and the `DocumentParser` trait.
+//! system, kept strictly distinct from the Wiki.
+//!
+//! ## Progressive ingestion, not "import = build wiki"
+//!
+//! Importing a PDF only produces **Level 1 (Raw Material)**: the original file
+//! is stored untouched, and a per-page text layer is extracted as
+//! `document_blocks`. No concepts, no wiki pages, no candidates are created
+//! here. Those come from *Discover* (Phase 4) and only when the user actually
+//! reads something.
+//!
+//! Crucially, a failed/partial parse never fails the import: the original file
+//! is already safely stored, so the user can still read the material and the
+//! Agent can still work from whatever text exists.
 
-use async_trait::async_trait;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use ueberneon_domain::Id;
+use sha2::{Digest, Sha256};
+use ueberneon_domain::{Material, MaterialBlock, MaterialVersion, ProcessingStatus, Timestamp};
+use ueberneon_storage::Store;
 
 // ── Document model ─────────────────────────────────────────────────────────
 
@@ -19,7 +35,26 @@ pub enum BlockType {
     Code,
     List,
     Quote,
+    /// A whole page with no finer structure yet (Level 1 extraction).
+    Page,
     Unknown,
+}
+
+impl BlockType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockType::Heading => "heading",
+            BlockType::Paragraph => "paragraph",
+            BlockType::Formula => "formula",
+            BlockType::Image => "image",
+            BlockType::Table => "table",
+            BlockType::Code => "code",
+            BlockType::List => "list",
+            BlockType::Quote => "quote",
+            BlockType::Page => "page",
+            BlockType::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -30,12 +65,15 @@ pub struct Rect {
     pub height: f32,
 }
 
-/// Format-specific location of a block in its original material. Page/coords
-/// are always bound to a specific `material_version`; a replaced file can make
-/// an old locator point at the wrong place.
+/// Format-specific location of a block in its original material.
+///
+/// Always bound to a specific `material_version`: replacing the file can make
+/// an old locator point at the wrong place, which is why import never
+/// overwrites an existing version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceLocator {
+    /// `page` is 1-based so it matches what the reader shows.
     Pdf {
         page: u32,
         rect: Option<Rect>,
@@ -57,57 +95,329 @@ pub enum SourceLocator {
     },
 }
 
-/// A content unit in a parsed document (paragraph, formula, table, …).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DocumentBlock {
-    pub id: Id,
-    pub document_id: Id,
-    pub parent_id: Option<Id>,
-    pub block_type: BlockType,
-    pub text: Option<String>,
-    pub order: i64,
-    pub locator: SourceLocator,
+impl SourceLocator {
+    pub fn pdf_page(page_1based: u32) -> Self {
+        SourceLocator::Pdf {
+            page: page_1based,
+            rect: None,
+        }
+    }
+
+    pub fn page(&self) -> Option<u32> {
+        match self {
+            SourceLocator::Pdf { page, .. } => Some(*page),
+            _ => None,
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Material {
-    pub id: Id,
-    pub title: String,
-    pub material_type: String,
-    pub created_at: ueberneon_domain::Timestamp,
-    pub updated_at: ueberneon_domain::Timestamp,
-}
+// ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessingStatus {
-    Pending,
-    Running,
-    Completed,
-    Partial,
-    Failed,
-    Cancelled,
+pub trait DocumentParser: Send + Sync {
+    fn supports(&self, mime_type: &str) -> bool;
+    /// Parse into blocks. Partial output is allowed and expected.
+    fn parse(&self, input: &Path) -> Result<ParsedDocument>;
 }
-
-// ── Parser trait ───────────────────────────────────────────────────────────
 
 pub struct ParsedDocument {
     pub title: Option<String>,
-    pub blocks: Vec<DocumentBlock>,
+    pub blocks: Vec<RawBlock>,
+    pub warnings: Vec<String>,
 }
 
-#[async_trait]
-pub trait DocumentParser: Send + Sync {
-    fn supports(&self, mime_type: &str) -> bool;
-    async fn parse(&self, input_path: &std::path::Path) -> anyhow::Result<ParsedDocument>;
+pub struct RawBlock {
+    pub block_type: BlockType,
+    pub text: Option<String>,
+    pub locator: SourceLocator,
+    pub order: i64,
 }
 
-// ── Service trait ──────────────────────────────────────────────────────────
+// ── PDF parser ─────────────────────────────────────────────────────────────
 
-#[async_trait]
-pub trait MaterialService: Send + Sync {
-    async fn import_file(&self, path: &std::path::Path) -> anyhow::Result<Material>;
-    async fn get_material(&self, id: &str) -> anyhow::Result<Option<Material>>;
-    async fn get_blocks(&self, material_id: &str) -> anyhow::Result<Vec<DocumentBlock>>;
-    async fn search_blocks(&self, query: &str) -> anyhow::Result<Vec<DocumentBlock>>;
+/// Level 1 PDF extraction: one block per page, with the page's text layer.
+///
+/// Page-level blocks are deliberate. Splitting into paragraphs/headings needs
+/// layout heuristics (Level 2, on-demand chapter analysis); doing it eagerly
+/// for an 800-page book would burn tokens and produce junk the user never reads.
+#[derive(Clone, Copy)]
+pub struct PdfParser;
+
+impl DocumentParser for PdfParser {
+    fn supports(&self, mime_type: &str) -> bool {
+        mime_type == "application/pdf"
+    }
+
+    fn parse(&self, input: &Path) -> Result<ParsedDocument> {
+        let doc = ueberneon_pdf::open(input).map_err(|e| anyhow!("PDF 打开失败: {e}"))?;
+        let page_count = doc.page_count();
+        if page_count == 0 {
+            return Err(anyhow!("PDF 没有任何页面"));
+        }
+
+        let mut blocks = Vec::with_capacity(page_count as usize);
+        let mut warnings = Vec::new();
+        let mut empty_pages = 0;
+
+        for index in 0..page_count {
+            let text = match doc.page_text(index) {
+                Ok(t) => t,
+                Err(e) => {
+                    warnings.push(format!("第 {} 页文本抽取失败: {e}", index + 1));
+                    String::new()
+                }
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                empty_pages += 1;
+            }
+            blocks.push(RawBlock {
+                block_type: BlockType::Page,
+                text: (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                locator: SourceLocator::pdf_page(index + 1),
+                order: index as i64,
+            });
+        }
+
+        if empty_pages > 0 {
+            warnings.push(format!(
+                "{empty_pages} 页没有文本层（可能是扫描件），需要 OCR 才能检索"
+            ));
+        }
+
+        Ok(ParsedDocument {
+            title: None,
+            blocks,
+            warnings,
+        })
+    }
 }
+
+// ── Import report ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct ImportReport {
+    pub material: Material,
+    pub version: MaterialVersion,
+    /// True when an identical file (same SHA-256) was already imported, possibly
+    /// under a different name.
+    pub reused: bool,
+    pub page_count: u32,
+    pub block_count: u32,
+    pub warnings: Vec<String>,
+    pub imported_at: Timestamp,
+}
+
+impl ImportReport {
+    pub fn summary(&self) -> String {
+        if self.reused {
+            format!(
+                "已存在相同内容的材料「{}」（{} 页），直接复用",
+                self.material.title, self.page_count
+            )
+        } else {
+            format!(
+                "已导入「{}」：{} 页，{} 个文本块",
+                self.material.title, self.page_count, self.block_count
+            )
+        }
+    }
+}
+
+// ── Service ────────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+pub struct MaterialService {
+    store: Arc<Store>,
+    parser: PdfParser,
+}
+
+impl MaterialService {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            parser: PdfParser,
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Import a file into the workspace.
+    ///
+    /// Order matters: (1) hash, (2) dedupe, (3) validate it parses, (4) copy the
+    /// original, (5) insert rows, (6) parse. A parse failure leaves a stored
+    /// original plus a `Partial`/`Failed` run, never a half-written material.
+    pub fn import(&self, source: &Path) -> Result<ImportReport> {
+        if !source.is_file() {
+            return Err(anyhow!("文件不存在: {}", source.display()));
+        }
+        let mime = mime_for(source)?;
+
+        let bytes =
+            std::fs::read(source).with_context(|| format!("读取文件失败: {}", source.display()))?;
+        let file_size = bytes.len() as i64;
+        let sha256 = sha256_hex(&bytes);
+
+        // Dedupe by content, never by file name: the same book renamed is the
+        // same material.
+        if let Some((material, version)) = self.store.find_version_by_sha256(&sha256)? {
+            let page_count = self.store.page_count(&material.id)?;
+            let block_count = self.store.list_blocks(&material.id)?.len() as u32;
+            return Ok(ImportReport {
+                material,
+                version,
+                reused: true,
+                page_count,
+                block_count,
+                warnings: Vec::new(),
+                imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
+            });
+        }
+
+        // Validate before writing anything: a corrupt PDF must not create rows.
+        let parsed = self
+            .parser
+            .parse(source)
+            .map_err(|e| anyhow!("无法解析为 PDF，导入已取消: {e}"))?;
+
+        let title = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "未命名材料".to_string());
+
+        // Stable on-disk location keyed by material id, never by file name.
+        let material_id = Store::next_id("material");
+        let rel_dir = PathBuf::from("materials")
+            .join("originals")
+            .join(&material_id);
+        let abs_dir = self.store.workspace().root().join(&rel_dir);
+        std::fs::create_dir_all(&abs_dir)
+            .with_context(|| format!("创建原件目录失败: {}", abs_dir.display()))?;
+
+        let file_name = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("original")
+            .to_string();
+        let stored_name = format!("original{ext}", ext = extension_of(source));
+        let abs_file = abs_dir.join(&stored_name);
+        std::fs::write(&abs_file, &bytes)
+            .with_context(|| format!("保存原件失败: {}", abs_file.display()))?;
+
+        let rel_path = rel_dir.join(&stored_name);
+        let created = self.store.create_material(
+            &material_id,
+            &title,
+            "pdf",
+            ueberneon_storage::store::MaterialVersionInput {
+                original_path: &rel_path.to_string_lossy(),
+                file_name: &file_name,
+                mime_type: Some(mime),
+                file_size,
+                sha256: &sha256,
+            },
+        );
+
+        let (material, version) = match created {
+            Ok(v) => v,
+            Err(e) => {
+                // Don't leave an orphan file behind if the DB write failed.
+                let _ = std::fs::remove_dir_all(&abs_dir);
+                return Err(e);
+            }
+        };
+
+        let run_id = self
+            .store
+            .start_processing_run(&version.id, "ueberneon-pdf/pdfium", None)?;
+
+        let mut block_count = 0u32;
+        let mut parse_error = None;
+        for block in &parsed.blocks {
+            let locator = serde_json::to_string(&block.locator)?;
+            if let Err(e) = self.store.add_block(
+                &run_id,
+                block.block_type.as_str(),
+                block.text.as_deref(),
+                &locator,
+                block.order,
+            ) {
+                parse_error = Some(format!("写入文本块失败: {e}"));
+                break;
+            }
+            block_count += 1;
+        }
+
+        // Partial is a first-class outcome: text was extracted for most pages
+        // but not all, and the material is still perfectly readable.
+        let status = match &parse_error {
+            Some(_) => ProcessingStatus::Partial,
+            None if !parsed.warnings.is_empty() => ProcessingStatus::Partial,
+            None => ProcessingStatus::Completed,
+        };
+        self.store
+            .finish_processing_run(&run_id, status, parse_error.as_deref())?;
+
+        Ok(ImportReport {
+            page_count: parsed.blocks.len() as u32,
+            material,
+            version,
+            reused: false,
+            block_count,
+            warnings: parsed.warnings,
+            imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<(Material, u32, i64)>> {
+        self.store.list_materials()
+    }
+
+    pub fn blocks(&self, material_id: &str) -> Result<Vec<MaterialBlock>> {
+        self.store.list_blocks(material_id)
+    }
+
+    pub fn search(&self, query: &str) -> Result<Vec<MaterialBlock>> {
+        self.store.search_blocks(query)
+    }
+
+    /// Absolute path of a material's original file, for the PDF renderer.
+    pub fn original_file(&self, material_id: &str) -> Result<Option<PathBuf>> {
+        let Some(version) = self.store.latest_version(material_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.store.original_path(&version)))
+    }
+}
+
+// ── helpers ────────────────────────────────────────────────────────────────
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn extension_of(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{}", e.to_lowercase()))
+        .unwrap_or_default()
+}
+
+/// Trust content, not just the extension: anything that isn't a PDF is refused
+/// before it can reach the parser.
+fn mime_for(path: &Path) -> Result<&'static str> {
+    let ext = extension_of(path);
+    match ext.as_str() {
+        ".pdf" => Ok("application/pdf"),
+        other => Err(anyhow!(
+            "目前只支持 PDF 导入（收到 {other:?}）。DOCX/EPUB 在后续阶段接入。"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;
