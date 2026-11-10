@@ -25,6 +25,7 @@ use gpui_kit::*;
 use ueberneon_agent::chat::{
     self, ChatReply, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind,
 };
+use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
@@ -43,6 +44,7 @@ pub enum CenterPane {
     Relations,
     Chat,
     Learner,
+    Proposals,
 }
 
 pub struct ConceptRow {
@@ -155,6 +157,13 @@ pub struct WorkspaceView {
     recognizing: bool,
     ocr_task: Option<gpui::Task<()>>,
 
+    /// Agent change proposals awaiting review.
+    proposals: Vec<ueberneon_storage::store::ProposalRow>,
+    /// True while a Level 3 run is in flight.
+    deepening: bool,
+    /// Body of the proposal currently expanded for inspection.
+    open_proposal: Option<String>,
+
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
@@ -231,6 +240,9 @@ impl WorkspaceView {
             formula_latex: None,
             recognizing: false,
             ocr_task: None,
+            proposals: Vec::new(),
+            deepening: false,
+            open_proposal: None,
             editor,
             search,
             new_concept,
@@ -847,6 +859,112 @@ impl WorkspaceView {
                 self.reload_learner(cx);
             }
             Err(e) => self.status = format!("记录证据失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn reload_proposals(&mut self, cx: &mut Context<Self>) {
+        match self.material.store().proposals(true) {
+            Ok(rows) => self.proposals = rows,
+            Err(e) => self.status = format!("读取提案失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Level 3: deep-curate the selected concept and file a proposal.
+    ///
+    /// Deliberately does *not* write the Wiki — the output is a proposal the
+    /// user reviews. A model-written derivation must never appear as fact.
+    fn deep_curate(&mut self, cx: &mut Context<Self>) {
+        if self.deepening {
+            return;
+        }
+        let Some(ix) = self.selected else {
+            self.status = "先选一个概念".into();
+            cx.notify();
+            return;
+        };
+        let concept_id = self.rows[ix].concept.id.clone();
+        let concept_title = self.rows[ix].concept.title.clone();
+
+        let config = match LlmConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("{e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_label = Some(config.label());
+        self.deepening = true;
+        self.status = format!("正在深度整理「{concept_title}」…");
+        cx.notify();
+
+        let store = self.material.store_arc();
+        let knowledge = self.knowledge.clone();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_with_llm(config, |provider| async move {
+                        deep::deep_curate(
+                            store,
+                            knowledge,
+                            provider,
+                            &concept_id,
+                            DeepOptions::default(),
+                        )
+                        .await
+                    })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.deepening = false;
+                match result {
+                    Ok(outcome) => {
+                        this.status = outcome.summary(&concept_title);
+                        this.reload_proposals(cx);
+                        this.center = CenterPane::Proposals;
+                    }
+                    Err(e) => this.status = format!("深度整理失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn apply_proposal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.proposals.get(index) else {
+            return;
+        };
+        let id = row.id.clone();
+        let title = row.page_title.clone().unwrap_or_else(|| "页面".into());
+        match self.material.store().apply_proposal(&id) {
+            Ok(report) => {
+                self.status = format!(
+                    "已应用提案「{title}」→ v{}（保存 {} 段推导，状态为待验证）",
+                    report.new_version, report.derivations_saved
+                );
+                self.reload_proposals(cx);
+                self.reload(window, cx);
+            }
+            Err(e) => self.status = format!("应用失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn reject_proposal(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.proposals.get(index) else {
+            return;
+        };
+        let id = row.id.clone();
+        match self.material.store().reject_proposal(&id) {
+            Ok(()) => {
+                self.status = "已拒绝该提案".into();
+                self.reload_proposals(cx);
+            }
+            Err(e) => self.status = format!("拒绝失败: {e}"),
         }
         cx.notify();
     }
@@ -1772,6 +1890,8 @@ impl WorkspaceView {
                 self.chat_view(cx)
             } else if self.center == CenterPane::Learner {
                 self.learner_view(cx)
+            } else if self.center == CenterPane::Proposals {
+                self.proposals_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -1811,6 +1931,7 @@ impl WorkspaceView {
                     CenterPane::Relations => this.reload_pending_relations(cx),
                     CenterPane::Chat => this.reload_chat(cx),
                     CenterPane::Learner => this.reload_learner(cx),
+                    CenterPane::Proposals => this.reload_proposals(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1892,6 +2013,210 @@ impl WorkspaceView {
                         })),
                 )
             })
+    }
+
+    /// Change proposals: what the Agent wants to change, and the decision.
+    fn proposals_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected_title = self
+            .selected_row()
+            .map(|r| r.concept.title.clone())
+            .unwrap_or_else(|| "未选择概念".into());
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} 条待审提案 · 应用后才会写入 Wiki",
+                                self.proposals.len()
+                            )),
+                    )
+                    .child(div().ml_auto())
+                    .child(
+                        Button::new("deep-curate")
+                            .small()
+                            .label(if self.deepening {
+                                "整理中…"
+                            } else {
+                                "深度整理当前概念"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.deep_curate(cx))),
+                    )
+                    .child(
+                        Button::new("reload-proposals")
+                            .small()
+                            .label("刷新")
+                            .on_click(cx.listener(|this, _, _, cx| this.reload_proposals(cx))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("proposal-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_2()
+                    .children(self.proposals.iter().enumerate().map(|(ix, row)| {
+                        let title = row.page_title.clone().unwrap_or_else(|| "（无页面）".into());
+                        let reason = row
+                            .payload
+                            .get("reason")
+                            .and_then(|r| r.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let body = row
+                            .payload
+                            .get("body")
+                            .and_then(|b| b.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let open_questions = row
+                            .payload
+                            .get("open_questions")
+                            .and_then(|q| q.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        let derivations = row
+                            .payload
+                            .get("derivations")
+                            .and_then(|d| d.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        let stale = row.is_stale();
+                        let expanded = self.open_proposal.as_deref() == Some(row.id.as_str());
+
+                        v_flex()
+                            .w_full()
+                            .p_2()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(div().text_sm().font_semibold().child(title))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(if stale { theme.yellow } else { theme.muted })
+                                            .child(if stale {
+                                                "页面已变更".to_string()
+                                            } else {
+                                                format!("{}", row.proposal_type)
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .ml_auto()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "{} 字 · {} 段推导 · {} 个待确认",
+                                                body.chars().count(),
+                                                derivations,
+                                                open_questions
+                                            )),
+                                    ),
+                            )
+                            .when(!reason.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(reason.clone()),
+                                )
+                            })
+                            .when(expanded, |this| {
+                                this.child(
+                                    v_flex()
+                                        .mt_1()
+                                        .p_2()
+                                        .rounded(px(4.))
+                                        .bg(theme.background)
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child("提案内容（将写入页面）"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .child(truncate(&body, 1200)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .pt_1()
+                                    .child(
+                                        Button::new(("toggle", ix))
+                                            .xsmall()
+                                            .label(if expanded { "收起" } else { "查看内容" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let id = this
+                                                    .proposals
+                                                    .get(ix)
+                                                    .map(|p| p.id.clone())
+                                                    .unwrap_or_default();
+                                                this.open_proposal =
+                                                    if this.open_proposal.as_deref()
+                                                        == Some(id.as_str())
+                                                    {
+                                                        None
+                                                    } else {
+                                                        Some(id)
+                                                    };
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("apply", ix))
+                                            .xsmall()
+                                            .label("应用")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.apply_proposal(ix, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("reject-prop", ix))
+                                            .xsmall()
+                                            .label("拒绝")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.reject_proposal(ix, cx);
+                                            })),
+                                    ),
+                            )
+                    }))
+                    .when(self.proposals.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "没有待审提案。选中一个概念后点「深度整理当前概念」                                     （当前选中：{selected_title}），Agent 会收集所有材料里的                                     相关段落、写出推导与常见误区，然后生成提案等你审核。"
+                                )),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     /// Learner Wiki: dashboard counts + self-assessment + evidence entry.

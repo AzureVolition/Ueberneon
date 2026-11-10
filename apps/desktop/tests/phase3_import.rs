@@ -405,3 +405,133 @@ fn learner_dashboard_answers_the_four_questions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Level 3 acceptance: deep curation files a proposal, never writes the Wiki,
+/// and the derivations it saves are `unverified`.
+#[test]
+fn level3_curation_produces_a_reviewable_proposal() {
+    use ueberneon_agent::deep::{
+        ConceptDeepening, DerivationDraft, DerivationStep, Evidence, parse_deepening,
+    };
+    use ueberneon_domain::ConceptStatus;
+    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
+
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let knowledge = SqliteKnowledgeService::new(store.clone());
+
+    // A curated concept with a page, at version 1.
+    let concept = knowledge
+        .create_concept("特征值", None, Some("math/linalg"))
+        .unwrap();
+    let page = knowledge
+        .create_page_for_concept(&concept.id, "特征值")
+        .unwrap();
+    knowledge
+        .save_page_content(&page.id, "# 特征值\n\n（待整理）\n")
+        .unwrap();
+    let page = knowledge.pages_for_concept(&concept.id).unwrap()[0].clone();
+    assert_eq!(page.version, 2);
+
+    // Simulate the Agent's parsed output (network is not part of this contract).
+    let raw = r#"{
+      "definition": "若 Av = λv（v≠0），则 λ 是特征值",
+      "intuition": "某个方向上的伸缩倍数",
+      "properties": ["特征值与基的选择无关"],
+      "derivations": [{
+        "premises": ["Av = λv"],
+        "steps": [
+          {"statement": "Av - λv = 0", "rule": "移项"},
+          {"statement": "det(A-λI)=0", "rule": "存在非零解"}
+        ],
+        "conclusion": "λ 满足特征方程"
+      }],
+      "misconceptions": ["特征值一定是实数"],
+      "open_questions": ["复特征值的几何解释"],
+      "conflicts": ["教材甲与教材乙定义不同"]
+    }"#;
+    let deepening: ConceptDeepening = parse_deepening(raw).unwrap();
+    let evidence = vec![Evidence {
+        material_id: "m1".into(),
+        material_title: "线性代数".into(),
+        page: 125,
+        section: "第 7 章".into(),
+        text: "…".into(),
+    }];
+    let body = deepening.to_markdown("特征值", &evidence);
+
+    // The proposal carries the body, the derivations, and the base version.
+    let payload = serde_json::json!({
+        "body": body,
+        "derivations": deepening.derivations.iter().map(|d: &DerivationDraft| {
+            serde_json::json!({
+                "premises": d.premises,
+                "steps": d.steps.iter().map(|s: &DerivationStep| serde_json::json!({
+                    "statement": s.statement, "rule": s.rule
+                })).collect::<Vec<_>>(),
+                "conclusion": d.conclusion,
+            })
+        }).collect::<Vec<_>>(),
+        "open_questions": deepening.open_questions,
+    });
+    let proposal_id = store
+        .create_proposal(
+            "deepen_concept",
+            Some(&page.id),
+            &payload,
+            Some(page.version),
+            "Level 3",
+        )
+        .unwrap();
+
+    // Nothing is written yet.
+    assert!(
+        knowledge
+            .get_page_content(&page.id)
+            .unwrap()
+            .contains("待整理"),
+        "proposal must not touch the page before approval"
+    );
+    assert_eq!(
+        knowledge.pages_for_concept(&concept.id).unwrap()[0].version,
+        2
+    );
+
+    // Approve.
+    let report = store.apply_proposal(&proposal_id).unwrap();
+    assert_eq!(report.new_version, 3);
+    assert_eq!(report.derivations_saved, 1);
+
+    let body_now = knowledge.get_page_content(&page.id).unwrap();
+    assert!(body_now.contains("## Definition"));
+    assert!(
+        body_now.contains("特征方程"),
+        "derivation must be in the page"
+    );
+    assert!(
+        body_now.contains("尚未验证"),
+        "page must mark it unverified"
+    );
+    assert!(
+        body_now.contains("《线性代数》第 125 页"),
+        "sources recorded"
+    );
+    assert!(body_now.contains("## 待确认"), "open questions preserved");
+
+    // Derivation rows start unverified — a draft is not a proof.
+    let derivations = store.derivations(&concept.id).unwrap();
+    assert_eq!(derivations.len(), 1);
+    assert_eq!(
+        derivations[0]
+            .get("verification_status")
+            .and_then(|v| v.as_str()),
+        Some("unverified")
+    );
+
+    // Re-applying is refused; the page is not silently rewritten twice.
+    assert!(store.apply_proposal(&proposal_id).is_err());
+    let _ = ConceptStatus::Active;
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
