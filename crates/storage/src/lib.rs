@@ -36,6 +36,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0004_agent_workspace",
         include_str!("../../../migrations/0004_agent_workspace.sql"),
     ),
+    (
+        "0005_learner_wiki",
+        include_str!("../../../migrations/0005_learner_wiki.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

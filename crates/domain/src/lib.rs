@@ -219,14 +219,98 @@ pub struct LearnerState {
     pub updated_at: Timestamp,
 }
 
+/// What kind of learning event produced this evidence.
+///
+/// The ordering matters: reading is the weakest evidence, transfer the
+/// strongest. The distinction exists so a page view is never mistaken for
+/// mastery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceType {
+    /// 只是读过。最弱的证据，不能证明理解。
+    Reading,
+    SelfAssessment,
+    Conversation,
     Exercise,
     Explanation,
     Derivation,
-    Conversation,
+    Application,
+    /// 在新问题里用上了。最强的证据。
+    Transfer,
     UserConfirmation,
+}
+
+impl EvidenceType {
+    pub const ALL: [EvidenceType; 9] = [
+        EvidenceType::Reading,
+        EvidenceType::SelfAssessment,
+        EvidenceType::Conversation,
+        EvidenceType::Exercise,
+        EvidenceType::Explanation,
+        EvidenceType::Derivation,
+        EvidenceType::Application,
+        EvidenceType::Transfer,
+        EvidenceType::UserConfirmation,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EvidenceType::Reading => "reading",
+            EvidenceType::SelfAssessment => "self_assessment",
+            EvidenceType::Conversation => "conversation",
+            EvidenceType::Exercise => "exercise",
+            EvidenceType::Explanation => "explanation",
+            EvidenceType::Derivation => "derivation",
+            EvidenceType::Application => "application",
+            EvidenceType::Transfer => "transfer",
+            EvidenceType::UserConfirmation => "user_confirmation",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "reading" => EvidenceType::Reading,
+            "self_assessment" => EvidenceType::SelfAssessment,
+            "conversation" => EvidenceType::Conversation,
+            "explanation" => EvidenceType::Explanation,
+            "derivation" => EvidenceType::Derivation,
+            "application" => EvidenceType::Application,
+            "transfer" => EvidenceType::Transfer,
+            "user_confirmation" => EvidenceType::UserConfirmation,
+            _ => EvidenceType::Exercise,
+        }
+    }
+
+    /// 中文标签，给 UI 用。
+    pub fn label(self) -> &'static str {
+        match self {
+            EvidenceType::Reading => "阅读",
+            EvidenceType::SelfAssessment => "自评",
+            EvidenceType::Conversation => "对话",
+            EvidenceType::Exercise => "练习",
+            EvidenceType::Explanation => "讲解",
+            EvidenceType::Derivation => "推导",
+            EvidenceType::Application => "应用",
+            EvidenceType::Transfer => "迁移",
+            EvidenceType::UserConfirmation => "确认",
+        }
+    }
+
+    /// How much this kind of evidence can support a mastery claim, 0..=1.
+    /// Used to keep "read it once" from looking like "can derive it".
+    pub fn weight(self) -> f64 {
+        match self {
+            EvidenceType::Reading => 0.15,
+            EvidenceType::SelfAssessment => 0.35,
+            EvidenceType::Conversation => 0.45,
+            EvidenceType::Exercise => 0.7,
+            EvidenceType::Explanation => 0.75,
+            EvidenceType::Derivation => 0.9,
+            EvidenceType::Application => 0.85,
+            EvidenceType::Transfer => 1.0,
+            EvidenceType::UserConfirmation => 0.6,
+        }
+    }
 }
 
 /// Historical evidence; never overwritten when state changes.
@@ -237,6 +321,14 @@ pub struct LearningEvidence {
     pub evidence_type: EvidenceType,
     pub content: String,
     pub source_id: Option<Id>,
+    /// Which ability this evidence speaks to, when it is that specific.
+    pub ability: Option<Ability>,
+    /// Observed score for that ability, if the evidence is quantitative.
+    pub score: Option<f64>,
+    /// How much to trust this evidence, 0..=1.
+    pub confidence: Option<f64>,
+    pub source_material_id: Option<Id>,
+    pub source_block_id: Option<Id>,
     pub created_at: Timestamp,
 }
 

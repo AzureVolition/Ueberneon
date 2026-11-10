@@ -724,6 +724,47 @@ impl Store {
         Ok(())
     }
 
+    /// Record a piece of learning evidence.
+    ///
+    /// Evidence is append-only history: recording new evidence never edits or
+    /// deletes older evidence, and the learner state is a *derived* estimate.
+    pub fn add_evidence_full(&self, input: NewEvidence<'_>) -> Result<LearningEvidence> {
+        let ev = LearningEvidence {
+            id: new_id("ev"),
+            concept_id: input.concept_id.to_string(),
+            evidence_type: input.evidence_type,
+            content: input.content.to_string(),
+            source_id: input.source_id.map(|s| s.to_string()),
+            ability: input.ability,
+            score: input.score,
+            confidence: input.confidence,
+            source_material_id: input.source_material_id.map(|s| s.to_string()),
+            source_block_id: input.source_block_id.map(|s| s.to_string()),
+            created_at: now(),
+        };
+        self.conn().execute(
+            "INSERT INTO learning_evidence
+                (id,concept_id,evidence_type,content,source_id,ability,score,confidence,
+                 source_material_id,source_block_id,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                ev.id,
+                ev.concept_id,
+                ev.evidence_type.as_str(),
+                ev.content,
+                ev.source_id,
+                ev.ability.map(|a| a.as_str()),
+                ev.score,
+                ev.confidence,
+                ev.source_material_id,
+                ev.source_block_id,
+                ts(ev.created_at),
+            ],
+        )?;
+        Ok(ev)
+    }
+
+    /// Convenience for the common case (self-assessment, no material link).
     pub fn add_evidence(
         &self,
         concept_id: &str,
@@ -731,33 +772,24 @@ impl Store {
         content: &str,
         source_id: Option<&str>,
     ) -> Result<LearningEvidence> {
-        let ev = LearningEvidence {
-            id: new_id("ev"),
-            concept_id: concept_id.to_string(),
+        self.add_evidence_full(NewEvidence {
+            concept_id,
             evidence_type,
-            content: content.to_string(),
-            source_id: source_id.map(|s| s.to_string()),
-            created_at: now(),
-        };
-        self.conn().execute(
-            "INSERT INTO learning_evidence (id,concept_id,evidence_type,content,source_id,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![
-                ev.id,
-                ev.concept_id,
-                evidence_str(ev.evidence_type),
-                ev.content,
-                ev.source_id,
-                ts(ev.created_at),
-            ],
-        )?;
-        Ok(ev)
+            content,
+            source_id,
+            ability: None,
+            score: None,
+            confidence: None,
+            source_material_id: None,
+            source_block_id: None,
+        })
     }
 
     pub fn list_evidence(&self, concept_id: &str) -> Result<Vec<LearningEvidence>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,concept_id,evidence_type,content,source_id,created_at
+            "SELECT id,concept_id,evidence_type,content,source_id,ability,score,confidence,
+                    source_material_id,source_block_id,created_at
              FROM learning_evidence WHERE concept_id=?1 ORDER BY created_at DESC",
         )?;
         let rows = stmt
@@ -765,10 +797,17 @@ impl Store {
                 Ok(LearningEvidence {
                     id: row.get(0)?,
                     concept_id: row.get(1)?,
-                    evidence_type: evidence_from_str(&row.get::<_, String>(2)?),
+                    evidence_type: EvidenceType::from_str_lossy(&row.get::<_, String>(2)?),
                     content: row.get(3)?,
                     source_id: row.get(4)?,
-                    created_at: parse_ts(&row.get::<_, String>(5)?),
+                    ability: row
+                        .get::<_, Option<String>>(5)?
+                        .and_then(|a| ability_from_str(&a)),
+                    score: row.get(6)?,
+                    confidence: row.get(7)?,
+                    source_material_id: row.get(8)?,
+                    source_block_id: row.get(9)?,
+                    created_at: parse_ts(&row.get::<_, String>(10)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -837,26 +876,6 @@ fn status_from_str(s: &str) -> LearnerStatus {
 
 fn ability_from_str(s: &str) -> Option<Ability> {
     Ability::ALL.into_iter().find(|a| a.as_str() == s)
-}
-
-fn evidence_str(t: EvidenceType) -> &'static str {
-    match t {
-        EvidenceType::Exercise => "exercise",
-        EvidenceType::Explanation => "explanation",
-        EvidenceType::Derivation => "derivation",
-        EvidenceType::Conversation => "conversation",
-        EvidenceType::UserConfirmation => "user_confirmation",
-    }
-}
-
-fn evidence_from_str(s: &str) -> EvidenceType {
-    match s {
-        "explanation" => EvidenceType::Explanation,
-        "derivation" => EvidenceType::Derivation,
-        "conversation" => EvidenceType::Conversation,
-        "user_confirmation" => EvidenceType::UserConfirmation,
-        _ => EvidenceType::Exercise,
-    }
 }
 
 #[cfg(test)]
@@ -2834,5 +2853,326 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+/// Input for recording evidence.
+pub struct NewEvidence<'a> {
+    pub concept_id: &'a str,
+    pub evidence_type: EvidenceType,
+    pub content: &'a str,
+    pub source_id: Option<&'a str>,
+    pub ability: Option<Ability>,
+    pub score: Option<f64>,
+    pub confidence: Option<f64>,
+    pub source_material_id: Option<&'a str>,
+    pub source_block_id: Option<&'a str>,
+}
+
+// ── Learner dashboard ──────────────────────────────────────────────────────
+
+/// One concept's learner snapshot, for the dashboard and the self-assessment
+/// panel.
+#[derive(Debug, Clone)]
+pub struct LearnerRow {
+    pub concept_id: Id,
+    pub title: String,
+    pub status: LearnerStatus,
+    pub confidence: Option<f64>,
+    pub abilities: Vec<AbilityScore>,
+    pub evidence_count: i64,
+    pub last_reviewed_at: Option<Timestamp>,
+    pub next_review_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl LearnerRow {
+    /// Has this concept ever been assessed? `false` means "no evidence yet",
+    /// which is deliberately different from "weak".
+    pub fn is_assessed(&self) -> bool {
+        self.status != LearnerStatus::Unknown
+            || !self.abilities.is_empty()
+            || self.evidence_count > 0
+    }
+
+    /// Ability with a recorded score below 0.5. `None` scores are *not* weak —
+    /// there is simply no evidence for them.
+    pub fn weakest_ability(&self) -> Option<AbilityScore> {
+        self.abilities
+            .iter()
+            .filter(|a| a.score.map(|s| s < 0.5).unwrap_or(false))
+            .min_by(|a, b| {
+                a.score
+                    .partial_cmp(&b.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .cloned()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LearnerOverview {
+    pub assessed: usize,
+    pub unassessed: usize,
+    pub weak: usize,
+    pub stale: usize,
+    pub rows: Vec<LearnerRow>,
+}
+
+impl Store {
+    /// Snapshot of every concept's learner state.
+    pub fn learner_overview(&self) -> Result<LearnerOverview> {
+        let mut rows: Vec<LearnerRow> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT c.id, c.title, COALESCE(s.status,'unknown'), s.confidence,
+                        s.last_reviewed_at, s.next_review_at, s.updated_at,
+                        (SELECT COUNT(*) FROM learning_evidence e WHERE e.concept_id = c.id)
+                 FROM concepts c
+                 LEFT JOIN learner_states s ON s.concept_id = c.id
+                 WHERE c.status <> 'deprecated'
+                 ORDER BY (s.last_reviewed_at IS NULL), s.last_reviewed_at DESC,
+                          c.title COLLATE NOCASE",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(LearnerRow {
+                    concept_id: row.get(0)?,
+                    title: row.get(1)?,
+                    status: status_from_str(&row.get::<_, String>(2)?),
+                    confidence: row.get(3)?,
+                    abilities: Vec::new(),
+                    evidence_count: row.get(7)?,
+                    last_reviewed_at: row.get::<_, Option<String>>(4)?.map(|s| parse_ts(&s)),
+                    next_review_at: row.get::<_, Option<String>>(5)?.map(|s| parse_ts(&s)),
+                    updated_at: row.get::<_, Option<String>>(6)?.map(|s| parse_ts(&s)),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        for row in &mut rows {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT a.ability, a.score
+                 FROM learner_abilities a
+                 JOIN learner_states s ON s.id = a.learner_state_id
+                 WHERE s.concept_id = ?1 ORDER BY a.ability",
+            )?;
+            row.abilities = stmt
+                .query_map(params![row.concept_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))
+                })?
+                .filter_map(|res| res.ok())
+                .filter_map(|(name, score)| {
+                    ability_from_str(&name).map(|ability| AbilityScore { ability, score })
+                })
+                .collect();
+        }
+
+        let now = chrono::Utc::now();
+        let stale_before = now - chrono::Duration::days(30);
+        let overview = LearnerOverview {
+            assessed: rows.iter().filter(|r| r.is_assessed()).count(),
+            unassessed: rows.iter().filter(|r| !r.is_assessed()).count(),
+            weak: rows
+                .iter()
+                .filter(|r| r.weakest_ability().is_some())
+                .count(),
+            stale: rows
+                .iter()
+                .filter(|r| match r.last_reviewed_at {
+                    Some(at) => at < stale_before,
+                    // Assessed once but never dated counts as stale too.
+                    None => r.is_assessed(),
+                })
+                .count(),
+            rows,
+        };
+        Ok(overview)
+    }
+
+    /// Mark a state as reviewed now, and schedule the next review.
+    pub fn mark_reviewed(&self, concept_id: &str, next_in_days: i64) -> Result<()> {
+        let state_id = self.ensure_state(concept_id)?;
+        let now = chrono::Utc::now();
+        let next = now + chrono::Duration::days(next_in_days.max(1));
+        self.conn().execute(
+            "UPDATE learner_states SET last_reviewed_at = ?2, next_review_at = ?3,
+                    updated_at = ?2 WHERE id = ?1",
+            params![state_id, ts(now), ts(next)],
+        )?;
+        Ok(())
+    }
+
+    /// Clear one ability back to "no evidence" (distinct from score 0).
+    pub fn clear_ability(&self, concept_id: &str, ability: Ability) -> Result<()> {
+        let state_id = self.ensure_state(concept_id)?;
+        self.conn().execute(
+            "DELETE FROM learner_abilities WHERE learner_state_id = ?1 AND ability = ?2",
+            params![state_id, ability.as_str()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod learner_dashboard_tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn overview_separates_unassessed_from_weak() {
+        let s = store();
+        let untouched = s.create_concept("未接触概念", None, None).unwrap();
+        let weak = s.create_concept("薄弱概念", None, None).unwrap();
+        let strong = s.create_concept("已掌握概念", None, None).unwrap();
+
+        // Untouched: no state at all.
+        // Weak: has evidence, and one ability is low.
+        s.set_learner_status(&weak.id, LearnerStatus::Understanding, Some(0.4))
+            .unwrap();
+        s.set_ability(&weak.id, Ability::Derive, Some(0.2)).unwrap();
+        s.set_ability(&weak.id, Ability::Explain, Some(0.8))
+            .unwrap();
+        s.add_evidence(&weak.id, EvidenceType::Exercise, "练习做错", None)
+            .unwrap();
+
+        // Strong: one ability high, one unevaluated.
+        s.set_learner_status(&strong.id, LearnerStatus::Proficient, Some(0.9))
+            .unwrap();
+        s.set_ability(&strong.id, Ability::Derive, Some(0.9))
+            .unwrap();
+        s.set_ability(&strong.id, Ability::Transfer, None).unwrap();
+
+        let overview = s.learner_overview().unwrap();
+        assert_eq!(overview.rows.len(), 3);
+        assert_eq!(overview.assessed, 2);
+        assert_eq!(overview.unassessed, 1);
+        assert_eq!(overview.weak, 1, "only the low-scored ability counts");
+
+        let row = |id: &str| {
+            overview
+                .rows
+                .iter()
+                .find(|r| r.concept_id == id)
+                .unwrap()
+                .clone()
+        };
+        assert!(!row(&untouched.id).is_assessed());
+        let weak_row = row(&weak.id);
+        assert!(weak_row.is_assessed());
+        assert_eq!(
+            weak_row.weakest_ability().map(|a| a.ability),
+            Some(Ability::Derive)
+        );
+        // NULL is not weak.
+        let strong_row = row(&strong.id);
+        assert_eq!(strong_row.weakest_ability(), None);
+        assert_eq!(strong_row.abilities.len(), 2);
+    }
+
+    #[test]
+    fn null_ability_is_never_reported_as_weak_or_zero() {
+        let s = store();
+        let c = s.create_concept("某概念", None, None).unwrap();
+        s.set_ability(&c.id, Ability::Apply, None).unwrap();
+
+        let overview = s.learner_overview().unwrap();
+        let row = overview.rows.iter().find(|r| r.concept_id == c.id).unwrap();
+        let apply = row
+            .abilities
+            .iter()
+            .find(|a| a.ability == Ability::Apply)
+            .unwrap();
+        assert_eq!(apply.score, None);
+        assert_eq!(row.weakest_ability(), None, "no evidence is not weakness");
+        assert_eq!(overview.weak, 0);
+    }
+
+    #[test]
+    fn clearing_an_ability_returns_it_to_unevaluated() {
+        let s = store();
+        let c = s.create_concept("某概念", None, None).unwrap();
+        s.set_ability(&c.id, Ability::Apply, Some(0.1)).unwrap();
+        assert!(
+            s.learner_overview().unwrap().rows[0]
+                .weakest_ability()
+                .is_some()
+        );
+
+        s.clear_ability(&c.id, Ability::Apply).unwrap();
+        let row = &s.learner_overview().unwrap().rows[0];
+        assert_eq!(row.weakest_ability(), None);
+        assert!(
+            row.abilities.iter().all(|a| a.score.is_some()),
+            "cleared ability must be removed, not set to 0"
+        );
+    }
+
+    #[test]
+    fn review_dates_are_recorded_and_stale_ones_counted() {
+        let s = store();
+        let c = s.create_concept("某概念", None, None).unwrap();
+        s.set_learner_status(&c.id, LearnerStatus::Understanding, Some(0.5))
+            .unwrap();
+
+        // Assessed but never dated → counts as stale.
+        assert_eq!(s.learner_overview().unwrap().stale, 1);
+
+        s.mark_reviewed(&c.id, 7).unwrap();
+        let overview = s.learner_overview().unwrap();
+        assert_eq!(overview.stale, 0, "freshly reviewed is not stale");
+        let row = &overview.rows[0];
+        assert!(row.last_reviewed_at.is_some());
+        assert!(row.next_review_at.is_some());
+        assert!(
+            row.next_review_at > row.last_reviewed_at,
+            "next review must be after last review"
+        );
+    }
+
+    #[test]
+    fn evidence_carries_ability_score_and_material_anchor() {
+        let s = store();
+        let c = s.create_concept("行列式", None, None).unwrap();
+        s.add_evidence_full(NewEvidence {
+            concept_id: &c.id,
+            evidence_type: EvidenceType::Derivation,
+            content: "独立推出 |A-λI|=0",
+            source_id: None,
+            ability: Some(Ability::Derive),
+            score: Some(0.85),
+            confidence: Some(0.9),
+            source_material_id: Some("material-1"),
+            source_block_id: Some("block-9"),
+        })
+        .unwrap();
+
+        let evidence = s.list_evidence(&c.id).unwrap();
+        assert_eq!(evidence.len(), 1);
+        let e = &evidence[0];
+        assert_eq!(e.evidence_type, EvidenceType::Derivation);
+        assert_eq!(e.ability, Some(Ability::Derive));
+        assert_eq!(e.score, Some(0.85));
+        assert_eq!(e.confidence, Some(0.9));
+        assert_eq!(e.source_material_id.as_deref(), Some("material-1"));
+        assert_eq!(e.source_block_id.as_deref(), Some("block-9"));
+    }
+
+    /// Reading is the weakest evidence; transfer the strongest. This ordering is
+    /// what stops "I skimmed it" from looking like mastery.
+    #[test]
+    fn evidence_weights_are_ordered_from_reading_to_transfer() {
+        assert!(EvidenceType::Reading.weight() < EvidenceType::Exercise.weight());
+        assert!(EvidenceType::Exercise.weight() < EvidenceType::Derivation.weight());
+        assert!(EvidenceType::Derivation.weight() <= EvidenceType::Transfer.weight());
+        assert_eq!(EvidenceType::Transfer.weight(), 1.0);
+        // Every type is addressable by its stored string.
+        for kind in EvidenceType::ALL {
+            assert_eq!(EvidenceType::from_str_lossy(kind.as_str()), kind);
+        }
     }
 }
