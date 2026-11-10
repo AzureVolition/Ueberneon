@@ -17,16 +17,9 @@ use app::Services;
 use gpui_kit::*;
 
 fn main() {
-    let material = std::env::args()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            let fixture = std::path::Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../tests/fixtures/sample-cjk.pdf"
-            ));
-            fixture.is_file().then(|| fixture.to_path_buf())
-        });
+    // Import only what the user asks for: no surprise material in the library
+    // on first launch. Files can also be imported from the UI.
+    let material = std::env::args().nth(1).map(std::path::PathBuf::from);
 
     let services = match Services::local(material) {
         Ok(s) => s,

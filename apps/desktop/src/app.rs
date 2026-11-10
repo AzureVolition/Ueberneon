@@ -1,30 +1,31 @@
 //! Workspace view — the three-pane knowledge workbench.
 //!
-//! Layout (IDE-like, knowledge-centric rather than chat-centric):
-//!
 //! ```text
 //! ┌───────────────────────────────────────────────────────────┐
-//! │ title bar: UeberNeon · spaces                             │
+//! │ UeberNeon · Knowledge · Learner · Materials · Agent        │
 //! ├────────────┬──────────────────────────┬───────────────────┤
-//! │ knowledge  │ wiki page editor         │ concept attributes│
-//! │ tree       │  or material page (PDF)  │ prerequisites     │
+//! │ concepts   │ wiki page editor         │ concept attributes│
+//! │ ─────────  │  or material page (PDF)  │ prerequisites     │
+//! │ materials  │                          │ evidence          │
 //! ├────────────┴──────────────────────────┴───────────────────┤
-//! │ status bar: workspace path · phase                        │
+//! │ status bar                                                 │
 //! └───────────────────────────────────────────────────────────┘
 //! ```
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, h_resizable,
     input::Input, input::InputEvent, input::InputState, input::Textarea, input::TextareaState,
-    resizable_panel, v_flex,
+    resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
+use ueberneon_material::MaterialService;
 use ueberneon_storage::Store;
 
 use crate::pdf_view::{self, PdfPageView};
@@ -41,23 +42,32 @@ pub struct ConceptRow {
     pub status: LearnerStatus,
 }
 
+pub struct MaterialRow {
+    pub material: ueberneon_domain::Material,
+    pub pages: u32,
+    pub blocks: i64,
+}
+
 pub struct Services {
     pub knowledge: Arc<dyn KnowledgeService>,
     pub learner: Arc<dyn LearnerService>,
+    pub material: Arc<MaterialService>,
     pub workspace_root: String,
-    pub material_path: Option<std::path::PathBuf>,
+    /// A file to import on startup (from the command line).
+    pub pending_import: Option<PathBuf>,
 }
 
 impl Services {
-    pub fn local(material_path: Option<std::path::PathBuf>) -> anyhow::Result<Self> {
+    pub fn local(pending_import: Option<PathBuf>) -> anyhow::Result<Self> {
         let workspace = ueberneon_storage::filesystem::Workspace::default_local()?;
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
         Ok(Self {
             knowledge: Arc::new(SqliteKnowledgeService::new(store.clone())),
-            learner: Arc::new(SqliteLearnerService::new(store)),
+            learner: Arc::new(SqliteLearnerService::new(store.clone())),
+            material: Arc::new(MaterialService::new(store)),
             workspace_root: root,
-            material_path,
+            pending_import,
         })
     }
 }
@@ -65,20 +75,25 @@ impl Services {
 pub struct WorkspaceView {
     knowledge: Arc<dyn KnowledgeService>,
     learner: Arc<dyn LearnerService>,
+    material: Arc<MaterialService>,
     workspace_root: String,
-    material_path: Option<std::path::PathBuf>,
 
     rows: Vec<ConceptRow>,
     selected: Option<usize>,
+
+    materials: Vec<MaterialRow>,
+    current_material: Option<usize>,
+    page_index: u32,
+    pdf_page: Option<PdfPageView>,
+    pdf_error: Option<String>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
     new_prereq: Entity<InputState>,
+    import_path: Entity<InputState>,
 
     center: CenterPane,
-    pdf_page: Option<PdfPageView>,
-    pdf_error: Option<String>,
     status: String,
     dirty: bool,
 }
@@ -90,38 +105,44 @@ impl WorkspaceView {
         search: Entity<InputState>,
         new_concept: Entity<InputState>,
         new_prereq: Entity<InputState>,
+        import_path: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
             knowledge: services.knowledge,
             learner: services.learner,
+            material: services.material,
             workspace_root: services.workspace_root,
-            material_path: services.material_path,
             rows: Vec::new(),
             selected: None,
+            materials: Vec::new(),
+            current_material: None,
+            page_index: 0,
+            pdf_page: None,
+            pdf_error: None,
             editor,
             search,
             new_concept,
             new_prereq,
+            import_path,
             center: CenterPane::Wiki,
-            pdf_page: None,
-            pdf_error: None,
             status: String::new(),
             dirty: false,
         };
 
-        view.search.update(cx, |state, cx| {
-            state.set_placeholder("搜索概念…", window, cx);
+        view.search
+            .update(cx, |s, cx| s.set_placeholder("搜索概念…", window, cx));
+        view.new_concept.update(cx, |s, cx| {
+            s.set_placeholder("新概念名称，回车创建", window, cx)
         });
-        view.new_concept.update(cx, |state, cx| {
-            state.set_placeholder("新概念名称，回车创建", window, cx);
+        view.new_prereq.update(cx, |s, cx| {
+            s.set_placeholder("添加前置知识，回车确认", window, cx)
         });
-        view.new_prereq.update(cx, |state, cx| {
-            state.set_placeholder("添加前置知识，回车确认", window, cx);
+        view.import_path.update(cx, |s, cx| {
+            s.set_placeholder("PDF 绝对路径，或点「选择文件…」", window, cx)
         });
 
-        // Reload the tree when the search query changes.
         cx.subscribe_in(
             &view.search,
             window,
@@ -134,18 +155,19 @@ impl WorkspaceView {
         .detach();
 
         view.reload(window, cx);
-
-        // Select the first concept so the app never opens on an empty editor.
         if !view.rows.is_empty() {
             view.select(0, window, cx);
         }
-        if view.material_path.is_some() {
-            view.load_pdf(0, cx);
+
+        view.reload_materials(cx);
+        if let Some(path) = services.pending_import {
+            view.import_file(path, cx);
         }
+
         view
     }
 
-    // ── Data ───────────────────────────────────────────────────────────────
+    // ── Concepts ───────────────────────────────────────────────────────────
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
@@ -183,7 +205,6 @@ impl WorkspaceView {
                         status,
                     });
                 }
-                // Keep the selection pointing at the same concept id if possible.
                 let previous = self.selected_id();
                 self.rows = rows;
                 self.selected = previous
@@ -217,7 +238,6 @@ impl WorkspaceView {
         self.load_into_editor(ix, window, cx);
     }
 
-    /// Put the selected concept's page body into the editor.
     fn load_into_editor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
@@ -231,25 +251,6 @@ impl WorkspaceView {
             .update(cx, |state, cx| state.set_value(body, window, cx));
         self.dirty = false;
     }
-
-    fn load_pdf(&mut self, page_index: u32, cx: &mut Context<Self>) {
-        let Some(path) = self.material_path.clone() else {
-            return;
-        };
-        match pdf_view::render_page(&path, page_index, 1.5) {
-            Ok(page) => {
-                self.pdf_page = Some(page);
-                self.pdf_error = None;
-            }
-            Err(e) => {
-                self.pdf_page = None;
-                self.pdf_error = Some(e);
-            }
-        }
-        cx.notify();
-    }
-
-    // ── Actions ────────────────────────────────────────────────────────────
 
     fn create_concept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.new_concept.read(cx).value().trim().to_string();
@@ -330,6 +331,144 @@ impl WorkspaceView {
         }
         cx.notify();
     }
+
+    // ── Materials ──────────────────────────────────────────────────────────
+
+    fn reload_materials(&mut self, cx: &mut Context<Self>) {
+        match self.material.list() {
+            Ok(items) => {
+                self.materials = items
+                    .into_iter()
+                    .map(|(material, pages, blocks)| MaterialRow {
+                        material,
+                        pages,
+                        blocks,
+                    })
+                    .collect();
+                if self.current_material.is_none() && !self.materials.is_empty() {
+                    self.current_material = Some(0);
+                }
+            }
+            Err(e) => self.status = format!("加载材料失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// The whole import pipeline, triggered by the button, the path field, or
+    /// the command line. Import is Level 1 only: original file + text blocks.
+    fn import_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match self.material.import(&path) {
+            Ok(report) => {
+                let mut status = report.summary();
+                if let Some(first) = report.warnings.first() {
+                    status = format!("{status}（{first}）");
+                }
+                self.status = status;
+                self.reload_materials(cx);
+                if let Some(ix) = self
+                    .materials
+                    .iter()
+                    .position(|m| m.material.id == report.material.id)
+                {
+                    self.current_material = Some(ix);
+                    self.page_index = 0;
+                    self.center = CenterPane::Material;
+                }
+                self.load_current_page(cx);
+            }
+            Err(e) => self.status = format!("导入失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn import_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.import_path.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.status = "请输入 PDF 路径，或点击「选择文件…」".into();
+            cx.notify();
+            return;
+        }
+        let path = PathBuf::from(shellexpand_home(&raw));
+        self.import_path
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.import_file(path, cx);
+    }
+
+    /// Native file picker. Runs a blocking modal; anything that goes wrong is
+    /// reported rather than swallowed, and the path field remains as a fallback.
+    fn pick_and_import(&mut self, cx: &mut Context<Self>) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_title("选择要导入的材料")
+            .pick_file();
+
+        match picked {
+            Some(path) => self.import_file(path, cx),
+            None => {
+                self.status = "已取消选择".into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn load_current_page(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        let material_id = row.material.id.clone();
+
+        if row.pages == 0 {
+            self.pdf_page = None;
+            self.pdf_error = Some("这份材料还没有解析出页面".into());
+            cx.notify();
+            return;
+        }
+        if self.page_index >= row.pages {
+            self.page_index = row.pages - 1;
+        }
+
+        let file = match self.material.original_file(&material_id) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                self.pdf_error = Some("找不到原始文件".into());
+                cx.notify();
+                return;
+            }
+            Err(e) => {
+                self.pdf_error = Some(format!("读取原件路径失败: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        match pdf_view::render_page(&file, self.page_index, 1.5) {
+            Ok(page) => {
+                self.pdf_page = Some(page);
+                self.pdf_error = None;
+            }
+            Err(e) => {
+                self.pdf_page = None;
+                self.pdf_error = Some(e);
+            }
+        }
+        cx.notify();
+    }
+
+    fn turn_page(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let pages = self.materials.get(ix).map(|m| m.pages).unwrap_or(0);
+        if pages == 0 {
+            return;
+        }
+        let next = self.page_index as i64 + delta;
+        self.page_index = next.clamp(0, pages as i64 - 1) as u32;
+        self.load_current_page(cx);
+    }
 }
 
 impl Render for WorkspaceView {
@@ -345,15 +484,15 @@ impl Render for WorkspaceView {
                 h_resizable("workspace")
                     .child(
                         resizable_panel()
-                            .size(px(260.))
-                            .size_range(px(200.)..px(420.))
-                            .child(self.knowledge_pane(cx)),
+                            .size(px(280.))
+                            .size_range(px(220.)..px(460.))
+                            .child(self.sidebar(cx)),
                     )
                     .child(resizable_panel().child(self.center_pane(cx)))
                     .child(
                         resizable_panel()
-                            .size(px(320.))
-                            .size_range(px(260.)..px(520.))
+                            .size(px(300.))
+                            .size_range(px(240.)..px(520.))
                             .child(self.attributes_pane(cx)),
                     ),
             )
@@ -382,6 +521,18 @@ impl WorkspaceView {
                     .child("Learner")
                     .child("Materials")
                     .child("Agent"),
+            )
+    }
+
+    /// Left column: Knowledge Wiki on top, Materials below.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_resizable("sidebar")
+            .child(resizable_panel().child(self.knowledge_pane(cx)))
+            .child(
+                resizable_panel()
+                    .size(px(220.))
+                    .size_range(px(140.)..px(520.))
+                    .child(self.materials_pane(cx)),
             )
     }
 
@@ -472,6 +623,95 @@ impl WorkspaceView {
             )
     }
 
+    fn materials_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+
+        v_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("MATERIALS · {}", self.materials.len())),
+                            )
+                            .child(Button::new("pick-pdf").small().label("选择文件…").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pick_and_import(cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(div().flex_1().child(Input::new(&self.import_path).small()))
+                            .child(Button::new("import-pdf").small().label("导入").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.import_from_field(window, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("material-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .children(self.materials.iter().enumerate().map(|(ix, row)| {
+                        let selected = self.current_material == Some(ix);
+                        h_flex()
+                            .id(("material", ix))
+                            .w_full()
+                            .px_3()
+                            .py_1()
+                            .gap_2()
+                            .justify_between()
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(selected, |this| this.bg(theme.muted))
+                            .child(
+                                v_flex()
+                                    .child(div().child(row.material.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("{} 页 · {} 块", row.pages, row.blocks)),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.current_material = Some(ix);
+                                this.page_index = 0;
+                                this.center = CenterPane::Material;
+                                this.load_current_page(cx);
+                            }))
+                    }))
+                    .when(self.materials.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("还没有材料。导入一份 PDF 就能开始阅读。"),
+                        )
+                    }),
+            )
+    }
+
     fn center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_wiki = self.center == CenterPane::Wiki;
@@ -482,6 +722,17 @@ impl WorkspaceView {
                 None => r.concept.title.clone(),
             })
             .unwrap_or_else(|| "未选择概念".into());
+
+        let material_name = self
+            .current_material
+            .and_then(|ix| self.materials.get(ix))
+            .map(|m| m.material.title.clone())
+            .unwrap_or_else(|| "无材料".into());
+        let pages = self
+            .current_material
+            .and_then(|ix| self.materials.get(ix))
+            .map(|m| m.pages)
+            .unwrap_or(0);
 
         v_flex()
             .size_full()
@@ -496,18 +747,43 @@ impl WorkspaceView {
                     .text_xs()
                     .child(self.tab_button("Wiki 页面", CenterPane::Wiki, is_wiki, cx))
                     .child(self.tab_button("材料 · PDF", CenterPane::Material, !is_wiki, cx))
+                    .when(!is_wiki, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("prev-page").small().label("◀").on_click(
+                                        cx.listener(|this, _, _, cx| this.turn_page(-1, cx)),
+                                    ),
+                                )
+                                .child(div().text_color(theme.muted_foreground).child(
+                                    if pages == 0 {
+                                        "0 / 0".to_string()
+                                    } else {
+                                        format!("{} / {}", self.page_index + 1, pages)
+                                    },
+                                ))
+                                .child(
+                                    Button::new("next-page").small().label("▶").on_click(
+                                        cx.listener(|this, _, _, cx| this.turn_page(1, cx)),
+                                    ),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .ml_auto()
                             .text_color(theme.muted_foreground)
-                            .child(title),
+                            .child(if is_wiki { title } else { material_name }),
                     )
-                    .child(
-                        Button::new("save")
-                            .small()
-                            .label("保存")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
-                    ),
+                    .when(is_wiki, |this| {
+                        this.child(
+                            Button::new("save")
+                                .small()
+                                .label("保存")
+                                .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
+                        )
+                    }),
             )
             .child(if is_wiki {
                 div()
@@ -543,7 +819,7 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.center = target;
                 if target == CenterPane::Material && this.pdf_page.is_none() {
-                    this.load_pdf(0, cx);
+                    this.load_current_page(cx);
                 }
                 cx.notify();
             }))
@@ -586,7 +862,7 @@ impl WorkspaceView {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("尚未导入材料（Phase 3）"),
+                        .child("还没有材料。左侧「选择文件…」导入 PDF。"),
                 )
                 .into_any_element(),
         }
@@ -641,13 +917,14 @@ impl WorkspaceView {
                             .font_semibold()
                             .child(row.concept.title.clone()),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        if row.concept.description.is_some() {
-                            row.concept.description.clone().unwrap_or_default()
-                        } else {
-                            "（无描述）".to_string()
-                        },
-                    ))
+                    .child(
+                        div().text_xs().text_color(theme.muted_foreground).child(
+                            row.concept
+                                .description
+                                .clone()
+                                .unwrap_or_else(|| "（无描述）".to_string()),
+                        ),
+                    )
                     .child(self.section_title("前置知识（直接）", cx))
                     .child(self.list_block(
                         prereqs.iter().map(|c| c.title.clone()).collect(),
@@ -743,6 +1020,8 @@ impl WorkspaceView {
             .child(text)
             .child("·")
             .child(format!("{} 个概念", self.rows.len()))
+            .child("·")
+            .child(format!("{} 份材料", self.materials.len()))
     }
 }
 
@@ -750,9 +1029,9 @@ impl WorkspaceView {
 /// `Unknown` returns `None` so no badge is shown: absence of a badge means
 /// "no evidence yet", which is deliberately different from "weak".
 ///
-/// The five levels map onto the four knowledge-gap classifications the Agent
-/// will emit: Unknown -> Uncertain, Introduced -> Missing,
-/// Understanding -> Derivable, Proficient/Mastered -> Known.
+/// The levels map onto the four knowledge-gap classifications the Agent emits:
+/// Unknown -> Uncertain, Introduced -> Missing, Understanding -> Derivable,
+/// Proficient/Mastered -> Known.
 fn status_badge(
     status: LearnerStatus,
     cx: &mut Context<WorkspaceView>,
@@ -778,8 +1057,17 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-/// Build the four state objects the view needs, then the view itself.
-/// Input states require a `Window`, so this runs inside the window builder.
+/// Expand a leading `~` so a pasted path works.
+fn shellexpand_home(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest).to_string_lossy().to_string();
+    }
+    raw.to_string()
+}
+
+/// Build the input states (they need a `Window`) and then the view.
 pub fn build(
     services: Services,
     window: &mut Window,
@@ -789,6 +1077,7 @@ pub fn build(
     let search = cx.new(|cx| InputState::new(window, cx));
     let new_concept = cx.new(|cx| InputState::new(window, cx));
     let new_prereq = cx.new(|cx| InputState::new(window, cx));
+    let import_path = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -797,6 +1086,7 @@ pub fn build(
             search,
             new_concept,
             new_prereq,
+            import_path,
             window,
             cx,
         )
