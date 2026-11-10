@@ -318,3 +318,82 @@ fn chat_turns_persist_with_clickable_citations() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Phase 7 acceptance (PRD §14): the system must be able to answer
+/// 「哪些有证据 / 哪些未评估 / 哪些有薄弱环节 / 上次评估什么时候」.
+#[test]
+fn learner_dashboard_answers_the_four_questions() {
+    use ueberneon_domain::{Ability, EvidenceType, LearnerStatus};
+    use ueberneon_learner::{LearnerService, SqliteLearnerService};
+
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let knowledge = ueberneon_knowledge::SqliteKnowledgeService::new(store.clone());
+    let learner = SqliteLearnerService::new(store.clone());
+    use ueberneon_knowledge::KnowledgeService;
+
+    // 1. 哪些有证据  → assessed
+    let with_evidence = knowledge.create_concept("线性映射", None, None).unwrap();
+    learner
+        .set_status(&with_evidence.id, LearnerStatus::Understanding, Some(0.6))
+        .unwrap();
+    learner
+        .record_evidence(
+            &with_evidence.id,
+            EvidenceType::Derivation,
+            "独立推出线性映射的核是子空间",
+            Some(Ability::Derive),
+            Some(0.8),
+            None,
+        )
+        .unwrap();
+
+    // 2. 哪些未评估  → unassessed (a bare concept, no state at all)
+    knowledge.create_concept("尚未接触", None, None).unwrap();
+
+    // 3. 哪些有薄弱环节 → weak (recorded low score, not NULL)
+    let weak = knowledge.create_concept("特征值", None, None).unwrap();
+    learner.set_ability(&weak.id, Ability::Apply, Some(0.2)).unwrap();
+    learner.set_ability(&weak.id, Ability::Recognize, None).unwrap();
+
+    let overview = learner.overview().unwrap();
+    assert_eq!(overview.rows.len(), 3);
+    assert_eq!(overview.assessed, 2);
+    assert_eq!(overview.unassessed, 1);
+    assert_eq!(overview.weak, 1, "only the recorded-low ability counts");
+
+    // 4. 上次评估什么时候 → last_reviewed_at
+    let row = overview
+        .rows
+        .iter()
+        .find(|r| r.concept_id == with_evidence.id)
+        .unwrap();
+    assert!(
+        row.last_reviewed_at.is_some(),
+        "recording evidence must stamp a review time"
+    );
+    assert!(row.next_review_at.is_some());
+
+    // The weak concept's NULL ability must not be mistaken for weakness.
+    let weak_row = overview.rows.iter().find(|r| r.concept_id == weak.id).unwrap();
+    let recognize = weak_row
+        .abilities
+        .iter()
+        .find(|a| a.ability == Ability::Recognize)
+        .unwrap();
+    assert_eq!(recognize.score, None);
+    assert_eq!(
+        weak_row.weakest_ability().map(|a| a.ability),
+        Some(Ability::Apply)
+    );
+
+    // Evidence history is intact and carries its dimension + confidence.
+    let history = learner.get_evidence(&with_evidence.id).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].ability, Some(Ability::Derive));
+    assert_eq!(history[0].score, Some(0.8));
+    assert!(history[0].confidence.is_some(), "evidence has a weight");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

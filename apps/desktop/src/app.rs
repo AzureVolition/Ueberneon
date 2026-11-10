@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, h_resizable,
-    input::Input, input::InputEvent, input::InputState, input::Textarea, input::TextareaState,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
+    h_flex, h_resizable, input::Input, input::InputEvent, input::InputState, input::Textarea,
+    input::TextareaState, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -42,6 +42,7 @@ pub enum CenterPane {
     Candidates,
     Relations,
     Chat,
+    Learner,
 }
 
 pub struct ConceptRow {
@@ -156,6 +157,11 @@ pub struct WorkspaceView {
     chat_input: Entity<InputState>,
     chat_session: Option<String>,
     asking: bool,
+    /// Dashboard snapshot for the Learner tab.
+    learner_overview: Option<ueberneon_storage::store::LearnerOverview>,
+    /// Pending evidence draft (type + text) for the selected concept.
+    evidence_kind: ueberneon_domain::EvidenceType,
+    evidence_input: Entity<InputState>,
     ask_task: Option<gpui::Task<()>>,
     /// True while a scan request is in flight.
     scanning: bool,
@@ -178,6 +184,7 @@ impl WorkspaceView {
         import_path: Entity<InputState>,
         material_search: Entity<InputState>,
         chat_input: Entity<InputState>,
+        evidence_input: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -208,6 +215,9 @@ impl WorkspaceView {
             chat_input,
             chat_session: None,
             asking: false,
+            learner_overview: None,
+            evidence_kind: ueberneon_domain::EvidenceType::SelfAssessment,
+            evidence_input,
             ask_task: None,
             scanning: false,
             scan_task: None,
@@ -722,6 +732,89 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    fn reload_learner(&mut self, cx: &mut Context<Self>) {
+        match self.learner.overview() {
+            Ok(overview) => self.learner_overview = Some(overview),
+            Err(e) => self.status = format!("读取学习者数据失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Set one ability to a preset score, or clear it back to "no evidence".
+    fn set_ability(
+        &mut self,
+        ability: ueberneon_domain::Ability,
+        score: Option<f64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.selected else {
+            self.status = "请先在左栏选择一个概念".into();
+            cx.notify();
+            return;
+        };
+        let concept_id = self.rows[ix].concept.id.clone();
+        let title = self.rows[ix].concept.title.clone();
+        let result = if score.is_some() {
+            self.learner.set_ability(&concept_id, ability, score)
+        } else {
+            self.learner.clear_ability(&concept_id, ability)
+        };
+        match result {
+            Ok(()) => {
+                self.status = match score {
+                    Some(s) => format!("「{title}」{} = {:.0}%", ability.as_str(), s * 100.0),
+                    None => format!("「{title}」{} 已标记为未评估", ability.as_str()),
+                };
+            }
+            Err(e) => self.status = format!("保存能力失败: {e}"),
+        }
+        self.reload_learner(cx);
+        self.reload(window, cx);
+        cx.notify();
+    }
+
+    /// Record the drafted evidence against the selected concept.
+    fn record_evidence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else {
+            self.status = "请先在左栏选择一个概念".into();
+            cx.notify();
+            return;
+        };
+        let content = self.evidence_input.read(cx).value().trim().to_string();
+        if content.is_empty() {
+            self.status = "证据内容不能为空".into();
+            cx.notify();
+            return;
+        }
+        let concept_id = self.rows[ix].concept.id.clone();
+        let title = self.rows[ix].concept.title.clone();
+        let kind = self.evidence_kind;
+        let material_id = self
+            .current_material
+            .and_then(|m| self.materials.get(m))
+            .map(|m| m.material.id.clone());
+
+        let result = self.learner.record_evidence(
+            &concept_id,
+            kind,
+            &content,
+            None,
+            None,
+            material_id.as_deref(),
+        );
+        match result {
+            Ok(_) => {
+                self.evidence_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.status = format!("已记录「{}」的{}证据", title, kind.label());
+                self.reload_learner(cx);
+            }
+            Err(e) => self.status = format!("记录证据失败: {e}"),
+        }
+        cx.notify();
     }
 
     fn reload_chat(&mut self, cx: &mut Context<Self>) {
@@ -1419,6 +1512,8 @@ impl WorkspaceView {
                 self.relations_view(cx)
             } else if self.center == CenterPane::Chat {
                 self.chat_view(cx)
+            } else if self.center == CenterPane::Learner {
+                self.learner_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -1455,6 +1550,7 @@ impl WorkspaceView {
                     CenterPane::Candidates => this.reload_candidates(cx),
                     CenterPane::Relations => this.reload_pending_relations(cx),
                     CenterPane::Chat => this.reload_chat(cx),
+                    CenterPane::Learner => this.reload_learner(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1536,6 +1632,319 @@ impl WorkspaceView {
                         })),
                 )
             })
+    }
+
+    /// Learner Wiki: dashboard counts + self-assessment + evidence entry.
+    ///
+    /// This half of the product is what makes answers personal, so the panel is
+    /// explicit about the difference between "未评估" (no evidence) and "weak"
+    /// (evidence of a low score).
+    fn learner_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        use ueberneon_domain::{Ability, LearnerStatus};
+
+        let theme = cx.theme().clone();
+        let overview = self.learner_overview.clone().unwrap_or_default();
+        let selected = self.selected_row().map(|r| r.concept.clone());
+        let selected_state = selected.as_ref().and_then(|concept| {
+            overview
+                .rows
+                .iter()
+                .find(|r| r.concept_id == concept.id)
+                .cloned()
+        });
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_4()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(stat_chip("已评估", overview.assessed, theme.green))
+                    .child(stat_chip(
+                        "未评估",
+                        overview.unassessed,
+                        theme.muted_foreground,
+                    ))
+                    .child(stat_chip("有薄弱项", overview.weak, theme.yellow))
+                    .child(stat_chip("超过 30 天未复习", overview.stale, theme.blue))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_color(theme.muted_foreground)
+                            .child("未评估 ≠ 薄弱：前者是没有证据，后者是有证据表明弱"),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("learner-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .when(selected.is_none(), |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("先在左栏选择一个概念，即可自评与记录证据。"),
+                        )
+                    })
+                    .when_some(selected.clone(), |this, concept| {
+                        let state = selected_state.clone();
+                        let status = state
+                            .as_ref()
+                            .map(|s| s.status)
+                            .unwrap_or(LearnerStatus::Unknown);
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .p_3()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .child(concept.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .bg(theme.muted)
+                                                .child(learner_status_label(status)),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_auto()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(
+                                                    match state
+                                                        .as_ref()
+                                                        .and_then(|s| s.last_reviewed_at)
+                                                    {
+                                                        Some(at) => format!(
+                                                            "上次评估 {}",
+                                                            at.with_timezone(&chrono::Local)
+                                                                .format("%Y-%m-%d %H:%M")
+                                                        ),
+                                                        None => "尚未评估".to_string(),
+                                                    },
+                                                ),
+                                        ),
+                                )
+                                // ── five abilities ──
+                                .children(Ability::ALL.into_iter().map(|ability| {
+                                    let current = state.as_ref().and_then(|s| {
+                                        s.abilities
+                                            .iter()
+                                            .find(|a| a.ability == ability)
+                                            .and_then(|a| a.score)
+                                    });
+                                    let concept_id = concept.id.clone();
+                                    v_flex()
+                                        .gap_1()
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .w(px(72.))
+                                                        .text_sm()
+                                                        .child(ability_label(ability)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(match current {
+                                                            Some(score) => {
+                                                                format!("{:.0}%", score * 100.0)
+                                                            }
+                                                            None => "未评估".to_string(),
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_1()
+                                                .children(
+                                                    [0.0f64, 0.25, 0.5, 0.75, 1.0].into_iter().map(
+                                                        |preset| {
+                                                            let active = current
+                                                                .map(|c| (c - preset).abs() < 0.01)
+                                                                .unwrap_or(false);
+                                                            Button::new(format!(
+                                                                "score-{}-{concept_id}-{}",
+                                                                ability.as_str(),
+                                                                (preset * 100.0) as i64
+                                                            ))
+                                                            .xsmall()
+                                                            .label(format!(
+                                                                "{:.0}%",
+                                                                preset * 100.0
+                                                            ))
+                                                            .when(active, |b| b.primary())
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.set_ability(
+                                                                        ability,
+                                                                        Some(preset),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                        },
+                                                    ),
+                                                )
+                                                .child(
+                                                    Button::new(format!(
+                                                        "clear-{}-{concept_id}",
+                                                        ability.as_str()
+                                                    ))
+                                                    .xsmall()
+                                                    .label("未评估")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.set_ability(
+                                                                ability, None, window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                ),
+                                        )
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .pt_1()
+                                        .child(
+                                            Button::new("mark-reviewed")
+                                                .xsmall()
+                                                .label("标记已复习")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ix) = this.selected {
+                                                        let id = this.rows[ix].concept.id.clone();
+                                                        match this.learner.mark_reviewed(&id, 7) {
+                                                            Ok(()) => {
+                                                                this.status =
+                                                                    "已记录本次复习".into();
+                                                                this.reload_learner(cx);
+                                                            }
+                                                            Err(e) => {
+                                                                this.status =
+                                                                    format!("记录失败: {e}")
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("set-understanding")
+                                                .xsmall()
+                                                .label("标记为基本理解")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ix) = this.selected {
+                                                        let id = this.rows[ix].concept.id.clone();
+                                                        match this.learner.set_status(
+                                                            &id,
+                                                            LearnerStatus::Understanding,
+                                                            Some(0.5),
+                                                        ) {
+                                                            Ok(()) => {
+                                                                this.status =
+                                                                    "已标记为基本理解".into();
+                                                                this.reload_learner(cx);
+                                                                this.reload(window, cx);
+                                                            }
+                                                            Err(e) => {
+                                                                this.status =
+                                                                    format!("设置失败: {e}")
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
+                                ),
+                        )
+                    })
+                    // ── evidence entry ──
+                    .when_some(selected.clone(), |this, concept| {
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .p_3()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("记录学习证据（阅读 < 练习 < 推导 < 迁移）"),
+                                )
+                                .child(h_flex().flex_wrap().gap_1().children(
+                                    ueberneon_domain::EvidenceType::ALL.into_iter().map(|kind| {
+                                        let active = self.evidence_kind == kind;
+                                        Button::new(format!("evkind-{}", kind.as_str()))
+                                            .xsmall()
+                                            .label(kind.label())
+                                            .when(active, |b| b.primary())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.evidence_kind = kind;
+                                                cx.notify();
+                                            }))
+                                    }),
+                                ))
+                                .child(Input::new(&self.evidence_input).small())
+                                .child(
+                                    Button::new("record-evidence")
+                                        .small()
+                                        .label(format!("记录到「{}」", concept.title))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.record_evidence(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    // ── history ──
+                    .when_some(selected, |this, concept| {
+                        let evidence = self.learner.get_evidence(&concept.id).unwrap_or_default();
+                        this.child(self.section_title("证据历史", cx)).child(
+                            self.list_block(
+                                evidence
+                                    .iter()
+                                    .map(|e| {
+                                        format!(
+                                            "[{}] {} · {}",
+                                            e.evidence_type.label(),
+                                            e.content,
+                                            e.created_at
+                                                .with_timezone(&chrono::Local)
+                                                .format("%m-%d %H:%M")
+                                        )
+                                    })
+                                    .collect(),
+                                "还没有证据",
+                                cx,
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     /// Conversation view. Answers show citation chips that jump to the source.
@@ -2284,6 +2693,41 @@ fn status_badge(
     Some(pair)
 }
 
+fn stat_chip(label: &'static str, value: usize, color: gpui::Hsla) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(color)
+                .child(value.to_string()),
+        )
+        .child(div().child(label))
+}
+
+fn learner_status_label(status: ueberneon_domain::LearnerStatus) -> &'static str {
+    use ueberneon_domain::LearnerStatus as S;
+    match status {
+        S::Unknown => "未评估",
+        S::Introduced => "已接触",
+        S::Understanding => "基本理解",
+        S::Proficient => "能够独立使用",
+        S::Mastered => "有充分证据掌握",
+    }
+}
+
+fn ability_label(ability: ueberneon_domain::Ability) -> &'static str {
+    use ueberneon_domain::Ability as A;
+    match ability {
+        A::Recognize => "识别",
+        A::Explain => "解释",
+        A::Derive => "推导",
+        A::Apply => "应用",
+        A::Transfer => "迁移",
+    }
+}
+
 /// Human-readable form of a relation type, for the review panel.
 struct RelationKind {
     name: &'static str,
@@ -2400,6 +2844,7 @@ pub fn build(
     let import_path = cx.new(|cx| InputState::new(window, cx));
     let material_search = cx.new(|cx| InputState::new(window, cx));
     let chat_input = cx.new(|cx| InputState::new(window, cx));
+    let evidence_input = cx.new(|cx| InputState::new(window, cx));
 
     cx.new(|cx| {
         WorkspaceView::new(
@@ -2411,6 +2856,7 @@ pub fn build(
             import_path,
             material_search,
             chat_input,
+            evidence_input,
             window,
             cx,
         )
