@@ -11,7 +11,7 @@
 //! ueberneon data which is never rewritten.
 
 mod app;
-mod pdf_view;
+mod reader;
 
 use app::Services;
 use gpui_kit::*;

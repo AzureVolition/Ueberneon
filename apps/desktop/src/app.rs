@@ -33,7 +33,7 @@ use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_material::MaterialService;
 use ueberneon_storage::Store;
 
-use crate::pdf_view::{self, PdfPageView};
+use crate::reader::{self, Pos, Selection};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum CenterPane {
@@ -130,8 +130,24 @@ pub struct WorkspaceView {
     materials: Vec<MaterialRow>,
     current_material: Option<usize>,
     page_index: u32,
-    pdf_page: Option<PdfPageView>,
     pdf_error: Option<String>,
+
+    /// Pages currently loaded in the reader (previous / current / next).
+    reader_pages: Vec<reader::RenderedPage>,
+    /// Live selection, spanning any of the loaded pages.
+    selection: Option<Selection>,
+    /// Drag anchor, set on mouse-down.
+    sel_anchor: Option<Pos>,
+    /// Layout bounds of each loaded page, captured during prepaint so mouse
+    /// handlers can convert window coordinates into page-local ones.
+    page_bounds:
+        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>>,
+    /// Text of the current selection, cached for the toolbar and the Agent.
+    selection_text: String,
+    /// Question drafted from a selection, waiting for the user to send it.
+    chat_preset_question: Option<String>,
+    /// Selection attached to that drafted question.
+    chat_preset_selection: Option<String>,
 
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -198,8 +214,14 @@ impl WorkspaceView {
             materials: Vec::new(),
             current_material: None,
             page_index: 0,
-            pdf_page: None,
             pdf_error: None,
+            reader_pages: Vec::new(),
+            selection: None,
+            sel_anchor: None,
+            page_bounds: Default::default(),
+            selection_text: String::new(),
+            chat_preset_question: None,
+            chat_preset_selection: None,
             editor,
             search,
             new_concept,
@@ -886,7 +908,11 @@ impl WorkspaceView {
                 .and_then(|ix| self.materials.get(ix))
                 .map(|m| m.material.title.clone()),
             page: (self.center == CenterPane::Material).then(|| self.page_index + 1),
-            selection: None,
+            // A real selection, when there is one, beats "the whole page".
+            selection: self
+                .chat_preset_selection
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
         };
 
         let history: Vec<HistoryTurn> = self
@@ -900,6 +926,8 @@ impl WorkspaceView {
 
         self.asking = true;
         self.center = CenterPane::Chat;
+        self.chat_preset_question = None;
+        self.chat_preset_selection = None;
         // Show the question immediately; it is not persisted until the reply lands.
         self.chat_messages.push(RenderedTurn {
             role: "user".into(),
@@ -1094,6 +1122,10 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Load a window of pages around the current one: previous, current, next.
+    ///
+    /// Loading three pages is what makes cross-page selection possible while
+    /// staying cheap — rendering an 800-page book up front is not an option.
     fn load_current_page(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             return;
@@ -1102,16 +1134,17 @@ impl WorkspaceView {
             return;
         };
         let material_id = row.material.id.clone();
+        let pages_total = row.pages;
         self.sections = self.material.sections(&material_id).unwrap_or_default();
 
-        if row.pages == 0 {
-            self.pdf_page = None;
+        if pages_total == 0 {
+            self.reader_pages.clear();
             self.pdf_error = Some("这份材料还没有解析出页面".into());
             cx.notify();
             return;
         }
-        if self.page_index >= row.pages {
-            self.page_index = row.pages - 1;
+        if self.page_index >= pages_total {
+            self.page_index = pages_total - 1;
         }
 
         let file = match self.material.original_file(&material_id) {
@@ -1128,16 +1161,124 @@ impl WorkspaceView {
             }
         };
 
-        match pdf_view::render_page(&file, self.page_index, 1.5) {
-            Ok(page) => {
-                self.pdf_page = Some(page);
-                self.pdf_error = None;
-            }
+        let doc = match ueberneon_pdf::open(&file) {
+            Ok(doc) => doc,
             Err(e) => {
-                self.pdf_page = None;
-                self.pdf_error = Some(e);
+                self.pdf_error = Some(format!("打开 PDF 失败: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        let lo = self.page_index.saturating_sub(1);
+        let hi = (self.page_index + 1).min(pages_total.saturating_sub(1));
+        let mut pages = Vec::new();
+        let mut first_error = None;
+        for index in lo..=hi {
+            match reader::render_page(&doc, index, 1.5) {
+                Ok(page) => pages.push(page),
+                Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
             }
         }
+
+        // The selection refers to page/char indices; if the page window moved,
+        // the old selection is no longer meaningful.
+        self.selection = None;
+        self.sel_anchor = None;
+        self.selection_text.clear();
+        self.reader_pages = pages;
+        self.pdf_error = first_error;
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.sel_anchor = None;
+        self.selection_text.clear();
+        cx.notify();
+    }
+
+    /// Begin a drag at a page-local point.
+    fn begin_selection(&mut self, page: u32, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+            return;
+        };
+        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+            return;
+        };
+        let start = reader::snap_to_word(&rendered.chars, index);
+        let end = reader::snap_to_word_end(&rendered.chars, index);
+        let anchor = Pos { page, ch: start };
+        self.sel_anchor = Some(anchor);
+        self.selection = Some(Selection {
+            start: anchor,
+            end: Pos { page, ch: end },
+        });
+        self.update_selection_text();
+        cx.notify();
+    }
+
+    /// Extend the drag to a page-local point.
+    fn extend_selection(&mut self, page: u32, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(anchor) = self.sel_anchor else {
+            return;
+        };
+        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+            return;
+        };
+        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+            return;
+        };
+        // Snap outward: dragging left takes the word start, dragging right the
+        // word end. Compared in reading order so cross-page drags behave.
+        let candidate = Pos { page, ch: index };
+        let ch = if candidate >= anchor {
+            reader::snap_to_word_end(&rendered.chars, index)
+        } else {
+            reader::snap_to_word(&rendered.chars, index)
+        };
+        self.selection = Some(Selection::new(anchor, Pos { page, ch }));
+        self.update_selection_text();
+        cx.notify();
+    }
+
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        self.sel_anchor = None;
+        if self.selection_text.is_empty() {
+            self.selection = None;
+        }
+        cx.notify();
+    }
+
+    fn update_selection_text(&mut self) {
+        self.selection_text = match self.selection {
+            Some(selection) => reader::selected_text(&selection, &self.reader_pages),
+            None => String::new(),
+        };
+    }
+
+    /// Send the selection to the Agent for explanation.
+    fn explain_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection_text.trim().is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        let text = self.selection_text.clone();
+        let asked = format!(
+            "解释这段内容，并指出它在本章中的位置与作用。如果涉及前置知识，请点明。\n\n「{}」",
+            truncate(&text, 400)
+        );
+        // Jump to the chat tab with the selection attached; the question is
+        // pre-filled so the user can adjust it before sending.
+        self.center = CenterPane::Chat;
+        self.chat_preset_question = Some(asked);
+        self.chat_preset_selection = Some(text);
+        self.status = "已把选中内容带到对话框，确认后发送".into();
         cx.notify();
     }
 
@@ -1546,7 +1687,9 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.center = target;
                 match target {
-                    CenterPane::Material if this.pdf_page.is_none() => this.load_current_page(cx),
+                    CenterPane::Material if this.reader_pages.is_empty() => {
+                        this.load_current_page(cx)
+                    }
                     CenterPane::Candidates => this.reload_candidates(cx),
                     CenterPane::Relations => this.reload_pending_relations(cx),
                     CenterPane::Chat => this.reload_chat(cx),
@@ -2471,23 +2614,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The reader: a small stack of pages you can drag-select across.
     fn material_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        match (&self.pdf_page, &self.pdf_error) {
-            (Some(page), _) => v_flex()
-                .id("pdf-scroll")
-                .flex_1()
-                .overflow_y_scroll()
-                .items_center()
-                .py_4()
-                .child(
-                    img(page.image.clone())
-                        .object_fit(ObjectFit::Contain)
-                        .w(px(page.width))
-                        .h(px(page.height)),
-                )
-                .into_any_element(),
-            (None, Some(err)) => v_flex()
+
+        if let Some(err) = &self.pdf_error {
+            return v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
@@ -2499,8 +2631,11 @@ impl WorkspaceView {
                         .text_color(theme.muted_foreground)
                         .child(err.clone()),
                 )
-                .into_any_element(),
-            (None, None) => v_flex()
+                .into_any_element();
+        }
+
+        if self.reader_pages.is_empty() {
+            return v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
@@ -2510,8 +2645,165 @@ impl WorkspaceView {
                         .text_color(theme.muted_foreground)
                         .child("还没有材料。左侧「选择文件…」导入 PDF。"),
                 )
-                .into_any_element(),
+                .into_any_element();
         }
+
+        v_flex()
+            .size_full()
+            .child(self.selection_bar(cx))
+            .child(
+                v_flex()
+                    .id("reader-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .items_center()
+                    .py_3()
+                    .gap_4()
+                    .children(
+                        self.reader_pages
+                            .iter()
+                            .map(|page| self.page_element(page, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Selection toolbar: what is selected, and what you can do with it.
+    fn selection_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let count = self.selection_text.chars().count();
+
+        h_flex()
+            .w_full()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(if count == 0 {
+                        "拖动可跨页选择文字".to_string()
+                    } else {
+                        format!("已选 {count} 字：{}", truncate(&self.selection_text, 60))
+                    }),
+            )
+            .when(count > 0, |this| {
+                this.child(div().ml_auto())
+                    .child(
+                        Button::new("explain-selection")
+                            .small()
+                            .label("让 Agent 解释")
+                            .on_click(cx.listener(|this, _, _, cx| this.explain_selection(cx))),
+                    )
+                    .child(
+                        Button::new("clear-selection")
+                            .small()
+                            .label("清除")
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                    )
+            })
+    }
+
+    /// One page: bitmap plus a selection overlay that also owns the mouse.
+    fn page_element(&self, page: &reader::RenderedPage, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let index = page.index;
+        let width = page.width;
+        let height = page.height;
+        let image = page.image.clone();
+
+        // Selection geometry for this page, computed once per render.
+        let rects: Vec<(f32, f32, f32, f32)> = match &self.selection {
+            Some(selection) => reader::selection_rects(page, selection),
+            None => Vec::new(),
+        };
+        let highlight = theme.selection;
+
+        // Capture the element's layout bounds during prepaint so mouse handlers
+        // can turn window coordinates into page-local ones.
+        let bounds_for_layout = self.page_bounds.clone();
+        let bounds_for_paint = self.page_bounds.clone();
+        let canvas = canvas(
+            move |bounds, _, _| {
+                bounds_for_layout.borrow_mut().insert(index, bounds);
+            },
+            move |_, _, window, _| {
+                let (ox, oy) = page_origin(&bounds_for_paint, index);
+                for (x, y, w, h) in &rects {
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds {
+                            origin: gpui::point(gpui::px(*x) + ox, gpui::px(*y) + oy),
+                            size: gpui::size(gpui::px(*w), gpui::px(*h)),
+                        },
+                        highlight,
+                    ));
+                }
+            },
+        );
+
+        v_flex()
+            .child(
+                div()
+                    .relative()
+                    .w(gpui::px(width))
+                    .h(gpui::px(height))
+                    .child(
+                        img(image)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(gpui::px(width))
+                            .h(gpui::px(height)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(gpui::px(width))
+                            .h(gpui::px(height))
+                            .cursor_text()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    let (x, y) =
+                                        page_local(&this.page_bounds, index, event.position);
+                                    this.begin_selection(index, x, y, cx);
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                    if this.sel_anchor.is_none() {
+                                        return;
+                                    }
+                                    if event.pressed_button != Some(gpui::MouseButton::Left) {
+                                        return;
+                                    }
+                                    let (x, y) =
+                                        page_local(&this.page_bounds, index, event.position);
+                                    this.extend_selection(index, x, y, cx);
+                                },
+                            ))
+                            .on_mouse_up(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.finish_selection(cx);
+                                }),
+                            )
+                            .child(canvas),
+                    ),
+            )
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("第 {} 页", index + 1)),
+            )
+            .into_any_element()
     }
 
     fn attributes_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2691,6 +2983,31 @@ fn status_badge(
         LearnerStatus::Mastered => ("熟练", theme.green),
     };
     Some(pair)
+}
+
+/// Bounds origin of a loaded page, in window coordinates.
+fn page_origin(
+    map: &std::rc::Rc<
+        std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>,
+    >,
+    page: u32,
+) -> (gpui::Pixels, gpui::Pixels) {
+    map.borrow()
+        .get(&page)
+        .map(|b| (b.origin.x, b.origin.y))
+        .unwrap_or((gpui::px(0.), gpui::px(0.)))
+}
+
+/// Window position → page-local pixels.
+fn page_local(
+    map: &std::rc::Rc<
+        std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>,
+    >,
+    page: u32,
+    position: gpui::Point<gpui::Pixels>,
+) -> (f32, f32) {
+    let (ox, oy) = page_origin(map, page);
+    (f32::from(position.x - ox), f32::from(position.y - oy))
 }
 
 fn stat_chip(label: &'static str, value: usize, color: gpui::Hsla) -> impl IntoElement {

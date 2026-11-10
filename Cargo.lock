@@ -9413,10 +9413,12 @@ name = "ueberneon-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "futures",
  "llm",
  "serde",
  "serde_json",
+ "tokio",
  "ueberneon-domain",
  "ueberneon-knowledge",
  "ueberneon-learner",
@@ -9428,6 +9430,7 @@ name = "ueberneon-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "gpui-pre",
  "llm",

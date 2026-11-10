@@ -188,7 +188,6 @@ fn scan_applies_candidates_without_curating_knowledge() {
 #[test]
 fn proposed_relations_are_reviewable_end_to_end() {
     use ueberneon_domain::KnowledgeRelationType;
-    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 
     let dir = temp_ws();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -251,7 +250,6 @@ fn chat_turns_persist_with_clickable_citations() {
         ChatReply, ContextOptions, Focus, SourceKind, build_context, cited_sources,
         parse_citations, save_turn,
     };
-    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 
     let dir = temp_ws();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -331,7 +329,6 @@ fn learner_dashboard_answers_the_four_questions() {
     let store = Arc::new(Store::open(ws).unwrap());
     let knowledge = ueberneon_knowledge::SqliteKnowledgeService::new(store.clone());
     let learner = SqliteLearnerService::new(store.clone());
-    use ueberneon_knowledge::KnowledgeService;
 
     // 1. 哪些有证据  → assessed
     let with_evidence = knowledge.create_concept("线性映射", None, None).unwrap();
@@ -354,8 +351,12 @@ fn learner_dashboard_answers_the_four_questions() {
 
     // 3. 哪些有薄弱环节 → weak (recorded low score, not NULL)
     let weak = knowledge.create_concept("特征值", None, None).unwrap();
-    learner.set_ability(&weak.id, Ability::Apply, Some(0.2)).unwrap();
-    learner.set_ability(&weak.id, Ability::Recognize, None).unwrap();
+    learner
+        .set_ability(&weak.id, Ability::Apply, Some(0.2))
+        .unwrap();
+    learner
+        .set_ability(&weak.id, Ability::Recognize, None)
+        .unwrap();
 
     let overview = learner.overview().unwrap();
     assert_eq!(overview.rows.len(), 3);
@@ -376,7 +377,11 @@ fn learner_dashboard_answers_the_four_questions() {
     assert!(row.next_review_at.is_some());
 
     // The weak concept's NULL ability must not be mistaken for weakness.
-    let weak_row = overview.rows.iter().find(|r| r.concept_id == weak.id).unwrap();
+    let weak_row = overview
+        .rows
+        .iter()
+        .find(|r| r.concept_id == weak.id)
+        .unwrap();
     let recognize = weak_row
         .abilities
         .iter()
