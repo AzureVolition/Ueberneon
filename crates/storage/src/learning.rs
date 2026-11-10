@@ -461,7 +461,56 @@ impl Store {
         Ok(id)
     }
 
-    /// Recommended/imported resources of a plan.
+    /// Link an imported material to a plan, idempotently.
+    ///
+    /// If the plan already references this material, the existing row is marked
+    /// `imported` instead of creating a duplicate. The caller is expected to
+    /// have already imported the file through `MaterialService::import`.
+    pub fn link_plan_material(
+        &self,
+        plan_id: &str,
+        material_id: &str,
+        title: &str,
+        resource_type: &str,
+        source_url: Option<&str>,
+        usage: Option<&str>,
+    ) -> Result<String> {
+        let conn = self.conn();
+        let existing = conn
+            .query_row(
+                "SELECT id FROM plan_resources WHERE plan_id = ?1 AND material_id = ?2",
+                params![plan_id, material_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            conn.execute(
+                "UPDATE plan_resources
+                    SET acquisition_status = 'imported', title = ?2, source_url = ?3
+                 WHERE id = ?1",
+                params![id, title.trim(), source_url],
+            )?;
+            return Ok(id);
+        }
+        let id = Store::next_id("resource");
+        conn.execute(
+            "INSERT INTO plan_resources
+                (id,plan_id,material_id,title,resource_type,source_url,acquisition_status,usage,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,'imported',?7,?8)",
+            params![
+                id,
+                plan_id,
+                material_id,
+                title.trim(),
+                resource_type,
+                source_url,
+                usage,
+                ts(now()),
+            ],
+        )?;
+        Ok(id)
+    }
+
     pub fn plan_resources(&self, plan_id: &str) -> Result<Vec<PlanResourceRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -744,5 +793,57 @@ mod tests {
             s.add_task("nope", None, "t", TaskType::Read, None, None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn linking_a_material_is_idempotent() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+        let (material, _) = s
+            .create_material(
+                "mat-1",
+                "线性代数（OpenStax）",
+                "pdf",
+                crate::store::MaterialVersionInput {
+                    original_path: "materials/originals/mat-1/original.pdf",
+                    file_name: "linear-algebra.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1234,
+                    sha256: "abc",
+                },
+            )
+            .unwrap();
+
+        let id1 = s
+            .link_plan_material(
+                &plan.id,
+                &material.id,
+                "线性代数（OpenStax）",
+                "book",
+                Some("https://openstax.org/books/college-algebra-2e"),
+                Some("主教材"),
+            )
+            .unwrap();
+        let id2 = s
+            .link_plan_material(
+                &plan.id,
+                &material.id,
+                "线性代数（OpenStax）",
+                "book",
+                Some("https://openstax.org/books/college-algebra-2e"),
+                Some("主教材"),
+            )
+            .unwrap();
+        assert_eq!(id1, id2, "same material links to one resource");
+
+        let resources = s.plan_resources(&plan.id).unwrap();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(
+            resources[0].material_id.as_deref(),
+            Some(material.id.as_str())
+        );
+        assert_eq!(resources[0].acquisition_status, "imported");
     }
 }
