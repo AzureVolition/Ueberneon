@@ -81,7 +81,7 @@ thread_local! {
 }
 
 /// RAII wrapper that clears the reentrancy flag on drop.
-struct ConnGuard<'a> {
+pub(crate) struct ConnGuard<'a> {
     guard: std::sync::MutexGuard<'a, Connection>,
 }
 
@@ -149,7 +149,7 @@ impl Store {
     /// Cross-thread **contention is normal and must block**: the Agent scan runs
     /// on a background thread while the UI thread reads, both through the same
     /// `Arc<Store>`. (An earlier `try_lock` version wrongly panicked on that.)
-    fn conn(&self) -> ConnGuard<'_> {
+    pub(crate) fn conn(&self) -> ConnGuard<'_> {
         let reentrant = HOLDING.with(|flag| flag.get());
         assert!(
             !reentrant,

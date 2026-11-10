@@ -6,6 +6,7 @@
 //! - Vector / full-text indexes are rebuildable derived data.
 
 pub mod filesystem;
+pub mod learning;
 pub mod markdown;
 pub mod sqlite;
 pub mod store;
@@ -43,6 +44,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0006_derivations",
         include_str!("../../../migrations/0006_derivations.sql"),
+    ),
+    (
+        "0007_learning_space",
+        include_str!("../../../migrations/0007_learning_space.sql"),
     ),
 ];
 

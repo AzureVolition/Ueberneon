@@ -1,0 +1,748 @@
+//! Learning Space persistence.
+//!
+//! A plan is a *project*, not a course table: stages hold tasks, tasks have
+//! explicit dependencies (so they can run in parallel), and progress is derived
+//! rather than stored — a cached counter drifts the moment a task is reopened.
+
+use anyhow::{Result, anyhow};
+use rusqlite::{OptionalExtension, params};
+use ueberneon_domain::{
+    GoalConstraints, Id, LearningGoal, LearningOutcome, LearningPlan, LearningStage, LearningTask,
+    PlanStatus, StageStatus, TaskStatus, TaskType, Timestamp,
+};
+
+use crate::store::Store;
+
+fn now() -> Timestamp {
+    chrono::Utc::now()
+}
+
+fn ts(t: Timestamp) -> String {
+    t.to_rfc3339()
+}
+
+fn parse_ts(s: &str) -> Timestamp {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now())
+}
+
+/// Derived progress for a plan (or one stage).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl Progress {
+    pub fn percent(self) -> u32 {
+        if self.total == 0 {
+            0
+        } else {
+            (self.done * 100 / self.total) as u32
+        }
+    }
+
+    pub fn is_complete(self) -> bool {
+        self.total > 0 && self.done == self.total
+    }
+}
+
+impl Store {
+    // ── plans ──────────────────────────────────────────────────────────────
+
+    pub fn create_plan(
+        &self,
+        title: &str,
+        description: Option<&str>,
+        goal: &LearningGoal,
+        status: PlanStatus,
+    ) -> Result<LearningPlan> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("计划标题不能为空"));
+        }
+        let plan = LearningPlan {
+            id: Store::next_id("plan"),
+            title: title.to_string(),
+            description: description.map(|d| d.to_string()),
+            goal: goal.clone(),
+            status,
+            start_date: None,
+            target_date: None,
+            created_at: now(),
+            updated_at: now(),
+        };
+        let goal_json = serde_json::to_string(&serde_json::json!({
+            "schema_version": 1,
+            "goal": plan.goal,
+        }))?;
+        self.conn().execute(
+            "INSERT INTO learning_plans
+                (id,title,description,goal_json,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                plan.id,
+                plan.title,
+                plan.description,
+                goal_json,
+                plan.status.as_str(),
+                ts(plan.created_at),
+                ts(plan.updated_at),
+            ],
+        )?;
+        Ok(plan)
+    }
+
+    pub fn get_plan(&self, id: &str) -> Result<Option<LearningPlan>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT id,title,description,goal_json,status,start_date,target_date,
+                        created_at,updated_at
+                 FROM learning_plans WHERE id = ?1",
+                params![id],
+                row_to_plan,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_plans(&self) -> Result<Vec<LearningPlan>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,title,description,goal_json,status,start_date,target_date,
+                    created_at,updated_at
+             FROM learning_plans
+             WHERE status <> 'archived'
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_plan)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_plan_status(&self, plan_id: &str, status: PlanStatus) -> Result<()> {
+        self.conn().execute(
+            "UPDATE learning_plans SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![plan_id, status.as_str(), ts(now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_plan_goal(&self, plan_id: &str, goal: &LearningGoal) -> Result<()> {
+        let goal_json = serde_json::to_string(&serde_json::json!({
+            "schema_version": 1,
+            "goal": goal,
+        }))?;
+        self.conn().execute(
+            "UPDATE learning_plans SET goal_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![plan_id, goal_json, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// Deleting a plan removes the plan and its tasks/stages. Curated knowledge,
+    /// learning evidence and materials are untouched: the plan referenced them,
+    /// it did not own them.
+    pub fn delete_plan(&self, plan_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM learning_plans WHERE id = ?1", params![plan_id])?;
+        Ok(())
+    }
+
+    // ── stages ─────────────────────────────────────────────────────────────
+
+    pub fn add_stage(
+        &self,
+        plan_id: &str,
+        title: &str,
+        objective: &str,
+        description: Option<&str>,
+    ) -> Result<LearningStage> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        let order: i64 = self
+            .conn()
+            .query_row(
+                "SELECT COALESCE(MAX(stage_order), -1) + 1 FROM learning_stages WHERE plan_id = ?1",
+                params![plan_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let stage = LearningStage {
+            id: Store::next_id("stage"),
+            plan_id: plan_id.to_string(),
+            title: title.trim().to_string(),
+            description: description.map(|d| d.to_string()),
+            objective: objective.trim().to_string(),
+            order,
+            status: if order == 0 {
+                StageStatus::Active
+            } else {
+                StageStatus::Locked
+            },
+        };
+        self.conn().execute(
+            "INSERT INTO learning_stages
+                (id,plan_id,title,description,objective,stage_order,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+            params![
+                stage.id,
+                stage.plan_id,
+                stage.title,
+                stage.description,
+                stage.objective,
+                stage.order,
+                stage.status.as_str(),
+                ts(now()),
+            ],
+        )?;
+        Ok(stage)
+    }
+
+    pub fn stages(&self, plan_id: &str) -> Result<Vec<LearningStage>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,plan_id,title,description,objective,stage_order,status
+             FROM learning_stages WHERE plan_id = ?1 ORDER BY stage_order",
+        )?;
+        let rows = stmt
+            .query_map(params![plan_id], |row| {
+                Ok(LearningStage {
+                    id: row.get(0)?,
+                    plan_id: row.get(1)?,
+                    title: row.get(2)?,
+                    description: row.get(3)?,
+                    objective: row.get(4)?,
+                    order: row.get(5)?,
+                    status: StageStatus::from_str_lossy(&row.get::<_, String>(6)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ── tasks ──────────────────────────────────────────────────────────────
+
+    pub fn add_task(
+        &self,
+        plan_id: &str,
+        stage_id: Option<&str>,
+        title: &str,
+        task_type: TaskType,
+        description: Option<&str>,
+        estimated_minutes: Option<i64>,
+    ) -> Result<LearningTask> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        let order: i64 = self
+            .conn()
+            .query_row(
+                "SELECT COALESCE(MAX(task_order), -1) + 1 FROM learning_tasks WHERE plan_id = ?1",
+                params![plan_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let task = LearningTask {
+            id: Store::next_id("task"),
+            plan_id: plan_id.to_string(),
+            stage_id: stage_id.map(|s| s.to_string()),
+            title: title.trim().to_string(),
+            description: description.map(|d| d.to_string()),
+            task_type,
+            status: TaskStatus::Available,
+            estimated_minutes,
+            order,
+            depends_on: Vec::new(),
+        };
+        self.conn().execute(
+            "INSERT INTO learning_tasks
+                (id,plan_id,stage_id,title,description,task_type,status,estimated_minutes,
+                 task_order,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+            params![
+                task.id,
+                task.plan_id,
+                task.stage_id,
+                task.title,
+                task.description,
+                task.task_type.as_str(),
+                task.status.as_str(),
+                task.estimated_minutes,
+                task.order,
+                ts(now()),
+            ],
+        )?;
+        Ok(task)
+    }
+
+    pub fn tasks(&self, plan_id: &str) -> Result<Vec<LearningTask>> {
+        let tasks = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id,plan_id,stage_id,title,description,task_type,status,
+                        estimated_minutes,task_order
+                 FROM learning_tasks WHERE plan_id = ?1 ORDER BY task_order",
+            )?;
+            stmt.query_map(params![plan_id], |row| {
+                Ok(LearningTask {
+                    id: row.get(0)?,
+                    plan_id: row.get(1)?,
+                    stage_id: row.get(2)?,
+                    title: row.get(3)?,
+                    description: row.get(4)?,
+                    task_type: TaskType::from_str_lossy(&row.get::<_, String>(5)?),
+                    status: TaskStatus::from_str_lossy(&row.get::<_, String>(6)?),
+                    estimated_minutes: row.get(7)?,
+                    order: row.get(8)?,
+                    depends_on: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut out = Vec::with_capacity(tasks.len());
+        for mut task in tasks {
+            task.depends_on = self.task_dependencies(&task.id)?;
+            out.push(task);
+        }
+        Ok(out)
+    }
+
+    pub fn task_dependencies(&self, task_id: &str) -> Result<Vec<Id>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ?1")?;
+        let rows = stmt
+            .query_map(params![task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Add a dependency, refusing cycles.
+    ///
+    /// A cycle would make the plan uncompletable with no visible cause, so it is
+    /// rejected at write time with the offending chain in the message.
+    pub fn add_task_dependency(&self, task_id: &str, depends_on: &str) -> Result<()> {
+        if task_id == depends_on {
+            return Err(anyhow!("任务不能依赖自己"));
+        }
+        // Reject if `depends_on` already (transitively) depends on `task_id`.
+        if self.depends_transitively(depends_on, task_id)? {
+            return Err(anyhow!(
+                "这个依赖会造成循环：{depends_on} 已经（直接或间接）依赖 {task_id}"
+            ));
+        }
+        self.conn().execute(
+            "INSERT OR IGNORE INTO task_dependencies (task_id,depends_on_task_id)
+             VALUES (?1,?2)",
+            params![task_id, depends_on],
+        )?;
+        Ok(())
+    }
+
+    /// Does `from` depend on `target`, following the chain?
+    pub fn depends_transitively(&self, from: &str, target: &str) -> Result<bool> {
+        let conn = self.conn();
+        let found: Option<i64> = conn
+            .query_row(
+                "WITH RECURSIVE deps(id) AS (
+                     SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ?1
+                     UNION
+                     SELECT d.depends_on_task_id FROM task_dependencies d
+                     JOIN deps ON d.task_id = deps.id
+                 )
+                 SELECT 1 FROM deps WHERE id = ?2 LIMIT 1",
+                params![from, target],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn set_task_status(&self, task_id: &str, status: TaskStatus) -> Result<()> {
+        let completed_at = status.is_done().then(|| ts(now()));
+        self.conn().execute(
+            "UPDATE learning_tasks SET status = ?2, completed_at = ?3, updated_at = ?4
+             WHERE id = ?1",
+            params![task_id, status.as_str(), completed_at, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// Tasks whose dependencies are all done — what the user can pick up now.
+    pub fn actionable_tasks(&self, plan_id: &str) -> Result<Vec<LearningTask>> {
+        let tasks = self.tasks(plan_id)?;
+        // Owned keys: the filter below consumes `tasks`.
+        let done: std::collections::HashMap<String, bool> = tasks
+            .iter()
+            .map(|t| (t.id.clone(), t.status.is_done()))
+            .collect();
+        Ok(tasks
+            .into_iter()
+            .filter(|task| {
+                !task.status.is_done()
+                    && task
+                        .depends_on
+                        .iter()
+                        .all(|dep| done.get(dep).copied().unwrap_or(false))
+            })
+            .collect())
+    }
+
+    // ── progress ───────────────────────────────────────────────────────────
+
+    pub fn plan_progress(&self, plan_id: &str) -> Result<Progress> {
+        let conn = self.conn();
+        let (done, total): (i64, i64) = conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN status IN ('completed','skipped') THEN 1 ELSE 0 END), 0),
+                COUNT(*)
+             FROM learning_tasks WHERE plan_id = ?1",
+            params![plan_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Progress {
+            done: done as usize,
+            total: total as usize,
+        })
+    }
+
+    pub fn stage_progress(&self, stage_id: &str) -> Result<Progress> {
+        let conn = self.conn();
+        let (done, total): (i64, i64) = conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN status IN ('completed','skipped') THEN 1 ELSE 0 END), 0),
+                COUNT(*)
+             FROM learning_tasks WHERE stage_id = ?1",
+            params![stage_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Progress {
+            done: done as usize,
+            total: total as usize,
+        })
+    }
+}
+
+impl Store {
+    /// Record a recommended resource. `material_id` stays NULL until the user
+    /// actually imports the file — recommending is not acquiring.
+    pub fn add_plan_resource(
+        &self,
+        plan_id: &str,
+        title: &str,
+        resource_type: &str,
+        source_hint: Option<&str>,
+        usage: Option<&str>,
+    ) -> Result<String> {
+        if self.get_plan(plan_id)?.is_none() {
+            return Err(anyhow!("计划不存在: {plan_id}"));
+        }
+        let id = Store::next_id("resource");
+        self.conn().execute(
+            "INSERT INTO plan_resources
+                (id,plan_id,title,resource_type,source_url,acquisition_status,usage,created_at)
+             VALUES (?1,?2,?3,?4,?5,'discovered',?6,?7)",
+            params![
+                id,
+                plan_id,
+                title.trim(),
+                resource_type,
+                source_hint,
+                usage,
+                ts(now()),
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Recommended/imported resources of a plan.
+    pub fn plan_resources(&self, plan_id: &str) -> Result<Vec<PlanResourceRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,title,resource_type,source_url,acquisition_status,usage,material_id
+             FROM plan_resources WHERE plan_id = ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map(params![plan_id], |row| {
+                Ok(PlanResourceRow {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    resource_type: row.get(2)?,
+                    source_hint: row.get(3)?,
+                    acquisition_status: row.get(4)?,
+                    usage: row.get(5)?,
+                    material_id: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
+/// A recommended or imported resource of a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanResourceRow {
+    pub id: Id,
+    pub title: String,
+    pub resource_type: String,
+    /// Where to find it — never a download link for copyrighted files.
+    pub source_hint: Option<String>,
+    pub acquisition_status: String,
+    pub usage: Option<String>,
+    pub material_id: Option<Id>,
+}
+
+fn row_to_plan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningPlan> {
+    let goal_json: String = row.get(3)?;
+    let goal = parse_goal(&goal_json);
+    Ok(LearningPlan {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        goal,
+        status: PlanStatus::from_str_lossy(&row.get::<_, String>(4)?),
+        start_date: row.get(5)?,
+        target_date: row.get(6)?,
+        created_at: parse_ts(&row.get::<_, String>(7)?),
+        updated_at: parse_ts(&row.get::<_, String>(8)?),
+    })
+}
+
+/// Tolerate both the versioned envelope and a bare goal object, so an older or
+/// hand-edited database does not become unreadable.
+fn parse_goal(raw: &str) -> LearningGoal {
+    let fallback = LearningGoal {
+        topic: String::new(),
+        description: None,
+        outcomes: Vec::new(),
+        constraints: GoalConstraints::default(),
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return fallback;
+    };
+    let goal_value = value.get("goal").cloned().unwrap_or(value);
+    serde_json::from_value::<LearningGoal>(goal_value).unwrap_or(fallback)
+}
+
+/// Convenience used by the Agent when materializing a generated plan.
+pub fn goal_from_parts(
+    topic: &str,
+    description: Option<String>,
+    outcomes: Vec<(String, Option<ueberneon_domain::Ability>)>,
+    constraints: GoalConstraints,
+) -> LearningGoal {
+    LearningGoal {
+        topic: topic.to_string(),
+        description,
+        outcomes: outcomes
+            .into_iter()
+            .map(|(description, target_ability)| LearningOutcome {
+                description,
+                target_ability,
+            })
+            .collect(),
+        constraints,
+    }
+}
+
+// Re-exported for callers that only need the type.
+pub use ueberneon_domain::LearningGoal as Goal;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open_in_memory().unwrap()
+    }
+
+    fn goal(topic: &str) -> LearningGoal {
+        goal_from_parts(topic, None, Vec::new(), GoalConstraints::default())
+    }
+
+    #[test]
+    fn plan_round_trips_with_its_goal() {
+        let s = store();
+        let goal = LearningGoal {
+            topic: "线性代数".into(),
+            description: Some("系统学习".into()),
+            outcomes: vec![LearningOutcome {
+                description: "能解释线性映射".into(),
+                target_ability: Some(ueberneon_domain::Ability::Explain),
+            }],
+            constraints: GoalConstraints {
+                available_time_per_week: Some(6),
+                preferred_depth: Some("intermediate".into()),
+                current_level: Some("有微积分基础".into()),
+            },
+        };
+        let plan = s
+            .create_plan(
+                "线性代数系统学习",
+                Some("从基础到特征值"),
+                &goal,
+                PlanStatus::Draft,
+            )
+            .unwrap();
+
+        let reloaded = s.get_plan(&plan.id).unwrap().unwrap();
+        assert_eq!(reloaded.title, "线性代数系统学习");
+        assert_eq!(reloaded.goal.topic, "线性代数");
+        assert_eq!(reloaded.goal.outcomes.len(), 1);
+        assert_eq!(
+            reloaded.goal.outcomes[0].target_ability,
+            Some(ueberneon_domain::Ability::Explain)
+        );
+        assert_eq!(reloaded.goal.constraints.available_time_per_week, Some(6));
+        assert_eq!(reloaded.status, PlanStatus::Draft);
+    }
+
+    #[test]
+    fn stages_are_ordered_and_the_first_is_active() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+        let a = s.add_stage(&plan.id, "基础", "掌握向量空间", None).unwrap();
+        let b = s.add_stage(&plan.id, "进阶", "掌握线性映射", None).unwrap();
+
+        assert_eq!(a.order, 0);
+        assert_eq!(b.order, 1);
+        assert_eq!(a.status, StageStatus::Active);
+        assert_eq!(b.status, StageStatus::Locked, "later stages start locked");
+
+        let stages = s.stages(&plan.id).unwrap();
+        assert_eq!(stages.len(), 2);
+        assert_eq!(stages[1].title, "进阶");
+    }
+
+    #[test]
+    fn progress_is_derived_not_stored() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Active)
+            .unwrap();
+        let t1 = s
+            .add_task(&plan.id, None, "读第 1 章", TaskType::Read, None, Some(30))
+            .unwrap();
+        let t2 = s
+            .add_task(&plan.id, None, "做练习", TaskType::Exercise, None, Some(45))
+            .unwrap();
+
+        assert_eq!(
+            s.plan_progress(&plan.id).unwrap(),
+            Progress { done: 0, total: 2 }
+        );
+
+        s.set_task_status(&t1.id, TaskStatus::Completed).unwrap();
+        let p = s.plan_progress(&plan.id).unwrap();
+        assert_eq!(p, Progress { done: 1, total: 2 });
+        assert_eq!(p.percent(), 50);
+
+        // Skipping counts as done: otherwise a plan can never finish.
+        s.set_task_status(&t2.id, TaskStatus::Skipped).unwrap();
+        let p = s.plan_progress(&plan.id).unwrap();
+        assert!(p.is_complete());
+        assert_eq!(p.percent(), 100);
+    }
+
+    #[test]
+    fn dependencies_gate_actionable_tasks() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Active)
+            .unwrap();
+        let a = s
+            .add_task(&plan.id, None, "A", TaskType::Read, None, None)
+            .unwrap();
+        let b = s
+            .add_task(&plan.id, None, "B", TaskType::Read, None, None)
+            .unwrap();
+        s.add_task_dependency(&b.id, &a.id).unwrap();
+
+        let actionable = s.actionable_tasks(&plan.id).unwrap();
+        assert_eq!(actionable.len(), 1);
+        assert_eq!(actionable[0].id, a.id, "B is blocked by A");
+
+        s.set_task_status(&a.id, TaskStatus::Completed).unwrap();
+        let actionable = s.actionable_tasks(&plan.id).unwrap();
+        assert_eq!(actionable.len(), 1);
+        assert_eq!(actionable[0].id, b.id);
+    }
+
+    /// A cycle makes the plan silently uncompletable, so it must be refused.
+    #[test]
+    fn dependency_cycles_are_rejected() {
+        let s = store();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Active)
+            .unwrap();
+        let a = s
+            .add_task(&plan.id, None, "A", TaskType::Read, None, None)
+            .unwrap();
+        let b = s
+            .add_task(&plan.id, None, "B", TaskType::Read, None, None)
+            .unwrap();
+        let c = s
+            .add_task(&plan.id, None, "C", TaskType::Read, None, None)
+            .unwrap();
+
+        s.add_task_dependency(&b.id, &a.id).unwrap();
+        s.add_task_dependency(&c.id, &b.id).unwrap();
+
+        let err = s.add_task_dependency(&a.id, &c.id).unwrap_err().to_string();
+        assert!(err.contains("循环"), "unexpected error: {err}");
+        // Self-dependency too.
+        assert!(s.add_task_dependency(&a.id, &a.id).is_err());
+
+        // The valid chain still works: A has no deps, so it is actionable.
+        assert_eq!(s.actionable_tasks(&plan.id).unwrap()[0].id, a.id);
+    }
+
+    #[test]
+    fn deleting_a_plan_leaves_curated_knowledge_alone() {
+        let s = store();
+        let concept = s.create_concept("向量空间", None, None).unwrap();
+        let plan = s
+            .create_plan("p", None, &goal("t"), PlanStatus::Draft)
+            .unwrap();
+        s.add_task(&plan.id, None, "读", TaskType::Read, None, None)
+            .unwrap();
+        s.add_evidence(
+            &concept.id,
+            ueberneon_domain::EvidenceType::Reading,
+            "读过",
+            None,
+        )
+        .unwrap();
+
+        s.delete_plan(&plan.id).unwrap();
+        assert!(s.get_plan(&plan.id).unwrap().is_none());
+        assert!(s.tasks(&plan.id).unwrap().is_empty(), "tasks cascade");
+        assert!(
+            s.get_concept(&concept.id).unwrap().is_some(),
+            "concepts are not owned by the plan"
+        );
+        assert_eq!(
+            s.list_evidence(&concept.id).unwrap().len(),
+            1,
+            "evidence survives"
+        );
+    }
+
+    #[test]
+    fn missing_plan_is_an_error_not_a_silent_noop() {
+        let s = store();
+        assert!(s.add_stage("nope", "t", "o", None).is_err());
+        assert!(
+            s.add_task("nope", None, "t", TaskType::Read, None, None)
+                .is_err()
+        );
+    }
+}

@@ -611,3 +611,242 @@ impl AnalysisDepth {
         self as i64
     }
 }
+
+// ── Learning Space ─────────────────────────────────────────────────────────
+
+/// Lifecycle of a learning plan. A plan is a *dynamic* project, not a course
+/// table: goals and tasks are expected to change as understanding changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Draft,
+    Planning,
+    Ready,
+    Active,
+    Paused,
+    Completed,
+    Archived,
+}
+
+impl PlanStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanStatus::Draft => "draft",
+            PlanStatus::Planning => "planning",
+            PlanStatus::Ready => "ready",
+            PlanStatus::Active => "active",
+            PlanStatus::Paused => "paused",
+            PlanStatus::Completed => "completed",
+            PlanStatus::Archived => "archived",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "planning" => PlanStatus::Planning,
+            "ready" => PlanStatus::Ready,
+            "active" => PlanStatus::Active,
+            "paused" => PlanStatus::Paused,
+            "completed" => PlanStatus::Completed,
+            "archived" => PlanStatus::Archived,
+            _ => PlanStatus::Draft,
+        }
+    }
+
+    /// A plan the user can study from.
+    pub fn is_studyable(self) -> bool {
+        matches!(self, PlanStatus::Ready | PlanStatus::Active | PlanStatus::Paused)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageStatus {
+    Locked,
+    Available,
+    Active,
+    Completed,
+}
+
+impl StageStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StageStatus::Locked => "locked",
+            StageStatus::Available => "available",
+            StageStatus::Active => "active",
+            StageStatus::Completed => "completed",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "locked" => StageStatus::Locked,
+            "active" => StageStatus::Active,
+            "completed" => StageStatus::Completed,
+            _ => StageStatus::Available,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    Available,
+    InProgress,
+    Completed,
+    Skipped,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskStatus::Pending => "pending",
+            TaskStatus::Available => "available",
+            TaskStatus::InProgress => "in_progress",
+            TaskStatus::Completed => "completed",
+            TaskStatus::Skipped => "skipped",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "available" => TaskStatus::Available,
+            "in_progress" => TaskStatus::InProgress,
+            "completed" => TaskStatus::Completed,
+            "skipped" => TaskStatus::Skipped,
+            _ => TaskStatus::Pending,
+        }
+    }
+
+    /// Done for progress purposes. `Skipped` counts as done: a plan that cannot
+    /// finish because a task was deliberately skipped is a broken plan.
+    pub fn is_done(self) -> bool {
+        matches!(self, TaskStatus::Completed | TaskStatus::Skipped)
+    }
+}
+
+/// What kind of activity a task is. Mirrors the ability dimensions so a task can
+/// later map onto learner evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskType {
+    Read,
+    Understand,
+    Explain,
+    Derive,
+    Exercise,
+    Review,
+    WikiCuration,
+    Research,
+}
+
+impl TaskType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskType::Read => "read",
+            TaskType::Understand => "understand",
+            TaskType::Explain => "explain",
+            TaskType::Derive => "derive",
+            TaskType::Exercise => "exercise",
+            TaskType::Review => "review",
+            TaskType::WikiCuration => "wiki_curation",
+            TaskType::Research => "research",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "understand" => TaskType::Understand,
+            "explain" => TaskType::Explain,
+            "derive" => TaskType::Derive,
+            "exercise" => TaskType::Exercise,
+            "review" => TaskType::Review,
+            "wiki_curation" => TaskType::WikiCuration,
+            "research" => TaskType::Research,
+            _ => TaskType::Read,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskType::Read => "阅读",
+            TaskType::Understand => "理解",
+            TaskType::Explain => "讲解",
+            TaskType::Derive => "推导",
+            TaskType::Exercise => "练习",
+            TaskType::Review => "复习",
+            TaskType::WikiCuration => "整理 Wiki",
+            TaskType::Research => "研究",
+        }
+    }
+}
+
+/// A desired capability, not a topic. "Understand eigenvalues" is a goal;
+/// "read chapter 7" is a task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningGoal {
+    pub topic: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub outcomes: Vec<LearningOutcome>,
+    #[serde(default)]
+    pub constraints: GoalConstraints,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningOutcome {
+    pub description: String,
+    #[serde(default)]
+    pub target_ability: Option<Ability>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GoalConstraints {
+    #[serde(default)]
+    pub current_level: Option<String>,
+    #[serde(default)]
+    pub available_time_per_week: Option<u32>,
+    #[serde(default)]
+    pub preferred_depth: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningPlan {
+    pub id: Id,
+    pub title: String,
+    pub description: Option<String>,
+    pub goal: LearningGoal,
+    pub status: PlanStatus,
+    pub start_date: Option<String>,
+    pub target_date: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningStage {
+    pub id: Id,
+    pub plan_id: Id,
+    pub title: String,
+    pub description: Option<String>,
+    pub objective: String,
+    pub order: i64,
+    pub status: StageStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LearningTask {
+    pub id: Id,
+    pub plan_id: Id,
+    pub stage_id: Option<Id>,
+    pub title: String,
+    pub description: Option<String>,
+    pub task_type: TaskType,
+    pub status: TaskStatus,
+    pub estimated_minutes: Option<i64>,
+    pub order: i64,
+    /// Titles (not ids) as generated; resolved to ids when stored.
+    pub depends_on: Vec<Id>,
+}
