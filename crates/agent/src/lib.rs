@@ -9,6 +9,7 @@
 //! crate; workflow orchestration joins the two.
 
 pub mod chat;
+pub mod deep;
 pub mod deepen;
 pub mod scan;
 use std::sync::Arc;
