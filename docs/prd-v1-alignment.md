@@ -18,7 +18,7 @@
 | Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
 | Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
 | Phase 4 Progressive Ingestion | 🟡 Level 1 全书扫描 + **Level 2 按章深化** + 候选沉淀闭环；缺 L3 |
-| Phase 5 Agent Workspace | 🟡 仅 LLM 客户端 + 扫描工作流；无对话/上下文组装 |
+| Phase 5 Agent Workspace | 🟡 **对话 + 上下文组装 + 页码引用**；无真选区、无工具调用 |
 | Phase 6 Proposal System | 🟡 候选沉淀 + **关系审核**（接受/拒绝）；无 diff/撤销 |
 | Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
 | Phase 8 高级能力 | ⬜ |
@@ -239,12 +239,18 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 不变量（有测试）：`direct_prerequisites` 在**接受之前看不到**这条边。
 
-### 5-A Agent Workspace 最小版
+### 5-A Agent Workspace 最小版 ✅ 已完成
 
-7. Model Provider（复用遗留 `src/llm` 的 provider/streaming/retry）。
-8. Context Builder：Wiki 片段 + 材料片段 + 来源定位。
-9. 选区 → Agent 解释 → 回答带页码引用，点击跳转。
-10. 对话记录落 `agent_sessions` / `agent_messages`。
+| 能力 | 实现 |
+|---|---|
+| Model Provider | 复用遗留 `src/llm`（provider/streaming/retry），env 配置 |
+| Context Builder | 当前页/选区 → Wiki 概念正文 → 材料检索 → 学习者档案，带预算 |
+| 引用 | prompt 要求 `[n]`；解析后**重新编号**，UI `[1]` = 第一个 chip |
+| 跳转 | 材料引用跳页、Wiki 引用跳概念 |
+| 对话记录 | `agent_sessions`（按材料唯一）/ `agent_messages` + `citations_json` |
+| 诚实性 | 无来源时 prompt 明确写「没有检索到相关来源」；自身知识须标注「补充知识」 |
+
+**未做**：PDF 真选区（目前以"当前页"为焦点）、Agent 工具调用（多步 ReAct）、流式输出展示。
 
 ### 6-A Proposal 最小版
 
