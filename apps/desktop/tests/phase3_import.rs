@@ -151,6 +151,7 @@ fn scan_applies_candidates_without_curating_knowledge() {
     let concepts = vec![ExtractedConcept {
         title: "PDF 测试概念".into(),
         description: Some("来自材料".into()),
+        candidate_type: None,
         confidence: Some(0.9),
         page: Some(page),
     }];

@@ -22,6 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
@@ -48,6 +49,35 @@ pub struct MaterialRow {
     pub material: ueberneon_domain::Material,
     pub pages: u32,
     pub blocks: i64,
+}
+
+/// Build a provider and run `fut` on a fresh current-thread tokio runtime.
+///
+/// `reqwest` needs a reactor and GPUI's executor is not tokio, so the runtime is
+/// created inside the background task. Kept in one place so the two scan levels
+/// cannot drift apart.
+fn run_with_llm<T, F, Fut>(config: LlmConfig, f: F) -> anyhow::Result<T>
+where
+    F: FnOnce(std::sync::Arc<dyn llm::Provider>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let provider = llm::build_openai_compatible_provider(
+            "openai",
+            "ueberneon".into(),
+            config.base_url,
+            config.model,
+            config.api_key,
+            None,
+            false,
+            None,
+        )
+        .map_err(|e| anyhow::anyhow!("创建模型客户端失败: {e}"))?;
+        f(std::sync::Arc::from(provider)).await
+    })
 }
 
 pub struct Services {
@@ -540,25 +570,10 @@ impl WorkspaceView {
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    // A current-thread runtime is enough: one blocking request at a time.
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
-                    runtime.block_on(async move {
-                        let provider = llm::build_openai_compatible_provider(
-                            "openai",
-                            "ueberneon".into(),
-                            config.base_url.clone(),
-                            config.model.clone(),
-                            config.api_key.clone(),
-                            None,
-                            false,
-                            None,
-                        )
-                        .map_err(|e| anyhow::anyhow!("创建模型客户端失败: {e}"))?;
+                    run_with_llm(config, |provider| async move {
                         scan::scan_material(
                             store,
-                            std::sync::Arc::from(provider),
+                            provider,
                             &material_id,
                             &material_title,
                             ScanOptions::default(),
@@ -581,6 +596,86 @@ impl WorkspaceView {
                         this.reload_candidates(cx);
                     }
                     Err(e) => this.status = format!("扫描失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Level 2: deepen one chapter, on demand.
+    ///
+    /// Level 1 sweeps a whole book coarsely; this is what the user actually
+    /// needs while reading — analyse *this* chapter properly, including
+    /// propositions and prerequisite suggestions.
+    fn deepen_chapter(&mut self, section_index: usize, cx: &mut Context<Self>) {
+        if self.scanning {
+            self.status = "已有分析任务在运行".into();
+            cx.notify();
+            return;
+        }
+        let Some(ix) = self.current_material else {
+            self.status = "请先选择一份材料".into();
+            cx.notify();
+            return;
+        };
+        let Some(section) = self.sections.get(section_index).cloned() else {
+            return;
+        };
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+
+        let config = match LlmConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("{e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_label = Some(config.label());
+        self.scanning = true;
+        self.center = CenterPane::Candidates;
+
+        let chapter = section
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("第 {} 节", section.order + 1));
+        self.status = format!("正在深化「{chapter}」…");
+        cx.notify();
+
+        let material_id = row.material.id.clone();
+        let material_title = row.material.title.clone();
+        let section_id = section.id.clone();
+        let store = self.material.store_arc();
+        let knowledge = self.knowledge.clone();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_with_llm(config, |provider| async move {
+                        deepen::deepen_chapter(
+                            store,
+                            knowledge,
+                            provider,
+                            &material_id,
+                            &material_title,
+                            &section_id,
+                            DeepenOptions::default(),
+                        )
+                        .await
+                    })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.scanning = false;
+                match result {
+                    Ok(outcome) => {
+                        this.status = outcome.summary(&chapter);
+                        this.reload_candidates(cx);
+                    }
+                    Err(e) => this.status = format!("深化失败: {e}"),
                 }
                 cx.notify();
             });
@@ -1221,7 +1316,42 @@ impl WorkspaceView {
                         .py_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("正在调用模型抽取候选，界面可以继续操作…"),
+                        .child("正在调用模型，界面可以继续操作…"),
+                )
+            })
+            // Chapter chips: Level 1 sweeps the book, Level 2 deepens one chapter.
+            .when(!self.sections.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("按章深化（Level 2）：标题、定理、概念关系、前置知识"),
+                        )
+                        .child(h_flex().flex_wrap().gap_1().children(
+                            self.sections.iter().enumerate().map(|(ix, section)| {
+                                let label = section
+                                    .title
+                                    .clone()
+                                    .unwrap_or_else(|| format!("第 {} 节", section.order + 1));
+                                let page = section
+                                    .start_page
+                                    .map(|p| format!(" p.{p}"))
+                                    .unwrap_or_default();
+                                Button::new(("deepen", ix))
+                                    .xsmall()
+                                    .label(format!("{label}{page}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.deepen_chapter(ix, cx);
+                                    }))
+                            }),
+                        )),
                 )
             })
             .child(
