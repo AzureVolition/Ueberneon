@@ -78,6 +78,9 @@ pub struct ExtractedConcept {
     pub title: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// `concept` / `proposition` / ... Level 1 does not emit it; Level 2 does.
+    #[serde(default, rename = "type", alias = "candidate_type")]
+    pub candidate_type: Option<String>,
     #[serde(default)]
     pub confidence: Option<f64>,
     /// 1-based page. Optional because the model may not always attribute one.
@@ -666,6 +669,7 @@ mod tests {
         ExtractedConcept {
             title: title.into(),
             description: Some(format!("{title} 的描述")),
+            candidate_type: None,
             confidence: Some(confidence),
             page: Some(page),
         }
@@ -827,6 +831,7 @@ mod tests {
             ExtractedConcept {
                 title: "没有页码".into(),
                 description: None,
+                candidate_type: None,
                 confidence: Some(0.9),
                 page: None,
             },
