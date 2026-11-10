@@ -117,8 +117,9 @@
 | 文本抽取 | ✅ 逐页 |
 | Document / Section / **Block** | 🟡 有 Block（逐页），**`document_sections` 从未写入** —— 没有目录/章节树 |
 | 页码定位 | ✅（`{"type":"pdf","page":N}`，1-based） |
-| **FTS5 索引** | ⬜ 仍是 `LIKE`（决策见 §5.2） |
-| 搜索结果跳转原始页码 | 🟡 能翻页，但**点击搜索结果不能跳转** |
+| **FTS5 索引** | ✅ `document_blocks_fts`（trigram，触发器同步） |
+| 搜索结果跳转原始页码 | ✅ 命中项带页码 + 章节，点击跳页 |
+| Document / Section 章节树 | ✅ PDF 书签 → `document_sections`，块归属到章节 |
 
 ### Phase 4 Progressive Ingestion
 
@@ -158,13 +159,21 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **建议维持 rusqlite**，并把文档改成 rusqlite。若你坚持 SQLx，现在改成本最低（Store 只有 1.2k 行），但要重做 migration 与异步边界。
 
-### 5.2 FTS5 时机 —— **按数据量分治**（尚未实施）
+### 5.2 FTS5 时机 —— **按数据量分治** ✅ 已实施
 
 文档 Phase 3 就要 FTS5；我目前用 `LIKE`。
 
 理由：中文两字查询在 FTS5 `trigram` 下失效，`unicode61` 分词差。
 
-**建议**：`document_blocks` 上建 FTS5（配合 `trigram` + 回退 `LIKE` 长查询），概念检索继续用 `LIKE`。也就是「按数据量分治」，不是二选一。
+**已实施（迁移 0003）**：
+
+| 数据 | 检索方式 | 理由 |
+|---|---|---|
+| 概念（几百~几千条） | `LIKE` | 中文两字查询在 trigram 下失效；此量级全表扫描 < 1ms |
+| 材料正文（十万级） | FTS5 `trigram` + BM25 + snippet | 需要相关度排序与高亮 |
+| 1~2 字查询 | 回落 `LIKE` | trigram 要求 ≥3 字符，否则必然 0 条 |
+
+实测（SQLite 3.51，22 万行中文）：`LIKE` 43ms vs FTS5 16ms（2.7×，非数量级倍）；trigram 索引使 11MB 文本膨胀到 109MB。所以只在正文这一层付这个代价。
 
 ### 5.3 关系状态 —— **和文档一致：加在 knowledge_relations** ✅
 
