@@ -31,6 +31,8 @@ pub enum SourceKind {
     MaterialPage,
     /// 学习者档案（能力状态）
     LearnerState,
+    /// 当前学习计划 / 任务（阅读器上下文联动）
+    LearningContext,
 }
 
 impl SourceKind {
@@ -39,6 +41,7 @@ impl SourceKind {
             SourceKind::WikiConcept => "Wiki",
             SourceKind::MaterialPage => "材料",
             SourceKind::LearnerState => "学习者",
+            SourceKind::LearningContext => "学习计划",
         }
     }
 }
@@ -65,6 +68,9 @@ pub struct Focus {
     pub page: Option<u32>,
     /// Text the user selected (Phase 5.1: page-level until real selection lands).
     pub selection: Option<String>,
+    /// The learning plan / task the user is studying, if any. Injected so the
+    /// answer stays anchored to the plan instead of being generic.
+    pub learning_context: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +101,22 @@ pub fn build_context(
     options: &ContextOptions,
 ) -> Result<Vec<ContextSource>> {
     let mut sources: Vec<ContextSource> = Vec::new();
+
+    // 0. The learning plan the user is inside, when there is one. It anchors
+    // the answer: the model should prefer the plan's goals over generic advice.
+    if let Some(ctx) = &focus.learning_context
+        && !ctx.trim().is_empty()
+    {
+        sources.push(ContextSource {
+            index: sources.len() + 1,
+            kind: SourceKind::LearningContext,
+            title: "当前学习计划".into(),
+            snippet: truncate_chars(ctx, options.max_snippet_chars),
+            material_id: None,
+            page: None,
+            concept_id: None,
+        });
+    }
 
     // 1. The page the user is reading (or the selection, which is more precise).
     if let (Some(material_id), Some(page)) = (&focus.material_id, focus.page) {
@@ -813,7 +835,28 @@ mod tests {
             material_title: Some("线性代数".into()),
             page: Some(page),
             selection: None,
+            learning_context: None,
         }
+    }
+
+    #[test]
+    fn learning_context_anchors_the_answer() {
+        let f = fixture();
+        let mut focus = focus_on(&f, 125);
+        focus.learning_context = Some("学习计划「线性代数系统学习」".into());
+        let sources = build_context(
+            &f.store,
+            f.knowledge.as_ref(),
+            "特征值",
+            &focus,
+            &ContextOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(sources[0].kind, SourceKind::LearningContext);
+        assert!(sources[0].snippet.contains("线性代数系统学习"));
+        assert_eq!(sources[0].index, 1);
+        // The page is still present, just after the plan context.
+        assert!(sources.iter().any(|s| s.kind == SourceKind::MaterialPage));
     }
 
     #[test]

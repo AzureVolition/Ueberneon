@@ -269,6 +269,7 @@ fn chat_turns_persist_with_clickable_citations() {
         material_title: Some(report.material.title.clone()),
         page: Some(1),
         selection: None,
+        learning_context: None,
     };
     let sources = build_context(
         &store,
