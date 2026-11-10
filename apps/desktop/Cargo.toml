@@ -13,6 +13,9 @@ ueberneon-storage = { path = "../../crates/storage" }
 ueberneon-knowledge = { path = "../../crates/knowledge" }
 ueberneon-learner = { path = "../../crates/learner" }
 ueberneon-material = { path = "../../crates/material" }
+ueberneon-agent = { path = "../../crates/agent" }
+llm = { path = "../../src/llm" }
+tokio = { workspace = true }
 ueberneon-pdf = { path = "../../crates/pdf" }
 serde_json = { workspace = true }
 rfd = "0.17"

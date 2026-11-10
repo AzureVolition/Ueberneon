@@ -22,6 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
@@ -34,6 +35,7 @@ use crate::pdf_view::{self, PdfPageView};
 pub enum CenterPane {
     Wiki,
     Material,
+    Candidates,
 }
 
 pub struct ConceptRow {
@@ -101,6 +103,14 @@ pub struct WorkspaceView {
     /// 1-based pages of the current material's chapters, for the chapter list.
     sections: Vec<ueberneon_material::DocumentSection>,
 
+    /// Proxy for the Agent scan over the current material.
+    candidates: Vec<ueberneon_storage::store::CandidateRow>,
+    /// True while a scan request is in flight.
+    scanning: bool,
+    /// Keeps the background task alive.
+    scan_task: Option<gpui::Task<()>>,
+    llm_label: Option<String>,
+
     center: CenterPane,
     status: String,
     dirty: bool,
@@ -139,6 +149,10 @@ impl WorkspaceView {
             hits: Vec::new(),
             active_hit: None,
             sections: Vec::new(),
+            candidates: Vec::new(),
+            scanning: false,
+            scan_task: None,
+            llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
             center: CenterPane::Wiki,
             status: String::new(),
             dirty: false,
@@ -467,6 +481,149 @@ impl WorkspaceView {
                 self.hits.clear();
                 self.status = format!("搜索失败: {e}");
             }
+        }
+        cx.notify();
+    }
+
+    fn reload_candidates(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            self.candidates.clear();
+            return;
+        };
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        match self.material.store().list_candidates(&row.material.id) {
+            Ok(rows) => self.candidates = rows,
+            Err(e) => {
+                self.candidates.clear();
+                self.status = format!("读取候选失败: {e}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Level 1 scan. Runs the LLM call on GPUI's background executor so the UI
+    /// stays responsive; the tokio runtime is created *inside* that task because
+    /// `reqwest` needs a reactor and GPUI's executor is not tokio.
+    fn start_scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        let Some(ix) = self.current_material else {
+            self.status = "请先选择一份材料".into();
+            cx.notify();
+            return;
+        };
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+
+        let config = match LlmConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("{e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_label = Some(config.label());
+        self.scanning = true;
+        self.center = CenterPane::Candidates;
+        self.status = format!("正在扫描「{}」…", row.material.title);
+        cx.notify();
+
+        let material_id = row.material.id.clone();
+        let material_title = row.material.title.clone();
+        let store = self.material.store_arc();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    // A current-thread runtime is enough: one blocking request at a time.
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    runtime.block_on(async move {
+                        let provider = llm::build_openai_compatible_provider(
+                            "openai",
+                            "ueberneon".into(),
+                            config.base_url.clone(),
+                            config.model.clone(),
+                            config.api_key.clone(),
+                            None,
+                            false,
+                            None,
+                        )
+                        .map_err(|e| anyhow::anyhow!("创建模型客户端失败: {e}"))?;
+                        scan::scan_material(
+                            store,
+                            std::sync::Arc::from(provider),
+                            &material_id,
+                            &material_title,
+                            ScanOptions::default(),
+                        )
+                        .await
+                    })
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.scanning = false;
+                match result {
+                    Ok(outcome) => {
+                        let open = this
+                            .candidates
+                            .iter()
+                            .filter(|r| r.candidate.status.is_open())
+                            .count();
+                        this.status = outcome.summary(open);
+                        this.reload_candidates(cx);
+                    }
+                    Err(e) => this.status = format!("扫描失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn promote_candidate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.candidates.get(index) else {
+            return;
+        };
+        let candidate = row.candidate.clone();
+        let pages = match self
+            .material
+            .store()
+            .candidate_evidence_pages(&candidate.id)
+        {
+            Ok(pages) => pages,
+            Err(_) => Vec::new(),
+        };
+        match self.knowledge.promote_candidate(&candidate, &pages) {
+            Ok((concept, page)) => {
+                self.status = format!("已沉淀「{}」→ Wiki v{}", concept.title, page.version);
+                self.reload_candidates(cx);
+                // Refresh the concept tree so the new concept shows up at once.
+                self.reload(window, cx);
+            }
+            Err(e) => self.status = format!("沉淀失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn reject_candidate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.candidates.get(index) else {
+            return;
+        };
+        let id = row.candidate.id.clone();
+        let title = row.candidate.title.clone();
+        match scan::reject_candidate(self.material.store(), &id) {
+            Ok(()) => {
+                self.status = format!("已拒绝「{title}」");
+                self.reload_candidates(cx);
+            }
+            Err(e) => self.status = format!("拒绝失败: {e}"),
         }
         cx.notify();
     }
@@ -802,6 +959,7 @@ impl WorkspaceView {
     fn center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_wiki = self.center == CenterPane::Wiki;
+        let is_material = self.center == CenterPane::Material;
         let title = self
             .selected_row()
             .map(|r| match &r.page {
@@ -833,8 +991,19 @@ impl WorkspaceView {
                     .border_color(theme.border)
                     .text_xs()
                     .child(self.tab_button("Wiki 页面", CenterPane::Wiki, is_wiki, cx))
-                    .child(self.tab_button("材料 · PDF", CenterPane::Material, !is_wiki, cx))
-                    .when(!is_wiki, |this| {
+                    .child(self.tab_button(
+                        "材料 · PDF",
+                        CenterPane::Material,
+                        self.center == CenterPane::Material,
+                        cx,
+                    ))
+                    .child(self.tab_button(
+                        "候选知识",
+                        CenterPane::Candidates,
+                        self.center == CenterPane::Candidates,
+                        cx,
+                    ))
+                    .when(is_material, |this| {
                         this.child(
                             h_flex()
                                 .gap_1()
@@ -879,6 +1048,8 @@ impl WorkspaceView {
                     .p_2()
                     .child(Textarea::new(&self.editor).h_full())
                     .into_any_element()
+            } else if self.center == CenterPane::Candidates {
+                self.candidates_view(cx)
             } else {
                 v_flex()
                     .size_full()
@@ -909,8 +1080,10 @@ impl WorkspaceView {
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.center = target;
-                if target == CenterPane::Material && this.pdf_page.is_none() {
-                    this.load_current_page(cx);
+                match target {
+                    CenterPane::Material if this.pdf_page.is_none() => this.load_current_page(cx),
+                    CenterPane::Candidates => this.reload_candidates(cx),
+                    _ => {}
                 }
                 cx.notify();
             }))
@@ -991,6 +1164,176 @@ impl WorkspaceView {
                         })),
                 )
             })
+    }
+
+    /// Candidate list: what the Agent found, with provenance and a decision.
+    fn candidates_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let open = self
+            .candidates
+            .iter()
+            .filter(|r| r.candidate.status.is_open())
+            .count();
+        let material_name = self
+            .current_material
+            .and_then(|ix| self.materials.get(ix))
+            .map(|m| m.material.title.clone())
+            .unwrap_or_else(|| "未选择材料".into());
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(div().text_color(theme.muted_foreground).child(format!(
+                        "{} · {} 个候选（{} 待处理）",
+                        material_name,
+                        self.candidates.len(),
+                        open
+                    )))
+                    .child(
+                        div().ml_auto().text_color(theme.muted_foreground).child(
+                            self.llm_label.clone().unwrap_or_else(|| {
+                                "未配置模型（设置 UEBERNEON_LLM_API_KEY）".into()
+                            }),
+                        ),
+                    )
+                    .child(
+                        Button::new("scan")
+                            .small()
+                            .label(if self.scanning {
+                                "扫描中…"
+                            } else {
+                                "扫描概念"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
+                    ),
+            )
+            .when(self.scanning, |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("正在调用模型抽取候选，界面可以继续操作…"),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("candidate-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_1()
+                    .children(self.candidates.iter().enumerate().map(|(ix, row)| {
+                        let c = &row.candidate;
+                        let decided = matches!(
+                            c.status,
+                            ueberneon_domain::CandidateStatus::Accepted
+                                | ueberneon_domain::CandidateStatus::Rejected
+                        );
+                        let (badge, color) = candidate_badge(c.status, cx);
+                        let confidence = c
+                            .confidence
+                            .map(|v| format!("{:.2}", v))
+                            .unwrap_or_else(|| "-".into());
+                        let source = match (row.first_page, &row.section_title) {
+                            (Some(page), Some(section)) => format!("p.{page} · {section}"),
+                            (Some(page), None) => format!("p.{page}"),
+                            _ => "无来源".into(),
+                        };
+
+                        v_flex()
+                            .w_full()
+                            .p_2()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .when(decided, |this| this.opacity(0.55))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(div().text_sm().font_semibold().child(c.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(color)
+                                            .text_color(theme.background)
+                                            .child(badge),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("置信度 {confidence}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .ml_auto()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(source),
+                                    ),
+                            )
+                            .when_some(c.description.clone(), |this, d| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(truncate(&d, 120)),
+                                )
+                            })
+                            .when(!decided, |this| {
+                                this.child(
+                                    h_flex()
+                                        .gap_1()
+                                        .pt_1()
+                                        .child(
+                                            Button::new(("promote", ix))
+                                                .small()
+                                                .label("沉淀到 Wiki")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.promote_candidate(ix, window, cx);
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new(("reject", ix))
+                                                .small()
+                                                .label("拒绝")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.reject_candidate(ix, cx);
+                                                })),
+                                        ),
+                                )
+                            })
+                    }))
+                    .when(self.candidates.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(if self.scanning {
+                                    "扫描中…"
+                                } else {
+                                    "还没有候选。点上方「扫描概念」让 Agent 读取这份材料。"
+                                }),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     fn material_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1213,6 +1556,24 @@ fn status_badge(
         LearnerStatus::Mastered => ("熟练", theme.green),
     };
     Some(pair)
+}
+
+/// Badge label + colour for a candidate status. `accepted` is the only state
+/// that means "this is now curated knowledge".
+fn candidate_badge(
+    status: ueberneon_domain::CandidateStatus,
+    cx: &mut Context<WorkspaceView>,
+) -> (&'static str, gpui::Hsla) {
+    use ueberneon_domain::CandidateStatus as S;
+    let theme = cx.theme();
+    match status {
+        S::Extracted => ("已抽取", theme.blue),
+        S::Matched => ("命中已有", theme.green),
+        S::Proposed => ("提议", theme.blue),
+        S::Uncertain => ("待确认", theme.yellow),
+        S::Accepted => ("已沉淀", theme.green),
+        S::Rejected => ("已拒绝", theme.muted_foreground),
+    }
 }
 
 fn truncate(text: &str, max: usize) -> String {

@@ -12,14 +12,8 @@ use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_storage::Store;
 
 fn temp_ws() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "pkos-phase1-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Unique per call: pid+nanos collided under parallel test execution.
+    let p = std::env::temp_dir().join(format!("pkos-phase1-{}", Store::next_id("t")));
     std::fs::create_dir_all(&p).unwrap();
     p
 }

@@ -317,6 +317,11 @@ impl MaterialService {
         &self.store
     }
 
+    /// Shared handle for background tasks (the scan runs off the UI thread).
+    pub fn store_arc(&self) -> Arc<Store> {
+        self.store.clone()
+    }
+
     /// Import a file into the workspace.
     ///
     /// Order matters: (1) hash, (2) dedupe, (3) validate it parses, (4) copy the

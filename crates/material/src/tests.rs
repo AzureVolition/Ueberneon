@@ -7,14 +7,9 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn temp_store() -> (Arc<Store>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "ueberneon-material-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Must be unique per call: pid+nanos collided under parallel test execution,
+    // making two tests share one database and race on migrations.
+    let dir = std::env::temp_dir().join(format!("ueberneon-material-{}", Store::next_id("t")));
     std::fs::create_dir_all(&dir).unwrap();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
     (Arc::new(Store::open(ws).unwrap()), dir)

@@ -9413,6 +9413,9 @@ name = "ueberneon-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
+ "llm",
+ "serde",
  "serde_json",
  "ueberneon-domain",
  "ueberneon-knowledge",
@@ -9427,8 +9430,11 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "gpui-pre",
+ "llm",
  "rfd",
  "serde_json",
+ "tokio",
+ "ueberneon-agent",
  "ueberneon-domain",
  "ueberneon-knowledge",
  "ueberneon-learner",
@@ -9451,6 +9457,7 @@ name = "ueberneon-knowledge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "ueberneon-domain",
  "ueberneon-storage",
 ]

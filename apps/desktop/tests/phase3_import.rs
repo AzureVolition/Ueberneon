@@ -15,14 +15,8 @@ const FIXTURE: &str = concat!(
 );
 
 fn temp_ws() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "pkos-phase3-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Unique per call: pid+nanos collided under parallel test execution.
+    let p = std::env::temp_dir().join(format!("pkos-phase3-{}", Store::next_id("t")));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
@@ -123,6 +117,67 @@ fn search_hits_are_navigable() {
     // The chapter tree is exposed even when the PDF has no outline.
     let sections = service.sections(&report.material.id).unwrap();
     assert!(sections.len() <= report.section_count as usize);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase 4 contract: the scan machinery never touches curated knowledge on its
+/// own. Without an LLM we can still verify the pieces that do not need network:
+/// planning units and applying results produce candidates + evidence only.
+#[test]
+fn scan_applies_candidates_without_curating_knowledge() {
+    use ueberneon_agent::scan::{ExtractedConcept, apply_extracted, plan_scan_units};
+
+    let dir = temp_ws();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let store = Arc::new(Store::open(ws).unwrap());
+    let service = MaterialService::new(store.clone());
+
+    let report = service
+        .import(std::path::Path::new(FIXTURE))
+        .expect("import");
+    let run_id = store
+        .latest_processing_run(&report.material.id)
+        .unwrap()
+        .unwrap();
+
+    // Units come from the parsed pages.
+    let units = plan_scan_units(&store, &report.material.id, 6000).unwrap();
+    assert!(!units.is_empty(), "there must be text to scan");
+
+    // Simulate an extraction result, exactly as the LLM step would produce it.
+    let blocks = store.block_ids_by_page(&report.material.id).unwrap();
+    let page = *blocks.keys().min().unwrap();
+    let concepts = vec![ExtractedConcept {
+        title: "PDF 测试概念".into(),
+        description: Some("来自材料".into()),
+        confidence: Some(0.9),
+        page: Some(page),
+    }];
+    let outcome = apply_extracted(
+        &store,
+        &report.material.id,
+        &run_id,
+        &blocks,
+        &concepts,
+        0.5,
+    )
+    .unwrap();
+    assert_eq!(outcome.created, 1);
+
+    // Candidates exist and carry evidence...
+    let candidates = store.list_candidates(&report.material.id).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].evidence_count, 1);
+    // ...but no curated knowledge was created by the scan.
+    let (concepts_n, pages_n) = store.with_conn(|conn| {
+        let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        (
+            one("SELECT COUNT(*) FROM concepts"),
+            one("SELECT COUNT(*) FROM wiki_pages"),
+        )
+    });
+    assert_eq!((concepts_n, pages_n), (0, 0), "scan must not curate");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
