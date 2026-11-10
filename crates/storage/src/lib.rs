@@ -13,23 +13,57 @@ pub mod store;
 pub use store::Store;
 
 /// Schema migrations, embedded at compile time.
-pub const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_init",
-    include_str!("../../../migrations/0001_init.sql"),
-)];
-
-/// Apply all embedded migrations in order.
 ///
-/// Every statement is idempotent (`CREATE TABLE IF NOT EXISTS`), so this is
-/// safe to run on every startup. It only touches the UeberNeon
-/// tables; legacy ueberneon tables are untouched.
-pub fn apply_migrations(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+/// **Append-only.** Never edit a migration that has shipped: add a new file
+/// instead. `0001` is written to be fully idempotent (`CREATE ... IF NOT
+/// EXISTS`) so pre-tracking databases can re-run it harmlessly; every later
+/// migration may use `ALTER TABLE` and relies on `schema_migrations` to run
+/// exactly once.
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_init",
+        include_str!("../../../migrations/0001_init.sql"),
+    ),
+    (
+        "0002_prd_alignment",
+        include_str!("../../../migrations/0002_prd_alignment.sql"),
+    ),
+];
+
+/// Apply all pending migrations, recording each one in `schema_migrations`.
+///
+/// Returns the names of the migrations that were actually executed.
+pub fn apply_migrations(conn: &rusqlite::Connection) -> anyhow::Result<Vec<&'static str>> {
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version    TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        );",
+    )?;
+
+    let mut applied = Vec::new();
     for (name, sql) in MIGRATIONS {
-        conn.execute_batch(sql)
+        let already: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+            [name],
+            |row| row.get(0),
+        )?;
+        if already {
+            continue;
+        }
+        // A migration and its bookkeeping row must land together.
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)
             .map_err(|e| anyhow::anyhow!("migration {name} failed: {e}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![name, chrono::Utc::now().to_rfc3339()],
+        )?;
+        tx.commit()?;
+        applied.push(*name);
     }
-    Ok(())
+    Ok(applied)
 }
 
 #[cfg(test)]
