@@ -2,7 +2,7 @@
 name = "ueberneon-desktop"
 version = "0.1.0"
 edition = "2024"
-description = "Uberneon — GPUI Kit desktop knowledge app"
+description = "UeberNeon — GPUI Kit desktop knowledge app"
 
 [dependencies]
 gpui-kit = { workspace = true }

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! ┌───────────────────────────────────────────────────────────┐
-//! │ title bar: Uberneon · spaces                              │
+//! │ title bar: UeberNeon · spaces                             │
 //! ├────────────┬──────────────────────────┬───────────────────┤
 //! │ knowledge  │ wiki page editor         │ concept attributes│
 //! │ tree       │  or material page (PDF)  │ prerequisites     │
@@ -372,7 +372,7 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(div().font_semibold().child("Uberneon"))
+            .child(div().font_semibold().child("UeberNeon"))
             .child(
                 h_flex()
                     .gap_3()

@@ -63,7 +63,7 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 ## 1. 项目定位
 
-**Uberneon**：本地优先、由用户与 Agent 协作维护的**双 Wiki** 个人知识系统（Personal Knowledge OS 是它的定位描述，不是产品名）。
+**UeberNeon**：本地优先、由用户与 Agent 协作维护的**双 Wiki** 个人知识系统（Personal Knowledge OS 是它的定位描述，不是产品名）。
 
 两条不可动摇的原则：
 

@@ -1,4 +1,4 @@
-//! Uberneon core domain model.
+//! UeberNeon core domain model.
 //!
 //! This crate is UI-agnostic, DB-agnostic and model-agnostic. It expresses
 //! business meaning (enums) rather than storage representation (strings), so

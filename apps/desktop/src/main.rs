@@ -1,4 +1,4 @@
-//! Uberneon — desktop entry point.
+//! UeberNeon — desktop entry point.
 //!
 //! Phase 1: a working local knowledge workbench.
 //!
@@ -45,7 +45,7 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Uberneon".into()),
+                        title: Some("UeberNeon".into()),
                         ..Default::default()
                     }),
                     ..Default::default()

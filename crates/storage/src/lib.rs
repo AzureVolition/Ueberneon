@@ -21,7 +21,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[(
 /// Apply all embedded migrations in order.
 ///
 /// Every statement is idempotent (`CREATE TABLE IF NOT EXISTS`), so this is
-/// safe to run on every startup. It only touches the Uberneon
+/// safe to run on every startup. It only touches the UeberNeon
 /// tables; legacy ueberneon tables are untouched.
 pub fn apply_migrations(conn: &rusqlite::Connection) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
