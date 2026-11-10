@@ -11,6 +11,7 @@ members = [
     "apps/desktop",
     "crates/pdf",
     "crates/ocr",
+    "crates/verify",
     "crates/domain",
     "crates/knowledge",
     "crates/learner",
