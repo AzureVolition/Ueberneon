@@ -240,3 +240,68 @@ pub struct Derivation {
     pub conclusion: String,
     pub verification_status: VerificationStatus,
 }
+
+// ── Material ───────────────────────────────────────────────────────────────
+
+/// A logical material (a book, a paper, a set of notes). The original file is
+/// versioned under `material_versions`; parse output always hangs off a
+/// specific version, so re-OCRing a file never rewrites its identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Material {
+    pub id: Id,
+    pub title: String,
+    pub material_type: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MaterialVersion {
+    pub id: Id,
+    pub material_id: Id,
+    pub version_number: i64,
+    /// Path relative to the workspace root; originals are never modified.
+    pub original_path: String,
+    pub file_name: String,
+    pub mime_type: Option<String>,
+    pub file_size: i64,
+    pub sha256: String,
+    pub created_at: Timestamp,
+}
+
+/// One content unit produced by a parse run, stored verbatim with its
+/// format-specific locator so a citation can jump back to the exact place.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MaterialBlock {
+    pub id: Id,
+    pub processing_run_id: Id,
+    pub block_type: String,
+    pub content: Option<String>,
+    pub locator_json: String,
+    pub block_order: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessingStatus {
+    Pending,
+    Running,
+    Completed,
+    /// Some stages failed but usable output exists (e.g. OCR failed, text ok).
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+impl ProcessingStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProcessingStatus::Pending => "pending",
+            ProcessingStatus::Running => "running",
+            ProcessingStatus::Completed => "completed",
+            ProcessingStatus::Partial => "partial",
+            ProcessingStatus::Failed => "failed",
+            ProcessingStatus::Cancelled => "cancelled",
+        }
+    }
+}

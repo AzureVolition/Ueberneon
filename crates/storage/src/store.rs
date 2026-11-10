@@ -103,6 +103,18 @@ impl Store {
         &self.workspace
     }
 
+    /// Generate an id with the given prefix. Public so callers can build
+    /// paths (e.g. `materials/originals/<id>/`) *before* inserting a row.
+    pub fn next_id(prefix: &str) -> String {
+        new_id(prefix)
+    }
+
+    /// Run a closure against the connection. Used by callers that need a query
+    /// this layer does not expose (tests, one-off admin queries).
+    pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> R {
+        f(&self.conn())
+    }
+
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -833,4 +845,342 @@ mod tests {
         // LIKE wildcards in the query are escaped, not interpreted.
         assert!(s.search_concepts("%").unwrap().is_empty());
     }
+}
+
+// ── Material ───────────────────────────────────────────────────────────────
+
+use ueberneon_domain::{Material, MaterialBlock, MaterialVersion, ProcessingStatus};
+
+impl Store {
+    /// Absolute path of a material's original file.
+    pub fn original_path(&self, version: &MaterialVersion) -> PathBuf {
+        self.workspace.root().join(&version.original_path)
+    }
+
+    /// Find an already-imported file by content hash (dedupe across renames).
+    pub fn find_version_by_sha256(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<(Material, MaterialVersion)>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT m.id,m.title,m.material_type,m.created_at,m.updated_at,
+                        v.id,v.material_id,v.version_number,v.original_path,v.file_name,
+                        v.mime_type,v.file_size,v.sha256,v.created_at
+                 FROM material_versions v
+                 JOIN materials m ON m.id = v.material_id
+                 WHERE v.sha256 = ?1
+                 ORDER BY v.version_number DESC
+                 LIMIT 1",
+                params![sha256],
+                |row| {
+                    Ok((
+                        Material {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            material_type: row.get(2)?,
+                            created_at: parse_ts(&row.get::<_, String>(3)?),
+                            updated_at: parse_ts(&row.get::<_, String>(4)?),
+                        },
+                        MaterialVersion {
+                            id: row.get(5)?,
+                            material_id: row.get(6)?,
+                            version_number: row.get(7)?,
+                            original_path: row.get(8)?,
+                            file_name: row.get(9)?,
+                            mime_type: row.get(10)?,
+                            file_size: row.get(11)?,
+                            sha256: row.get(12)?,
+                            created_at: parse_ts(&row.get::<_, String>(13)?),
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Create a material and its first version row.
+    ///
+    /// `id` is supplied by the caller because the original file is stored under
+    /// `materials/originals/<id>/`, which must be known *before* the row exists.
+    /// Generating a second id here would silently separate the directory from
+    /// the row.
+    pub fn create_material(
+        &self,
+        id: &str,
+        title: &str,
+        material_type: &str,
+        version: MaterialVersionInput<'_>,
+    ) -> Result<(Material, MaterialVersion)> {
+        let material = Material {
+            id: id.to_string(),
+            title: title.to_string(),
+            material_type: material_type.to_string(),
+            created_at: now(),
+            updated_at: now(),
+        };
+        let version = MaterialVersion {
+            id: new_id("mver"),
+            material_id: material.id.clone(),
+            version_number: 1,
+            original_path: version.original_path.to_string(),
+            file_name: version.file_name.to_string(),
+            mime_type: version.mime_type.map(|s| s.to_string()),
+            file_size: version.file_size,
+            sha256: version.sha256.to_string(),
+            created_at: now(),
+        };
+
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO materials (id,title,material_type,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                material.id,
+                material.title,
+                material.material_type,
+                ts(material.created_at),
+                ts(material.updated_at),
+            ],
+        )?;
+        conn.execute(
+            "INSERT INTO material_versions
+                (id,material_id,version_number,original_path,file_name,mime_type,file_size,sha256,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                version.id,
+                version.material_id,
+                version.version_number,
+                version.original_path,
+                version.file_name,
+                version.mime_type,
+                version.file_size,
+                version.sha256,
+                ts(version.created_at),
+            ],
+        )?;
+        Ok((material, version))
+    }
+
+    pub fn list_materials(&self) -> Result<Vec<(Material, u32, i64)>> {
+        // (material, page count, block count) so the UI can show what was parsed.
+        // The connection guard must be dropped before the per-material page
+        // count: `std::sync::Mutex` is not reentrant, and re-locking from the
+        // same thread would deadlock.
+        let rows = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT m.id,m.title,m.material_type,m.created_at,m.updated_at,
+                        (SELECT COUNT(*) FROM document_blocks b
+                           JOIN processing_runs r ON r.id = b.processing_run_id
+                           JOIN material_versions v2 ON v2.id = r.material_version_id
+                          WHERE v2.material_id = m.id) AS blocks
+                 FROM materials m
+                 ORDER BY m.created_at DESC",
+            )?;
+            stmt.query_map([], |row| {
+                let material = Material {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    material_type: row.get(2)?,
+                    created_at: parse_ts(&row.get::<_, String>(3)?),
+                    updated_at: parse_ts(&row.get::<_, String>(4)?),
+                };
+                let blocks: i64 = row.get(5)?;
+                Ok((material, blocks))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (material, blocks) in rows {
+            let pages = self.page_count_inner(&material.id)?;
+            out.push((material, pages, blocks));
+        }
+        Ok(out)
+    }
+
+    /// Page count derived from the parsed page blocks (no stored counter, so it
+    /// can never drift from the actual parse output).
+    fn page_count_inner(&self, material_id: &str) -> Result<u32> {
+        let conn = self.conn();
+        let max_page: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(CAST(json_extract(b.locator_json, '$.page') AS INTEGER))
+                 FROM document_blocks b
+                 JOIN processing_runs r ON r.id = b.processing_run_id
+                 JOIN material_versions v ON v.id = r.material_version_id
+                 WHERE v.material_id = ?1",
+                params![material_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(max_page.map(|p| p as u32).unwrap_or(0))
+    }
+
+    pub fn page_count(&self, material_id: &str) -> Result<u32> {
+        self.page_count_inner(material_id)
+    }
+
+    /// Latest original file for a material.
+    pub fn latest_version(&self, material_id: &str) -> Result<Option<MaterialVersion>> {
+        let conn = self.conn();
+        let v = conn
+            .query_row(
+                "SELECT id,material_id,version_number,original_path,file_name,
+                        mime_type,file_size,sha256,created_at
+                 FROM material_versions WHERE material_id = ?1
+                 ORDER BY version_number DESC LIMIT 1",
+                params![material_id],
+                |row| {
+                    Ok(MaterialVersion {
+                        id: row.get(0)?,
+                        material_id: row.get(1)?,
+                        version_number: row.get(2)?,
+                        original_path: row.get(3)?,
+                        file_name: row.get(4)?,
+                        mime_type: row.get(5)?,
+                        file_size: row.get(6)?,
+                        sha256: row.get(7)?,
+                        created_at: parse_ts(&row.get::<_, String>(8)?),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(v)
+    }
+
+    pub fn start_processing_run(
+        &self,
+        material_version_id: &str,
+        parser_name: &str,
+        parser_version: Option<&str>,
+    ) -> Result<String> {
+        let id = new_id("run");
+        self.conn().execute(
+            "INSERT INTO processing_runs
+                (id,material_version_id,parser_name,parser_version,status,started_at)
+             VALUES (?1,?2,?3,?4,'running',?5)",
+            params![
+                id,
+                material_version_id,
+                parser_name,
+                parser_version,
+                ts(now())
+            ],
+        )?;
+        Ok(id)
+    }
+
+    pub fn finish_processing_run(
+        &self,
+        run_id: &str,
+        status: ProcessingStatus,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE processing_runs SET status=?2, error_message=?3, completed_at=?4 WHERE id=?1",
+            params![run_id, status.as_str(), error, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_block(
+        &self,
+        processing_run_id: &str,
+        block_type: &str,
+        content: Option<&str>,
+        locator_json: &str,
+        block_order: i64,
+    ) -> Result<MaterialBlock> {
+        let block = MaterialBlock {
+            id: new_id("block"),
+            processing_run_id: processing_run_id.to_string(),
+            block_type: block_type.to_string(),
+            content: content.map(|s| s.to_string()),
+            locator_json: locator_json.to_string(),
+            block_order,
+        };
+        self.conn().execute(
+            "INSERT INTO document_blocks
+                (id,processing_run_id,section_id,parent_id,block_type,content,locator_json,block_order)
+             VALUES (?1,?2,NULL,NULL,?3,?4,?5,?6)",
+            params![
+                block.id,
+                block.processing_run_id,
+                block.block_type,
+                block.content,
+                block.locator_json,
+                block.block_order,
+            ],
+        )?;
+        Ok(block)
+    }
+
+    /// Blocks of a material ordered by their position in the original document.
+    pub fn list_blocks(&self, material_id: &str) -> Result<Vec<MaterialBlock>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order
+             FROM document_blocks b
+             JOIN processing_runs r ON r.id = b.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
+             WHERE v.material_id = ?1
+             ORDER BY b.block_order",
+        )?;
+        let rows = stmt
+            .query_map(params![material_id], |row| {
+                Ok(MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Substring search over parsed block text (CJK-safe; see `search_concepts`).
+    pub fn search_blocks(&self, query: &str) -> Result<Vec<MaterialBlock>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,processing_run_id,block_type,content,locator_json,block_order
+             FROM document_blocks
+             WHERE content LIKE ?1 ESCAPE '\\' COLLATE NOCASE
+             ORDER BY block_order",
+        )?;
+        let rows = stmt
+            .query_map(params![pattern], |row| {
+                Ok(MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
+/// Input for creating the first version of a material.
+pub struct MaterialVersionInput<'a> {
+    pub original_path: &'a str,
+    pub file_name: &'a str,
+    pub mime_type: Option<&'a str>,
+    pub file_size: i64,
+    pub sha256: &'a str,
 }
