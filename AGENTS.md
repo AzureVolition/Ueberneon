@@ -63,7 +63,7 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 ## 1. 项目定位
 
-**Personal Knowledge OS**：本地优先、由用户与 Agent 协作维护的**双 Wiki** 个人知识系统。
+**Uberneon**：本地优先、由用户与 Agent 协作维护的**双 Wiki** 个人知识系统（Personal Knowledge OS 是它的定位描述，不是产品名）。
 
 两条不可动摇的原则：
 
@@ -150,12 +150,18 @@ ueberneon/
 
 ## 5. 常用命令
 
+**cargo 必须在含 `Cargo.toml` 的目录（或祖先）里运行。** 在 `$HOME` 直接跑 `cargo run -p ueberneon-desktop` 会报 `could not find Cargo.toml`。
+
 ```bash
-cargo run -p ueberneon-desktop                 # 启动三栏工作台
-cargo run -p ueberneon-desktop -- <path.pdf>   # 指定材料 PDF
-cargo test -p ueberneon-desktop                # PDFium 渲染 + Phase 1 验收
-cargo test -p ueberneon-storage                # schema / 约束 / 前置链 / Markdown
-cargo check -p ueberneon                       # 旧代码回归
+cd /Users/linjiageng/code/rust/ueberneon
+
+scripts/dev-desktop.sh                 # 启动三栏工作台（自动 cd 到仓库根）
+scripts/dev-desktop.sh <path.pdf>      # 指定材料 PDF
+cargo run -p ueberneon-desktop         # 等价写法，但必须先 cd
+
+cargo test  -p ueberneon-desktop       # PDFium 渲染 + Phase 1 验收
+cargo test  -p ueberneon-storage       # schema / 约束 / 前置链 / Markdown
+cargo check -p ueberneon               # 旧代码回归
 ```
 
 本地数据目录：`~/.ueberneon/knowledge-os/`（与遗留的 `~/.ueberneon/data.db`、`books/` 并列，互不覆盖）。

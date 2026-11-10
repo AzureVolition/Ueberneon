@@ -1,4 +1,4 @@
-# ueberneon → Personal Knowledge OS 重构计划
+# Uberneon 重构计划（Personal Knowledge OS 方向）
 
 > 版本：v1（含三个架构决策 + GPUI Kit 调研 + Progressive Ingestion）
 > 定位：本地优先、用户与 Agent 协作维护双 Wiki、知识随使用生长的个人知识系统。
@@ -7,7 +7,9 @@
 
 ## 1. 项目定位
 
-**Personal Knowledge OS**：由用户与 AI Agent 共同构建、维护和使用的个人知识操作系统。
+**Uberneon**：由用户与 AI Agent 共同构建、维护和使用的个人知识操作系统。
+
+> 产品名保持 **Uberneon**；Personal Knowledge OS 只是定位描述，不要当成应用名。
 
 - **Knowledge Wiki 描述世界**，**Learner Wiki 描述用户**，**Agent 负责让两者不断对齐**。
 - 系统不只在用户提问时工作，还主动发现空白、冲突、可推导内容与值得学的新知识。
