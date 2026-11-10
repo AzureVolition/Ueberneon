@@ -20,7 +20,7 @@
 | Phase 4 Progressive Ingestion | 🟡 Level 1 全书扫描 + **Level 2 按章深化** + 候选沉淀闭环；缺 L3 |
 | Phase 5 Agent Workspace | 🟡 **对话 + 上下文组装 + 页码引用**；无真选区、无工具调用 |
 | Phase 6 Proposal System | 🟡 候选沉淀 + **关系审核**（接受/拒绝）；无 diff/撤销 |
-| Phase 7 Learner Wiki | 🟡（数据层 + 徽标；无交互、无复习字段） |
+| Phase 7 Learner Wiki | ✅ 五项能力自评 + 证据录入 + 仪表盘 + 复习字段 |
 | Phase 8 高级能力 | ⬜ |
 
 代码量：新代码约 5.3k 行 / 26 个测试；遗留 `src/` 52.9k 行未改动。
@@ -190,6 +190,22 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 ---
 
 ## 六、下一步任务清单（按文档顺序）
+
+### 7-A Learner Wiki 交互 ✅ 已完成
+
+| 能力 | 实现 |
+|---|---|
+| 仪表盘 | 已评估 / 未评估 / 有薄弱项 / 超过 30 天未复习（回答 PRD §14 四问） |
+| 五项能力 | recognize / explain / derive / apply / transfer，0/25/50/75/100% 预设 + 「未评估」 |
+| 证据录入 | 9 种证据类型（阅读…迁移），带权重记为 confidence |
+| 证据历史 | 按时间倒序，含类型、内容、时间 |
+| 复习 | `last_reviewed_at` / `next_review_at`，「标记已复习」 |
+| 数据模型 | `learning_evidence` 补 ability/score/confidence/material/block 定位 |
+
+**核心区分（有测试）**：未评估 ≠ 薄弱。`weakest_ability` 只统计**有分数且 < 0.5** 的维度；
+`clear_ability` 删除记录而不是置 0。
+
+**未做**：自动复习调度（间隔重复算法）、Agent 评估提案、能力趋势图。
 
 ### 3-A 收尾 Material（Phase 3 补完）
 
