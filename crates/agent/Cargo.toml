@@ -10,6 +10,8 @@ ueberneon-storage = { path = "../storage" }
 ueberneon-knowledge = { path = "../knowledge" }
 ueberneon-learner = { path = "../learner" }
 ueberneon-verify = { path = "../verify" }
+ueberneon-material = { path = "../material" }
+ueberneon-providers = { path = "../providers" }
 llm = { path = "../../src/llm" }
 anyhow = { workspace = true }
 serde = { workspace = true }

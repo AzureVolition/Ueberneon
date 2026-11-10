@@ -108,7 +108,8 @@ const PLAN_SYSTEM: &str = "\
    计划里必须包含能验证理解的类型（explain / derive / exercise），不能全是 read。
 4. depends_on 用**同一份计划里的任务标题**表示，只能指向更早的任务。允许并行，不要硬造线性链。
 5. resources 只推荐，不下载。source_hint 写去哪找（出版社/图书馆/arXiv/公版站点），
-   **不要**写盗版站或直链。
+   **不要**写盗版站或直链。open_materials 是已经查到的可合法下载的开放材料，
+   resources 应优先从其中挑选；其余靠你的领域知识推荐，不受限制。
 6. 用户已明确掌握的内容不要重复安排；不确定的写进 open_questions 让用户确认。
 7. 如果用户给的信息不足以规划（比如完全没说基础），在 open_questions 里列出来，
    但仍然给出一个基于常见起点的草案。
@@ -131,6 +132,8 @@ struct PlanPrompt<'a> {
     learner: &'a str,
     /// Materials already imported, so the plan can use them.
     materials: &'a [String],
+    /// Legal (public-domain / open-license) materials found by the providers.
+    open_materials: &'a [String],
 }
 
 pub fn build_plan_request(
@@ -138,6 +141,7 @@ pub fn build_plan_request(
     known_concepts: &[String],
     learner: &str,
     materials: &[String],
+    open_materials: &[String],
     max_tokens: u32,
 ) -> llm::Request {
     let prompt = PlanPrompt {
@@ -145,6 +149,7 @@ pub fn build_plan_request(
         known_concepts,
         learner,
         materials,
+        open_materials,
     };
     let body = serde_json::to_string_pretty(&prompt).unwrap_or_default();
 
@@ -472,11 +477,24 @@ pub async fn generate_plan(
         .map(|(m, pages, _)| format!("{}（{} 页）", m.title, pages))
         .collect();
 
+    // Best-effort: ask the legal-source providers what open material matches the
+    // topic, so the draft's `resources` are grounded instead of hallucinated. A
+    // down provider must not block planning.
+    let open_materials: Vec<String> = crate::materials::search_materials(&goal.topic, 6)
+        .await
+        .into_iter()
+        .map(|c| {
+            let license = c.license.as_deref().unwrap_or("未知许可");
+            format!("{}（{}，{license}）", c.title, c.provider)
+        })
+        .collect();
+
     let request = build_plan_request(
         goal,
         &known_concepts,
         &learner,
         &materials,
+        &open_materials,
         options.max_tokens,
     );
     let raw = complete(provider.as_ref(), &request).await?;
@@ -591,7 +609,14 @@ mod tests {
             outcomes: Vec::new(),
             constraints: GoalConstraints::default(),
         };
-        let request = build_plan_request(&goal, &["向量空间".into()], "未评估", &[], 1000);
+        let request = build_plan_request(
+            &goal,
+            &["向量空间".into()],
+            "未评估",
+            &[],
+            &["线性代数（OpenStax，OpenStax (Creative Commons)）".into()],
+            1000,
+        );
         let system = request.messages[0].content.as_deref().unwrap();
         assert!(system.contains("不下载"), "prompt must forbid downloading");
         assert!(system.contains("盗版"), "prompt must forbid pirate sources");
@@ -602,6 +627,10 @@ mod tests {
         let user = request.messages[1].content.as_deref().unwrap();
         assert!(user.contains("向量空间"), "known concepts are passed in");
         assert!(user.contains("线性代数"));
+        assert!(
+            user.contains("OpenStax"),
+            "open (legal) materials are passed into the prompt"
+        );
     }
 
     // ── materialize ────────────────────────────────────────────────────────
