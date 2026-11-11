@@ -4,7 +4,7 @@
 - 分支：`agent/page-ocr-char-boxes`
 - worktree：`.worktrees/page-ocr-char-boxes`
 - 日期：2026-11-11
-- 状态：已确认范围，实施中
+- 状态：已实现（7 commit，测试全绿）
 
 ---
 
@@ -211,6 +211,57 @@ cargo check -p ueberneon-desktop
 
 ---
 
-## 8. 执行记录（实现后填写）
+## 8. 执行记录
 
-（待实现）
+### 实际改动（7 个 commit）
+
+| commit | 内容 |
+|---|---|
+| `3e563aa` | `feat(page_ocr)` CTC 时序 → 精确字符框（`ctc_decode_spans` / `DetBox::crop_span_to_page` / `OcrChar`），`normalized_chars` 优先用精确框 |
+| `6052bb0` | `feat(page_ocr)` `OcrLineBox` + `page_line_boxes()`（页面 pt 坐标，与 `material::LineBox` 同构） |
+| `47afa13` | `feat(desktop)` `pNNNN.ocr.json` 改为 `{version,chars,lines}` + 版本校验；`reader::ocr_chars` → `reader::ocr_page` |
+| `6a5f6f5` | `feat(storage)` `Store::fill_block_from_ocr` + `MaterialService::fill_page_text_from_ocr`（只补空页块） |
+| `608b072` | `feat(desktop)` 阅读器首次 OCR 后回填页块（`fresh` 才写，失败只打日志） |
+| `3ead43c` | `test(desktop)` 字符框精度实测 + 引用链路实测 |
+| `docs` | 本节 + `refactor-plan.md` §18.2/18.3/18.4 + `prd-v1-alignment.md` §六 |
+
+### 实现中的偏差（与计划的差异）
+
+1. **空隙中点补齐必须在页面坐标里做**。计划里以为在行裁剪图坐标补即可；实测标题
+   行在 cls 判 180° 后，行裁剪图坐标与阅读方向相反（降序），在那里补会把所有框
+   压成零宽。已改为「先映射到页面坐标、再补、再做单调性保护」。
+2. **单个 timestep 只有约 14px**，比字形窄一半：不补空隙会得到「位置对但只有半宽」
+   的框。中点补齐后宽度 ≈ 实际字距，这也是 `max/min > 1.5` 这条实测断言成立的前提。
+3. 计划里的 `ctc_decode()` 薄封装最后删掉了——它在新实现里没有调用方，留着只是
+   dead code；测试改为断言「文本 == spans 文本拼接」。
+
+### 测试结果
+
+```
+cargo test -p ueberneon-page-ocr                         6 passed
+cargo test -p ueberneon-storage                         72 passed
+cargo test -p ueberneon-material                        18 passed
+cargo test -p ueberneon-desktop --bin ueberneon-desktop 61 passed
+cargo test -p ueberneon-desktop --test page_ocr_smoke        3 passed（有模型）
+cargo test -p ueberneon-desktop --test page_ocr_citation     1 passed（有模型）
+cargo check -p ueberneon（遗留代码回归）                       通过
+```
+
+实测数据（`sample-scanned.pdf` 第 1 页，模型 `pp-ocr-v6-ch`）：
+
+| 行 | 字符框宽度范围 | 均分算法 |
+|---|---|---|
+| `scanned fixture` | 0.0167 – 0.0333（`i` 0.0166 vs `n` 0.0333） | 恒 0.0287 |
+| `Hello OCR 你好 123` | 0.0197 – 0.0460 | 恒 0.0345 |
+
+单页耗时：有模型时整条 smoke 测试 3.4 s（含模型加载），citation 测试 3.9 s；
+推理次数与改动前一致（det/cls/rec 各一次），新增的只有 argmax 那一趟里记录区间。
+
+### 未做项（留给下一任务）
+
+- **识别文字准确率**：CTC 每步的最大概率没有保留，低置信度垃圾行仍会写进页块。
+  下一步：逐字符/整行置信度 + 阈值丢弃 + 全角半角与空白归一化。
+- 设置页的「选择页面 OCR 模型」入口（§18.4 第 2 条）。
+- 词级框、竖排、多栏重排。
+- 导入时批量 OCR / 后台全量 OCR 队列（本任务明确不做的性能选择）。
+- `src/page_ocr.rs`（遗留 Agent 的独立副本）未跟随修改，行为分歧扩大一格。

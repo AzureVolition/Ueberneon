@@ -734,8 +734,19 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
 - **解码图片缓存**：最多 16 页已解码位图，磁盘缓存命中后不再重复 PNG 解码。
 - **目录折叠持久化**：折叠节点按材料写入 `ui.json`。
 - **扫描页 OCR**：当前页没有文字层时在加载线程跑 PaddleOCR（det/cls/rec），
-  按归一化坐标缓存 `p0007.ocr.json`；字符框按行均分，使扫描页可选中、可引用。
-  只为当前页跑，相邻页等成为当前页再处理。
+  按归一化坐标缓存 `p0007.ocr.json`。只为当前页跑，相邻页等成为当前页再处理。
+- **字符级位置（CTC 时序）**：rec 输出是 `T×C` logits，第 `t` 个 timestep 对应
+  输入宽度的第 `t/T` 段，于是每个字符都带自己的 timestep 区间 → 映射回行裁剪图
+  → 经 `DetBox` 姿态回到页面坐标，就是字符的真实横区间。零额外推理。
+  两处实测坑：行裁剪图坐标在 cls 判 180°/行框有旋角时与阅读方向相反，空隙中点
+  必须在**页面坐标**里补齐（否则框被压成零宽）；rec 单个 timestep 只有约 14px、
+  比字形窄一半，不补空隙就得到「居中但只有半宽」的框。拿不到字符级对齐时
+  `normalized_chars` 仍回退到按字数均分。
+- **OCR 行几何与页块回填**：`page_line_boxes()` 输出页面 pt 坐标的行框（与
+  `material::LineBox` 同构），阅读器首次 OCR 完就把该页文本写进 `document_blocks`、
+  行几何写进 `SourceLocator::Pdf.lines`。扫描页从此可全文检索、命中能高亮、
+  Agent 能读到并引用。只写 `content` 为空的页块，文字层绝不被覆盖；
+  `document_blocks_fts_au` 触发器负责重建索引，Agent 侧零改动。
 - **长目录默认折叠**：超过 12 项的目录首次打开只展开包含当前页的一级分支。
 
 ### 18.3 证据
@@ -757,14 +768,45 @@ apps/desktop/src/reader.rs
   ✓ png_roundtrips_and_scales_do_not_collide
   ✓ source_change_invalidates_the_whole_cache
   ✓ document_is_opened_once_per_material
+  ✓ ocr_cache_roundtrips_chars_and_lines
+  ✓ ocr_cache_with_old_layout_is_ignored
+  ✓ ocr_cache_version_mismatch_is_ignored
+  ✓ ocr_line_boxes_become_citable_line_boxes
 apps/desktop/src/app/prefs.rs
   ✓ prefs_roundtrip_survive_reload（含 positions）
 ```
 
+字符框精度与引用链路的证据（有模型时跑，无模型 skip）：
+
+```
+crates/page_ocr/src/lib.rs                 # 纯单元，不需要模型
+  ✓ ctc_spans_record_timestep_ranges        # 字符 ↔ timestep 区间
+  ✓ crop_span_to_page_inverts_crop_rotated  # 行裁剪图 ↔ 页面互逆
+  ✓ char_boxes_stay_inside_a_level_line     # 窄字必须比宽字窄
+  ✓ exact_char_boxes_replace_the_even_split
+  ✓ line_boxes_carry_pt_geometry_in_reading_order
+apps/desktop/tests/page_ocr_smoke.rs
+  ✓ char_boxes_are_ink_aware_not_an_even_split   # 行内 max/min 宽度 > 1.5
+  ✓ line_geometry_is_usable_for_citation
+apps/desktop/tests/page_ocr_citation.rs
+  ✓ ocr_of_a_scanned_page_becomes_searchable_and_citable
+crates/storage/src/store.rs
+  ✓ ocr_fills_only_empty_blocks_and_reindexes_search
+crates/material/src/tests.rs
+  ✓ ocr_backfill_makes_a_scanned_page_searchable_and_citable
+  ✓ ocr_backfill_never_overwrites_a_text_layer
+```
+
+实测（`sample-scanned.pdf` 第 1 页，`pp-ocr-v6-ch`）：标题行字符框宽度
+0.0167–0.0333（均分算法下恒等），相邻框连续、行内 x 单调、全部含于行框；
+单页耗时与改动前同一量级（推理次数不变，只多一趟 argmax 里顺手记录区间）。
+
 ### 18.4 下一步（按收益排序）
 
-1. **OCR 质量**：当前只有行级框，字符按行均分；可进一步用 det 的词框或 rec 的
-   字符级输出，提升选区精度。
+1. **OCR 文字准确率**：字符级**位置**已落地（CTC 时序），但识别文字本身还没做
+   置信度过滤——CTC 每步的最大概率没有保留，低置信度的垃圾行会原样写进页块。
+   下一步：算逐字符/整行置信度、按阈值丢弃垃圾行、全角半角与空白归一化。
+   词级框、竖排也未做（当前按行处理）。
 2. **OCR 配置入口**：模型目录仍靠约定路径；设置页没有「选择页面 OCR 模型」。
 3. **宽度变化时的滚动锚点**：纵向位置只依赖页高与缩放，宽度变化不影响页码；
    但若未来加入「适宽」模式，需要重新处理。
