@@ -393,10 +393,26 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | Agent 面板（上下文 + 四页签） | ✅ | `app/shell/agent_panel.rs` |
 | 概览 / 设置 | ✅ | `app/pages/overview.rs`、`app/pages/settings.rs` |
 | 知识 / 材料页面组合 | ✅ | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
-| 测试 | ✅ | `shell_navigation_tabs_and_layout_toggles` 等；bin 测试 35 个全过 |
+| 布局持久化 | ✅ | `app/prefs.rs`；`ui_prefs_survive_a_new_window` |
+| 后台失败态 | ✅ | `JobFailure` / `record_failure`；`failures_are_recorded_newest_first_and_clearable` |
+| 测试 | ✅ | `shell_navigation_tabs_and_layout_toggles` 等；bin 测试 41 个全过 |
 
-**未做**：文档级标签、命令面板（⌘K）、布局偏好持久化、跨类型全局搜索、
-后台任务失败态。详见 `docs/refactor-plan.md` §14.2。
+**未做**：文档级标签（含拖拽重排）、命令面板（⌘K）、栏宽持久化、跨类型全局搜索。
+详见 `docs/refactor-plan.md` §14.2。
+
+### UI-2-A 知识与学习者详情（Phase 2）✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 学习者独立概念列表 | ✅ | `app/pages/learner.rs` |
+| 学习详情回链知识概念 | ✅ | `learner-open-knowledge` 按钮 |
+| 五项能力独立显示 | ✅ | `learner_view`；`NULL` → 「未评估」 |
+| 证据历史 | ✅ | `learner_view` 证据区块 |
+| 衍生概念（反向前置） | ✅ | `Store::direct_dependents`、`KnowledgeService::get_dependents` |
+| 关系来源（材料 + 页码） | ✅ | `Store::prerequisite_sources`、`KnowledgeService::prerequisite_sources` |
+
+**未做**：概念正文结构化分节、非前置关系的来源检查器、证据回放学习会话。
+详见 `docs/refactor-plan.md` §15.2。
 
 ---
 

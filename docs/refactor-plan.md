@@ -522,14 +522,15 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 设置 | 主题、布局、默认阅读模式、工作区位置 | `app/pages/settings.rs` |
 | 知识 / 材料页 | 左列表 + 正文 / 阅读器；知识页带候选、关系审核子页与可折叠属性检查器 | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
 | Agent 工作区 | 任务状态、能力分组、对话 | `app/pages/agent.rs` |
+| 布局持久化 | 主题 / 导航与 Agent 显示 / 默认阅读模式写入 `<workspace>/.app/ui.json` | `app/prefs.rs`；测试 `prefs_roundtrip_survive_reload`、`ui_prefs_survive_a_new_window` |
+| 失败态 | 后台失败保留最近 20 条，顶栏 / 状态栏 / 活动页签 / 概览可见，可清除 | `JobFailure`、`record_failure`；测试 `failures_are_recorded_newest_first_and_clearable` |
 
 ### 14.2 明确未做
 
 - **文档级标签与拖拽重排**：当前标签粒度是工作区；一个概念一个标签、PDF 与 Wiki 并排、标签拖动排序，都要到阅读器重做时再落。
 - **命令面板（⌘K）**：顶栏搜索可用，但还没有命令列表与快捷键注册。
-- **布局偏好持久化**：折叠状态与栏宽存在内存里，重启恢复默认；需要写 `<workspace>/.app/ui.json`。
+- **栏宽持久化**：折叠状态与主题已经落盘，但拖拽后的具体像素宽度还没有读回。
 - **全局跨类型搜索**：全局搜索目前把关键词交给概念搜索并跳转知识空间，材料 / 计划 / 学习证据尚未合并进结果。
-- **加载 / 错误态**：外壳与空列表有空态；后台任务的失败态仍只落在状态栏文字上。
 
 ### 14.3 边界
 
@@ -547,3 +548,45 @@ apps/desktop/src/app/mod.rs
 ```
 
 `cargo test -p ueberneon-desktop`：35 个 bin 测试 + 集成测试全部通过。
+
+
+---
+
+## 15. UI 重构 Phase 2 执行记录（知识与学习者详情）
+
+Phase 1 的外壳暴露了一个导航 bug：学习者页依赖知识页的选中状态，但新布局里
+知识页的列表并不在学习者页上。Phase 2 先把这条链路接回去，再补概念详情的
+关系与来源。
+
+### 15.1 已落地
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| 学习者页 | 独立左栏概念列表 + 概览统计 + 选中概念详情 | `app/pages/learner.rs` |
+| 知识引用 | 学习详情「打开知识概念 →」跳回知识空间，保留选中 | `learner-open-knowledge` |
+| 五项能力 | 沿用现有 `learner_view`：Recognize / Explain / Derive / Apply / Transfer 独立评分，`None` 显示「未评估」 | `learner_view`、`set_ability` |
+| 证据历史 | 类型、内容、时间；证据录入与复习标记保留 | `learner_view`、`record_evidence` |
+| 衍生概念 | 反向前置关系（只走 accepted） | `Store::direct_dependents`、`KnowledgeService::get_dependents` |
+| 来源 | 已接受前置关系指向的原文块 → `(material, title, page)`，点击跳页 | `Store::prerequisite_sources`、`KnowledgeService::prerequisite_sources`、`attributes_pane` |
+
+### 15.2 明确未做
+
+- **概念详情分节**：规范里的 Overview / Formal Definition / Properties / Proofs / Examples 仍是 Markdown 正文内的自然分节，没有做结构化目录。
+- **关系来源的全量视图**：目前只展示「前置关系」的来源；`related_to` / `supported_by` 等边还没有独立检查器。
+- **证据的原始会话回放**：证据能看内容与时间，但还没有跳回产生它的学习会话。
+
+### 15.3 验收证据
+
+```
+crates/storage/src/store.rs
+  ✓ relation_evidence_is_recorded_and_read_back（含 prerequisite_sources）
+crates/knowledge/src/lib.rs
+  ✓ dependents_are_the_reverse_of_prerequisites
+apps/desktop/src/app/mod.rs
+  ✓ shell_navigation_tabs_and_layout_toggles
+  ✓ ui_prefs_survive_a_new_window
+  ✓ failures_are_recorded_newest_first_and_clearable
+```
+
+`cargo test -p ueberneon-storage` 71 通过；`-p ueberneon-knowledge` 20 通过；
+`-p ueberneon-desktop` 41 + 2 + 7 + 3 通过。
