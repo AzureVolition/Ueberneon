@@ -291,8 +291,22 @@ pub struct WorkspaceView {
     ask_task: Option<gpui::Task<()>>,
     /// True while a scan request is in flight.
     scanning: bool,
-    /// Keeps the background task alive.
+    /// Keeps the background task alive for Level 1 scan / Level 2 deepen.
+    ///
+    /// **One slot per feature, never shared.** Dropping a `gpui::Task` cancels
+    /// the future, so writing a second task into the same slot silently kills
+    /// the first one — and the cancelled future never runs its completion
+    /// callback, which is the only place the `*ing` flag is cleared. The result
+    /// was a permanently stuck "分析中" state that required a restart.
     scan_task: Option<gpui::Task<()>>,
+    /// Plan generation (Level 4).
+    plan_task: Option<gpui::Task<()>>,
+    /// Legal-source material search inside a plan.
+    plan_search_task: Option<gpui::Task<()>>,
+    /// Download-and-import of a plan material.
+    plan_download_task: Option<gpui::Task<()>>,
+    /// Level 3 deep curation of one concept.
+    curate_task: Option<gpui::Task<()>>,
     llm_label: Option<String>,
 
     center: CenterPane,
@@ -384,6 +398,10 @@ impl WorkspaceView {
             ask_task: None,
             scanning: false,
             scan_task: None,
+            plan_task: None,
+            plan_search_task: None,
+            plan_download_task: None,
+            curate_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
             center: CenterPane::Wiki,
             status: String::new(),
@@ -1102,7 +1120,7 @@ impl WorkspaceView {
             constraints: ueberneon_domain::GoalConstraints::default(),
         };
 
-        self.scan_task = Some(cx.spawn(async move |this, cx| {
+        self.plan_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     run_with_llm(config, |provider| async move {
@@ -1182,7 +1200,7 @@ impl WorkspaceView {
         self.status = format!("正在 OpenStax / Gutenberg 搜索「{query}」…");
         cx.notify();
 
-        self.scan_task = Some(cx.spawn(async move |this, cx| {
+        self.plan_search_task = Some(cx.spawn(async move |this, cx| {
             let q = query.clone();
             let result = cx
                 .background_spawn(async move {
@@ -1244,7 +1262,7 @@ impl WorkspaceView {
         let store = self.material.store_arc();
         let page_url = candidate.page_url.clone();
 
-        self.scan_task = Some(cx.spawn(async move |this, cx| {
+        self.plan_download_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1563,7 +1581,7 @@ impl WorkspaceView {
         let knowledge = self.knowledge.clone();
         let verifier = self.verifier.clone();
 
-        self.scan_task = Some(cx.spawn(async move |this, cx| {
+        self.curate_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     run_with_llm(config, |provider| async move {
