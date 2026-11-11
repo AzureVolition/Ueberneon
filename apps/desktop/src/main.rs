@@ -52,6 +52,16 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // `KeyBinding::new` parses without an OS context, so "secondary-*"
+            // is rejected. Bind the concrete modifier for each platform instead.
+            cx.bind_keys([
+                KeyBinding::new("cmd-k", app::ToggleCommandPalette, None),
+                KeyBinding::new("ctrl-k", app::ToggleCommandPalette, None),
+                KeyBinding::new("cmd-shift-a", app::ToggleAgentPanelAction, None),
+                KeyBinding::new("ctrl-shift-a", app::ToggleAgentPanelAction, None),
+                KeyBinding::new("cmd-shift-f", app::ToggleFocusAction, None),
+                KeyBinding::new("ctrl-shift-f", app::ToggleFocusAction, None),
+            ]);
             let prefs = app::prefs::load(&services.workspace_root);
             app::theme::apply(cx, prefs.dark);
             let services = services;

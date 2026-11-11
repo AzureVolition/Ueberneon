@@ -39,6 +39,15 @@ use ueberneon_verify::{SympyVerifier, Verifier};
 
 use crate::reader::{self, Pos, Selection};
 
+actions!(
+    ueberneon,
+    [
+        ToggleCommandPalette,
+        ToggleAgentPanelAction,
+        ToggleFocusAction
+    ]
+);
+
 pub mod pages;
 pub mod prefs;
 pub mod shell;
@@ -63,6 +72,14 @@ pub enum CenterPane {
 /// The Wiki body is Markdown and lives in the filesystem, so *reading* it should
 /// not mean reading its source. `Read` renders it; `Edit` keeps the raw editor
 /// because that is the only way to write Markdown by hand.
+/// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MaterialPanel {
+    None,
+    Detail,
+    Context,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PageMode {
     Read,
@@ -386,8 +403,6 @@ pub struct WorkspaceView {
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>>,
     /// Text of the current selection, cached for the toolbar and the Agent.
     selection_text: String,
-    /// Question drafted from a selection, waiting for the user to send it.
-    chat_preset_question: Option<String>,
     /// Selection attached to that drafted question.
     chat_preset_selection: Option<String>,
 
@@ -524,6 +539,20 @@ pub struct WorkspaceView {
     agent_width: f32,
     /// 三栏的拖拽状态。
     shell_state: Entity<gpui_kit::component::ResizableState>,
+    // ── 命令面板 / 导入对话框 ──
+    palette_open: bool,
+    palette_selected: usize,
+    palette_query: Entity<InputState>,
+    import_dialog_open: bool,
+    // ── Reader ──
+    /// 左侧章节大纲。
+    reader_outline: bool,
+    /// 右侧材料详情 / 知识上下文。
+    material_panel: MaterialPanel,
+    /// 页面渲染缩放。范围 1.0–2.5。
+    reader_zoom: f32,
+    /// 页码跳转输入。
+    page_jump: Entity<InputState>,
 
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
@@ -543,6 +572,8 @@ impl WorkspaceView {
         let import_path = cx.new(|cx| InputState::new(window, cx));
         let material_search = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
+        let palette_query = cx.new(|cx| InputState::new(window, cx));
+        let page_jump = cx.new(|cx| InputState::new(window, cx));
         let chat_input = cx.new(|cx| InputState::new(window, cx));
         let evidence_input = cx.new(|cx| InputState::new(window, cx));
         let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
@@ -575,7 +606,6 @@ impl WorkspaceView {
             sel_anchor: None,
             page_bounds: Default::default(),
             selection_text: String::new(),
-            chat_preset_question: None,
             chat_preset_selection: None,
             formula_latex: None,
             recognizing: false,
@@ -655,6 +685,14 @@ impl WorkspaceView {
             nav_width: ui_prefs.nav_width,
             agent_width: ui_prefs.agent_width,
             shell_state,
+            palette_open: false,
+            palette_selected: 0,
+            palette_query,
+            import_dialog_open: false,
+            reader_outline: true,
+            material_panel: MaterialPanel::None,
+            reader_zoom: 1.5,
+            page_jump,
             status: String::new(),
             dirty: false,
         };
@@ -685,6 +723,52 @@ impl WorkspaceView {
         view.global_search.update(cx, |s, cx| {
             s.set_placeholder("搜索概念、材料、计划…", window, cx)
         });
+        view.palette_query.update(cx, |s, cx| {
+            s.set_placeholder("输入命令或关键词…", window, cx)
+        });
+        view.page_jump
+            .update(cx, |s, cx| s.set_placeholder("页码", window, cx));
+
+        // 命令面板：输入即过滤，回车执行第一项。
+        cx.subscribe_in(
+            &view.palette_query,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.palette_selected = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.run_selected_palette(window, cx);
+                }
+                _ => {}
+            },
+        )
+        .detach();
+
+        // 页码跳转：只接受有效页，越界夹到最后一页。
+        cx.subscribe_in(
+            &view.page_jump,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let raw = this.page_jump.read(cx).value().to_string();
+                    match raw.trim().parse::<u32>() {
+                        Ok(page) if page > 0 => {
+                            this.page_index = page - 1;
+                            this.load_current_page(cx);
+                            this.page_jump
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                        _ => {
+                            this.status = "页码必须是正整数".into();
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        )
+        .detach();
 
         // 全局搜索：回车把关键词交给知识空间的概念搜索并跳过去。
         cx.subscribe_in(
@@ -2263,7 +2347,6 @@ impl WorkspaceView {
 
         self.asking = true;
         self.center = CenterPane::Chat;
-        self.chat_preset_question = None;
         self.chat_preset_selection = None;
         // Show the question immediately; it is not persisted until the reply lands.
         self.chat_messages.push(RenderedTurn {
@@ -2562,6 +2645,7 @@ impl WorkspaceView {
         cx.notify();
 
         let service = self.material.clone();
+        let zoom = self.reader_zoom;
         self.page_task = Some(cx.spawn(async move |this, cx| {
             let rendered = cx
                 .background_spawn(async move {
@@ -2585,7 +2669,7 @@ impl WorkspaceView {
                     let mut pages = Vec::new();
                     let mut first_error = None;
                     for index in lo..=hi {
-                        match reader::render_page(&doc, index, 1.5) {
+                        match reader::render_page(&doc, index, zoom) {
                             Ok(page) => pages.push(page),
                             Err(e) => {
                                 if first_error.is_none() {
@@ -2777,7 +2861,7 @@ impl WorkspaceView {
     }
 
     /// Send the selection to the Agent for explanation.
-    fn explain_selection(&mut self, cx: &mut Context<Self>) {
+    fn explain_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selection_text.trim().is_empty() {
             self.status = "先拖选一段文字".into();
             cx.notify();
@@ -2788,13 +2872,53 @@ impl WorkspaceView {
             "解释这段内容，并指出它在本章中的位置与作用。如果涉及前置知识，请点明。\n\n「{}」",
             truncate(&text, 400)
         );
-        // Jump to the chat tab with the selection attached; the question is
-        // pre-filled so the user can adjust it before sending.
-        self.center = CenterPane::Chat;
-        self.chat_preset_question = Some(asked);
+        // 问题直接填进 Agent 输入框，用户能看到、能改，再自己发送。
+        self.chat_input
+            .update(cx, |state, cx| state.set_value(&asked, window, cx));
         self.chat_preset_selection = Some(text);
-        self.status = "已把选中内容带到对话框，确认后发送".into();
+        self.agent_tab = AgentPanelTab::Chat;
+        self.set_agent_visible(true, cx);
+        self.status = "已把选中内容带到 Agent 输入框，确认后发送".into();
         cx.notify();
+    }
+
+    /// 用选区第一行去知识空间搜概念。找不到就如实说找不到，不假装跳转成功。
+    fn lookup_selection_in_knowledge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query: String = self
+            .selection_text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(24)
+            .collect();
+        if query.is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        self.search
+            .update(cx, |state, cx| state.set_value(&query, window, cx));
+        self.reload(window, cx);
+        self.go_to(WorkspacePage::Knowledge, cx);
+        self.status = if self.rows.is_empty() {
+            format!("没有找到与「{query}」相关的概念")
+        } else {
+            format!("按选区搜索：{query}（{} 个结果）", self.rows.len())
+        };
+        cx.notify();
+    }
+
+    /// 阅读缩放。重新渲染当前页窗口，范围 100%–250%。
+    fn set_reader_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.reader_zoom + delta).clamp(1.0, 2.5);
+        if (next - self.reader_zoom).abs() < 0.001 {
+            return;
+        }
+        self.reader_zoom = next;
+        self.status = format!("缩放 {:.0}%", next * 100.0);
+        self.load_current_page(cx);
     }
 
     fn turn_page(&mut self, delta: i64, cx: &mut Context<Self>) {
@@ -5462,7 +5586,18 @@ impl WorkspaceView {
                         Button::new("explain-selection")
                             .small()
                             .label("让 Agent 解释")
-                            .on_click(cx.listener(|this, _, _, cx| this.explain_selection(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.explain_selection(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("lookup-selection")
+                            .small()
+                            .outline()
+                            .label("在知识中查找")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.lookup_selection_in_knowledge(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("clear-selection")
@@ -6066,6 +6201,72 @@ mod ui_tests {
             .update(|window, cx| window.draw(cx).clear(cx));
     }
 
+    /// 快捷键必须真的能打开面板：绑定、动作分发、视图处理三段都通。
+    #[test]
+    fn cmd_k_opens_and_closes_the_command_palette() {
+        let (mut cx, handle, dir) = ui("palette-key");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                cx.bind_keys([KeyBinding::new("cmd-k", ToggleCommandPalette, None)]);
+                window.focus(&view.global_search.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        visual.simulate_keystrokes("cmd-k");
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(view.palette_open, "cmd-k must open the command palette");
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("cmd-k");
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(!view.palette_open, "cmd-k toggles the palette closed");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 命令面板的命令必须落到真实动作；关闭面板是执行的前置条件。
+    #[test]
+    fn palette_commands_are_real_actions() {
+        use crate::app::shell::command_palette::PaletteCmd;
+
+        let (mut cx, handle, dir) = ui("palette");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.open_palette(window, cx);
+                assert!(view.palette_open);
+                assert_eq!(view.palette_selected, 0);
+
+                view.run_palette(PaletteCmd::Page(WorkspacePage::Learner), window, cx);
+                assert!(!view.palette_open, "running a command closes the palette");
+                assert_eq!(view.page, WorkspacePage::Learner);
+
+                view.run_palette(PaletteCmd::ToggleAgent, window, cx);
+                assert!(!view.agent_visible);
+
+                view.open_palette(window, cx);
+                view.run_palette(PaletteCmd::Page(WorkspacePage::Materials), window, cx);
+                assert_eq!(view.page, WorkspacePage::Materials);
+
+                // 页码/缩放输入不应越界。
+                view.set_reader_zoom(0.25, cx);
+                assert!((view.reader_zoom - 1.75).abs() < 0.001);
+                for _ in 0..8 {
+                    view.set_reader_zoom(0.25, cx);
+                }
+                assert!((view.reader_zoom - 2.5).abs() < 0.001);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 栏宽按当前可见的栏位顺序取，不能把 Agent 宽度记成主工作区宽度。
     #[test]
     fn panel_widths_follow_visible_columns() {
@@ -6214,6 +6415,22 @@ mod ui_tests {
                 ] {
                     view.go_to(page, cx);
                 }
+
+                // 空工作区下，大纲 / 详情 / 上下文 / 导入对话框也要能绘制。
+                view.go_to(WorkspacePage::Materials, cx);
+                view.material_panel = MaterialPanel::Detail;
+                view.reader_outline = false;
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.material_panel = MaterialPanel::Context;
+                view.reader_outline = true;
+                view.open_import_dialog(cx);
+                view.open_palette(window, cx);
             })
             .unwrap();
         paint(handle, &mut cx);

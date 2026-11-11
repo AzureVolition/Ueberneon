@@ -78,6 +78,13 @@ pub(super) fn app_bar(
                 .child(Input::new(&view.global_search).small()),
         )
         .child(
+            shell_icon_button("command-palette", "⌘K")
+                .tooltip("命令面板")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_palette(window, cx);
+                })),
+        )
+        .child(
             h_flex()
                 .gap_1()
                 .flex_none()

@@ -12,6 +12,8 @@ use super::theme::DesignTokens as _;
 
 pub mod agent_panel;
 pub mod app_bar;
+pub mod command_palette;
+pub mod import_dialog;
 pub mod navigation;
 pub mod status_bar;
 pub mod tabs;
@@ -208,6 +210,7 @@ impl WorkspaceView {
 
         let mut root = v_flex()
             .size_full()
+            .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.app_bar(window, cx));
@@ -238,8 +241,28 @@ impl WorkspaceView {
             );
         }
 
+        root = root
+            .on_action(
+                cx.listener(|this, _: &super::ToggleCommandPalette, window, cx| {
+                    this.toggle_palette(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &super::ToggleAgentPanelAction, _window, cx| {
+                    this.set_agent_visible(!this.agent_visible, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &super::ToggleFocusAction, _window, cx| {
+                    this.focus_mode = !this.focus_mode;
+                    cx.notify();
+                }),
+            );
+
         root.child(div().flex_1().min_h(px(0.)).child(body))
             .child(self.status_bar(cx))
+            .child(self.command_palette(window, cx))
+            .child(self.import_dialog(window, cx))
             .into_any_element()
     }
 
@@ -300,5 +323,17 @@ impl WorkspaceView {
 
     pub(super) fn agent_workspace(&self, cx: &mut Context<Self>) -> AnyElement {
         super::pages::agent::agent_workspace(self, cx)
+    }
+
+    pub(super) fn command_palette(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        command_palette::render(self, window, cx)
+    }
+
+    pub(super) fn import_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        import_dialog::render(self, window, cx)
     }
 }
