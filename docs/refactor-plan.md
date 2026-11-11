@@ -740,6 +740,18 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
 
 ### 18.3 证据
 
+扫描页 OCR 已用一个真实的扫描 fixture 验证（模型 `pp-ocr-v6-ch`）：
+
+```
+apps/desktop/tests/page_ocr_smoke.rs
+  ✓ scanned_page_can_be_recognized_when_a_model_is_installed
+    OCR: scanned fixture | Hello OCR 你好 123
+```
+
+首次识别约 18 秒（模型加载 + 推理），之后命中 `p0007.ocr.json` 直接复用。
+应用内也验证过：导入 `tests/fixtures/sample-scanned.pdf` 后会生成
+`.app/page-cache/<material>/p0001.ocr.json`。
+
 ```
 apps/desktop/src/reader.rs
   ✓ png_roundtrips_and_scales_do_not_collide
