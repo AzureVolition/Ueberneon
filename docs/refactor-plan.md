@@ -469,6 +469,19 @@ Phase 0 的 `TextView` spike 在换编辑器时丢了，Wiki 正文只能看到�
 **测试**：storage 3 个（恢复成新版本 / 页面改过则拒绝 / 未应用则拒绝）、knowledge 7 个（diff）、
 desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一帧）。
 
+### 12.9 搜索命中高亮（2026-11-11）
+
+| 项 | 实现 |
+|---|---|
+| 位置随索引一起存 | `PdfParser` 每页跑一次 `page_text_chars`，按行合并成 `LineBox { rect, text }` 写进 `SourceLocator::Pdf.lines`（points、原点左上） |
+| 为什么存行不存字形 | 一页约 50 行 vs 约 4000 字形；高亮本来是一条行带，存字形等于把正文再复制一份进库 |
+| 兼容 | `lines` 带 `serde(default)`，locator 是 JSON 列 —— 旧行反序列化成空 vec，**不需要迁移** |
+| 匹配 | `matching_lines` 忽略空白与大小写（PDFium 切 run，页面上是「线性 无关」）；短语跨行时相邻两行拼起来再试 |
+| 绘制 | `page_element` 用 `page.scale` 把 points 换成 px，画半透明行带，**在选区之下** |
+| 不掩饰 | 无位置信息 → 状态栏「该材料没有行级位置信息（重新扫描后可高亮命中）」；页面上找不到字面原文 → 「本页没有找到原文（可能由别名命中）」 |
+
+**明确不做**：不在绘制时回头搜索渲染出的字形（旧数据不做兜底），也不做自动滚动到命中位置。
+
 ---
 
 ## 13. 当前下一步（2026-11-11 修订）
@@ -478,7 +491,7 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 顺序 | 事项 | 状态 |
 |---|---|---|
 | 1 | 提案逐行 diff + 撤销 | ✅ 已完成（0010 + `ueberneon_knowledge::diff`） |
-| 2 | 搜索命中在 PDF 页面上高亮 | 现在只跳页，靠肉眼找字（§3-A 唯一剩下的 🟡） |
+| 2 | 搜索命中在 PDF 页面上高亮 | ✅ 已完成（§12.9） |
 | 3 | `learning_events` 时间线 | 表建了但零引用，掌握状态没有历史 |
 | 4 | 公式渲染 | ✅ 已完成（`crates/math`，§12.7） |
 | 5 | 概念改名/归档、前置关系删除 | 引用检查是前置条件，不能直接删 |

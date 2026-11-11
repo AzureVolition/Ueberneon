@@ -16,7 +16,7 @@
 | 数据模型 | 🟡 主干表齐全，字段有缺口（见 §3） |
 | Phase 1 工程基础 | ✅ |
 | Phase 2 Knowledge Wiki | ✅ 别名 + 概念状态已补（0002）；概念搜索有意用 `LIKE`，不接 FTS5（`AGENTS.md` §2.9） |
-| Phase 3 Material Storage | ✅ PDF 导入 + 渲染 + 逐页文本 + 章节树 + FTS5（未做：命中文字在页面上高亮） |
+| Phase 3 Material Storage | ✅ PDF 导入 + 渲染 + 逐页文本 + 章节树 + FTS5 + 命中行高亮 |
 | Phase 4 Progressive Ingestion | ✅ Level 1 全书扫描 + Level 2 按章深化 + **Level 3 深度整理** |
 | Phase 5 Agent Workspace | ✅ **对话 + 上下文组装 + 页码引用 + 跨页选区 + 多栏重排 + 公式识别**；无工具调用（多步 ReAct） |
 | Phase 6 Proposal System | ✅ 提案生成/应用/拒绝/冲突检测 + 逐行 diff + 撤销 |
@@ -232,7 +232,7 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 | PDFium 书签 → `document_sections` 章节树 | ✅ | `crates/material/src/lib.rs` `PdfParser::parse`（`doc.bookmarks()` → `RawSection`）；`Store::insert_sections` / `assign_blocks_to_sections`；测试 `outline_becomes_a_section_tree_and_blocks_are_assigned`、`pdf_outline_produces_nested_sections` |
 | `document_blocks_fts`（trigram）+ 短查询回退 `LIKE` | ✅ | `migrations/0003_sections_and_fts.sql`；`Store::search_blocks_fts` / `search_blocks_like`（`>3` 字符走 FTS，否则 `LIKE`）；UI 状态栏显示本次命中的是「倒排索引」还是「子串匹配」；测试 `long_query_uses_ranked_full_text_search`、`short_cjk_query_falls_back_to_substring_search` |
 | 搜索面板 → 点击跳页 | ✅ | `WorkspaceView::run_material_search` / `jump_to_hit`（经 `open_evidence`，会切换材料，不跨书错页）；测试 `jumping_to_a_hit_switches_to_the_materials_book`、`material_search_only_returns_hits_from_the_open_material` |
-| 命中文字在页面上高亮 | 🟡 **未做** | `active_hit` 只高亮结果列表行（`app.rs` 列表渲染处）；`page_element` 的 `selection_rects` 只画选区。跳页后用户要靠肉眼在整页里找命中的字 |
+| 命中文字在页面上高亮 | ✅ | 导入时把每页的行几何（`LineBox`: rect + 行文本）写进 `SourceLocator::Pdf.lines`；跳转时 `ueberneon_material::matching_lines` 找出命中行，`page_element` 按 `page.scale` 画行带（在选区之下）；测试 `import_keeps_line_geometry_for_search_highlighting`、`a_search_hit_highlights_the_lines_it_came_from` |
 
 **原始计划的一条被推翻**：「用标题启发式生成章节」没有做，也不打算做 ——
 没有书签的 PDF 就拿不到章节树，而不是从字号/加粗去猜（猜错的章节会污染
