@@ -347,6 +347,9 @@ impl WorkspaceView {
                     _ => super::CenterPane::Wiki,
                 };
             }
+            if matches!(tab.kind, super::TabKind::Learning { .. }) {
+                tab.plan_sub = super::PlanSub::from_id(p.sub.as_deref().unwrap_or(""));
+            }
             if tabs.iter().any(|t| t.kind == tab.kind) {
                 continue;
             }
@@ -594,6 +597,8 @@ impl WorkspaceView {
         let Some(row) = self.plans.get(ix) else {
             return;
         };
+        // 换计划时删除要重新上膛：上膛状态绝不能跟到另一个计划上。
+        self.plan_delete_armed = false;
         let id = row.plan.id.clone();
         let title = row.plan.title.clone();
         if let Some(pos) = self
@@ -681,6 +686,7 @@ impl WorkspaceView {
                 }
             }
             super::TabKind::Material { .. } => tab.page_index = page_index,
+            super::TabKind::Learning { .. } => tab.plan_sub = self.plan_sub,
             _ => {}
         }
     }
@@ -747,6 +753,7 @@ impl WorkspaceView {
             }
             super::TabKind::Learning { plan_id } => {
                 self.center = super::CenterPane::Learning;
+                self.plan_sub = tab.plan_sub;
                 match plan_id {
                     Some(id) => {
                         if let Some(plan_ix) = self.plans.iter().position(|p| p.plan.id == id) {

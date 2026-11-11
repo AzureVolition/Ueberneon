@@ -130,6 +130,8 @@ pub struct DocTab {
     pub kind: TabKind,
     pub title: String,
     pub sub: CenterPane,
+    /// 学习计划标签正在看哪个上下文子页。
+    pub plan_sub: PlanSub,
     pub page_index: u32,
     pub draft: Option<String>,
     pub dirty: bool,
@@ -141,6 +143,7 @@ impl DocTab {
             kind,
             title: title.into(),
             sub: CenterPane::Wiki,
+            plan_sub: PlanSub::default(),
             page_index: 0,
             draft: None,
             dirty: false,
@@ -162,7 +165,11 @@ impl DocTab {
             kind: kind.into(),
             id,
             page: (self.kind.page() == WorkspacePage::Materials).then_some(self.page_index),
-            sub: matches!(self.kind, TabKind::Knowledge { .. }).then(|| self.sub.id().to_string()),
+            sub: match &self.kind {
+                TabKind::Knowledge { .. } => Some(self.sub.id().to_string()),
+                TabKind::Learning { .. } => Some(self.plan_sub.id().to_string()),
+                _ => None,
+            },
         }
     }
 }
@@ -866,7 +873,6 @@ impl WorkspaceView {
             open_plan: None,
             plan_stages: Vec::new(),
             plan_next: Vec::new(),
-            plan_context: false,
             plan_sub: PlanSub::default(),
             plan_delete_armed: false,
             plan_goal_input,
@@ -923,6 +929,7 @@ impl WorkspaceView {
             page: WorkspacePage::Overview,
             tabs: vec![DocTab::new(TabKind::Overview, "概览")],
             active_tab: 0,
+            plan_context: ui_prefs.plan_context,
             nav_visible: ui_prefs.nav_visible,
             agent_visible: ui_prefs.agent_visible,
             focus_mode: false,
@@ -3789,6 +3796,7 @@ impl WorkspaceView {
             p.dark = cx.theme().mode.is_dark();
             p.nav_visible = self.nav_visible;
             p.agent_visible = self.agent_visible;
+            p.plan_context = self.plan_context;
             p.reading = match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
@@ -3802,6 +3810,7 @@ impl WorkspaceView {
             dark: cx.theme().mode.is_dark(),
             nav_visible: self.nav_visible,
             agent_visible: self.agent_visible,
+            plan_context: self.plan_context,
             reading: match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
@@ -6401,6 +6410,51 @@ mod ui_tests {
             .unwrap();
 
         paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 计划子页签与上下文栏状态必须跨重启保留，否则每次重开都要重新点一遍。
+    #[test]
+    fn plan_sub_tab_survives_a_new_window() {
+        let (mut cx, handle, dir) = ui("plan-tabs");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                seed_plan(view);
+                view.reload_plans(cx);
+                view.open_plan(0, window, cx);
+                assert_eq!(view.plan_sub, PlanSub::Knowledge, "默认落在知识范围");
+
+                // 切子页与展开上下文栏都会立刻落盘。
+                view.plan_sub = PlanSub::Sessions;
+                view.plan_context = true;
+                view.persist_ui(cx);
+            })
+            .unwrap();
+
+        let prefs = prefs::load(dir.to_str().unwrap());
+        assert!(prefs.plan_context, "上下文栏的展开状态要写进偏好");
+        assert_eq!(
+            prefs.tabs[1].sub.as_deref(),
+            Some("sessions"),
+            "计划标签记住自己的子页"
+        );
+
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let services = Services::at(ws, None).unwrap();
+        let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+        reopened
+            .update(&mut cx, |view, _window, cx| {
+                assert_eq!(view.page, WorkspacePage::Learning, "恢复到计划标签");
+                assert_eq!(view.plan_sub, PlanSub::Sessions, "子页跨重启保留");
+                assert!(view.plan_context, "上下文栏展开状态跨重启保留");
+                assert_eq!(view.open_plan, Some(0), "计划详情由标签 id 重载");
+                assert_eq!(view.plan_stages.len(), 1);
+                cx.notify();
+            })
+            .unwrap();
+
+        paint(reopened, &mut cx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

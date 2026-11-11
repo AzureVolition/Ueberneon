@@ -343,6 +343,7 @@ fn plan_head(
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.plan_context = !this.plan_context;
+                    this.persist_ui(cx);
                     cx.notify();
                 })),
         )

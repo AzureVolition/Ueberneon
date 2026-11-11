@@ -44,6 +44,8 @@ pub struct UiPrefs {
     pub nav_visible: bool,
     /// 右侧 Agent 面板是否显示。
     pub agent_visible: bool,
+    /// 学习计划页的上下文栏是否展开（默认收起）。
+    pub plan_context: bool,
     /// 打开 Wiki 的默认模式。
     pub reading: ReadingMode,
     /// 左导航宽度（像素）。
@@ -65,6 +67,7 @@ impl Default for UiPrefs {
             dark: false,
             nav_visible: true,
             agent_visible: true,
+            plan_context: false,
             reading: ReadingMode::Read,
             nav_width: 232.0,
             agent_width: 340.0,
@@ -153,6 +156,7 @@ mod tests {
             dark: true,
             nav_visible: false,
             agent_visible: false,
+            plan_context: true,
             reading: ReadingMode::Edit,
             nav_width: 260.0,
             agent_width: 380.0,
