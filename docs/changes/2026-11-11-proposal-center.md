@@ -269,13 +269,22 @@ D4「深度整理当前概念」留在提案中心页头 · D5 应用/拒绝后�
 ```bash
 cargo fmt   -p ueberneon-desktop      # 只格式化改动的包
 cargo check -p ueberneon-desktop      # 0 warning
-cargo test  -p ueberneon-desktop      # 71 单元 + 16 集成（另有 1 个既有 ignored）全通过
+cargo test  -p ueberneon-desktop      # 72 单元 + 16 集成（另有 2 个 ignored：手动诊断用例）全通过
 ```
 
 新增测试 5 条（见 §7），原有 `proposals_show_a_diff_and_can_be_undone` 改为按 id
 选中并真正渲染提案页（旧版从未画过这个页面），断言未放宽。
 
-### 9.5 后续建议
+### 9.5 rebase 记录（合并前）
+
+合并时 `main` 已前进到 `2a733b2`（OCR 加固 / `page_text` 统一入口），分支基线
+`6c74848` 无法快进。按约定 `git rebase main` 重放到 `main` 顶端：8 个 commit
+文本层面无冲突（对方改 `reader.rs` / `crates/material` / OCR 路径，本次改提案页），
+重放后 `cargo check` / `cargo test -p ueberneon-desktop` 仍全通过；
+单元测试数因对方新增 `reader::tests::reader_provider_turns_a_scanned_page_into_page_text`
+从 71 变为 72。
+
+### 9.6 后续建议
 
 - 暂缓（Defer）需要 `pending → deferred` 的状态与 migration，值得单独一轮。
 - 批量操作只有在提案数量上到几十条时才有意义，先不做。

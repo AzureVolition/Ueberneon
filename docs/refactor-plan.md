@@ -953,4 +953,4 @@ apps/desktop/src/app/prefs.rs
   ✓ prefs_roundtrip_survive_reload（含 proposal_context）
 ```
 
-`cargo test -p ueberneon-desktop`：71 单元 + 16 集成全通过。
+`cargo test -p ueberneon-desktop`：72 单元 + 16 集成全通过（另有 2 个 ignored：手动诊断用例）。
