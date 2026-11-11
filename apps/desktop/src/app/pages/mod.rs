@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod knowledge;
+pub mod learner;
 pub mod materials;
 pub mod overview;
 pub mod settings;

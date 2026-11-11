@@ -35,6 +35,13 @@ pub trait KnowledgeService: Send + Sync {
     /// Direct prerequisites (one hop) of a concept.
     fn get_prerequisites(&self, concept_id: &str) -> anyhow::Result<Vec<Concept>>;
 
+    /// Concepts that depend on this one (reverse prerequisite edges).
+    fn get_dependents(&self, concept_id: &str) -> anyhow::Result<Vec<Concept>>;
+
+    /// `(material_id, material_title, page)` evidence for accepted prerequisite
+    /// edges pointing at this concept.
+    fn prerequisite_sources(&self, concept_id: &str) -> anyhow::Result<Vec<(String, String, u32)>>;
+
     /// Transitive prerequisites with depth, nearest first.
     fn get_prerequisite_chain(
         &self,
@@ -169,6 +176,14 @@ impl KnowledgeService for SqliteKnowledgeService {
 
     fn get_prerequisites(&self, concept_id: &str) -> anyhow::Result<Vec<Concept>> {
         self.store.direct_prerequisites(concept_id)
+    }
+
+    fn get_dependents(&self, concept_id: &str) -> anyhow::Result<Vec<Concept>> {
+        self.store.direct_dependents(concept_id)
+    }
+
+    fn prerequisite_sources(&self, concept_id: &str) -> anyhow::Result<Vec<(String, String, u32)>> {
+        self.store.prerequisite_sources(concept_id)
     }
 
     fn get_prerequisite_chain(
@@ -409,6 +424,23 @@ mod tests {
         // Cleaned up: title/empty/duplicate removed.
         let stored = svc.get_concept(&concept.id).unwrap().unwrap();
         assert_eq!(stored.aliases, vec!["线性变换", "linear transformation"]);
+    }
+
+    /// 反向关系是概念详情「衍生概念」的数据来源；方向不能反。
+    #[test]
+    fn dependents_are_the_reverse_of_prerequisites() {
+        let svc = service();
+        let base = svc.create_concept("向量空间", None, None).unwrap();
+        let derived = svc.create_concept("基", None, None).unwrap();
+        svc.add_prerequisite(&base.id, &derived.id).unwrap();
+
+        assert_eq!(svc.get_prerequisites(&derived.id).unwrap()[0].id, base.id);
+        assert_eq!(svc.get_dependents(&base.id).unwrap()[0].id, derived.id);
+        assert!(svc.get_dependents(&derived.id).unwrap().is_empty());
+        assert!(
+            svc.prerequisite_sources(&derived.id).unwrap().is_empty(),
+            "手动关系没有原文块，来源必须为空而不是编造"
+        );
     }
 
     #[test]

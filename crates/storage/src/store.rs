@@ -546,6 +546,66 @@ impl Store {
         Ok(rows)
     }
 
+    /// Concepts that directly depend on this one (reverse prerequisite edges).
+    ///
+    /// Same status rule as forward traversal: only `accepted` edges count, so a
+    /// proposed edge cannot make a concept look like it is already a basis for
+    /// something else.
+    pub fn direct_dependents(&self, concept_id: &str) -> Result<Vec<Concept>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT c.id,c.title,c.description,c.domain,c.aliases,c.status,c.created_at,c.updated_at
+             FROM knowledge_relations r
+             JOIN concepts c ON c.id = r.target_id
+             WHERE r.source_id = ?1
+               AND r.relation_type = 'prerequisite_of'
+               AND r.status = 'accepted'
+             ORDER BY c.title COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![concept_id], row_to_concept)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Source pages attached to this concept's accepted prerequisite edges.
+    ///
+    /// Returns `(material_id, material_title, page)`, de-duplicated. An empty
+    /// list means provenance was never recorded — it must not be rendered as
+    /// "no sources exist".
+    pub fn prerequisite_sources(&self, concept_id: &str) -> Result<Vec<(Id, String, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT v.material_id, m.title,
+                    CAST(json_extract(b.locator_json,'$.page') AS INTEGER)
+             FROM knowledge_relations r
+             JOIN knowledge_relation_evidence e ON e.relation_id = r.id
+             JOIN document_blocks b ON b.id = e.block_id
+             JOIN processing_runs p ON p.id = b.processing_run_id
+             JOIN material_versions v ON v.id = p.material_version_id
+             JOIN materials m ON m.id = v.material_id
+             WHERE r.target_id = ?1
+               AND r.relation_type = 'prerequisite_of'
+               AND r.status = 'accepted'
+               AND json_extract(b.locator_json,'$.page') IS NOT NULL
+             GROUP BY 1, 2, 3
+             ORDER BY m.title COLLATE NOCASE, 3",
+        )?;
+        let rows = stmt
+            .query_map(params![concept_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, title, page)| (id, title, page.max(0) as u32))
+            .collect())
+    }
+
     /// Transitive prerequisites with depth, nearest first.
     ///
     /// `UNION` (not `UNION ALL`) plus a depth guard keeps this terminating even
@@ -1930,6 +1990,25 @@ mod prd_alignment_tests {
         );
         assert_eq!(rel.evidence_ids, vec![block.id]);
         assert_eq!(material.id, version.material_id);
+
+        // Prerequisite edges carry the same provenance to the UI.
+        s.add_relation_full(
+            &a.id,
+            &b.id,
+            KnowledgeRelationType::PrerequisiteOf,
+            Some(0.9),
+            RelationStatus::Accepted,
+            &rel.evidence_ids,
+        )
+        .unwrap();
+        assert_eq!(
+            s.prerequisite_sources(&b.id).unwrap(),
+            vec![(material.id.clone(), "线性代数".to_string(), 88)]
+        );
+        assert!(
+            s.prerequisite_sources(&a.id).unwrap().is_empty(),
+            "no incoming prerequisite edge, no sources"
+        );
     }
 
     /// `schema_migrations` must make ALTER-based migrations run exactly once.

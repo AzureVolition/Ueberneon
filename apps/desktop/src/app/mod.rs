@@ -4498,29 +4498,6 @@ impl WorkspaceView {
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_4()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .child(stat_chip("已评估", overview.assessed, theme.green))
-                    .child(stat_chip(
-                        "未评估",
-                        overview.unassessed,
-                        theme.muted_foreground,
-                    ))
-                    .child(stat_chip("有薄弱项", overview.weak, theme.yellow))
-                    .child(stat_chip("超过 30 天未复习", overview.stale, theme.blue))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_color(theme.muted_foreground)
-                            .child("未评估 ≠ 薄弱：前者是没有证据，后者是有证据表明弱"),
-                    ),
-            )
-            .child(
                 v_flex()
                     .id("learner-scroll")
                     .flex_1()
@@ -4564,6 +4541,14 @@ impl WorkspaceView {
                                                 .rounded(px(4.))
                                                 .bg(theme.muted)
                                                 .child(learner_status_label(status)),
+                                        )
+                                        .child(
+                                            Button::new("learner-open-knowledge")
+                                                .xsmall()
+                                                .label("打开知识概念 →")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.go_to(WorkspacePage::Knowledge, cx);
+                                                })),
                                         )
                                         .child(
                                             div()
@@ -5605,6 +5590,14 @@ impl WorkspaceView {
             .knowledge
             .get_prerequisite_chain(&concept_id, 6)
             .unwrap_or_default();
+        let dependents = self
+            .knowledge
+            .get_dependents(&concept_id)
+            .unwrap_or_default();
+        let sources = self
+            .knowledge
+            .prerequisite_sources(&concept_id)
+            .unwrap_or_default();
         let evidence = self.learner.get_evidence(&concept_id).unwrap_or_default();
 
         v_flex()
@@ -5668,10 +5661,50 @@ impl WorkspaceView {
                             cx,
                         ),
                     )
+                    .child(self.section_title("衍生概念（被依赖）", cx))
+                    .child(self.list_block(
+                        dependents.iter().map(|c| c.title.clone()).collect(),
+                        "暂无：它还不是别的概念的前置",
+                        cx,
+                    ))
+                    .child(self.section_title("来源（已接受的前置关系）", cx))
+                    .when(sources.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("没有记录原文来源。手动建立的关系不会凭空产生页码。"),
+                        )
+                    })
+                    .children(sources.iter().map(|(material_id, title, page)| {
+                        let material_id = material_id.clone();
+                        let page = *page;
+                        h_flex()
+                            .id(format!("source-{material_id}-{page}"))
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .gap_2()
+                            .justify_between()
+                            .rounded(px(4.))
+                            .bg(theme.background)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.muted))
+                            .child(div().text_sm().child(title.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("第 {page} 页")),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_evidence(&material_id, page, cx);
+                            }))
+                    }))
                     .child(self.section_title("学习证据", cx))
                     .child(self.list_block(
                         evidence.iter().map(|e| truncate(&e.content, 40)).collect(),
-                        "暂无证据（Phase 2）",
+                        "暂无证据",
                         cx,
                     )),
             )
