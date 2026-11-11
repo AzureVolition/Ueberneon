@@ -70,6 +70,50 @@ pub struct OcrChar {
     pub y1: f64,
 }
 
+/// 字符框的形状能不能自证合理。
+///
+/// 字符级位置来自「rec 的 timestep 线性对应输入宽度」这个假设。换一个解码器
+/// （不同 stride、注意力解码）时假设可能不成立，而失败方式是**静默给错位置**。
+/// 这里只用输出几何做检查，与模型无关：不通过的字符框直接丢弃，下游退回
+/// 「按字数均分」的旧行为——宁可粗，也不要错。
+pub fn chars_are_plausible(chars: &[OcrChar], line: (f64, f64, f64, f64)) -> bool {
+    if chars.is_empty() {
+        return false;
+    }
+    let (x0, y0, x1, y1) = line;
+    let width = (x1 - x0).max(0.0);
+    if width <= 0.0 {
+        return false;
+    }
+    let tolerance = 0.01;
+    // 每个框都要有面积，且落在行框内。
+    for c in chars {
+        if c.x1 <= c.x0 || c.y1 <= c.y0 {
+            return false;
+        }
+        if c.x0 < x0 - tolerance
+            || c.x1 > x1 + tolerance
+            || c.y0 < y0 - tolerance
+            || c.y1 > y1 + tolerance
+        {
+            return false;
+        }
+    }
+    // 阅读方向必须单调。
+    for pair in chars.windows(2) {
+        if pair[1].x0 < pair[0].x0 - 1e-9 {
+            return false;
+        }
+    }
+    // 字符必须覆盖行宽的相当部分：全挤在一角说明 timestep 映射错了。
+    let covered = chars
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |acc, c| {
+            (acc.0.min(c.x0), acc.1.max(c.x1))
+        });
+    (covered.1 - covered.0) >= 0.5 * width
+}
+
 /// 一行 OCR 文本及其外接盒。
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrLine {
@@ -627,13 +671,21 @@ impl PageOcrBackend for PaddleOcrRecognizer {
                 continue;
             }
             let (x0, y0, x1, y1) = b.normalized(width, height);
+            // 字符框先在页面坐标里生成，再由 `chars_are_plausible` 检查；
+            // 检查不过就留空，让 `normalized_chars` 退回均分。
+            let chars = b.chars_from_spans(&recognized.spans, width, height);
+            let chars = if chars_are_plausible(&chars, (x0, y0, x1, y1)) {
+                chars
+            } else {
+                Vec::new()
+            };
             lines.push(OcrLine {
                 text: text.to_string(),
                 x0,
                 y0,
                 x1,
                 y1,
-                chars: b.chars_from_spans(&recognized.spans, width, height),
+                chars,
             });
         }
         sort_lines(&mut lines);
@@ -1445,5 +1497,56 @@ mod tests {
         assert!((boxes[0].y1 - 200.0).abs() < 1e-9);
         assert_eq!(boxes[1].text, "second");
         assert!(page_line_boxes(&lines, 0.0, 800.0).is_empty());
+    }
+
+    /// 合理输出要放行；映射坏了的三种典型形状都要被挡住（→ 退回均分）。
+    #[test]
+    fn implausible_char_boxes_are_rejected() {
+        let line = (0.1, 0.2, 0.6, 0.3);
+        let good = vec![
+            OcrChar {
+                ch: 'i',
+                x0: 0.10,
+                y0: 0.20,
+                x1: 0.15,
+                y1: 0.30,
+            },
+            OcrChar {
+                ch: 'm',
+                x0: 0.15,
+                y0: 0.20,
+                x1: 0.58,
+                y1: 0.30,
+            },
+        ];
+        assert!(chars_are_plausible(&good, line));
+        assert!(!chars_are_plausible(&[], line), "空集合不算合格");
+
+        // 1) 反序（映射方向搞错）
+        let mut reversed = good.clone();
+        reversed.reverse();
+        assert!(!chars_are_plausible(&reversed, line));
+
+        // 2) 全挤在左端（timestep → x 的缩放错了）
+        let squeezed: Vec<OcrChar> = good
+            .iter()
+            .map(|c| OcrChar {
+                x0: c.x0 * 0.2,
+                x1: c.x1 * 0.2,
+                ..c.clone()
+            })
+            .collect();
+        assert!(!chars_are_plausible(&squeezed, line), "覆盖不足应被挡住");
+
+        // 3) 跑出行框外（姿态逆映射错了）
+        let outside: Vec<OcrChar> = good
+            .iter()
+            .map(|c| OcrChar {
+                x0: c.x0,
+                x1: c.x1 + 0.2,
+                ..c.clone()
+            })
+            .collect();
+        assert!(!chars_are_plausible(&outside, line), "越界应被挡住");
     }
 }
