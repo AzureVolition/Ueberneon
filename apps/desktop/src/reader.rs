@@ -621,6 +621,51 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
 mod tests {
     use super::*;
 
+    /// 宿主 provider 这条胶水是唯一还没被测试覆盖的部分：渲染、缓存、坐标换算。
+    /// 模型未安装时跳过（沿用 `page_ocr_smoke` 的规矩）。
+    #[test]
+    fn reader_provider_turns_a_scanned_page_into_page_text() {
+        if ueberneon_page_ocr::backend_arc().is_err() {
+            eprintln!("跳过：未安装页面 OCR 模型");
+            return;
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/sample-scanned.pdf");
+        let doc = ueberneon_pdf::open(&fixture).expect("open scanned fixture");
+        let (w_pt, h_pt) = doc.page_size(0).expect("page size");
+        let dir = std::env::temp_dir().join(format!(
+            "pkos-ocr-provider-{}",
+            ueberneon_storage::Store::next_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let provider = ReaderOcrProvider;
+        let text = ueberneon_material::OcrPageProvider::ocr_page(
+            &provider,
+            &ueberneon_material::PageTextRequest {
+                material_id: "mat-provider",
+                workspace_root: dir.to_str().unwrap(),
+                source_path: &fixture,
+                page_index: 0,
+                page_w_pt: w_pt,
+                page_h_pt: h_pt,
+                doc: &doc,
+            },
+        )
+        .expect("扫描页应产出 PageText");
+
+        assert_eq!(text.source, ueberneon_material::PageTextSource::Ocr);
+        assert!(text.text.contains("Hello"), "OCR 文本: {:?}", text.text);
+        assert!(!text.chars.is_empty(), "字符级位置应一并产出");
+        assert!(!text.lines.is_empty(), "行几何应一并产出");
+        assert!(
+            ueberneon_material::matching_lines(&text.lines, "Hello").len() > 0,
+            "行几何要能被引用链路定位"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 回填进数据库的行几何必须能被 `matching_lines` 定位到。
     #[test]
     fn ocr_line_boxes_become_citable_line_boxes() {
@@ -1428,14 +1473,11 @@ fn page_ocr_backend() -> Option<std::sync::Arc<dyn ueberneon_page_ocr::PageOcrBa
         .clone()
 }
 
-/// 一页 OCR 的结果：可选中/可引用的字符盒 + 页面 pt 坐标的行几何。
+/// 一页 OCR 的结果：页面归一化的字符盒 + 页面 pt 坐标的行几何。
 pub struct OcrResult {
-    pub chars: Vec<CharBox>,
+    pub chars: Vec<ueberneon_page_ocr::NormalizedChar>,
     /// 与文字层 `LineBox` 同构的行几何，供 `SourceLocator` 与命中高亮使用。
     pub lines: Vec<ueberneon_page_ocr::OcrLineBox>,
-    /// 这次调用是否真的跑了模型（`false` = 命中磁盘缓存）。只有真跑过的页才需要
-    /// 回填数据库，命中缓存时块里早就有内容了。
-    pub fresh: bool,
 }
 
 /// 对扫描页跑一次 OCR。
@@ -1449,16 +1491,13 @@ pub fn ocr_page(
     source: &std::path::Path,
     page_no: u32,
     png: &[u8],
-    width: f32,
-    height: f32,
     page_w_pt: f32,
     page_h_pt: f32,
 ) -> Option<OcrResult> {
     if let Some(cached) = page_cache::load_ocr_page(workspace_root, material_id, source, page_no) {
         return Some(OcrResult {
-            chars: scale_normalized(&cached.chars, width, height),
+            chars: cached.chars,
             lines: cached.lines,
-            fresh: false,
         });
     }
     let backend = page_ocr_backend()?;
@@ -1484,11 +1523,84 @@ pub fn ocr_page(
         &line_boxes,
     );
     Some(OcrResult {
-        chars: scale_normalized(&normalized, width, height),
+        chars: normalized,
         lines: line_boxes,
-        fresh: true,
     })
 }
+
+/// 页面归一化的字符盒 → 屏幕像素的 `CharBox`。
+pub fn scale_page_chars(
+    chars: &[ueberneon_material::PageChar],
+    width: f32,
+    height: f32,
+) -> Vec<CharBox> {
+    chars
+        .iter()
+        .map(|c| CharBox {
+            ch: c.ch,
+            x: (c.x as f32) * width,
+            y: (c.y as f32) * height,
+            w: ((c.w as f32) * width).max(1.0),
+            h: ((c.h as f32) * height).max(1.0),
+        })
+        .collect()
+}
+
+/// 宿主注入给 `material::page_text` 的 OCR 实现。
+///
+/// 渲染、缓存、坐标换算都留在这一层：`material` 只依赖 `ueberneon-pdf` 与
+/// 一个 trait，不依赖 ONNX 运行时。
+pub struct ReaderOcrProvider;
+
+impl ueberneon_material::OcrPageProvider for ReaderOcrProvider {
+    fn ocr_page(
+        &self,
+        req: &ueberneon_material::PageTextRequest<'_>,
+    ) -> Option<ueberneon_material::PageText> {
+        let png = req
+            .doc
+            .render_page_png(req.page_index, OCR_RENDER_SCALE)
+            .ok()?;
+        let ocr = ocr_page(
+            req.workspace_root,
+            req.material_id,
+            req.source_path,
+            req.page_index + 1,
+            &png,
+            req.page_w_pt,
+            req.page_h_pt,
+        )?;
+        Some(ueberneon_material::PageText {
+            text: ocr
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            lines: line_boxes_from_ocr(&ocr.lines),
+            chars: ocr
+                .chars
+                .iter()
+                .map(|c| ueberneon_material::PageChar {
+                    ch: c.ch,
+                    x: c.x,
+                    y: c.y,
+                    w: c.w,
+                    h: c.h,
+                })
+                .collect(),
+            source: ueberneon_material::PageTextSource::Ocr,
+        })
+    }
+}
+
+/// 启动时注册一次 OCR 能力，之后 `MaterialService::page_text` 就能拿到扫描页文本。
+pub fn install_ocr_provider() {
+    ueberneon_material::page_text::set_ocr_provider(Arc::new(ReaderOcrProvider));
+}
+
+/// 扫描页 OCR 的渲染比例：与阅读器默认缩放一致，避免和页面缓存各存一份位图。
+const OCR_RENDER_SCALE: f32 = 2.0;
 
 /// OCR 行几何 → 引用管线用的行框。
 ///
@@ -1507,23 +1619,6 @@ pub fn line_boxes_from_ocr(
                 height: (line.y1 - line.y0).max(0.0) as f32,
             },
             text: line.text.clone(),
-        })
-        .collect()
-}
-
-fn scale_normalized(
-    chars: &[ueberneon_page_ocr::NormalizedChar],
-    width: f32,
-    height: f32,
-) -> Vec<CharBox> {
-    chars
-        .iter()
-        .map(|c| CharBox {
-            ch: c.ch,
-            x: (c.x as f32) * width,
-            y: (c.y as f32) * height,
-            w: ((c.w as f32) * width).max(1.0),
-            h: ((c.h as f32) * height).max(1.0),
         })
         .collect()
 }

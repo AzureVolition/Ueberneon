@@ -667,3 +667,120 @@ fn reimporting_repairs_an_interrupted_import() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── 页文本统一入口（文字层 → OCR） ────────────────────────────────────────
+
+/// 假 provider：记录被调用次数，返回固定的 OCR 结果。
+struct FakeOcr {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl page_text::OcrPageProvider for FakeOcr {
+    fn ocr_page(&self, req: &PageTextRequest<'_>) -> Option<PageText> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(req.page_index, 0, "页码按 0-based 传下去");
+        Some(PageText {
+            text: "Hello OCR".into(),
+            lines: vec![LineBox {
+                rect: Rect {
+                    x: 40.0,
+                    y: 300.0,
+                    width: 320.0,
+                    height: 36.0,
+                },
+                text: "Hello OCR".into(),
+            }],
+            chars: vec![PageChar {
+                ch: 'H',
+                x: 0.1,
+                y: 0.2,
+                w: 0.02,
+                h: 0.04,
+            }],
+            source: PageTextSource::Ocr,
+        })
+    }
+}
+
+static FAKE: std::sync::OnceLock<std::sync::Arc<FakeOcr>> = std::sync::OnceLock::new();
+
+fn install_fake_provider() -> std::sync::Arc<FakeOcr> {
+    let fake = FAKE.get_or_init(|| {
+        let fake = std::sync::Arc::new(FakeOcr {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        page_text::set_ocr_provider(fake.clone());
+        fake
+    });
+    fake.clone()
+}
+
+/// 有文字层的页面：直接用文字层，**不**调用 OCR。
+#[test]
+fn page_text_prefers_the_text_layer_without_calling_ocr() {
+    let fake = install_fake_provider();
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import(&fixture("sample-searchable.pdf"))
+        .expect("import");
+
+    let before = fake.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let page = service
+        .page_text(&report.material.id, 1)
+        .unwrap()
+        .expect("有文字层就该有文本");
+    assert_eq!(page.source, PageTextSource::TextLayer);
+    assert!(!page.text.trim().is_empty());
+    assert_eq!(
+        fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "有文字层时不该触发 OCR"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 没有文字层的页面：走 OCR，并且结果被回填到页块（检索能命中）。
+#[test]
+fn page_text_falls_back_to_ocr_and_backfills_the_block() {
+    let fake = install_fake_provider();
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import(&fixture("sample-scanned.pdf"))
+        .expect("import");
+
+    let before = fake.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let page = service
+        .page_text(&report.material.id, 1)
+        .unwrap()
+        .expect("扫描页应由 OCR 补上");
+    assert_eq!(page.source, PageTextSource::Ocr);
+    assert_eq!(page.text, "Hello OCR");
+    assert_eq!(page.chars.len(), 1);
+    assert_eq!(
+        fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1,
+        "文字层为空时必须问 OCR"
+    );
+
+    // 回填生效：Agent/检索侧走的是同一份数据。
+    let hits = store.search_blocks("Hello", 10).unwrap();
+    assert_eq!(hits.len(), 1, "OCR 结果应已回填进页块");
+
+    // 第二次走文字层（块已非空），不再触发 OCR。
+    let again = service
+        .page_text(&report.material.id, 1)
+        .unwrap()
+        .expect("回填后仍是文字层");
+    assert_eq!(again.source, PageTextSource::TextLayer);
+    assert_eq!(
+        fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1,
+        "回填后不应再次 OCR"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

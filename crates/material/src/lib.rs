@@ -61,6 +61,10 @@ impl BlockType {
     }
 }
 
+pub mod page_text;
+
+pub use page_text::{OcrPageProvider, PageChar, PageText, PageTextRequest, PageTextSource};
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f32,
@@ -554,6 +558,78 @@ impl MaterialService {
                 .replace_block_content(&block.id, text, &locator, true)?;
         }
         Ok(written)
+    }
+
+    /// 这一页的文本：文字层 → OCR（若宿主注册了 provider 且文字层为空）→ None。
+    ///
+    /// 这是**唯一**的入口。阅读器用它填选区，Agent 用它读扫描页，两条路拿到的是
+    /// 同一份数据、同一套几何；OCR 结果在这里就地回填页块（只填空块）。
+    pub fn page_text(&self, material_id: &str, page_1based: u32) -> Result<Option<PageText>> {
+        let Some(path) = self.original_file(material_id)? else {
+            return Ok(None);
+        };
+        let doc = ueberneon_pdf::open(&path).map_err(|e| anyhow!("打开原件失败: {e}"))?;
+        self.page_text_with_doc(material_id, page_1based, &doc)
+    }
+
+    /// `page_text` 的复用句柄版本：调用方已经打开了 PDF（阅读器每帧都在用）。
+    pub fn page_text_with_doc(
+        &self,
+        material_id: &str,
+        page_1based: u32,
+        doc: &ueberneon_pdf::PdfDocument,
+    ) -> Result<Option<PageText>> {
+        let page_index = page_1based.saturating_sub(1);
+        // 1) 文字层：导入时就写好了页块，这里只读出来。
+        let blocks = self.store.blocks_in_page(material_id, page_1based)?;
+        if let Some(block) = blocks.iter().find(|block| {
+            block.block_type == BlockType::Page.as_str()
+                && block
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+        }) {
+            let lines = serde_json::from_str::<SourceLocator>(&block.locator_json)
+                .map(|locator| locator.lines().to_vec())
+                .unwrap_or_default();
+            return Ok(Some(PageText {
+                text: block.content.clone().unwrap_or_default(),
+                lines,
+                chars: Vec::new(),
+                source: PageTextSource::TextLayer,
+            }));
+        }
+
+        // 2) 没有文字层：交给宿主注入的 OCR 能力。
+        let Some(provider) = page_text::ocr_provider() else {
+            return Ok(None);
+        };
+        let Some(path) = self.original_file(material_id)? else {
+            return Ok(None);
+        };
+        let (page_w_pt, page_h_pt) = doc
+            .page_size(page_index)
+            .map_err(|e| anyhow!("读取页面尺寸失败: {e}"))?;
+        let workspace_root = self.store.workspace().root().to_string_lossy().to_string();
+        let request = PageTextRequest {
+            material_id,
+            workspace_root: &workspace_root,
+            source_path: &path,
+            page_index,
+            page_w_pt,
+            page_h_pt,
+            doc,
+        };
+        let Some(ocr) = provider.ocr_page(&request) else {
+            return Ok(None);
+        };
+
+        // 3) 回填页块（只填空块），让检索与 Agent 也能看到这一页。
+        self.fill_page_text_from_ocr(material_id, page_1based, &ocr.text, &ocr.lines)?;
+        Ok(Some(PageText {
+            source: PageTextSource::Ocr,
+            ..ocr
+        }))
     }
 
     pub fn store(&self) -> &Store {
