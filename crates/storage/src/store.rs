@@ -75,6 +75,18 @@ fn uuid_v4() -> String {
     )
 }
 
+/// Escape a user query for `LIKE ... ESCAPE '\'` and wrap it in `%…%`.
+///
+/// Backslash **must be escaped first**: it is the escape character itself, so a
+/// query like `a\b` would otherwise be read as "escaped b" and match `ab`.
+fn like_pattern(query: &str) -> String {
+    let escaped = query
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 thread_local! {
     /// True while this thread holds a `Store` connection guard.
     static HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -252,10 +264,10 @@ impl Store {
                 "SELECT id,title,description,domain,aliases,status,created_at,updated_at
                  FROM concepts
                  WHERE title = ?1 COLLATE NOCASE
-                    OR aliases LIKE '%' || ?1 || '%' COLLATE NOCASE
+                    OR aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE
                  ORDER BY (title = ?1 COLLATE NOCASE) DESC
                  LIMIT 1",
-                params![title.trim()],
+                params![title.trim(), like_pattern(title.trim())],
                 row_to_concept,
             )
             .optional()?;
@@ -285,7 +297,7 @@ impl Store {
         if q.is_empty() {
             return self.list_concepts();
         }
-        let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+        let pattern = like_pattern(q);
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id,title,description,domain,aliases,status,created_at,updated_at
@@ -1476,7 +1488,7 @@ impl Store {
         if q.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+        let pattern = like_pattern(q);
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id,processing_run_id,block_type,content,locator_json,block_order
@@ -1974,7 +1986,7 @@ impl Store {
         query: &str,
         limit: i64,
     ) -> Result<Vec<BlockHit>> {
-        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let pattern = like_pattern(query);
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
@@ -2309,6 +2321,34 @@ mod search_tests {
             .search_block_hits_in(Some("material-does-not-exist"), "线性映射", 20)
             .unwrap();
         assert!(none.is_empty(), "unknown material must not match rows");
+    }
+
+    /// `LIKE` treats `%` and `_` as wildcards and `\` as the escape character.
+    /// All three must be neutralised, or a search for `50%` matches everything
+    /// and `a\b` matches `ab`.
+    #[test]
+    fn like_wildcards_and_backslash_are_escaped() {
+        assert_eq!(like_pattern("50%"), "%50\\%%");
+        assert_eq!(like_pattern("a_b"), "%a\\_b%");
+        assert_eq!(like_pattern("a\\b"), "%a\\\\b%");
+
+        let s = Store::open_in_memory().unwrap();
+        s.create_concept("增长率 50%", None, None).unwrap();
+        s.create_concept("增长率 500%", None, None).unwrap();
+        s.create_concept(r"反斜杠 a\b", None, None).unwrap();
+
+        let hits = s.search_concepts("50%").unwrap();
+        assert_eq!(
+            hits.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            vec!["增长率 50%"],
+            "percent must be literal, not a wildcard"
+        );
+
+        // The alias lookup goes through the same escaping.
+        let found = s.find_concept_by_title(r"反斜杠 a\b").unwrap();
+        assert_eq!(found.map(|c| c.title), Some(r"反斜杠 a\b".to_string()));
+        // `_` would otherwise match exactly one character.
+        assert!(s.search_concepts("增长率 5_0%").unwrap().is_empty());
     }
 
     /// User input must not be able to inject FTS5 operators.
