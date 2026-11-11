@@ -24,6 +24,10 @@ mod onnx_runtime;
 
 /// 并行推理会话池大小(与设置允许的最大 worker 数一致)。
 const SESSION_POOL_SIZE: usize = 4;
+
+/// 字符框布局版本。算法变化时 +1:磁盘上的 `pNNNN.ocr.json` 会因版本不符而
+/// 视为未命中,下次打开该页重新 OCR,不会继续复用旧的粗框。
+pub const CHAR_LAYOUT_VERSION: u32 = 2;
 // ── 错误类型 ──
 
 #[derive(Debug, Clone)]
@@ -53,6 +57,19 @@ impl std::error::Error for PageOcrError {}
 
 // ── 识别结果(归一化坐标,原点左上,0..1) ──
 
+/// 一个字符在页面上的位置(归一化坐标,原点左上,0..1)。
+///
+/// 来自 rec 的 CTC 时序:第 `t` 个 timestep 对应 rec 输入宽度的第 `t/T` 段,
+/// 因此每个字符都有**自己的**横区间,而不是把行宽按字数均分。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrChar {
+    pub ch: char,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
 /// 一行 OCR 文本及其外接盒。
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrLine {
@@ -61,6 +78,8 @@ pub struct OcrLine {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+    /// 逐字符位置。为空表示后端拿不到字符级对齐,下游退化为按字数均分。
+    pub chars: Vec<OcrChar>,
 }
 
 /// 页面 OCR 后端接口(后续可替换视觉 LLM 等实现)。
@@ -517,7 +536,7 @@ impl PaddleOcrRecognizer {
         crop: &RgbImage,
         rotate180: bool,
         sessions: &mut ModelSessions,
-    ) -> Result<String, PageOcrError> {
+    ) -> Result<CropText, PageOcrError> {
         let img = if rotate180 {
             DynamicImage::ImageRgb8(crop.clone()).rotate180().to_rgb8()
         } else {
@@ -547,7 +566,32 @@ impl PaddleOcrRecognizer {
         };
         let data: Vec<f32> = output.iter().copied().collect();
         let start = data.len() - t_len * c_len;
-        Ok(ctc_decode(&data[start..], t_len, c_len, &self.chars))
+        let (text, spans) = ctc_decode_spans(&data[start..], t_len, c_len, &self.chars);
+        // timestep → 行裁剪图归一化横坐标。
+        //
+        // rec 输入宽度是 batch_w,内容占前 resized_w 列(右侧补黑);输出 t_len 个
+        // timestep 覆盖整个 batch_w,所以每个 timestep 对应 batch_w/t_len 个输入像素。
+        // 除以 resized_w 得到内容宽度内的比例,即行裁剪图的横坐标比例。
+        let step = batch_w as f64 / t_len.max(1) as f64;
+        let to_frac = |t: usize| (t as f64 * step / resized_w.max(1) as f64).clamp(0.0, 1.0);
+        let spans = spans
+            .into_iter()
+            .map(|span| {
+                let (x0, x1) = (to_frac(span.t_start), to_frac(span.t_end));
+                // 旋转 180 的裁剪图是从右往左喂给 rec 的,坐标要镜像回来。
+                let (x0, x1) = if rotate180 {
+                    (1.0 - x1, 1.0 - x0)
+                } else {
+                    (x0, x1)
+                };
+                CropCharSpan {
+                    text: span.text,
+                    x0,
+                    x1,
+                }
+            })
+            .collect();
+        Ok(CropText { text, spans })
     }
 }
 
@@ -577,17 +621,19 @@ impl PageOcrBackend for PaddleOcrRecognizer {
         for b in boxes {
             let crop = crop_rotated(&rgb, &b);
             let rotate180 = self.classify_crop(&crop, sessions)?;
-            let text = self.recognize_crop(&crop, rotate180, sessions)?;
-            if text.trim().is_empty() {
+            let recognized = self.recognize_crop(&crop, rotate180, sessions)?;
+            let text = recognized.text.trim();
+            if text.is_empty() {
                 continue;
             }
             let (x0, y0, x1, y1) = b.normalized(width, height);
             lines.push(OcrLine {
-                text: text.trim().to_string(),
+                text: text.to_string(),
                 x0,
                 y0,
                 x1,
                 y1,
+                chars: b.chars_from_spans(&recognized.spans, width, height),
             });
         }
         sort_lines(&mut lines);
@@ -605,6 +651,111 @@ struct DetBox {
 }
 
 impl DetBox {
+    /// 行裁剪图坐标 → 页面坐标(`crop_rotated` 的逆映射)。
+    ///
+    /// `crop_rotated` 按 `u = ux - w/2`、`v = vy - h/2` 采样,这里用同一套约定,
+    /// 两者必须保持一致,否则字符框会随行框旋角漂移。
+    fn crop_point_to_page(&self, u: f64, v: f64) -> [f64; 2] {
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        let du = u - self.w / 2.0;
+        let dv = v - self.h / 2.0;
+        [
+            self.center[0] + du * c - dv * s,
+            self.center[1] + du * s + dv * c,
+        ]
+    }
+
+    /// 行裁剪图的归一化横区间 → 页面归一化字符框(AABB),纵向取整个行高。
+    ///
+    /// CTC 只提供横向对齐,纵向位置无从得知;沿用行框高度与现有均分行为一致。
+    fn crop_span_to_page(
+        &self,
+        fx0: f64,
+        fx1: f64,
+        page_w: u32,
+        page_h: u32,
+    ) -> (f64, f64, f64, f64) {
+        let ow = self.w.ceil().max(2.0);
+        let oh = self.h.ceil().max(2.0);
+        let u0 = fx0.clamp(0.0, 1.0) * ow;
+        let u1 = fx1.clamp(0.0, 1.0) * ow;
+        let (u0, u1) = (u0.min(u1), u0.max(u1));
+        let corners = [
+            self.crop_point_to_page(u0, 0.0),
+            self.crop_point_to_page(u1, 0.0),
+            self.crop_point_to_page(u1, oh),
+            self.crop_point_to_page(u0, oh),
+        ];
+        let (pw, ph) = (page_w.max(1) as f64, page_h.max(1) as f64);
+        let x0 = corners.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let x1 = corners
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let y0 = corners.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let y1 = corners
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        (
+            (x0 / pw).clamp(0.0, 1.0),
+            (y0 / ph).clamp(0.0, 1.0),
+            (x1 / pw).clamp(0.0, 1.0),
+            (y1 / ph).clamp(0.0, 1.0),
+        )
+    }
+
+    /// 一个 rec 字符区间 → 页面字符框。
+    ///
+    /// 两个矫正:
+    ///
+    /// 1. 字典项偶尔是多字符 token(如 `fi` 连字),按字符个数在该区间内均分;
+    /// 2. **相邻字符之间按中点补齐空隙**。rec 的一个 timestep 只有 ~14px,比字形
+    ///    本身窄(实测 `scanned fixture` 每字 13.7px,而平均字距 35px),不平补就会
+    ///    得到「居中但只有字宽一牛的框」——点字形左右两边都选不中。中点平补后
+    ///    宽度≈实际字距，窄字还是窄、宽字还是宽。
+    fn chars_from_spans(&self, spans: &[CropCharSpan], page_w: u32, page_h: u32) -> Vec<OcrChar> {
+        let mut out: Vec<OcrChar> = Vec::new();
+        for span in spans {
+            let text: Vec<char> = span.text.chars().filter(|c| !c.is_control()).collect();
+            if text.is_empty() {
+                continue;
+            }
+            let step = (span.x1 - span.x0).max(0.0) / text.len() as f64;
+            for (index, ch) in text.into_iter().enumerate() {
+                let (px0, py0, px1, py1) = self.crop_span_to_page(
+                    span.x0 + step * index as f64,
+                    span.x0 + step * (index + 1) as f64,
+                    page_w,
+                    page_h,
+                );
+                out.push(OcrChar {
+                    ch,
+                    x0: px0,
+                    y0: py0,
+                    x1: px1,
+                    y1: py1,
+                });
+            }
+        }
+        // 空隙中点补齐。
+        //
+        // 必须在**页面坐标**里做:行框有旋角、或 cls 判了 180° 时,行裁剪图的
+        // 横坐标与阅读方向相反(实测标题行就是降序),在那里补会把框压成零宽。
+        // 页面坐标的 x 始终与阅读方向一致,补出来的才是真字宽。
+        let monotonic = out.windows(2).all(|w| w[1].x0 >= w[0].x0 - 1e-9);
+        if monotonic && out.len() > 1 {
+            for i in 0..out.len() - 1 {
+                let boundary = (out[i].x1 + out[i + 1].x0) / 2.0;
+                let left = boundary.max(out[i].x0);
+                let right = boundary.min(out[i + 1].x1);
+                out[i].x1 = left;
+                out[i + 1].x0 = right;
+            }
+        }
+        out
+    }
+
     fn normalized(&self, page_w: u32, page_h: u32) -> (f64, f64, f64, f64) {
         let (w, h) = (page_w.max(1) as f64, page_h.max(1) as f64);
         let (c, s) = (self.angle.cos(), self.angle.sin());
@@ -874,10 +1025,43 @@ fn bilinear_sample(rgb: &RgbImage, x: f64, y: f64) -> image::Rgb<u8> {
     image::Rgb(out)
 }
 
-/// CTC 解码:blank=0,跳 blank、合并连续重复。
-fn ctc_decode(data: &[f32], t_len: usize, c_len: usize, chars: &[String]) -> String {
+/// rec 输出里一个字符对应的 timestep 区间(半开 `[t_start, t_end)`)。
+#[derive(Debug, Clone, PartialEq)]
+struct CtcSpan {
+    text: String,
+    t_start: usize,
+    t_end: usize,
+}
+
+/// 一个字符在**行裁剪图**里的归一化横区间(0..1)。
+#[derive(Debug, Clone, PartialEq)]
+struct CropCharSpan {
+    text: String,
+    x0: f64,
+    x1: f64,
+}
+
+/// rec 结果:文本 + 逐字符在行裁剪图里的横区间。
+struct CropText {
+    text: String,
+    spans: Vec<CropCharSpan>,
+}
+
+/// CTC 解码 + 每个字符的 timestep 区间。
+///
+/// 与 [`ctc_decode`] 完全同一趟循环:blank 丢弃、连续重复合并。区别只在于
+/// 每吐出一个字符时把它延续的 timestep 区间一起记下来——字符位置是 rec
+/// 本来就有的信息,不需要额外推理。
+fn ctc_decode_spans(
+    data: &[f32],
+    t_len: usize,
+    c_len: usize,
+    chars: &[String],
+) -> (String, Vec<CtcSpan>) {
     let mut out = String::new();
+    let mut spans: Vec<CtcSpan> = Vec::new();
     let mut prev = 0usize;
+    let mut open: Option<(usize, String)> = None;
     for t in 0..t_len {
         let base = t * c_len;
         let mut best = 0usize;
@@ -889,18 +1073,34 @@ fn ctc_decode(data: &[f32], t_len: usize, c_len: usize, chars: &[String]) -> Str
                 best_v = v;
             }
         }
+        let closes = best == 0 || best != prev;
+        if closes && let Some((t_start, text)) = open.take() {
+            out.push_str(&text);
+            spans.push(CtcSpan {
+                text,
+                t_start,
+                t_end: t,
+            });
+        }
         if best == 0 {
             prev = 0;
             continue;
         }
         if best != prev {
-            if let Some(ch) = chars.get(best) {
-                out.push_str(ch);
-            }
+            let text = chars.get(best).cloned().unwrap_or_default();
+            open = Some((t, text));
         }
         prev = best;
     }
-    out
+    if let Some((t_start, text)) = open {
+        out.push_str(&text);
+        spans.push(CtcSpan {
+            text,
+            t_start,
+            t_end: t_len,
+        });
+    }
+    (out, spans)
 }
 
 /// 按阅读顺序排序:先按列(左→右),列内按行(上→下)。
@@ -974,8 +1174,10 @@ pub fn sort_lines(lines: &mut [OcrLine]) {
     }
 }
 
-/// 归一化坐标（0..1，原点左上）的单字符盒。页面 OCR 只有行级框，
-/// 这里把一行按字符数均分，让阅读器可以按字符选中。
+/// 归一化坐标（0..1，原点左上）的单字符盒。
+///
+/// 有字符级对齐时直接用 rec 给的横区间；拿不到时（第三方后端、老缓存）
+/// 退化为按字符数均分行宽，保证阅读器总能按字符选中。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NormalizedChar {
     pub ch: char,
@@ -988,6 +1190,17 @@ pub struct NormalizedChar {
 pub fn normalized_chars(lines: &[OcrLine]) -> Vec<NormalizedChar> {
     let mut out = Vec::new();
     for line in lines {
+        if !line.chars.is_empty() {
+            out.extend(line.chars.iter().map(|c| NormalizedChar {
+                ch: c.ch,
+                x: c.x0,
+                y: c.y0,
+                w: (c.x1 - c.x0).max(0.001),
+                h: (c.y1 - c.y0).max(0.001),
+            }));
+            continue;
+        }
+        // 退化路径：这一行没有任何字符级信息，只能均分。
         let chars: Vec<char> = line.text.chars().filter(|c| !c.is_control()).collect();
         if chars.is_empty() {
             continue;
@@ -1020,11 +1233,156 @@ mod tests {
             y0: 0.2,
             x1: 0.5,
             y1: 0.3,
+            chars: Vec::new(),
         };
         let chars = normalized_chars(&[line]);
         assert_eq!(chars.len(), 2);
         assert!((chars[0].x - 0.1).abs() < 1e-9);
         assert!((chars[1].x - 0.3).abs() < 1e-9);
         assert!((chars[0].w - 0.2).abs() < 1e-9);
+    }
+
+    /// 有字符级对齐时不得再均分：窄字必须比宽字窄。
+    #[test]
+    fn exact_char_boxes_replace_the_even_split() {
+        let line = OcrLine {
+            text: "im".into(),
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.5,
+            y1: 0.3,
+            chars: vec![
+                OcrChar {
+                    ch: 'i',
+                    x0: 0.1,
+                    y0: 0.2,
+                    x1: 0.15,
+                    y1: 0.3,
+                },
+                OcrChar {
+                    ch: 'm',
+                    x0: 0.15,
+                    y0: 0.2,
+                    x1: 0.5,
+                    y1: 0.3,
+                },
+            ],
+        };
+        let chars = normalized_chars(&[line]);
+        assert_eq!(chars.len(), 2);
+        assert!((chars[0].w - 0.05).abs() < 1e-9);
+        assert!((chars[1].w - 0.35).abs() < 1e-9);
+    }
+
+    /// 合成 logits:字符必须带回自己的 timestep 区间(位置来自 rec,不靠均分)。
+    #[test]
+    fn ctc_spans_record_timestep_ranges() {
+        // chars: 0=blank, 1="a", 2="b", 3="c"
+        let chars = ["", "a", "b", "c"].map(str::to_string).to_vec();
+        // 10 个 timestep: a a _ b b _ _ c c c  (重复 + blank)
+        let steps = [1usize, 1, 0, 2, 2, 0, 0, 3, 3, 3];
+        let c_len = chars.len();
+        let mut data = vec![0.0f32; steps.len() * c_len];
+        for (t, &best) in steps.iter().enumerate() {
+            data[t * c_len + best] = 1.0;
+        }
+        let (text, spans) = ctc_decode_spans(&data, steps.len(), c_len, &chars);
+        assert_eq!(text, "abc");
+        // 文本必须是 span 文本的拼接（两者永远同一趟解码）。
+        assert_eq!(
+            text,
+            spans.iter().map(|s| s.text.as_str()).collect::<String>()
+        );
+        assert_eq!(spans.len(), 3);
+        assert_eq!(
+            spans[0],
+            CtcSpan {
+                text: "a".into(),
+                t_start: 0,
+                t_end: 2
+            }
+        );
+        assert_eq!(
+            spans[1],
+            CtcSpan {
+                text: "b".into(),
+                t_start: 3,
+                t_end: 5
+            }
+        );
+        assert_eq!(
+            spans[2],
+            CtcSpan {
+                text: "c".into(),
+                t_start: 7,
+                t_end: 10
+            }
+        );
+    }
+
+    /// 行裁剪图坐标必须与 `crop_rotated` 的采样公式互逆。
+    #[test]
+    fn crop_span_to_page_inverts_crop_rotated() {
+        let b = DetBox {
+            center: [120.0, 80.0],
+            w: 60.0,
+            h: 20.0,
+            angle: 0.3,
+        };
+        let (x0, y0, x1, y1) = b.crop_span_to_page(0.25, 0.75, 1224, 1584);
+        // 与 crop_rotated 同样的 u/v 约定取四个角。
+        let (ow, oh) = (b.w.ceil(), b.h.ceil());
+        let corners = [
+            b.crop_point_to_page(0.25 * ow, 0.0),
+            b.crop_point_to_page(0.75 * ow, 0.0),
+            b.crop_point_to_page(0.75 * ow, oh),
+            b.crop_point_to_page(0.25 * ow, oh),
+        ];
+        let want = |f: fn(&[f64; 2]) -> f64, pick: fn(f64, f64) -> f64| {
+            corners
+                .iter()
+                .map(f)
+                .fold(f64::NAN, |a, v| if a.is_nan() { v } else { pick(a, v) })
+        };
+        assert!((x0 - want(|p| p[0], f64::min) / 1224.0).abs() < 1e-9);
+        assert!((x1 - want(|p| p[0], f64::max) / 1224.0).abs() < 1e-9);
+        assert!((y0 - want(|p| p[1], f64::min) / 1584.0).abs() < 1e-9);
+        assert!((y1 - want(|p| p[1], f64::max) / 1584.0).abs() < 1e-9);
+        assert!(x1 > x0 && y1 > y0);
+    }
+
+    /// 水平行：区间应该线性映射回页面，且整体落在行框内。
+    #[test]
+    fn char_boxes_stay_inside_a_level_line() {
+        let b = DetBox {
+            center: [50.0, 10.0],
+            w: 100.0,
+            h: 20.0,
+            angle: 0.0,
+        };
+        let page = b.normalized(200, 200);
+        let chars = b.chars_from_spans(
+            &[
+                CropCharSpan {
+                    text: "i".into(),
+                    x0: 0.0,
+                    x1: 0.1,
+                },
+                CropCharSpan {
+                    text: "m".into(),
+                    x0: 0.1,
+                    x1: 0.5,
+                },
+            ],
+            200,
+            200,
+        );
+        assert_eq!(chars.len(), 2);
+        assert!(chars[0].x1 - chars[0].x0 < chars[1].x1 - chars[1].x0);
+        for c in &chars {
+            assert!(c.x0 >= page.0 - 1e-9 && c.x1 <= page.2 + 1e-9);
+            assert!(c.y0 >= page.1 - 1e-9 && c.y1 <= page.3 + 1e-9);
+        }
+        assert!((chars[0].x0 - page.0).abs() < 1e-9);
     }
 }
