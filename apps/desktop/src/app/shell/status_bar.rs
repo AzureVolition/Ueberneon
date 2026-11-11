@@ -61,6 +61,11 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
         } else {
             format!("{} 进行中", jobs.join("、"))
         })
+        .when(!view.failures.is_empty(), |this| {
+            this.child("·")
+                .text_color(theme.danger)
+                .child(format!("⚠ {} 个后台任务失败", view.failures.len()))
+        })
         .when(!view.status.is_empty(), |this| {
             this.child("·").child(view.status.clone())
         })

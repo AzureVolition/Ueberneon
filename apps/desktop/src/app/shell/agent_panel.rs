@@ -392,6 +392,71 @@ fn activity(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
                 view.status.clone()
             },
         ))
+        .child(
+            h_flex()
+                .pt_2()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_semibold()
+                        .text_color(theme.text_muted())
+                        .child(format!("失败记录 · {}", view.failures.len())),
+                )
+                .when(!view.failures.is_empty(), |this| {
+                    this.child(
+                        Button::new("clear-failures")
+                            .small()
+                            .outline()
+                            .label("清除")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_failures();
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+        .when(view.failures.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("没有失败记录。失败的任务会留在这里，而不是一闪而过。"),
+            )
+        })
+        .children(view.failures.iter().map(|failure| {
+            v_flex()
+                .w_full()
+                .p_2()
+                .gap_0p5()
+                .rounded(px(5.))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.danger)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.danger)
+                                .child(failure.scope),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(failure.at.format("%m-%d %H:%M:%S").to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(failure.message.clone()),
+                )
+        }))
         .into_any_element()
 }
 

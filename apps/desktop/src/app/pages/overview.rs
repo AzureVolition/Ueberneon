@@ -209,6 +209,24 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             cx,
         ));
     }
+    if !view.failures.is_empty() {
+        let n = view.failures.len();
+        let latest = view
+            .failures
+            .first()
+            .map(|f| format!("{} · {}", f.scope, f.message))
+            .unwrap_or_default();
+        attention = attention.child(row_button(
+            format!("{n} 个后台任务失败"),
+            latest,
+            true,
+            |this, _window, cx| {
+                this.agent_tab = super::super::shell::AgentPanelTab::Activity;
+                this.go_to(WorkspacePage::Agent, cx);
+            },
+            cx,
+        ));
+    }
     if view.importing {
         attention = attention.child(row_button(
             "材料正在导入".to_string(),
@@ -222,6 +240,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
         && view.pending_relations.is_empty()
         && unassessed == 0
         && !view.importing
+        && view.failures.is_empty()
     {
         attention = attention.child(muted_line("没有需要你处理的事情。"));
     }

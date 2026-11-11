@@ -82,12 +82,16 @@ pub(super) fn app_bar(
                 .gap_1()
                 .flex_none()
                 .text_xs()
-                .text_color(if running.is_empty() {
+                .text_color(if !view.failures.is_empty() {
+                    theme.danger
+                } else if running.is_empty() {
                     theme.text_muted()
                 } else {
                     theme.warning
                 })
-                .child(if running.is_empty() {
+                .child(if !view.failures.is_empty() {
+                    format!("● {} 个任务失败", view.failures.len())
+                } else if running.is_empty() {
                     "● 空闲".to_string()
                 } else {
                     format!("● {}", running.join(" · "))

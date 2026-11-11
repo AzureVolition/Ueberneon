@@ -172,6 +172,17 @@ pub struct RenderedTurn {
     pub citations: Vec<ContextSource>,
 }
 
+/// 一次后台任务失败。只保留最近若干条，避免内存无限增长。
+///
+/// 失败不能只写进状态栏：状态栏下一帧就被新消息覆盖，用户会以为重试成功了。
+/// Agent 面板的「活动」页签和概览的「需要处理」都读这份记录。
+#[derive(Clone, Debug)]
+pub struct JobFailure {
+    pub scope: &'static str,
+    pub message: String,
+    pub at: chrono::DateTime<chrono::Local>,
+}
+
 pub struct MaterialRow {
     pub material: ueberneon_domain::Material,
     pub pages: u32,
@@ -506,6 +517,8 @@ pub struct WorkspaceView {
     knowledge_inspector: bool,
     /// Global search in the app bar. Enter hands the query to the concept search.
     global_search: Entity<InputState>,
+    /// 最近的后台失败，最新在前。只在本会话内累积。
+    failures: Vec<JobFailure>,
 
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
@@ -632,6 +645,7 @@ impl WorkspaceView {
             agent_tab: AgentPanelTab::Chat,
             knowledge_inspector: false,
             global_search,
+            failures: Vec::new(),
             status: String::new(),
             dirty: false,
         };
@@ -999,7 +1013,7 @@ impl WorkspaceView {
                     }
                     Err(e) => {
                         eprintln!("[pkos] 导入失败: {e}");
-                        this.status = format!("导入失败: {e}");
+                        this.record_failure("材料导入", e.to_string());
                     }
                 }
                 cx.notify();
@@ -1230,7 +1244,7 @@ impl WorkspaceView {
                         this.status = outcome.summary(open);
                         this.reload_candidates(cx);
                     }
-                    Err(e) => this.status = format!("扫描失败: {e}"),
+                    Err(e) => this.record_failure("知识扫描", e.to_string()),
                 }
                 cx.notify();
             });
@@ -1310,7 +1324,7 @@ impl WorkspaceView {
                         this.reload_candidates(cx);
                         this.reload_pending_relations(cx);
                     }
-                    Err(e) => this.status = format!("深化失败: {e}"),
+                    Err(e) => this.record_failure("按章深化", e.to_string()),
                 }
                 cx.notify();
             });
@@ -1551,7 +1565,7 @@ impl WorkspaceView {
                         }
                         this.center = CenterPane::Learning;
                     }
-                    Err(e) => this.status = format!("生成计划失败: {e}"),
+                    Err(e) => this.record_failure("学习计划生成", e.to_string()),
                 }
                 cx.notify();
             });
@@ -1689,7 +1703,7 @@ impl WorkspaceView {
                         }
                         this.reload_materials(cx);
                     }
-                    Err(e) => this.status = format!("下载导入失败: {e}"),
+                    Err(e) => this.record_failure("计划材料下载", e.to_string()),
                 }
                 cx.notify();
             });
@@ -2067,7 +2081,7 @@ impl WorkspaceView {
                         this.reload_proposals(cx);
                         this.center = CenterPane::Proposals;
                     }
-                    Err(e) => this.status = format!("深度整理失败: {e}"),
+                    Err(e) => this.record_failure("深度整理", e.to_string()),
                 }
                 cx.notify();
             });
@@ -2286,7 +2300,7 @@ impl WorkspaceView {
                         // Roll back the optimistic user turn so the transcript
                         // never contains a question that has no answer.
                         this.chat_messages.pop();
-                        this.status = format!("提问失败: {e}");
+                        this.record_failure("Agent 对话", e.to_string());
                     }
                 }
                 cx.notify();
@@ -2573,7 +2587,13 @@ impl WorkspaceView {
                 let (sections, pages, error) = rendered;
                 this.sections = sections;
                 this.reader_pages = pages;
-                this.pdf_error = error;
+                this.pdf_error = match error {
+                    Some(error) => {
+                        this.record_failure("页面渲染", &error);
+                        Some(error)
+                    }
+                    None => None,
+                };
                 cx.notify();
             });
         }));
@@ -3106,6 +3126,26 @@ impl WorkspaceView {
             rendered,
             renderer: self.math_label.clone(),
         });
+    }
+
+    /// 记录一次后台失败：状态栏给一句话，活动页签留下完整记录。
+    pub(crate) fn record_failure(&mut self, scope: &'static str, message: impl Into<String>) {
+        let message = message.into();
+        self.status = format!("{scope}失败：{message}");
+        self.failures.insert(
+            0,
+            JobFailure {
+                scope,
+                message,
+                at: chrono::Local::now(),
+            },
+        );
+        self.failures.truncate(20);
+    }
+
+    pub(crate) fn clear_failures(&mut self) {
+        self.failures.clear();
+        self.status = "已清除失败记录".into();
     }
 
     /// 界面偏好落盘。只在用户真的改了布局时调用，渲染路径不写文件。
@@ -5951,6 +5991,37 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// 失败不能只写状态栏：记录要留在活动页签里，并且能清掉。
+    #[test]
+    fn failures_are_recorded_newest_first_and_clearable() {
+        let (mut cx, handle, dir) = ui("failures");
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                view.record_failure("知识扫描", "网络超时");
+                assert_eq!(view.failures.len(), 1);
+                assert_eq!(view.failures[0].scope, "知识扫描");
+                assert!(view.status.contains("知识扫描失败"));
+
+                view.record_failure("材料导入", "磁盘已满");
+                assert_eq!(view.failures.len(), 2);
+                assert_eq!(view.failures[0].scope, "材料导入", "newest first");
+                assert_eq!(view.failures[1].scope, "知识扫描");
+
+                // 只保留最近 20 条，长时间运行不会无限增长。
+                for i in 0..30 {
+                    view.record_failure("Agent 对话", format!("第 {i} 次失败"));
+                }
+                assert_eq!(view.failures.len(), 20);
+
+                view.clear_failures();
+                assert!(view.failures.is_empty());
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 布局偏好必须跨窗口存活：展开新窗口时读回上次的折叠状态与阅读模式。
