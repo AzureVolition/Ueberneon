@@ -419,17 +419,39 @@ cargo test -p ueberneon-desktop -p ueberneon-storage
 
 ### 12.5 已知遗留
 
-1. 公式仍是 LaTeX 原文，未接 MathJax 渲染。
-2. `TextView` 预览与 `Textarea` 编辑尚未做成同一面板的双模式。
+1. 公式仍是 LaTeX 原文，未接 MathJax 渲染（现在正文终于有渲染器了，这一项不再是空中楼阁）。
+2. ~~`TextView` 预览与 `Textarea` 编辑尚未做成同一面板的双模式。~~ ✅ 已做，见 §12.6。
 3. 概念只能建、不能改名/归档（删除需先做引用检查，属 Phase 5）。
 4. 前置关系只能增，不能删。
 
+### 12.6 补回 Markdown 阅读模式（2026-11-11）
+
+Phase 0 的 `TextView` spike 在换编辑器时丢了，Wiki 正文只能看到源码。现已补回：
+
+| 项 | 实现 |
+|---|---|
+| 双模式 | `PageMode { Read, Edit }`；阅读默认，新建概念直进编辑 |
+| 渲染 | `gpui_kit::component::text::TextView::markdown` + `selectable` + `scrollable` |
+| 预览来源 | 取**编辑器**当前文本，不是磁盘文件——避免切模式时默默回退未保存改动 |
+| frontmatter | `renderable_body` 再用 `split_frontmatter` 剔一次，粘贴进来的头不会当正文渲染 |
+| 未保存 | 阅读模式下 dirty 仍显示「未保存」+ 保存按钮 |
+
+测试：`read_and_edit_views_both_paint`（真画一帧，缺 `TextViewDefaults` 会在这里炸）、
+`rendered_page_never_contains_its_frontmatter`、
+`page_opens_in_read_mode_and_previews_unsaved_edits`。
+
+**仍未做**：公式渲染（`$...$` 仍是文字本身）；阅读模式无目录/锚点跳转。
+
 ---
 
-## 13. 下一步（Phase 2：Learner Wiki）
+## 13. 当前下一步（2026-11-11 修订）
 
-1. UI 接入掌握状态与五项能力（当前只有数据层 + 徽标）。
-2. 自评面板：`recognize/explain/derive/apply/transfer` 分别打分，`None` 表示“未评估”。
-3. 证据录入：把一次解释/推导/练习存为 `learning_evidence`，并显示历史。
-4. 掌握状态变更历史（`learning_events`）与时间线。
-5. 验收：能回答“哪些有证据、哪些未评估、哪些有薄弱环节、上次评估什么时候”。
+原计划把 Phase 2 Learner Wiki 当下一步，实际早已落地（见 `docs/prd-v1-alignment.md` §六 7-A）。按「读得到 → 改得对 → 记得住」重排：
+
+| 顺序 | 事项 | 为什么在这个位置 |
+|---|---|---|
+| 1 | 提案逐行 diff + 撤销 | 「Agent 不能直接写正式知识」这条红线的最后一块体验闭环：现在只能整篇接受/拒绝 |
+| 2 | 搜索命中在 PDF 页面上高亮 | 现在只跳页，靠肉眼找字（§3-A 唯一剩下的 🟡） |
+| 3 | `learning_events` 时间线 | 表建了但零引用，掌握状态没有历史 |
+| 4 | 公式渲染（`$...$`） | 已接上 Markdown 渲染器（§12.6），插件终于有地方挂 |
+| 5 | 概念改名/归档、前置关系删除 | 引用检查是前置条件，不能直接删 |

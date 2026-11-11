@@ -209,6 +209,18 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **未做**：自动复习调度（间隔重复算法）、Agent 评估提案、能力趋势图。
 
+### 2-A Wiki 正文渲染（阅读 / 编辑双模式）✅ 已完成
+
+| 项 | 证据 |
+|---|---|
+| `PageMode { Read, Edit }`，默认阅读 | `apps/desktop/src/app.rs` `page_mode` / `set_page_mode` / `page_mode_button` |
+| 渲染器 | `page_body_view` 里的 `TextView::markdown`（gpui-component） |
+| frontmatter 不进正文 | `renderable_body`（`split_frontmatter`） |
+| 预览跟随编辑器 | `page_source` 读 `editor` 而非磁盘 |
+| 测试 | `read_and_edit_views_both_paint`（真画一帧）、`rendered_page_never_contains_its_frontmatter`、`page_opens_in_read_mode_and_previews_unsaved_edits` |
+
+**未做**：公式渲染（`$...$` 仍是原文）、阅读模式的目录/锚点。
+
 ### 3-A 收尾 Material（Phase 3 补完）— 已完成，除「页面上高亮命中」
 
 | 项 | 状态 | 证据 |
@@ -386,5 +398,6 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 1. **Markdown 只剩纯文本编辑**：`apps/desktop` 里 Wiki 页面就是 `Textarea`（`app.rs` `is_wiki` 分支），
    没有任何渲染路径。Phase 0 的 spike 里 `TextView` 是渲染过的，后来换编辑器时丢掉了。
    → 连带地，LaTeX 公式渲染没有意义：正文根本没有经过渲染器。
+   **已修**：见 §六 2-A（`feat(desktop): Wiki 正文可在阅读与编辑之间切换`）。
 2. **`learning_events` 是空表**：`migrations/0001_init.sql` 建了表，`crates/` 与 `apps/` 里**零引用**。
-   掌握状态变更目前只体现为 `learner_states.updated_at`，没有时间线。
+   掌握状态变更目前只体现为 `learner_states.updated_at`，没有时间线。`（仍未做）`
