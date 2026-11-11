@@ -522,6 +522,44 @@ impl MaterialService {
         }
     }
 
+    /// 把一页 OCR 的结果补回它的页块，让扫描页从此可检索、可引用。
+    ///
+    /// 扫描件导入时页块是空的（`content` 为 NULL）。OCR 只为「正在读的那一页」
+    /// 跑，所以只能事后补：把文本写进 `content`、把行几何写进
+    /// `SourceLocator::Pdf.lines`。索引由触发器重建，Agent 侧的 `page_of()`、
+    /// `blocks_in_page()`、`search_block_hits_in()` 都不需要改。
+    ///
+    /// 只补空的页块；已有文字层的页面绝不覆盖。返回是否写入了。
+    pub fn fill_page_text_from_ocr(
+        &self,
+        material_id: &str,
+        page: u32,
+        text: &str,
+        lines: &[LineBox],
+    ) -> Result<bool> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(false);
+        }
+        let locator =
+            serde_json::to_string(&SourceLocator::pdf_page_with_lines(page, lines.to_vec()))?;
+        let mut written = false;
+        for block in self.store.blocks_in_page(material_id, page)? {
+            if block.block_type != BlockType::Page.as_str() {
+                continue;
+            }
+            if block
+                .content
+                .as_deref()
+                .is_some_and(|existing| !existing.trim().is_empty())
+            {
+                continue;
+            }
+            written |= self.store.fill_block_from_ocr(&block.id, text, &locator)?;
+        }
+        Ok(written)
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }

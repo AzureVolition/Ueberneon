@@ -1792,6 +1792,30 @@ impl Store {
         Ok(rows)
     }
 
+    /// 用 OCR 的结果补齐一个「没有文字层」的页块。
+    ///
+    /// 扫描件导入时页块存在但 `content` 为空：全文检索搜不到、命中无法高亮、
+    /// Agent 读不到也引用不了。OCR 完成后把文本与行几何写回这个块即可，
+    /// `document_blocks_fts_au` 触发器会自己重建倒排索引。
+    ///
+    /// **只写空的块**：`WHERE content IS NULL OR trim(content) = ''` 保证有文字层
+    /// 的页面绝不会被 OCR 结果覆盖。返回是否真的写了（重复调用返回 false）。
+    pub fn fill_block_from_ocr(
+        &self,
+        block_id: &str,
+        content: &str,
+        locator_json: &str,
+    ) -> Result<bool> {
+        let written = self.conn().execute(
+            "UPDATE document_blocks
+                SET content = ?2, locator_json = ?3
+              WHERE id = ?1
+                AND (content IS NULL OR trim(content) = '')",
+            params![block_id, content, locator_json],
+        )?;
+        Ok(written > 0)
+    }
+
     /// Substring search over parsed block text (CJK-safe; see `search_concepts`).
     ///
     /// Bounded on purpose: a common word in a long book matches thousands of
@@ -1939,6 +1963,73 @@ mod prd_alignment_tests {
         let chain = s.transitive_prerequisites(&c.id, 5).unwrap();
         let titles: Vec<&str> = chain.iter().map(|(x, _)| x.title.as_str()).collect();
         assert_eq!(titles, vec!["线性映射", "向量空间"]);
+    }
+
+    /// OCR 只能补「没有文字层」的块，并且补完必须能被全文检索搜到。
+    #[test]
+    fn ocr_fills_only_empty_blocks_and_reindexes_search() {
+        let s = store();
+        let (material, version) = s
+            .create_material(
+                &Store::next_id("material"),
+                "扫描书",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/x/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "feedface",
+                },
+            )
+            .unwrap();
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+
+        let scanned = s
+            .add_block(&run, "page", None, r#"{"type":"pdf","page":1}"#, 0)
+            .unwrap();
+        let text_layer = s
+            .add_block(
+                &run,
+                "page",
+                Some("原始文字层"),
+                r#"{"type":"pdf","page":2}"#,
+                1,
+            )
+            .unwrap();
+
+        let locator = r#"{"type":"pdf","page":1,"lines":[{"rect":{"x":0.0,"y":0.0,"width":1.0,"height":1.0},"text":"Hello OCR"}]}"#;
+        assert!(
+            s.fill_block_from_ocr(&scanned.id, "Hello OCR", locator)
+                .unwrap(),
+            "空块应被写入"
+        );
+        // 幂等：同一个块第二次不再写（content 已非空）。
+        assert!(
+            !s.fill_block_from_ocr(&scanned.id, "另一次", locator)
+                .unwrap(),
+            "重复回填不应覆盖"
+        );
+        assert!(
+            !s.fill_block_from_ocr(&text_layer.id, "OCR 覆盖", locator)
+                .unwrap(),
+            "有文字层的块绝不被 OCR 覆盖"
+        );
+
+        let blocks = s.blocks_in_page(&material.id, 1).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].content.as_deref(), Some("Hello OCR"));
+        assert!(blocks[0].locator_json.contains("\"lines\""));
+
+        // 触发器必须已经重建了倒排索引。
+        let hits = s.search_blocks("Hello", 10).unwrap();
+        assert!(
+            hits.iter().any(|h| h.id == scanned.id),
+            "回填后应能被全文检索命中"
+        );
+
+        let untouched = s.blocks_in_page(&material.id, 2).unwrap();
+        assert_eq!(untouched[0].content.as_deref(), Some("原始文字层"));
     }
 
     #[test]

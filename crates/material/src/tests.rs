@@ -159,6 +159,92 @@ fn scanned_pdf_imports_as_partial_and_says_ocr_is_needed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// OCR 的结果要能让扫描页变成「可检索 + 可引用」：文本写进空页块、行几何写进
+/// 定位器，检索立刻命中，命中还能定位到具体行。
+#[test]
+fn ocr_backfill_makes_a_scanned_page_searchable_and_citable() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import(&fixture("sample-scanned.pdf"))
+        .expect("scanned pdf imports");
+
+    // 导入时这一页没有任何可检索文本。
+    assert!(
+        service
+            .store()
+            .search_blocks("Hello", 10)
+            .unwrap()
+            .is_empty(),
+        "扫描页导入后不应凭空有文本"
+    );
+
+    let lines = vec![LineBox {
+        rect: Rect {
+            x: 40.0,
+            y: 300.0,
+            width: 320.0,
+            height: 36.0,
+        },
+        text: "Hello OCR".into(),
+    }];
+    assert!(
+        service
+            .fill_page_text_from_ocr(&report.material.id, 1, "Hello OCR", &lines)
+            .unwrap(),
+        "空的页块应被回填"
+    );
+
+    // 可检索。
+    let hits = service.store().search_blocks("Hello", 10).unwrap();
+    assert_eq!(hits.len(), 1, "回填后应命中扫描页");
+
+    // 可引用：定位器带 page + 行几何，命中能定位到行。
+    let locator: SourceLocator =
+        serde_json::from_str(&hits[0].locator_json).expect("locator roundtrips");
+    assert_eq!(locator.page(), Some(1));
+    assert_eq!(locator.lines().len(), 1);
+    assert_eq!(matching_lines(locator.lines(), "hello"), vec![0]);
+
+    // 幂等：再来一次不再写，也不会覆盖。
+    assert!(
+        !service
+            .fill_page_text_from_ocr(&report.material.id, 1, "别的文本", &lines)
+            .unwrap(),
+        "已有内容的块不应被再次覆盖"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 有文字层的页面绝不能被 OCR 结果覆盖。
+#[test]
+fn ocr_backfill_never_overwrites_a_text_layer() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import(&fixture("sample-searchable.pdf"))
+        .expect("import");
+
+    let before = service.blocks(&report.material.id).unwrap()[0]
+        .content
+        .clone()
+        .expect("text layer present");
+    assert!(
+        !service
+            .fill_page_text_from_ocr(&report.material.id, 1, "OCR 覆盖", &[])
+            .unwrap(),
+        "有文字层的块不能被写"
+    );
+    let after = service.blocks(&report.material.id).unwrap()[0]
+        .content
+        .clone()
+        .expect("text layer still present");
+    assert_eq!(before, after);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Text-layer PDFs parse to `Completed` with no warnings.
 #[test]
 fn searchable_pdf_imports_as_completed() {
