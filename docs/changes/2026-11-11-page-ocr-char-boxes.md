@@ -1,219 +1,216 @@
-# 页面 OCR 字符框精度：CTC 时序 → 横向区间
+# 页面 OCR：字符框精度 + 引用兼容（性能不退化）
 
 - 任务 slug：`page-ocr-char-boxes`
 - 分支：`agent/page-ocr-char-boxes`
 - worktree：`.worktrees/page-ocr-char-boxes`
 - 日期：2026-11-11
-- 状态：**待用户确认，尚未实现**
+- 状态：已确认范围，实施中
+
+---
+
+## 0. 用大白话说明这次要干什么
+
+扫描版 PDF 没有文字层，所以现在有三个毛病：
+
+1. **选中位置歪**：OCR 只知道自己认出了「一行字」和这一行在页面上的大框，不知道每个字在哪。
+   现在的做法是把行宽除以字数平均分——点「m」高亮在「i」上。
+2. **认出来的字用不上**：阅读器为了「能选中」把识别结果写进了一个旁路缓存
+   （`pNNNN.ocr.json`），**数据库里那一页仍然是空的**。于是全文检索搜不到扫描页、
+   命中无法高亮、Agent 也读不到、无法引用。
+3. **没法判断准不准**：没有行级文本 + 行级几何（`SourceLocator::Pdf.lines`）就进不了
+   引用管线，只能靠眼睛看。
+
+这次改动就是：**让 OCR 的结果和 PDF 自带文字层产出「一模一样结构」的数据**
+（行文本 + 行矩形 + 每个字的矩形），然后走同一条管线。既修选中精度，也让扫描页变成
+「可检索、可引用、Agent 可读」的一等公民。
+
+性能上的三条硬约束（见 §3）：
+
+- **不增加推理次数**：仍是 det→cls→rec 各跑一次，字符位置是从 rec 已有的输出里算出来的。
+- **不改成导入时 OCR**：一本 300 页扫描件导入时全量 OCR 要十分钟以上，用户会以为卡死。
+  只在「读这一页」时 OCR，结果落盘复用。
+- **不重复 OCR**：缓存命中零推理；缓存带版本号，算法升级后自动重跑一次。
 
 ---
 
 ## 1. 目标与验收标准
 
-### 现状
+### 目标 A：字符框精度（CTC 时序 → 横向区间）
 
-`crates/page_ocr` 的 PaddleOCR 后端只有 **det 的行级框**；`normalized_chars()`
-把一行文字**按字符数平均切分行宽**（`x = line.x0 + (line.x1 - line.x0) * i / n`）。
-
-后果（真实可感知的缺陷）：
-
-- 窄字（`i`、`l`、`1`、`,`）拿到和宽字（`m`、`W`、`你`）一样宽的框 → 鼠标点
-  「m」的高亮落在「i」上，选中/复制/引用公式位置偏移。
-- 一行里中英混排时偏移累积到行尾可达半个字宽以上。
-- 每页缓存里的 `pNNNN.ocr.json` 把这种粗框**永久固化**，重开也不会变准。
-
-### 目标（本任务唯一目标）
-
-用 rec 的 **CTC 输出时序**反推每个字符在行内的真实横向区间，替换「按字数均分」。
-
-CTC 输出的 `T × C` logits 里，第 `t` 个 timestep 对应 rec 输入宽度的第
-`t/T` 段；rec 输入又是行裁剪图等比缩放后的结果，于是：
+rec 输出是 `T × C` logits，第 `t` 个 timestep 线性对应 rec 输入宽度的第 `t/T` 段。
+于是每个字符（CTC 去 blank、合并重复后）天然带一个 `[t_start, t_end)`：
 
 ```
-x_in_input  = t * batch_w / T                 // timestep → rec 输入像素
-x_in_crop   = x_in_input * crop_w / resized_w // rec 输入像素 → 行裁剪图像素
-x_in_crop   = crop_w - x_in_crop              // 仅当 cls 判定需要 rotate180
-page_point  = DetBox::crop_point_to_page(x_in_crop, v) // 行裁剪图 → 页面坐标
+x_in_input = t * batch_w / T                      // timestep → rec 输入像素
+x_frac     = x_in_input / resized_w               //            → 行裁剪图归一化横坐标
+x_frac     = 1 - x_frac                           // 仅当 cls 判定要 rotate180
+页面点      = DetBox::crop_point_to_page(u, v)     // 行裁剪图 → 页面坐标
 ```
 
-一行里第 `k` 个字符得到的 `[t_start, t_end)` 就给出 `[x0, x1]`，再映射成行裁剪图
-坐标系里的矩形，最后经 `DetBox` 的姿态（center / w / h / angle）映射回页面归一化坐标。
+**验收**：单元测试（合成 logits，不需要模型）+ 实测（有模型才跑，无模型 skip）证明
+同一行内字符宽度不再全等（`max(w)/min(w) > 1.5`），行内 `x0` 单调不减，字符框含于行框。
 
-### 验收标准
+### 目标 B：Agent 侧可引用（与文字层同构）
 
-1. **单元可证**：`ctc_decode` 的字符与 timestep 区间一一对应（合成 logits 测试，
-   不需要模型）。
-2. **单元可证**：`timestep → 行裁剪图 x` 与 `行裁剪图 → 页面` 两段映射各自对齐
-   `crop_rotated()` 的采样公式；rotate180 分支把 x 镜像回来。
-3. **实测可证**（有模型才跑）：`tests/fixtures/sample-scanned.pdf` 第 1 页，
-   同一行内**字符宽度不再全等**：`max(w)/min(w) > 1.5`（标题 `scanned fixture`
-   里 `i` vs `m`），且行内字符 `x0` **单调不减**，且每个字符框**落在其行框内**
-   （容差 ≤ 0.5%）。
-4. **缓存可证**：`pNNNN.ocr.json` 带版本号；读到旧版（无版本号的裸数组）视为
-   未命中，下次打开该页重新 OCR —— 有测试。
-5. **不回归**：`cargo test -p ueberneon-page-ocr`、
-   `cargo test -p ueberneon-desktop` 全绿；`NormalizedChar` 对外的
-   `ch/x/y/w/h` 语义不变，阅读器与 UI 无需改动。
+新增「OCR 行 → 页面 pt 坐标行框」输出，与 `ueberneon_material::LineBox` 同构。
+在阅读器完成某页 OCR 后，把「该页文本 + 行几何」回填到该页的 `document_blocks`：
 
-### 非目标（本任务明确不做）
+- `content` 为空/null 的页块 → 写入 OCR 文本（**绝不覆盖已有文字层**）；
+- `locator_json` 的 `lines` 从空数组变成 OCR 行几何。
 
-- **识别文字本身的准确率**（置信度、去垃圾行、全角/空白归一化、换更强模型）——
-  用户已确认分步进行，本任务不碰。
-- 设置页的「选择页面 OCR 模型」入口（§18.4 第 2 条）。
-- 词级框 / 竖排 / 多栏重排算法改动（`sort_lines` 保持不变）。
-- `src/page_ocr.rs`（遗留编程 Agent 的独立副本）：不跟随修改，行为分歧记录在
-  文档里，见 §6 R5。
+`document_blocks_fts_au` 触发器会自动重建 FTS，所以检索立刻能命中。
+
+**验收**：
+- 单元/集成测试：回填后 `Store::search_blocks("Hello")` 能命中扫描页块；
+  已有文字的块不被覆盖；`SourceLocator::lines()` 非空且 `matching_lines` 能定位。
+- 不改变 locator 的 JSON 结构（`type: "pdf"` / `page` / `rect` / `lines`），
+  Agent 侧 `page_of()`、`blocks_in_page()`、`search_block_hits_in()` 全部零改动。
+
+### 目标 C：兼容与性能
+
+| 兼容对象 | 处理 |
+|---|---|
+| `NormalizedChar { ch, x, y, w, h }` | **结构不变**，只改「值更准」。阅读器/UI 零改动 |
+| `OcrLine { text, x0..y1 }` | 字段语义不变，**新增** `chars: Vec<OcrChar>` |
+| `pNNNN.ocr.json` | 由裸数组改为 `{version, chars, lines}`；旧文件视为未命中并重跑（旧文件不删） |
+| `SourceLocator` / `LineBox` / `Rect` | 结构不变，OCR 只是**填充**原来为空的部分 |
+| 没有安装模型 / 模型报错 | 行为与现在完全一致（返回 `None`，纯扫描页） |
+
+**性能验收**：`page_ocr_smoke` 的单页耗时相对当前基线不上升超过 10%（只多了
+O(T·C) 的 argmax（本来就有）与 O(字符数) 的映射）；缓存命中路径不加载模型。
+
+### 非目标
+
+- 识别文字本身的准确率（置信度、去垃圾行、全角归一化、换更强模型）——下一任务。
+- 导入时批量 OCR / 后台全量 OCR 队列——**明确不做**，理由见 §0。
+- 设置页的 OCR 模型选择入口（`refactor-plan.md` §18.4 第 2 条）。
+- 词级框、竖排、多栏重排（`sort_lines` 不动）。
+- `src/page_ocr.rs`（遗留 Agent 的独立副本）不跟随修改。
 
 ---
 
 ## 2. 计划步骤（每步一个 commit）
 
-### Step 1 `feat(page_ocr): CTC 字符区间与行裁剪图坐标映射`
+### Step 1 `feat(page_ocr)`: CTC 字符区间 → 精确字符框
 
-`crates/page_ocr/src/lib.rs`：
+- `CtcSpan { text, t_start, t_end }`、`ctc_decode_spans()`；`ctc_decode()` 保留为薄封装。
+- `recognize_crop()` 返回 `(String, Vec<CropCharSpan>)`，其中横坐标**已归一化到行裁剪图**。
+- `DetBox::crop_point_to_page()` / `crop_span_to_page()`：`crop_rotated()` 的逆映射。
+- `OcrChar { ch, x0, y0, x1, y1 }`（页面归一化），`OcrLine.chars` 填充。
+- `normalized_chars()`：有精确框用精确框，否则退化成现在的均分。
+- 单元测试：`ctc_spans_record_timestep_ranges`、`crop_fraction_follows_timestep`、
+  `crop_span_to_page_inverts_crop_rotated`。
 
-1. 新增数据结构：
+### Step 2 `feat(page_ocr)`: OCR 行 → 页面 pt 行框（引用管线同构）
 
-   ```rust
-   /// rec 输出里一个字符对应的 timestep 区间（半开）。
-   struct CtcSpan { ch: char, t_start: usize, t_end: usize }
+- `OcrLineBox { text, x0, y0, x1, y1 }`（pt）+ `page_line_boxes(&[OcrLine], w_pt, h_pt)`。
+- 不引入 `ueberneon-material` 依赖，保持 `page_ocr` 自洽；desktop 层做一次转换。
+- 单元测试：归一化 → pt 换算、空行跳过、顺序保持。
 
-   /// 解码结果：拼接文本 + 逐字符时序。
-   struct CtcOutput { text: String, spans: Vec<CtcSpan>, t_len: usize }
-   ```
+### Step 3 `feat(desktop)`: 缓存带版本 + 同时产出字符与行几何
 
-2. `ctc_decode()` → `ctc_decode_with_spans()`：保留「跳 blank、合并连续重复」
-   规则，只额外记录每个字符 `t_start..t_end`。`ctc_decode()` 保留为薄封装
-   （拼 `spans` 的文本），已有测试不动。
-3. `recognize_crop()` 返回值从 `String` 改为 `(String, Vec<CharSpanInCrop>)`，
-   其中 `CharSpanInCrop { ch, x0, x1 }` 已是 **行裁剪图归一化横坐标 0..1**
-   （`batch_w` / `resized_w` / `T` / `rotate180` 都在这个函数内部，正好就地换算）。
-4. `DetBox::crop_point_to_page(u, v)`：`crop_rotated()` 的逆变换（同一套
-   `angle` 约定），并把矩形四角映射后取 AABB。
-5. `OcrLine` 增加字段 `chars: Vec<OcrChar>`（页面归一化坐标的精确字符框）：
+- `page_ocr::CHAR_LAYOUT_VERSION = 2`。
+- `page_cache`：`pNNNN.ocr.json` = `{version, chars, lines}`；
+  `load_ocr_page()` 版本不符/旧裸数组 → `None`；`reader::ocr_page()` 统一入口，
+  `reader::ocr_chars()` 保留原签名（UI 零改动）。
+- 测试：`ocr_cache_with_old_layout_is_ignored`、`ocr_cache_roundtrips_chars_and_lines`。
 
-   ```rust
-   #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-   pub struct OcrChar { pub ch: char, pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
-   ```
+### Step 4 `feat(storage)` + `feat(material)`: OCR 文本回填到页块（Agent 可引用）
 
-   `recognize_page_rgba()` 填充它；`OcrLine` 的 `text` / `x0..y1` 语义不变。
-6. `normalized_chars()`：**有 `line.chars` 就用精确框**，没有就退化成当前的
-   均分逻辑（给未来的非 CTC 后端留后路）。
+- `Store::fill_block_from_ocr(block_id, content, locator_json) -> Result<bool>`：
+  只在该块 `content` 为空时更新（`WHERE content IS NULL OR trim(content) = ''`）。
+- `MaterialService::fill_page_text_from_ocr(material_id, page, text, lines)`：
+  找到该页块 → 构造 `SourceLocator::pdf_page_with_lines` → 调上面。
+- 测试：扫描页块回填后 `search_blocks` 命中、`blocks_in_page` 的 locator 带 lines、
+  已有文字层不被覆盖、重复回填幂等。
 
-测试（`crates/page_ocr` 内联 `#[cfg(test)]`）：
+### Step 5 `feat(desktop)`: 阅读器 OCR 后回填（一次，不阻塞）
 
-- `ctc_spans_record_timestep_ranges`：合成 `T=10, C=4` logits，
-  `chars = ["", "a", "b", "c"]`，断言各 span 的 `t_start/t_end` 与文本。
-- `crop_fraction_follows_timestep`：给定 `T=25, batch_w=320, resized_w=200,
-  crop_w=80`，断言 `t=0 → x≈0`、`t=T → x≈80`（右端 clamp 到 1.0）、
-  以及 rotate180 时 `x → 1-x`。
-- `crop_point_to_page_inverts_crop_rotated`：给一个 `angle = 0.3` 的 `DetBox`，
-  裁剪图四点映射回页面后与 `crop_rotated()` 采样点的偏差 < 1e-9。
-- 保留并跑通现有 `line_chars_are_distributed_across_the_box`（走 fallback 分支）。
+- 阅读器后台线程 OCR 完成后调用 `fill_page_text_from_ocr`；失败只记日志。
+- **只在首次 OCR（缓存未命中）时回填**，命中缓存不写库。
 
-### Step 2 `feat(desktop): OCR 字符缓存带版本号，旧文件自动失效`
+### Step 6 `test(desktop)`: 精度实测 + 引用链路实测
 
-`crates/page_ocr/src/lib.rs`：
+- `page_ocr_smoke`：字符宽度比 > 1.5、行内单调、字符框含于行框；打印 `ch@x0..x1`。
+- 新增 `page_ocr_citation`：OCR → 回填 → `search_blocks` 命中 → `matching_lines` 定位。
 
-```rust
-/// 字符框布局版本：算法变化时 +1，磁盘缓存随之失效重跑。
-pub const CHAR_LAYOUT_VERSION: u32 = 2;
-```
+### Step 7 `docs`: 同步记录
 
-`apps/desktop/src/reader.rs`：
-
-- `load_ocr_chars` / `save_ocr_chars` 的落盘格式从裸数组改为
-  `{ "version": 2, "chars": [...] }`；`version != CHAR_LAYOUT_VERSION` 或解析
-  失败（旧裸数组）→ 返回 `None`（当未命中，不删旧文件）。
-- 文件名 `pNNNN.ocr.json` 不变，避免磁盘上出现两份数据。
-
-测试（`apps/desktop/src/reader.rs` 内联）：
-
-- `ocr_cache_with_old_layout_is_ignored`：手写裸数组文件 → `load_ocr_chars`
-  返回 `None`；写新格式 → 读到同样的字符。
-- `ocr_cache_version_mismatch_is_ignored`：`version: 1` → `None`。
-
-### Step 3 `test(desktop): 扫描页字符框精度实测`
-
-`apps/desktop/tests/page_ocr_smoke.rs` 增加一条（模型缺失就 skip，沿用现有写法）：
-
-- 识别 `tests/fixtures/sample-scanned.pdf` 第 1 页；
-- 对含 `i` 与 `m` 的行断言 `max(w)/min(w) > 1.5`（均分算法下恒等于 1.0，
-  这条断言就是「精度提高」的判据）；
-- 断言行内 `x0` 单调不减、字符框含于行框（容差 0.5%）；
-- `eprintln!` 打印每行文本与逐字符 `ch@x0..x1`，便于人工核对。
-
-### Step 4 `docs: 记录字符框精度落地与剩余项`
-
-- `docs/refactor-plan.md`：§18.2 追加实现说明；§18.3 补证据（测试名）；
-  §18.4 把第 1 条从「下一步」移到「已落地（字符级宽度；词级/竖排未做）」。
-- `docs/prd-v1-alignment.md`：§六 UI-5-A 表格「扫描页 OCR」行补证据；
-  「未做」那句从「OCR 字符级精度」改为「OCR 识别准确率（置信度/去噪）」。
-- 本文档 §7 补实际改动、测试结果、未做项。
+- `docs/refactor-plan.md` §18.2 / §18.3 / §18.4；`docs/prd-v1-alignment.md` §六。
 
 ---
 
-## 3. 涉及的文件
+## 3. 性能账（逐项）
+
+| 环节 | 现状 | 改动后 |
+|---|---|---|
+| det / cls / rec 推理次数 | 1+1+N | **不变** |
+| rec 后处理 | O(T·C) argmax | 同一趟 argmax，额外记录 span（O(T)） |
+| 字符框生成 | O(字数) 均分 | O(字数) 映射（无模型调用） |
+| 磁盘缓存 | 每页 1 个 JSON | 同一文件多两个字段（行数 × ~60B） |
+| 缓存命中 | 只读 JSON | 只读 JSON（不清算、不加载模型） |
+| 数据库 | 导入时写块 | OCR 首次完成时 **1 行 UPDATE**（FTS 由触发器重建） |
+| 导入耗时 | 不变 | **不变**（导入不 OCR） |
+
+---
+
+## 4. 涉及的文件
 
 | 文件 | 改动 |
 |---|---|
-| `crates/page_ocr/src/lib.rs` | CTC 区间、`OcrChar`、`DetBox::crop_point_to_page`、`normalized_chars` 优先用精确框、`CHAR_LAYOUT_VERSION`、4 条单元测试 |
-| `apps/desktop/src/reader.rs` | OCR 缓存文件加版本包装 + 版本校验 + 2 条测试 |
-| `apps/desktop/tests/page_ocr_smoke.rs` | 字符框精度实测（无模型跳过） |
+| `crates/page_ocr/src/lib.rs` | CTC span、`OcrChar`、`OcrLine.chars`、`DetBox` 逆映射、`page_line_boxes`、`CHAR_LAYOUT_VERSION`、单元测试 |
+| `crates/storage/src/store.rs` | `fill_block_from_ocr` + 测试 |
+| `crates/material/src/lib.rs` | `fill_page_text_from_ocr` + 测试 |
+| `apps/desktop/src/reader.rs` | 缓存格式 + 版本校验 + `ocr_page()` |
+| `apps/desktop/src/app/mod.rs` | OCR 完成后回填（后台线程，失败不阻塞） |
+| `apps/desktop/tests/page_ocr_smoke.rs` | 精度断言 |
+| `apps/desktop/tests/page_ocr_citation.rs` | 引用链路实测（无模型 skip） |
 | `docs/refactor-plan.md`、`docs/prd-v1-alignment.md` | 状态与证据 |
 
-**数据库 / migration**：无。
-**磁盘格式**：`<workspace>/.app/page-cache/<material>/pNNNN.ocr.json` 由裸数组
-改为带 `version` 的对象；旧文件不删除、不再读取。
+**数据库 / migration**：无新 migration（只更新已有行）。
 
 ---
 
-## 4. 验证命令
+## 5. 验证命令
 
 ```bash
-cargo fmt   -p ueberneon-page-ocr -p ueberneon-desktop
-cargo test  -p ueberneon-page-ocr
-cargo test  -p ueberneon-desktop                                  # 含 reader::page_cache 测试
-cargo test  -p ueberneon-desktop --test page_ocr_smoke -- --nocapture
+cargo fmt  -p ueberneon-page-ocr -p ueberneon-storage -p ueberneon-material -p ueberneon-desktop
+cargo test -p ueberneon-page-ocr
+cargo test -p ueberneon-storage
+cargo test -p ueberneon-material
+cargo test -p ueberneon-desktop
+cargo test -p ueberneon-desktop --test page_ocr_smoke -- --nocapture
+cargo test -p ueberneon-desktop --test page_ocr_citation -- --nocapture
 cargo check -p ueberneon-desktop
 ```
 
-期望：`page_ocr_smoke` 打印出每行逐字符的 `ch@x0..x1`，且宽度比断言通过；
-`page_ocr_smoke` 首次跑约 10–20 秒（模型加载 + 推理），与现状相同（本任务不加
-推理次数）。
-
 ---
 
-## 5. 风险与回滚
+## 6. 风险与回滚
 
 | # | 风险 | 对策 |
 |---|---|---|
-| R1 | `batch_w / T` 线性映射只在「stride 卷积 + T 覆盖整个 padded 宽度」时成立；若模型 T 对应 un-padded 宽度，字符会整体偏左 | 实测断言首尾字符框贴合字形；row 内 x0 单调 + 宽度比 1.5 两条断言任一条挂了就先查这里 |
-| R2 | 旋转行（`angle ≠ 0`）的 AABB 比真实字形略大 | 只影响斜置扫描页；AABB 与现状 det 框的 AABB 口径一致，可接受 |
-| R3 | 空格字符（dict 含空格 index）会得到一个区间 | 与现状一致（均分时也分配），不引入新问题 |
-| R4 | 缓存版本升级 → 所有已 OCR 页面重跑一次 | 只为「当前页且无文字层」跑，重跑成本 = 现状首次识别成本；旧文件保留可回退 |
-| R5 | 遗留 `src/page_ocr.rs` 是同一算法的旧副本，本次不跟随 → 新旧两处行为分歧 | 在 §18.4 记录；`src/` 按 AGENTS §3 不在新 UI 暴露，暂不合并 |
+| R1 | `batch_w/T` 线性映射依赖「stride 卷积 + T 覆盖整个 padded 宽度」；若模型不是，字符整体偏左 | 实测断言 + 打印逐字符 `ch@x0..x1` 人工核对；两条断言任一挂了先查这里 |
+| R2 | 斜置扫描页（`angle≠0`）字符框取 AABB 略大 | 与 det 行框同口径，可接受；记录在文档 |
+| R3 | 回填块文本可能与后续「重新导入」冲突 | 只填 `content` 为空的块；重新导入会新起 run，不会读到旧块 |
+| R4 | 缓存版本升级 → 已 OCR 页重跑 | 只为当前页且无文字层跑；旧文件保留可回退 |
+| R5 | 回填增加一次写库 | 每页 1 行 UPDATE，触发器重建 1 个 FTS 行；在后台线程执行 |
+| R6 | 遗留 `src/page_ocr.rs` 行为分歧扩大 | 记录在 `refactor-plan.md` §18.4；`src/` 不在新 UI 暴露 |
 
-回滚：`git revert` 本分支的 4 个 commit 即可。磁盘上的旧 `pNNNN.ocr.json`
-因为文件名未变，回滚后会重新被读取（新版写过的会被旧代码按裸数组解析失败 →
-退化为重新 OCR，不会崩）。
-
----
-
-## 6. 需要用户拍板的决策点
-
-1. **字符框的纵向范围**：本方案沿用行框的高度（`y0..y1` 来自 det 行框），只精确
-   横坐标。CTC 只提供横向对齐信息，纵向本来就无法从 rec 得到。
-   → 默认按此实现；若要纵向也收紧需要额外做行内二值化投影（更大改动）。
-2. **旧缓存处理**：已确认「加版本号，旧文件自动失效重跑」，方案为**保持文件名**
-   + JSON 内带 `version` 字段（磁盘不会出现两份）。若希望改成新文件名
-   `pNNNN.ocr2.json`（旧文件完整保留、可对比），请说明。
-3. **是否顺便把 `det_limit_side_len` 这类 manifest 参数暴露成设置项**：不属于本任务
-   范围（§18.4 第 2 条），默认不动。
+回滚：`git revert` 本分支 commit。旧格式缓存在回滚后按裸数组解析失败 →
+退化成本任务之前的行为（重新 OCR），不会崩。
 
 ---
 
-## 7. 执行记录（实现后填写）
+## 7. 已定决策（原「需要拍板」的点）
+
+1. **纵向范围**：字符框高度沿用 det 行框。CTC 只提供横向对齐，纵向需额外二值化投影，
+   不在本次范围。
+2. **旧缓存**：加 JSON 内 `version` 字段，文件名不变，旧文件自动失效重跑、不删除。
+3. **det 参数暴露成设置项**：不属于本次范围。
+
+---
+
+## 8. 执行记录（实现后填写）
 
 （待实现）
