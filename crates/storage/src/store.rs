@@ -2411,9 +2411,13 @@ impl Store {
         };
 
         if let Some((id, status)) = existing {
-            let decided = matches!(status.as_str(), "accepted" | "rejected");
+            // `proposed` belongs here too: a pending `create_concept` proposal is
+            // an open decision. Re-scanning the material used to reset such a
+            // candidate to `extracted`, so the review UI lost track of a
+            // promotion the user was in the middle of approving.
+            let settled = matches!(status.as_str(), "accepted" | "rejected" | "proposed");
             let conn = self.conn();
-            if decided {
+            if settled {
                 // Only refresh the description/confidence, leave the decision.
                 conn.execute(
                     "UPDATE knowledge_candidates
@@ -4086,6 +4090,72 @@ mod proposal_tests {
             after.get("verification_status").and_then(|v| v.as_str()),
             Some("verified")
         );
+    }
+
+    /// Re-scanning a material must not undo a decision the user is in the
+    /// middle of making.
+    ///
+    /// `propose_concept_from_candidate` marks the candidate `proposed` while the
+    /// approval sits in the queue. A second scan used to flip it back to
+    /// `extracted`, which made the pending promotion look lost.
+    #[test]
+    fn rescanning_keeps_a_candidate_that_is_under_review() {
+        let s = store();
+        let (material, version) = s
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+        let (candidate, _) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "线性映射",
+                Some("向量空间之间的线性函数"),
+                Some(0.9),
+                None,
+            )
+            .unwrap();
+
+        s.propose_concept_from_candidate(&candidate.id, None, "值得沉淀")
+            .unwrap();
+        assert_eq!(
+            s.get_candidate(&candidate.id).unwrap().unwrap().status,
+            CandidateStatus::Proposed
+        );
+
+        // The second scan sees the same title again.
+        let (again, created) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "线性映射",
+                Some("更精确的描述"),
+                Some(0.95),
+                None,
+            )
+            .unwrap();
+        assert!(!created, "the candidate must be updated, not duplicated");
+        assert_eq!(again.id, candidate.id);
+        assert_eq!(
+            again.status,
+            CandidateStatus::Proposed,
+            "a pending promotion must survive a re-scan"
+        );
+        // Refreshing the description is still allowed.
+        assert_eq!(again.description.as_deref(), Some("更精确的描述"));
     }
 
     #[test]
