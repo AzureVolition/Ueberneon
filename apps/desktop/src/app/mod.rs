@@ -125,7 +125,7 @@ impl TabKind {
 ///
 /// `sub` / `page_index` / `draft` 是「切回来还在」的部分：知识标签记住正在看
 /// 候选还是关系，材料标签记住页码，概念标签记住未保存的编辑。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DocTab {
     pub kind: TabKind,
     pub title: String,
@@ -640,6 +640,10 @@ pub struct WorkspaceView {
     palette_selected: usize,
     palette_query: Entity<InputState>,
     import_dialog_open: bool,
+    /// 标签栏的「关闭其他 / 关闭全部」菜单是否展开。
+    tab_menu_open: bool,
+    /// 拆出去的副窗口不写标签列表，避免覆盖主窗口的标签偏好。
+    is_secondary_window: bool,
     // ── Reader ──
     /// 左侧章节大纲。
     reader_outline: bool,
@@ -786,6 +790,8 @@ impl WorkspaceView {
             palette_selected: 0,
             palette_query,
             import_dialog_open: false,
+            tab_menu_open: false,
+            is_secondary_window: false,
             reader_outline: true,
             material_panel: MaterialPanel::None,
             reader_zoom: 1.5,
@@ -3373,6 +3379,21 @@ impl WorkspaceView {
     /// 界面偏好落盘。只在用户真的改了布局时调用，渲染路径不写文件。
     fn persist_ui(&mut self, cx: &Context<Self>) {
         self.sync_active_tab(cx);
+        // 副窗口只更新布局/主题，不覆盖主窗口的标签列表。
+        if self.is_secondary_window {
+            let mut p = prefs::load(&self.workspace_root);
+            p.dark = cx.theme().mode.is_dark();
+            p.nav_visible = self.nav_visible;
+            p.agent_visible = self.agent_visible;
+            p.reading = match self.page_mode {
+                PageMode::Read => prefs::ReadingMode::Read,
+                PageMode::Edit => prefs::ReadingMode::Edit,
+            };
+            p.nav_width = self.nav_width;
+            p.agent_width = self.agent_width;
+            prefs::save(&self.workspace_root, &p);
+            return;
+        }
         let prefs = prefs::UiPrefs {
             dark: cx.theme().mode.is_dark(),
             nav_visible: self.nav_visible,
@@ -6647,6 +6668,92 @@ mod ui_tests {
                 assert_eq!(view.page, WorkspacePage::Materials);
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「关闭其他 / 关闭全部」保留概览；有未保存修改时拒绝关闭。
+    #[test]
+    fn close_other_and_close_all_keep_pinned_overview() {
+        let (mut cx, handle, dir) = ui("tab-close");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                for title in ["A", "B"] {
+                    view.new_concept.update(cx, |state, cx| {
+                        state.set_value(title, window, cx);
+                    });
+                    view.create_concept(window, cx);
+                }
+                view.open_concept(0, window, cx);
+                view.open_concept(1, window, cx);
+                let active = view.active_tab;
+                assert_eq!(view.tabs.len(), 3);
+
+                view.close_other_tabs(active, window, cx);
+                assert_eq!(view.tabs.len(), 2, "overview + the active tab");
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+                assert!(matches!(
+                    view.tabs[view.active_tab].kind,
+                    TabKind::Knowledge { .. }
+                ));
+
+                // 脏标签拒绝被「关闭全部」清掉。
+                view.editor.update(cx, |state, cx| {
+                    state.set_value("# 未保存", window, cx);
+                });
+                view.dirty = true;
+                view.close_all_tabs(window, cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert!(view.status.contains("未保存"));
+
+                view.dirty = false;
+                view.close_all_tabs(window, cx);
+                assert_eq!(view.tabs.len(), 1);
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+                assert_eq!(view.page, WorkspacePage::Overview);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 把标签拖到正文区域应拆出独立窗口，源窗口移除该标签。
+    #[test]
+    fn tearing_off_a_tab_opens_a_second_window() {
+        let (mut cx, handle, dir) = ui("tab-tearoff");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept.update(cx, |state, cx| {
+                    state.set_value("向量空间", window, cx);
+                });
+                view.create_concept(window, cx);
+                view.open_concept(0, window, cx);
+            })
+            .unwrap();
+
+        let before = cx.windows().len();
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let ix = view.active_tab;
+                view.tear_off_tab(ix, window, cx);
+            })
+            .unwrap();
+        let after = cx.windows().len();
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(
+                    !view.status.contains("失败"),
+                    "tear-off failed: {}",
+                    view.status
+                );
+                assert_eq!(view.tabs.len(), 1, "source window keeps only overview");
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+            })
+            .unwrap();
+        assert_eq!(after, before + 1, "a second window is opened");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

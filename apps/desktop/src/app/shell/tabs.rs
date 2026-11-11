@@ -7,12 +7,8 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::WorkspaceView;
+use super::{TabDrag, WorkspaceView};
 use crate::app::theme::DesignTokens as _;
-
-/// 拖拽时携带的来源索引。只用于同一次拖动，不做跨窗口拖拽。
-#[derive(Clone)]
-struct TabDrag(usize);
 
 struct TabDragPreview(String);
 
@@ -55,8 +51,52 @@ pub(super) fn workspace_tabs(
                 .map(|(ix, tab)| tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), cx)),
         )
         .child(
-            h_flex()
+            div()
+                .id("tab-menu-button")
                 .ml_auto()
+                .px_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.surface_hover()))
+                .child("⋯")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tab_menu_open = !this.tab_menu_open;
+                    cx.notify();
+                })),
+        )
+        .when(view.tab_menu_open, |this| {
+            let active = view.active_tab;
+            this.child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .px_2()
+                    .text_xs()
+                    .child(menu_action(
+                        "close-others",
+                        "关闭其他",
+                        cx.listener(move |this, _, window, cx| {
+                            this.close_other_tabs(active, window, cx);
+                        }),
+                    ))
+                    .child(menu_action(
+                        "close-all",
+                        "关闭全部",
+                        cx.listener(|this, _, window, cx| {
+                            this.close_all_tabs(window, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_color(theme.text_muted())
+                            .child("拖到正文区域可拆分为新窗口"),
+                    ),
+            )
+        })
+        .child(
+            h_flex()
                 .px_2()
                 .flex_none()
                 .text_xs()
@@ -132,5 +172,22 @@ fn tab_item(
         .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
             this.move_tab(drag.0, ix, cx);
         }))
+        .into_any_element()
+}
+
+fn menu_action(
+    id: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px_1p5()
+        .py_1()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|style| style.bg(gpui::rgba(0x00000011)))
+        .child(label)
+        .on_click(on_click)
         .into_any_element()
 }

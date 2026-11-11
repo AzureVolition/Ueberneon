@@ -61,6 +61,11 @@ impl WorkspacePage {
     }
 }
 
+/// 标签拖拽的载荷。拖动中可以落在另一个标签上（重排），也可以落在正文区域
+/// （拆分为独立窗口）。
+#[derive(Clone)]
+pub(super) struct TabDrag(pub(super) usize);
+
 /// Agent 侧栏的四个页签。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AgentPanelTab {
@@ -359,6 +364,143 @@ impl WorkspaceView {
         self.apply_tab(active, window, cx);
     }
 
+    /// 关闭除 `keep` 与固定标签（概览）以外的所有标签。
+    pub(crate) fn close_other_tabs(
+        &mut self,
+        keep: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        self.sync_active_tab(cx);
+        let keep_kind = self.tabs[keep].kind.clone();
+        let blocked = self.tabs.iter().enumerate().any(|(ix, t)| {
+            ix != keep && !t.kind.pinned() && (t.dirty || (ix == self.active_tab && self.dirty))
+        });
+        if blocked {
+            self.status = "有标签含未保存修改，先保存再关闭其他".into();
+            cx.notify();
+            return;
+        }
+        self.tabs.retain(|t| t.kind.pinned() || t.kind == keep_kind);
+        self.active_tab = self
+            .tabs
+            .iter()
+            .position(|t| t.kind == keep_kind)
+            .unwrap_or(0);
+        let active = self.active_tab;
+        self.apply_tab(active, window, cx);
+        self.tab_menu_open = false;
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 关闭全部标签，只保留固定的概览。
+    pub(crate) fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_active_tab(cx);
+        let blocked =
+            self.tabs.iter().enumerate().any(|(ix, t)| {
+                !t.kind.pinned() && (t.dirty || (ix == self.active_tab && self.dirty))
+            });
+        if blocked {
+            self.status = "有标签含未保存修改，先保存再关闭全部".into();
+            cx.notify();
+            return;
+        }
+        self.tabs.retain(|t| t.kind.pinned());
+        if self.tabs.is_empty() {
+            self.tabs
+                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+        }
+        self.active_tab = 0;
+        self.apply_tab(0, window, cx);
+        self.tab_menu_open = false;
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 把标签拆成独立窗口。拖到正文区域触发。
+    pub(crate) fn tear_off_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else {
+            return;
+        };
+        if tab.kind.pinned() {
+            self.status = "概览不能拆分为独立窗口".into();
+            cx.notify();
+            return;
+        }
+        self.sync_active_tab(cx);
+        let tab = self.tabs[ix].clone();
+        let title = tab.title.clone();
+        let services = self.fork_services();
+        let options = WindowOptions {
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title.clone().into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| WorkspaceView::new(services, window, cx));
+            view.update(cx, |v, cx| v.set_single_tab(tab.clone(), window, cx));
+            view
+        });
+        match opened {
+            Ok(_) => {
+                let was_active = ix == self.active_tab;
+                self.tabs.remove(ix);
+                if self.tabs.is_empty() {
+                    self.tabs
+                        .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+                    self.active_tab = 0;
+                } else if was_active {
+                    self.active_tab = ix.min(self.tabs.len() - 1);
+                } else if self.active_tab > ix {
+                    self.active_tab -= 1;
+                }
+                if was_active {
+                    let active = self.active_tab;
+                    self.apply_tab(active, window, cx);
+                }
+                self.status = format!("已在新窗口打开「{title}」");
+                self.persist_ui(cx);
+            }
+            Err(e) => self.status = format!("拆分窗口失败：{e}"),
+        }
+        cx.notify();
+    }
+
+    /// 副窗口只保留一个标签。
+    pub(crate) fn set_single_tab(
+        &mut self,
+        tab: super::DocTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_secondary_window = true;
+        self.tabs = vec![tab];
+        self.active_tab = 0;
+        self.apply_tab(0, window, cx);
+        self.status = "已拆分为独立窗口".into();
+        cx.notify();
+    }
+
+    fn fork_services(&self) -> super::Services {
+        super::Services {
+            knowledge: self.knowledge.clone(),
+            learner: self.learner.clone(),
+            material: self.material.clone(),
+            workspace_root: self.workspace_root.clone(),
+            pending_import: None,
+            verifier: self.verifier.clone(),
+            verifier_label: self.verifier_label.clone(),
+            math: self.math.clone(),
+            math_label: self.math_label.clone(),
+        }
+    }
+
     /// 打开或聚焦一个标签。
     fn open_kind(
         &mut self,
@@ -520,9 +662,11 @@ impl WorkspaceView {
                     | super::CenterPane::Relations => center,
                     _ => super::CenterPane::Wiki,
                 };
-                if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) && dirty {
+                if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) {
+                    // 保存后（dirty=false）必须把标签里的旧草稿一起清掉，
+                    // 否则「关闭全部」会一直以为它还有未保存修改。
                     tab.draft = draft;
-                    tab.dirty = true;
+                    tab.dirty = dirty;
                 }
             }
             super::TabKind::Material { .. } => tab.page_index = page_index,
@@ -851,9 +995,13 @@ impl WorkspaceView {
             .child(self.workspace_tabs(cx))
             .child(
                 div()
+                    .id("workspace-drop")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
+                    .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
+                        this.tear_off_tab(drag.0, window, cx);
+                    }))
                     .child(self.page_content(cx)),
             )
             .into_any_element()
