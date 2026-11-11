@@ -307,6 +307,9 @@ pub struct WorkspaceView {
     plan_download_task: Option<gpui::Task<()>>,
     /// Level 3 deep curation of one concept.
     curate_task: Option<gpui::Task<()>>,
+    /// True while a material import (hash + parse + rows) is in flight.
+    importing: bool,
+    import_task: Option<gpui::Task<()>>,
     llm_label: Option<String>,
 
     center: CenterPane,
@@ -402,6 +405,8 @@ impl WorkspaceView {
             plan_search_task: None,
             plan_download_task: None,
             curate_task: None,
+            importing: false,
+            import_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
             center: CenterPane::Wiki,
             status: String::new(),
@@ -660,31 +665,55 @@ impl WorkspaceView {
 
     /// The whole import pipeline, triggered by the button, the path field, or
     /// the command line. Import is Level 1 only: original file + text blocks.
+    ///
+    /// Runs off the UI thread: a full parse is one PDFium text call per page, so
+    /// an 800-page book used to freeze the window for seconds. `background_spawn`
+    /// is a real thread pool, not an async reactor, which is what a blocking
+    /// parse needs.
     fn import_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match self.material.import(&path) {
-            Ok(report) => {
-                let mut status = report.summary();
-                if let Some(first) = report.warnings.first() {
-                    status = format!("{status}（{first}）");
-                }
-                self.status = status;
-                self.reload_materials(cx);
-                if let Some(ix) = self
-                    .materials
-                    .iter()
-                    .position(|m| m.material.id == report.material.id)
-                {
-                    self.current_material = Some(ix);
-                    self.page_index = 0;
-                    self.hits.clear();
-                    self.active_hit = None;
-                    self.center = CenterPane::Material;
-                }
-                self.load_current_page(cx);
-            }
-            Err(e) => self.status = format!("导入失败: {e}"),
+        if self.importing {
+            self.status = "上一份材料还在导入，请等一下".into();
+            cx.notify();
+            return;
         }
+        self.importing = true;
+        self.status = format!("正在导入 {} …", path.display());
         cx.notify();
+
+        let service = self.material.clone();
+        self.import_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { service.import(&path) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.importing = false;
+                match result {
+                    Ok(report) => {
+                        let mut status = report.summary();
+                        if let Some(first) = report.warnings.first() {
+                            status = format!("{status}（{first}）");
+                        }
+                        this.status = status;
+                        this.reload_materials(cx);
+                        if let Some(ix) = this
+                            .materials
+                            .iter()
+                            .position(|m| m.material.id == report.material.id)
+                        {
+                            this.current_material = Some(ix);
+                            this.page_index = 0;
+                            this.hits.clear();
+                            this.active_hit = None;
+                            this.center = CenterPane::Material;
+                        }
+                        this.load_current_page(cx);
+                    }
+                    Err(e) => this.status = format!("导入失败: {e}"),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn import_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
