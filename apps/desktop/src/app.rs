@@ -2539,6 +2539,22 @@ impl WorkspaceView {
                         self.center == CenterPane::Relations,
                         cx,
                     ))
+                    .child(self.tab_button(
+                        if self.proposals.is_empty() {
+                            "提案".to_string()
+                        } else {
+                            format!("提案 ({})", self.proposals.len())
+                        },
+                        CenterPane::Proposals,
+                        self.center == CenterPane::Proposals,
+                        cx,
+                    ))
+                    .child(self.tab_button(
+                        "学习者",
+                        CenterPane::Learner,
+                        self.center == CenterPane::Learner,
+                        cx,
+                    ))
                     .when(is_material, |this| {
                         this.child(
                             h_flex()
