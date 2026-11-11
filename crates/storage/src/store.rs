@@ -869,6 +869,26 @@ fn row_to_concept(row: &rusqlite::Row<'_>) -> rusqlite::Result<Concept> {
     })
 }
 
+/// Row shape shared by `proposals()` and `get_proposal()`.
+fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProposalRow> {
+    let payload: String = row.get(3)?;
+    Ok(ProposalRow {
+        id: row.get(0)?,
+        proposal_type: row.get(1)?,
+        status: ProposalStatus::from_str_lossy(&row.get::<_, String>(2)?),
+        // A payload that no longer parses must not hide the proposal from the
+        // review queue: an empty value is visible, a missing row is not.
+        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+        base_version: row.get(4)?,
+        created_at: parse_ts(&row.get::<_, String>(5)?),
+        reviewed_at: row.get::<_, Option<String>>(6)?.map(|s| parse_ts(&s)),
+        page_id: row.get(7)?,
+        error: row.get(8)?,
+        page_title: row.get(9)?,
+        current_version: row.get(10)?,
+    })
+}
+
 fn aliases_json(aliases: &[String]) -> String {
     serde_json::to_string(aliases).unwrap_or_else(|_| "[]".to_string())
 }
@@ -3519,46 +3539,47 @@ impl Store {
     }
 
     pub fn proposals(&self, only_pending: bool) -> Result<Vec<ProposalRow>> {
-        let rows = {
-            let conn = self.conn();
-            let sql = if only_pending {
-                "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
-                        p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
-                 FROM change_proposals p
-                 LEFT JOIN wiki_pages w ON w.id = p.page_id
-                 WHERE p.status = 'pending'
-                 ORDER BY p.created_at DESC"
-            } else {
-                "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
-                        p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
-                 FROM change_proposals p
-                 LEFT JOIN wiki_pages w ON w.id = p.page_id
-                 ORDER BY p.created_at DESC"
-            };
-            let mut stmt = conn.prepare(sql)?;
-            stmt.query_map([], |row| {
-                let payload: String = row.get(3)?;
-                Ok(ProposalRow {
-                    id: row.get(0)?,
-                    proposal_type: row.get(1)?,
-                    status: ProposalStatus::from_str_lossy(&row.get::<_, String>(2)?),
-                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
-                    base_version: row.get(4)?,
-                    created_at: parse_ts(&row.get::<_, String>(5)?),
-                    reviewed_at: row.get::<_, Option<String>>(6)?.map(|s| parse_ts(&s)),
-                    page_id: row.get(7)?,
-                    error: row.get(8)?,
-                    page_title: row.get(9)?,
-                    current_version: row.get(10)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        let conn = self.conn();
+        let sql = if only_pending {
+            "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
+                    p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
+             FROM change_proposals p
+             LEFT JOIN wiki_pages w ON w.id = p.page_id
+             WHERE p.status = 'pending'
+             ORDER BY p.created_at DESC"
+        } else {
+            "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
+                    p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
+             FROM change_proposals p
+             LEFT JOIN wiki_pages w ON w.id = p.page_id
+             ORDER BY p.created_at DESC"
         };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], row_to_proposal)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
+    /// One proposal by id.
+    ///
+    /// Queried directly rather than filtering `proposals(false)`: every apply
+    /// path calls this, and reading (and deserialising) every proposal in the
+    /// database to find one row is wasted work that grows with history.
     pub fn get_proposal(&self, id: &str) -> Result<Option<ProposalRow>> {
-        Ok(self.proposals(false)?.into_iter().find(|p| p.id == id))
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT p.id,p.proposal_type,p.status,p.payload_json,p.base_version,
+                        p.created_at,p.reviewed_at,p.page_id,p.error,w.title,w.version
+                 FROM change_proposals p
+                 LEFT JOIN wiki_pages w ON w.id = p.page_id
+                 WHERE p.id = ?1",
+                params![id],
+                row_to_proposal,
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Apply a proposal: write the page body (atomic file write first), then
