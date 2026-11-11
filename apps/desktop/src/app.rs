@@ -33,6 +33,7 @@ use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_material::MaterialService;
+use ueberneon_math::{MathRenderer, MathjaxRenderer, NoopMath};
 use ueberneon_storage::Store;
 use ueberneon_verify::{SympyVerifier, Verifier};
 
@@ -70,6 +71,43 @@ pub enum PageMode {
 fn renderable_body(body: &str) -> &str {
     let (_, stripped) = ueberneon_storage::markdown::split_frontmatter(body);
     stripped.trim_start_matches('\n')
+}
+
+/// Font sizes formulas are typeset at, in CSS pixels. Inline math has to sit in
+/// a line of body text; display math is its own paragraph and gets to be bigger.
+const INLINE_FORMULA_PX: f32 = 14.0;
+const DISPLAY_FORMULA_PX: f32 = 18.0;
+
+/// A page body prepared for the Markdown renderer.
+///
+/// Formulas are replaced by image references, because that is the only way to
+/// get typeset math into a `TextView`: its plugin API works on mdast nodes and
+/// `$…$` is not one, while images it already renders.
+struct PageRender {
+    /// The body this was produced from. Compared to skip re-rendering.
+    body: String,
+    /// Markdown with `![](math://<id>)` in place of each formula it could typeset.
+    markdown: String,
+    /// SVG images by id, for the `image_source` resolver.
+    images: Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+    /// How many formulas the body contains, and how many actually rendered.
+    formulas: usize,
+    rendered: usize,
+    /// Renderer label, so the reader can say *why* math is still source text.
+    renderer: String,
+}
+
+/// `#rrggbb` for math SVG. MathJax paints with `currentColor`, which most SVG
+/// renderers resolve to black — invisible on a dark theme.
+fn color_hex(color: gpui::Hsla) -> String {
+    let rgba = color.to_rgb();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b)
+    )
 }
 
 pub struct ConceptRow {
@@ -180,6 +218,9 @@ pub struct Services {
     /// Optional algebraic verifier plus its display label.
     pub verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
     pub verifier_label: String,
+    /// Optional LaTeX renderer plus its display label.
+    pub math: Arc<std::sync::Mutex<Box<dyn MathRenderer>>>,
+    pub math_label: String,
 }
 
 impl Services {
@@ -205,6 +246,7 @@ impl Services {
         // app from opening.
         let _ = store.sweep_orphan_pages();
         let (verifier, verifier_label) = build_verifier(&root);
+        let (math, math_label) = build_math(&root);
         Ok(Self {
             knowledge: Arc::new(SqliteKnowledgeService::new(store.clone())),
             learner: Arc::new(SqliteLearnerService::new(store.clone())),
@@ -213,7 +255,52 @@ impl Services {
             pending_import,
             verifier,
             verifier_label,
+            math,
+            math_label,
         })
+    }
+}
+
+/// Where `scripts/setup-math.sh` puts MathJax.
+fn math_module_root() -> PathBuf {
+    if let Ok(root) = std::env::var("UEBERNEON_MATH_ROOT") {
+        return PathBuf::from(root);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join(".ueberneon")
+        .join("knowledge-os")
+        .join("sidecars")
+        .join("math")
+}
+
+/// Optional LaTeX rendering. Absent MathJax means formulas stay LaTeX source —
+/// the same text the author wrote, which is readable enough to keep the app
+/// usable and ugly.
+fn build_math(workspace_root: &str) -> (Arc<std::sync::Mutex<Box<dyn MathRenderer>>>, String) {
+    let noop = |label: String| {
+        (
+            Arc::new(std::sync::Mutex::new(
+                Box::new(NoopMath) as Box<dyn MathRenderer>
+            )),
+            label,
+        )
+    };
+    let module_root = math_module_root();
+    if !MathjaxRenderer::module_present(&module_root) {
+        return noop("未安装 MathJax（scripts/setup-math.sh）".to_string());
+    }
+    let dir = std::path::Path::new(workspace_root)
+        .join(".app")
+        .join("math");
+    match MathjaxRenderer::install(&dir, &module_root, "node") {
+        Ok(renderer) => (
+            Arc::new(std::sync::Mutex::new(
+                Box::new(renderer) as Box<dyn MathRenderer>
+            )),
+            "MathJax".to_string(),
+        ),
+        Err(e) => noop(format!("公式渲染不可用: {e}")),
     }
 }
 
@@ -270,6 +357,13 @@ pub struct WorkspaceView {
     /// keeps working, derivations simply stay unverified.
     verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
     verifier_label: String,
+
+    /// Optional LaTeX renderer for the page reader.
+    math: Arc<std::sync::Mutex<Box<dyn MathRenderer>>>,
+    math_label: String,
+    /// The current page prepared for rendering: cached because it costs a
+    /// subprocess round-trip per formula.
+    page_render: Option<PageRender>,
 
     // ── Learning Space ──
     plans: Vec<PlanRow>,
@@ -378,6 +472,8 @@ impl WorkspaceView {
 
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
+        let math_handle = services.math.clone();
+        let math_label = services.math_label.clone();
         let mut view = Self {
             knowledge: services.knowledge,
             learner: services.learner,
@@ -407,6 +503,9 @@ impl WorkspaceView {
             open_proposal: None,
             verifier: verifier_handle,
             verifier_label,
+            math: math_handle,
+            math_label,
+            page_render: None,
             plans: Vec::new(),
             open_plan: None,
             plan_stages: Vec::new(),
@@ -471,6 +570,22 @@ impl WorkspaceView {
         view.import_path.update(cx, |s, cx| {
             s.set_placeholder("PDF 绝对路径，或点「选择文件…」", window, cx)
         });
+
+        // The editor is the only place page text changes, so this is where
+        // "unsaved" and the cached preview both start.
+        cx.subscribe_in(
+            &view.editor,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.dirty = true;
+                    // The preview (and its formulas) must follow the text.
+                    this.page_render = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
 
         cx.subscribe_in(
             &view.search,
@@ -2610,7 +2725,7 @@ impl WorkspaceView {
             )
     }
 
-    fn center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn center_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_wiki = self.center == CenterPane::Wiki;
         let is_material = self.center == CenterPane::Material;
@@ -2779,9 +2894,8 @@ impl WorkspaceView {
         renderable_body(&body).to_string()
     }
 
-    fn page_body_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_body_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let body = self.page_source(cx);
         match self.page_mode {
             PageMode::Edit => div()
                 .flex_1()
@@ -2789,26 +2903,138 @@ impl WorkspaceView {
                 .p_2()
                 .child(Textarea::new(&self.editor).h_full())
                 .into_any_element(),
-            PageMode::Read if body.trim().is_empty() => div()
-                .flex_1()
-                .p_4()
-                .text_color(theme.muted_foreground)
-                .child("这个页面还是空的。切到「编辑」开始写，或让 Agent 提出内容后审批。")
-                .into_any_element(),
-            PageMode::Read => div()
-                .flex_1()
-                .overflow_hidden()
-                .p_4()
-                .child(
-                    gpui_kit::component::text::TextView::markdown(
-                        ElementId::Name("page-markdown".into()),
-                        body,
-                    )
-                    .selectable(true)
-                    .scrollable(true),
+            PageMode::Read => {
+                self.ensure_page_render(cx);
+                let Some(render) = self.page_render.as_ref() else {
+                    return div().flex_1().into_any_element();
+                };
+                if render.body.trim().is_empty() {
+                    return div()
+                        .flex_1()
+                        .p_4()
+                        .text_color(theme.muted_foreground)
+                        .child("这个页面还是空的。切到「编辑」开始写，或让 Agent 提出内容后审批。")
+                        .into_any_element();
+                }
+                let markdown = render.markdown.clone();
+                let images = render.images.clone();
+                let unresolved = render.formulas.saturating_sub(render.rendered);
+                let renderer = render.renderer.clone();
+                let mut pane = v_flex().flex_1().overflow_hidden();
+                if unresolved > 0 {
+                    // Say which mode the app is in: "公式没渲染" without a reason
+                    // reads as a bug, with one it reads as a setup step.
+                    pane = pane.child(
+                        div()
+                            .px_4()
+                            .pt_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} 个公式未渲染（{}），下面显示 LaTeX 原文",
+                                unresolved, renderer
+                            )),
+                    );
+                }
+                let resolver_images = images.clone();
+                pane.child(
+                    div().flex_1().overflow_hidden().p_4().child(
+                        gpui_kit::component::text::TextView::markdown(
+                            ElementId::Name("page-markdown".into()),
+                            markdown,
+                        )
+                        .selectable(true)
+                        .scrollable(true)
+                        .image_source(move |uri: &gpui::SharedUri| {
+                            let raw = uri.to_string();
+                            if let Some(key) = raw.strip_prefix("math://")
+                                && let Ok(key) = key.parse::<u64>()
+                                && let Some(image) = resolver_images.get(&key)
+                            {
+                                return gpui::ImageSource::Image(image.clone());
+                            }
+                            gpui::ImageSource::from(uri.clone())
+                        }),
+                    ),
                 )
-                .into_any_element(),
+                .into_any_element()
+            }
         }
+    }
+
+    /// Re-render the page for the reader, if the body changed since last time.
+    ///
+    /// Rendering is synchronous and costs a subprocess round-trip per *new*
+    /// formula; the sidecar caches, so a page you return to is free. The cost is
+    /// paid once per edit, on the UI thread — acceptable for a page sized in
+    /// kilobytes, and the honest alternative (async images) is a lot more
+    /// machinery for a preview.
+    fn ensure_page_render(&mut self, cx: &mut Context<Self>) {
+        let body = self.page_source(cx);
+        if self
+            .page_render
+            .as_ref()
+            .is_some_and(|render| render.body == body)
+        {
+            return;
+        }
+        let color = color_hex(cx.theme().foreground);
+        let mut markdown = String::with_capacity(body.len());
+        let mut images: std::collections::HashMap<u64, Arc<gpui::Image>> =
+            std::collections::HashMap::new();
+        let mut formulas = 0usize;
+        let mut rendered = 0usize;
+        {
+            let mut renderer = match self.math.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            for segment in ueberneon_math::latex::split(&body) {
+                match segment {
+                    ueberneon_math::latex::Segment::Text(text) => markdown.push_str(&text),
+                    ueberneon_math::latex::Segment::Formula { tex, display } => {
+                        formulas += 1;
+                        let size = if display {
+                            DISPLAY_FORMULA_PX
+                        } else {
+                            INLINE_FORMULA_PX
+                        };
+                        match renderer.render(&tex, display, size, &color) {
+                            Some(formula) => {
+                                let key = formula.cache_key();
+                                images.entry(key).or_insert_with(|| {
+                                    Arc::new(gpui::Image {
+                                        format: gpui::ImageFormat::Svg,
+                                        bytes: formula.svg.clone().into_bytes(),
+                                        id: key,
+                                    })
+                                });
+                                if display {
+                                    markdown.push_str(&format!("\n\n![](math://{key})\n\n"));
+                                } else {
+                                    markdown.push_str(&format!("![](math://{key})"));
+                                }
+                                rendered += 1;
+                            }
+                            // Keep the source: an untypeset formula is still the
+                            // author's text, and dropping it would lose content.
+                            None if display => {
+                                markdown.push_str(&format!("\n\n$${tex}$$\n\n"));
+                            }
+                            None => markdown.push_str(&format!("${tex}$")),
+                        }
+                    }
+                }
+            }
+        }
+        self.page_render = Some(PageRender {
+            body,
+            markdown,
+            images: Arc::new(images),
+            formulas,
+            rendered,
+            renderer: self.math_label.clone(),
+        });
     }
 
     fn set_page_mode(&mut self, mode: PageMode, cx: &mut Context<Self>) {
@@ -5803,6 +6029,106 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Formulas are typeset into images; whatever cannot be typeset keeps its
+    /// LaTeX source instead of disappearing.
+    #[test]
+    fn formulas_become_images_and_failures_keep_their_source() {
+        let (mut cx, handle, dir) = ui("math");
+        let body = r"# 特征值
+
+有 $\lambda$ 与 $$\frac{a}{b}$$ 两个公式，还有 $\notacommand{x}$ 这个坏公式。";
+
+        // Noop renderer: the degradation path, deterministic on any machine.
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                view.editor
+                    .update(cx, |state, cx| state.set_value(body, window, cx));
+                view.math = Arc::new(std::sync::Mutex::new(
+                    Box::new(ueberneon_math::NoopMath) as Box<dyn MathRenderer>
+                ));
+                view.page_render = None;
+                view.set_page_mode(PageMode::Read, cx);
+                view.ensure_page_render(cx);
+
+                let render = view.page_render.as_ref().expect("preview is prepared");
+                assert_eq!(render.formulas, 3, "the scan must find all three");
+                assert_eq!(render.rendered, 0);
+                assert!(render.images.is_empty());
+                assert!(
+                    render.markdown.contains(r"$\lambda$"),
+                    "unrendered formulas stay as written: {}",
+                    render.markdown
+                );
+                assert!(render.markdown.contains(r"$$\frac{a}{b}$$"));
+            })
+            .unwrap();
+
+        if !ueberneon_math::MathjaxRenderer::module_present(&math_module_root()) {
+            eprintln!("跳过 MathJax 部分：未安装（scripts/setup-math.sh）");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let images = handle
+            .update(&mut cx, |view, _window, cx| {
+                let renderer = ueberneon_math::MathjaxRenderer::install(
+                    &dir.join(".app").join("math"),
+                    &math_module_root(),
+                    "node",
+                )
+                .expect("sidecar script is writable");
+                view.math = Arc::new(std::sync::Mutex::new(
+                    Box::new(renderer) as Box<dyn MathRenderer>
+                ));
+                view.page_render = None;
+                view.ensure_page_render(cx);
+
+                let render = view.page_render.as_ref().expect("preview is prepared");
+                assert_eq!(render.formulas, 3);
+                assert_eq!(
+                    render.rendered, 2,
+                    "the broken formula must not count as rendered"
+                );
+                assert_eq!(render.images.len(), 2, "one image per rendered formula");
+                assert_eq!(
+                    render.markdown.matches("![](math://").count(),
+                    2,
+                    "{}",
+                    render.markdown
+                );
+                assert!(
+                    render.markdown.contains(r"$\notacommand{x}$"),
+                    "the broken formula falls back to source: {}",
+                    render.markdown
+                );
+                for image in render.images.values() {
+                    assert!(image.bytes.starts_with(b"<svg"), "images are SVG");
+                    assert_eq!(image.format, gpui::ImageFormat::Svg);
+                }
+                render.images.values().cloned().collect::<Vec<_>>()
+            })
+            .unwrap();
+        let images: Vec<Arc<gpui::Image>> = images;
+        for image in images {
+            // The images are meaningless unless GPUI's own SVG renderer can
+            // rasterize them: `currentColor`, `ex` units and `xlink:href`
+            // are exactly the things that compile-and-then-show-nothing.
+            let rendered = image
+                .to_image_data(cx.update(|app| app.svg_renderer()))
+                .expect("公式 SVG 必须能被 GPUI 栅格化");
+            let size = rendered.size(0);
+            assert!(
+                size.width.0 > 0 && size.height.0 > 0,
+                "rasterized formula must have area: {size:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Rendering the read view must actually paint, not just compile.
     ///
     /// `TextView::markdown` depends on the app-level text-view defaults that
@@ -5819,7 +6145,7 @@ mod ui_tests {
                 view.create_concept(window, cx);
                 view.editor.update(cx, |state, cx| {
                     state.set_value(
-                        "# 特征值\n\n> 由 Agent 生成，尚未验证\n\n| 项 | 值 |\n|---|---|\n| a | 1 |\n\n```\nAv = λv\n```\n",
+                        "# 特征值\n\n> 由 Agent 生成，尚未验证\n\n有 $\\lambda$ 与 $$\\det(A-\\lambda I)=0$$。\n\n| 项 | 值 |\n|---|---|\n| a | 1 |\n\n```\nAv = λv\n```\n",
                         window,
                         cx,
                     )

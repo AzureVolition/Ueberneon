@@ -9808,6 +9808,7 @@ dependencies = [
  "ueberneon-knowledge",
  "ueberneon-learner",
  "ueberneon-material",
+ "ueberneon-math",
  "ueberneon-ocr",
  "ueberneon-pdf",
  "ueberneon-providers",
