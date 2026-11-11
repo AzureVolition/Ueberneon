@@ -495,3 +495,55 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 3 | `learning_events` 时间线 | 表建了但零引用，掌握状态没有历史 |
 | 4 | 公式渲染 | ✅ 已完成（`crates/math`，§12.7） |
 | 5 | 概念改名/归档、前置关系删除 | 引用检查是前置条件，不能直接删 |
+| 6 | UI 重构 Phase 1：应用外壳 | ✅ 已完成（§14） |
+
+
+---
+
+## 14. UI 重构 Phase 1 执行记录（应用外壳）
+
+依据 Personal Knowledge OS UI Design Specification v1.0 与
+`docs/personal-knowledge-os-ui-prototype.html`。目标不是换皮，而是把
+「文档 / 知识 / 学习 / Agent」放进同一个可长期工作的三栏外壳。
+
+### 14.1 已落地
+
+| 层 | 内容 | 证据 |
+|---|---|---|
+| 设计令牌 | 规范 §3.2 调色板投影到 gpui-kit `ThemeColor`；补 `surface-secondary` / `surface-hover` / `text-muted` / `accent-soft` | `apps/desktop/src/app/theme.rs`：`color_theme`、`DesignTokens`；测试 `palettes_match_the_specified_tokens`、`every_token_is_projected_onto_the_component_theme` |
+| 顶栏 | 品牌、工作区名、全局搜索、后台任务、主题/导航/Agent/专注/设置 | `app/shell/app_bar.rs` |
+| 左导航 | 六组：工作区 / 知识 / 资源 / 学习 / 智能体 / 系统；知识与学习者同级；提案待审数量徽标 | `app/shell/navigation.rs` |
+| 工作区标签 | 可开关、可回落；概览常驻 | `app/shell/tabs.rs`、`WorkspaceView::go_to` / `close_tab` |
+| 三栏布局 | 232px 导航 · 主工作区 · 340px Agent；`h_resizable` 可拖拽；导航 / Agent / 专注模式可折叠 | `app/shell/mod.rs`：`render_shell` |
+| Agent 面板 | 上下文可见（计划 / 阶段 / 任务 / 材料 / 概念）+ 对话 / 分析 / 提案 / 活动 | `app/shell/agent_panel.rs` |
+| 状态栏 | 页面、后台任务、当前上下文 | `app/shell/status_bar.rs` |
+| 页面路由 | 概览 / 知识 / 学习者 / 材料 / 学习 / Agent / 提案 / 设置 | `app/shell/mod.rs`：`page_content` |
+| 概览 | 继续学习、最近活动、需要处理、最近打开；全部来自真实状态 | `app/pages/overview.rs` |
+| 设置 | 主题、布局、默认阅读模式、工作区位置 | `app/pages/settings.rs` |
+| 知识 / 材料页 | 左列表 + 正文 / 阅读器；知识页带候选、关系审核子页与可折叠属性检查器 | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
+| Agent 工作区 | 任务状态、能力分组、对话 | `app/pages/agent.rs` |
+
+### 14.2 明确未做
+
+- **文档级标签**：当前标签粒度是工作区；一个概念一个标签、PDF 与 Wiki 并排要到阅读器重做时再落。
+- **命令面板（⌘K）**：顶栏搜索可用，但还没有命令列表与快捷键注册。
+- **布局偏好持久化**：折叠状态与栏宽存在内存里，重启恢复默认；需要写 `<workspace>/.app/ui.json`。
+- **全局跨类型搜索**：全局搜索目前把关键词交给概念搜索并跳转知识空间，材料 / 计划 / 学习证据尚未合并进结果。
+- **加载 / 错误态**：外壳与空列表有空态；后台任务的失败态仍只落在状态栏文字上。
+
+### 14.3 边界
+
+- UI 不直接碰 SQLite：页面只读 `WorkspaceView` 已加载的状态，写操作走原有服务方法。
+- Agent 仍是提案者：面板与提案页都只展示、不自动应用。
+- `NULL ≠ 0`：学习者页仍用现有 `learner_view`，未评估不画成 0。
+
+### 14.4 验收证据
+
+```
+apps/desktop/src/app/mod.rs
+  ✓ shell_navigation_tabs_and_layout_toggles
+  ✓ read_and_edit_views_both_paint
+  ✓ importing_is_guarded_and_completes_into_the_material_list
+```
+
+`cargo test -p ueberneon-desktop`：35 个 bin 测试 + 集成测试全部通过。

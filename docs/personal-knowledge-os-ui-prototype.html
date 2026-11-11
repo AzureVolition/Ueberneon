@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Personal Knowledge OS — UI Prototype</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f7f7f5;--surface:#fff;--surface2:#f1f1ee;--hover:#ebeeea;
+  --line:#e4e5e0;--text:#252722;--muted:#74766f;--faint:#a0a198;
+  --accent:#668477;--accent-hover:#526e62;--accent-soft:#eaf0ec;
+  --warning:#b58a4d;--danger:#b65d57;
+  --shadow:0 8px 28px rgba(30,35,30,.08);
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#20231f;--surface:#292d28;--surface2:#30352f;--hover:#373d36;
+  --line:#41473f;--text:#e6e8e2;--muted:#a4aa9f;--faint:#81887d;
+  --accent:#91ad9e;--accent-hover:#a8c0b1;--accent-soft:#35443a;
+  --warning:#d3ad70;--danger:#d47e76;--shadow:0 8px 28px rgba(0,0,0,.2);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,input{font:inherit}
+button{cursor:pointer;color:inherit}
+.app{height:100vh;min-height:650px;display:flex;flex-direction:column}
+.topbar{height:50px;flex:none;display:flex;align-items:center;gap:16px;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{font-weight:700;font-size:14px;letter-spacing:-.3px;white-space:nowrap}
+.brand-mark{color:var(--accent);font-size:18px;margin-right:6px}
+.search-trigger{height:31px;max-width:430px;flex:1;display:flex;align-items:center;gap:9px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--muted);text-align:left}
+.search-trigger kbd{margin-left:auto;font-size:10px;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+.icon-button,.small-button{height:30px;min-width:30px;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:0 9px}
+.icon-button:hover,.small-button:hover{background:var(--hover)}
+.layout{display:flex;flex:1;min-height:0}
+.sidebar{width:218px;flex:none;background:var(--surface);border-right:1px solid var(--line);padding:17px 10px;overflow:auto}
+.nav-label{font-size:10px;font-weight:700;letter-spacing:1px;color:var(--faint);padding:13px 10px 6px}
+.nav-item{width:100%;height:35px;display:flex;align-items:center;gap:10px;padding:0 10px;margin:2px 0;border:0;border-radius:5px;background:transparent;color:var(--muted);text-align:left;font-size:12px}
+.nav-item:hover{background:var(--hover);color:var(--text)}
+.nav-item.active{background:var(--accent-soft);color:var(--text);font-weight:650}
+.nav-icon{width:16px;text-align:center;font-size:14px;color:var(--muted)}
+.nav-count{margin-left:auto;font-size:10px;color:var(--warning)}
+.main{flex:1;min-width:0;overflow:auto;padding:29px clamp(18px,3vw,38px);background:var(--bg)}
+.agent{width:320px;flex:none;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);min-width:0}
+.agent.hidden{display:none}
+.agent-header{height:49px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 15px;border-bottom:1px solid var(--line);font-weight:650}
+.agent-status{font-size:10px;font-weight:400;color:var(--accent)}
+.agent-body{padding:14px;overflow:auto;flex:1}
+.eyebrow{font-size:10px;font-weight:700;letter-spacing:.8px;color:var(--muted);margin-bottom:7px}
+.context-box,.bubble,.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.context-box{background:var(--surface2);padding:11px;margin-bottom:18px;font-size:11px}
+.context-box div{margin-top:5px;color:var(--muted)}
+.bubble{padding:11px 12px;margin:10px 0;font-size:12px;line-height:1.65}
+.bubble.agent-note{background:var(--accent-soft);border-color:transparent}
+.agent-input{padding:12px;border-top:1px solid var(--line)}
+.input-placeholder{border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:10px;color:var(--muted);font-size:11px;min-height:65px}
+.input-placeholder span{display:block;text-align:right;margin-top:12px;color:var(--text)}
+.statusbar{height:28px;flex:none;display:flex;align-items:center;gap:17px;padding:0 12px;background:var(--surface);border-top:1px solid var(--line);font-size:10px;color:var(--muted)}
+.statusbar .right{margin-left:auto}
+h1{font-size:24px;line-height:1.2;letter-spacing:-.7px;font-weight:680;margin:0 0 6px}
+h2{font-size:14px;line-height:1.35;font-weight:650;margin:0 0 12px}
+h3{font-size:12px;font-weight:650;margin:0 0 8px}
+.subtitle{font-size:12px;color:var(--muted)}
+.section{margin-top:27px}
+.hero{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:19px;background:var(--surface);border:1px solid var(--line);border-radius:9px}
+.hero h2{font-size:18px;margin-bottom:5px}
+.progress{height:5px;max-width:260px;background:var(--line);border-radius:5px;overflow:hidden;margin-top:9px}
+.progress span{display:block;height:100%;background:var(--accent);border-radius:5px}
+.btn{border:1px solid var(--accent);border-radius:6px;background:var(--accent);color:white;padding:8px 12px;font-size:11px;font-weight:650}
+.btn:hover{background:var(--accent-hover)}
+.btn-secondary{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;font-size:11px}
+.btn-secondary:hover{background:var(--hover)}
+.panel{padding:14px}
+.grid-two{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}
+.row-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);font-size:12px}
+.row-item:last-child{border-bottom:0}
+.row-item strong{font-weight:620}
+.meta{font-size:11px;color:var(--muted);margin-top:4px}
+.tag{display:inline-flex;align-items:center;padding:3px 7px;border-radius:4px;background:var(--accent-soft);color:var(--text);font-size:10px;white-space:nowrap}
+.tabs{display:flex;gap:19px;border-bottom:1px solid var(--line);margin:18px 0 20px}
+.tab{border:0;border-bottom:2px solid transparent;background:transparent;padding:0 0 9px;color:var(--muted);font-size:11px}
+.tab.active{color:var(--text);border-color:var(--accent);font-weight:650}
+.metric{font-size:23px;font-weight:680;margin:8px 0 3px}
+.field{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--text)}
+.inline-actions{display:flex;gap:8px;align-items:center}
+.chips{display:flex;gap:7px;flex-wrap:wrap}
+.chip{padding:4px 8px;border-radius:5px;background:var(--surface2);font-size:10px}
+.bar-row{margin:13px 0}
+.bar-label{display:flex;justify-content:space-between;font-size:11px;margin-bottom:6px}
+.empty{padding:35px 20px;text-align:center;border:1px dashed var(--line);border-radius:8px;color:var(--muted)}
+.empty strong{display:block;color:var(--text);margin-bottom:6px}
+@media(max-width:1050px){.agent{width:275px}.sidebar{width:190px}}
+@media(max-width:780px){.agent{display:none}.sidebar{width:62px;padding:12px 5px}.nav-item{justify-content:center;padding:0}.nav-item .nav-text,.nav-label{display:none}.nav-count{display:none}.main{padding:22px 16px}}
+@media(max-width:520px){.brand-name{display:none}.grid-two{grid-template-columns:1fr}.hero{align-items:flex-start;flex-direction:column}.topbar{gap:9px}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">◈</span><span class="brand-name">Knowledge OS</span></div>
+    <button class="search-trigger" id="searchOpen"><span>⌕</span><span>Search concepts, materials, plans...</span><kbd>⌘ K</kbd></button>
+    <div class="top-actions">
+      <button class="icon-button" id="themeToggle" title="Toggle theme">◐</button>
+      <button class="small-button" id="agentToggle">Agent</button>
+      <button class="icon-button" id="settingsShortcut" title="Settings">⚙</button>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="nav-label">WORKSPACE</div>
+      <button class="nav-item active" data-page="Overview"><span class="nav-icon">⌂</span><span class="nav-text">Overview</span></button>
+      <div class="nav-label">KNOWLEDGE</div>
+      <button class="nav-item" data-page="Knowledge"><span class="nav-icon">◇</span><span class="nav-text">Knowledge Space</span></button>
+      <button class="nav-item" data-page="Learner"><span class="nav-icon">◎</span><span class="nav-text">Learner Space</span></button>
+      <div class="nav-label">RESOURCES</div>
+      <button class="nav-item" data-page="Materials"><span class="nav-icon">▤</span><span class="nav-text">Materials</span></button>
+      <div class="nav-label">LEARNING</div>
+      <button class="nav-item" data-page="Learning"><span class="nav-icon">◷</span><span class="nav-text">Learning Plans</span></button>
+      <div class="nav-label">AGENT</div>
+      <button class="nav-item" data-page="Agent"><span class="nav-icon">✳</span><span class="nav-text">Agent Workspace</span></button>
+      <div class="nav-label">SYSTEM</div>
+      <button class="nav-item" data-page="Proposals"><span class="nav-icon">⇄</span><span class="nav-text">Proposals <span class="nav-count">● 3</span></span></button>
+      <button class="nav-item" data-page="Settings"><span class="nav-icon">⚙</span><span class="nav-text">Settings</span></button>
+    </aside>
+    <main class="main" id="mainContent"></main>
+    <aside class="agent" id="agentPanel">
+      <div class="agent-header"><span>✳ Agent</span><span class="agent-status">● Ready</span></div>
+      <div class="agent-body">
+        <div class="eyebrow">CURRENT CONTEXT</div>
+        <div class="context-box">
+          <strong>Learning Plan</strong>
+          <div>Linear Algebra Fundamentals</div>
+          <div>Task · Linear Independence</div>
+          <div>Material · Chapter 2</div>
+          <div>Concept · Vector Space</div>
+        </div>
+        <div class="eyebrow">CONVERSATION</div>
+        <div class="bubble">I noticed that your current task depends on understanding linear combinations. Would you like to review that concept before continuing?</div>
+        <div class="bubble agent-note">I can also compare the definition in your textbook with the current Knowledge Wiki entry.</div>
+        <div class="eyebrow" style="margin-top:20px">SUGGESTED ACTIONS</div>
+        <button class="row-item" style="width:100%;text-align:left;background:none;border:0" data-go="Knowledge">↗ Open related concepts</button>
+        <button class="row-item" style="width:100%;text-align:left;background:none;border:0" data-go="Proposals">⇄ Review knowledge proposals</button>
+      </div>
+      <div class="agent-input"><div class="input-placeholder">Ask about your current work...<span>↗</span></div></div>
+    </aside>
+  </div>
+  <footer class="statusbar"><span>● Workspace ready</span><span>◈ Local database</span><span>↻ No background jobs</span><span class="right">Linear Algebra Fundamentals</span></footer>
+</div>
+<script>
+const pages = {
+Overview: `
+<div class="eyebrow">PERSONAL WORKSPACE</div><h1>Overview</h1><div class="subtitle">Your knowledge and learning, in one place.</div>
+<section class="section hero"><div><div class="eyebrow">CONTINUE LEARNING</div><h2>Linear Algebra Fundamentals</h2><div class="subtitle">Stage 02 · Vector Spaces</div><div class="progress"><span style="width:38%"></span></div><div class="meta">38% of planned tasks completed</div></div><button class="btn" data-go="Learning">Continue →</button></section>
+<section class="section grid-two"><div><h2>Recent Activity</h2><div class="panel"><div class="row-item"><span>Updated · Vector Space</span><span class="meta">10 min ago</span></div><div class="row-item"><span>Imported · Linear Algebra.pdf</span><span class="meta">Yesterday</span></div><div class="row-item"><span>Completed · Matrix Operations</span><span class="meta">Yesterday</span></div></div></div><div><h2>Needs Attention <span class="tag">3 items</span></h2><div class="panel"><div class="row-item"><span>Knowledge proposals</span><span class="tag">3</span></div><div class="row-item"><span>Uncertain concepts</span><span class="tag">2</span></div><div class="row-item"><span>Processing errors</span><span class="meta">None</span></div></div></div></section>
+<section class="section"><h2>Recently Opened</h2><div class="panel"><div class="row-item"><span>◇　Vector Space</span><span class="meta">Knowledge · Today</span></div><div class="row-item"><span>▤　Linear Algebra.pdf</span><span class="meta">Material · Yesterday</span></div><div class="row-item"><span>◷　Linear Algebra Fundamentals</span><span class="meta">Learning · Yesterday</span></div></div></section>`,
+Knowledge: `
+<div class="eyebrow">KNOWLEDGE / MATHEMATICS</div><h1>Knowledge Space</h1><div class="subtitle">A structured representation of what is known.</div>
+<section class="section inline-actions"><input class="field" placeholder="Search concepts..."><button class="btn" id="newConcept">+ New Concept</button></section>
+<div class="tabs"><button class="tab active">All Concepts</button><button class="tab">Recently Updated</button><button class="tab">Graph View</button></div>
+<div class="panel"><div class="row-item"><div><strong>Vector Space</strong><div class="meta">Definition · Linear Algebra</div></div><span class="tag">Verified</span></div><div class="row-item"><div><strong>Linear Independence</strong><div class="meta">Concept · Linear Algebra</div></div><span class="tag">Candidate linked</span></div><div class="row-item"><div><strong>Basis</strong><div class="meta">Concept · Linear Algebra</div></div><span class="tag">Verified</span></div><div class="row-item"><div><strong>Dimension</strong><div class="meta">Definition · Linear Algebra</div></div><span class="tag">Verified</span></div></div>
+<section class="section"><h2>Selected Concept · Vector Space</h2><div class="panel"><div class="eyebrow">DEFINITION</div><p style="line-height:1.8;font-size:13px">A vector space is a set equipped with two operations, vector addition and scalar multiplication, satisfying a collection of axioms.</p><div class="eyebrow" style="margin-top:18px">RELATED CONCEPTS</div><div class="chips"><span class="chip">Linear Combination</span><span class="chip">Field</span><span class="chip">Basis</span><span class="chip">Dimension</span></div><div class="eyebrow" style="margin-top:18px">SOURCES</div><div class="subtitle">Linear Algebra.pdf · Page 12</div></div></section>`,
+Learner: `
+<div class="eyebrow">PERSONAL KNOWLEDGE</div><h1>Learner Space</h1><div class="subtitle">What you understand, and what you can actually do.</div>
+<section class="section grid-two"><div class="panel"><div class="eyebrow">MATHEMATICS</div><div class="metric">42 <span class="subtitle" style="font-size:12px;font-weight:400">verified concepts</span></div><div class="meta">128 concepts encountered</div></div><div class="panel"><div class="eyebrow">NEEDS REVIEW</div><div class="metric">15</div><div class="meta">Concepts with review recommendations</div></div></section>
+<section class="section"><h2>Recent Learning States</h2><div class="panel"><div class="row-item"><span>Vector Space</span><span class="tag">Understanding</span></div><div class="row-item"><span>Matrix Operations</span><span class="tag">Proficient</span></div><div class="row-item"><span>Linear Independence</span><span class="tag">Introduced</span></div></div></section>
+<section class="section"><h2>Ability Profile · Vector Space</h2><div class="panel">${[['Recognize',85],['Explain',65],['Derive',42],['Apply',52],['Transfer',20]].map(([n,v])=>`<div class="bar-row"><div class="bar-label"><span>${n}</span><span class="meta">${v}%</span></div><div class="progress"><span style="width:${v}%"></span></div></div>`).join('')}<div class="meta">Illustrative assessment values. Evidence-based, not a universal mastery score.</div></div></section>`,
+Materials: `
+<div class="eyebrow">SOURCE LIBRARY</div><h1>Materials</h1><div class="subtitle">Original books, papers, documents and learning resources.</div>
+<section class="section inline-actions"><input class="field" placeholder="Search materials..."><button class="btn" id="importMaterial">＋ Import Material</button></section>
+<div class="tabs"><button class="tab active">All</button><button class="tab">Books</button><button class="tab">Papers</button><button class="tab">Websites</button></div>
+<div class="panel"><div class="row-item"><span>▤　<strong>Linear Algebra</strong><div class="meta" style="margin-left:27px">PDF · 320 pages · Indexed</div></span><span class="tag">Ready</span></div><div class="row-item"><span>▤　<strong>Deep Learning</strong><div class="meta" style="margin-left:27px">PDF · Processing formulas</div></span><span class="tag">Processing</span></div><div class="row-item"><span>▧　<strong>Attention Is All You Need</strong><div class="meta" style="margin-left:27px">Paper · 15 pages</div></span><span class="tag">Ready</span></div></div>
+<section class="section"><h2>Processing Pipeline</h2><div class="panel"><div class="row-item"><span>Text extraction</span><span class="tag">Complete</span></div><div class="row-item"><span>OCR and formula recognition</span><span class="tag">Complete</span></div><div class="row-item"><span>Full-text indexing</span><span class="tag">Complete</span></div></div></section>`,
+Learning: `
+<div class="eyebrow">LEARNING WORKSPACE</div><h1>Learning Plans</h1><div class="subtitle">Organize goals, materials, tasks and learning evidence.</div>
+<section class="section" style="display:flex;justify-content:flex-end"><button class="btn" id="newPlan">+ New Learning Plan</button></section>
+<div class="panel"><div class="eyebrow">ACTIVE PLAN</div><h2 style="font-size:18px">Linear Algebra Fundamentals</h2><div class="subtitle">Understand linear algebra and apply it to mathematical and computational problems.</div>
+<div class="tabs plan-tabs"><button class="tab active" data-tab="Overview">Overview</button><button class="tab" data-tab="Roadmap">Roadmap</button><button class="tab" data-tab="Materials">Materials</button><button class="tab" data-tab="Knowledge">Knowledge</button><button class="tab" data-tab="Sessions">Sessions</button></div>
+<div id="planTabContent"><div class="row-item"><span>Stage 01 · Foundations</span><span class="tag">Completed</span></div><div class="row-item"><span>Stage 02 · Vector Spaces</span><span class="tag">Active</span></div><div class="row-item"><span>Stage 03 · Linear Maps</span><span class="meta">Locked</span></div><section class="section"><h2>Current Tasks</h2><div class="row-item"><span>Read Chapter 2</span><span class="tag">In progress</span></div><div class="row-item"><span>Explain Linear Independence</span><span class="meta">Pending</span></div><div class="row-item"><span>Complete exercises</span><span class="meta">Pending</span></div></section></div></div>`,
+Agent: `
+<div class="eyebrow">AGENT OPERATIONS</div><h1>Agent Workspace</h1><div class="subtitle">Research, analysis, knowledge extraction and learning support.</div>
+<section class="section"><h2>Current Tasks</h2><div class="panel"><div class="row-item"><span><strong>Analyze Chapter 2</strong><div class="meta">Extract concepts and identify prerequisites</div></span><span class="tag">Completed</span></div><div class="row-item"><span><strong>Review knowledge consistency</strong><div class="meta">Compare definitions across sources</div></span><span class="tag">Running</span></div><div class="row-item"><span><strong>Find learning resources</strong><div class="meta">Open educational resources</div></span><span class="meta">Queued</span></div></div></section>
+<section class="section"><h2>Agent Capabilities</h2><div class="grid-two"><div class="panel">⌕ <strong>Research</strong><p class="subtitle">Find and compare authoritative sources.</p></div><div class="panel">◇ <strong>Knowledge</strong><p class="subtitle">Extract concepts and detect relationships.</p></div><div class="panel">◷ <strong>Learning</strong><p class="subtitle">Plan, explain and assess learning.</p></div><div class="panel">↻ <strong>Maintenance</strong><p class="subtitle">Detect duplicates and inconsistencies.</p></div></div></section>`,
+Proposals: `
+<div class="eyebrow">KNOWLEDGE GOVERNANCE</div><h1>Proposals</h1><div class="subtitle">Review changes proposed by the Agent before they enter the formal Wiki.</div>
+<div class="tabs"><button class="tab active">Pending <span class="tag">3</span></button><button class="tab">Approved</button><button class="tab">Rejected</button><button class="tab">Applied</button></div>
+<div class="panel"><div class="row-item"><span><strong>Create Concept · Linear Independence</strong><div class="meta">Source: Linear Algebra.pdf · Page 28</div></span><span class="tag">New concept</span></div><div class="row-item"><span><strong>Update Page · Vector Space</strong><div class="meta">Add a more precise definition</div></span><span class="tag">Update</span></div><div class="row-item"><span><strong>Create Relationship · Basis</strong><div class="meta">Derived from linear independence</div></span><span class="tag">Relationship</span></div></div>
+<section class="section"><h2>Selected Proposal</h2><div class="panel"><div class="eyebrow">PROPOSED CHANGE</div><h2>Update Vector Space</h2><div class="subtitle">Agent suggests adding a source-backed clarification to the formal definition.</div><div class="inline-actions" style="margin-top:18px"><button class="btn" id="acceptProposal">Accept</button><button class="btn-secondary" id="rejectProposal">Reject</button><button class="btn-secondary">Defer</button></div></div></section>`,
+Settings: `
+<div class="eyebrow">PREFERENCES</div><h1>Settings</h1><div class="subtitle">Configure your workspace and local environment.</div>
+<section class="section panel"><div class="row-item"><span><strong>Appearance</strong><div class="meta">Theme, typography and layout</div></span><span>›</span></div><div class="row-item"><span><strong>Workspace</strong><div class="meta">Storage location and backups</div></span><span>›</span></div><div class="row-item"><span><strong>AI and Agents</strong><div class="meta">Model provider and permissions</div></span><span>›</span></div><div class="row-item"><span><strong>Reading</strong><div class="meta">PDF, formulas and OCR preferences</div></span><span>›</span></div><div class="row-item"><span><strong>Privacy</strong><div class="meta">Local-first and external access</div></span><span>›</span></div></section>`
+};
+
+const main = document.getElementById('mainContent');
+function render(page){
+  main.innerHTML = pages[page] || pages.Overview;
+  document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
+  main.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.go)));
+  main.querySelectorAll('.plan-tabs [data-tab]').forEach(b=>b.addEventListener('click',()=>{
+    main.querySelectorAll('.plan-tabs .tab').forEach(t=>t.classList.toggle('active',t===b));
+    const content=document.getElementById('planTabContent');
+    const tab=b.dataset.tab;
+    const views={
+      Overview:`<div class="row-item"><span>Stage 01 · Foundations</span><span class="tag">Completed</span></div><div class="row-item"><span>Stage 02 · Vector Spaces</span><span class="tag">Active</span></div><div class="row-item"><span>Stage 03 · Linear Maps</span><span class="meta">Locked</span></div><section class="section"><h2>Current Tasks</h2><div class="row-item"><span>Read Chapter 2</span><span class="tag">In progress</span></div><div class="row-item"><span>Explain Linear Independence</span><span class="meta">Pending</span></div></section>`,
+      Roadmap:`<h3>Knowledge Roadmap</h3><div class="row-item">Foundations <span class="tag">Completed</span></div><div class="row-item">Vector Spaces <span class="tag">Active</span></div><div class="row-item">Linear Independence <span class="meta">Next</span></div><div class="row-item">Basis and Dimension <span class="meta">Upcoming</span></div><section class="section"><h3>Task Dependencies</h3><div class="empty">Read Chapter 2 → Understand Linear Combinations → Explain Linear Independence → Complete Exercises</div></section>`,
+      Materials:`<div class="row-item">Linear Algebra.pdf <span class="tag">Imported</span></div><div class="row-item">Exercise Workbook <span class="tag">Available</span></div>`,
+      Knowledge:`<h3>Target Concepts</h3><div class="row-item">Vector Space <span class="tag">Learning</span></div><div class="row-item">Linear Independence <span class="tag">Not started</span></div><div class="row-item">Basis <span class="meta">Prerequisite-linked</span></div><section class="section"><h3>Working Notes</h3><div class="empty">No working notes yet. Notes created here do not automatically modify the formal Wiki.</div></section>`,
+      Sessions:`<div class="row-item">Nov 11 · Read Chapter 2 <span class="meta">35 min</span></div><div class="row-item">Nov 10 · Matrix Operations <span class="meta">50 min</span></div>`
+    };
+    content.innerHTML=views[tab];
+  }));
+  const newPlan=document.getElementById('newPlan');
+  if(newPlan)newPlan.addEventListener('click',()=>alert('Prototype action: open the Learning Plan creation flow.'));
+  const newConcept=document.getElementById('newConcept');
+  if(newConcept)newConcept.addEventListener('click',()=>alert('Prototype action: create a Knowledge Concept.'));
+  const importBtn=document.getElementById('importMaterial');
+  if(importBtn)importBtn.addEventListener('click',()=>alert('Prototype action: open the material import dialog.'));
+  const accept=document.getElementById('acceptProposal');
+  if(accept)accept.addEventListener('click',()=>{accept.textContent='Accepted';accept.disabled=true;});
+  const reject=document.getElementById('rejectProposal');
+  if(reject)reject.addEventListener('click',()=>{reject.textContent='Rejected';reject.disabled=true;});
+}
+document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>render(b.dataset.page)));
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.go)));
+document.getElementById('themeToggle').addEventListener('click',()=>{
+  const app=document.getElementById('app');
+  app.dataset.theme=app.dataset.theme==='dark'?'light':'dark';
+});
+document.getElementById('agentToggle').addEventListener('click',()=>document.getElementById('agentPanel').classList.toggle('hidden'));
+document.getElementById('settingsShortcut').addEventListener('click',()=>render('Settings'));
+document.getElementById('searchOpen').addEventListener('click',()=>{
+  const term=prompt('Search your workspace (prototype):');
+  if(term)alert('Search prototype: '+term);
+});
+document.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.getElementById('searchOpen').click();}
+});
+render('Overview');
+</script>
+</body>
+</html>

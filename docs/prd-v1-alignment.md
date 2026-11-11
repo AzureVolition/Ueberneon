@@ -381,11 +381,28 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 `undo_refuses_when_the_page_changed_after_applying`、`undo_refuses_a_pending_proposal`、
 `proposals_show_a_diff_and_can_be_undone`。
 
+### UI-1-A 应用外壳（Phase 1）✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 设计令牌（浅/深色） | ✅ | `apps/desktop/src/app/theme.rs`：`color_theme`、`DesignTokens` |
+| 三栏布局 + 可拖拽 / 折叠 | ✅ | `app/shell/mod.rs`：`render_shell` |
+| 顶栏 + 全局搜索入口 | ✅ | `app/shell/app_bar.rs` |
+| 主导航（知识与学习者同级） | ✅ | `app/shell/navigation.rs` |
+| 工作区标签（可开关，概览常驻） | ✅ | `app/shell/tabs.rs`、`go_to` / `close_tab` |
+| Agent 面板（上下文 + 四页签） | ✅ | `app/shell/agent_panel.rs` |
+| 概览 / 设置 | ✅ | `app/pages/overview.rs`、`app/pages/settings.rs` |
+| 知识 / 材料页面组合 | ✅ | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
+| 测试 | ✅ | `shell_navigation_tabs_and_layout_toggles` 等；bin 测试 35 个全过 |
+
+**未做**：文档级标签、命令面板（⌘K）、布局偏好持久化、跨类型全局搜索、
+后台任务失败态。详见 `docs/refactor-plan.md` §14.2。
+
 ---
 
 ## 七、本文档不覆盖的内容
 
-- 视觉设计（配色、字体、动效）
+- 视觉设计（配色、字体、动效）——见 `docs/personal-knowledge-os-ui-prototype.html`
 - Prompt 工程细节
 - 向量检索选型（Phase 8）
 - 多设备同步（非目标）
