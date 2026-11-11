@@ -3118,8 +3118,42 @@ impl WorkspaceView {
                                         ph_pt,
                                     ) {
                                         page.chars = Arc::new(ocr.chars);
-                                        // 行几何的回填在下一步接入。
-                                        let _ = ocr.lines;
+                                        // 只在真正跑过模型时回填：命中缓存说明
+                                        // 之前已经写过，重复写只会白占一次事务。
+                                        if ocr.fresh && !ocr.lines.is_empty() {
+                                            let text = ocr
+                                                .lines
+                                                .iter()
+                                                .map(|line| line.text.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            let boxes: Vec<ueberneon_material::LineBox> = ocr
+                                                .lines
+                                                .iter()
+                                                .map(|line| ueberneon_material::LineBox {
+                                                    rect: ueberneon_material::Rect {
+                                                        x: line.x0 as f32,
+                                                        y: line.y0 as f32,
+                                                        width: (line.x1 - line.x0) as f32,
+                                                        height: (line.y1 - line.y0) as f32,
+                                                    },
+                                                    text: line.text.clone(),
+                                                })
+                                                .collect();
+                                            // 失败只丢日志：扫描页已经能选中了，
+                                            // 检索回填不该把这一页的加载搞崩。
+                                            if let Err(e) = service.fill_page_text_from_ocr(
+                                                &load_material_id,
+                                                index + 1,
+                                                &text,
+                                                &boxes,
+                                            ) {
+                                                eprintln!(
+                                                    "[pkos] 回填扫描页 OCR 文本失败（第 {} 页）: {e}",
+                                                    index + 1
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                                 pages.push(page);
