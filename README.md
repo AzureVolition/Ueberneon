@@ -102,6 +102,26 @@ cargo run
 
 首次运行后，数据将存储在 `~/.ueberneon/` 目录下。
 
+### 可选运行时
+
+新工作台（`apps/desktop`）有两处能力依赖外部运行时，**缺了只降级，不影响使用**：
+
+| 能力 | 依赖 | 缺失时的表现 |
+|---|---|---|
+| 推导的代数校验 | `python3` + `sympy` | 推导状态保持 `unverified`，不假装通过 |
+| Wiki 正文公式渲染 | `node` + MathJax（`scripts/setup-math.sh` 一次性安装） | 公式显示 LaTeX 原文，正文顶部标注「N 个公式未渲染」 |
+
+```bash
+scripts/setup-math.sh      # 把 mathjax-full 装到 ~/.ueberneon/knowledge-os/sidecars/math
+```
+
+启动三栏工作台：
+
+```bash
+scripts/dev-desktop.sh                 # 或 cargo run -p ueberneon-desktop
+scripts/dev-desktop.sh <path.pdf>      # 指定材料
+```
+
 ## 项目结构
 
 ```

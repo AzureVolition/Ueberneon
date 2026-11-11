@@ -219,7 +219,9 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 | 预览跟随编辑器 | `page_source` 读 `editor` 而非磁盘 |
 | 测试 | `read_and_edit_views_both_paint`（真画一帧）、`rendered_page_never_contains_its_frontmatter`、`page_opens_in_read_mode_and_previews_unsaved_edits` |
 
-**未做**：公式渲染（`$...$` 仍是原文）、阅读模式的目录/锚点。
+| 公式渲染 | `ueberneon-math`：MathJax 长驻 sidecar（`crates/math`，`scripts/setup-math.sh` 装运行时）→ SVG → `ImageFormat::Svg` 图片；失败保留 LaTeX 原文并在顶部标注原因 |
+
+**未做**：行内公式的基线对齐（由 TextView 的图片布局决定）、阅读模式的目录/锚点。
 
 ### 3-A 收尾 Material（Phase 3 补完）— 已完成，除「页面上高亮命中」
 

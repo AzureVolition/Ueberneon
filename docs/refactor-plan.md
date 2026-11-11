@@ -440,7 +440,20 @@ Phase 0 的 `TextView` spike 在换编辑器时丢了，Wiki 正文只能看到�
 `rendered_page_never_contains_its_frontmatter`、
 `page_opens_in_read_mode_and_previews_unsaved_edits`。
 
-**仍未做**：公式渲染（`$...$` 仍是文字本身）；阅读模式无目录/锚点跳转。
+**仍未做**：阅读模式无目录/锚点跳转。
+
+### 12.7 公式渲染（2026-11-11）
+
+| 项 | 实现 |
+|---|---|
+| 排版 | `crates/math`：长驻 `node` 跑 MathJax（与 `crates/verify` 跑 SymPy 同一套 sidecar 取舍） |
+| 扫描 | `latex::split` 保守：代码围栏 / 行内代码 / `\$` 逃逸不算公式，`$5 到 $10` 不是公式 |
+| 进渲染器 | 公式 → `![](math://<id>)` → `image_source` → `ImageFormat::Svg`，GPUI 用自己的 resvg 栅格化 |
+| 尺寸/颜色 | 按字号把 viewBox 换算成 px；`currentColor` 换成主题前景色 |
+| 失败 | 保留 `$tex$` 原文 + 顶部「N 个公式未渲染（原因）」 |
+| 测试 | `crates/math` 11 个（含真 MathJax 渲染）；`formulas_become_images_and_failures_keep_their_source` 断言 SVG 能被 GPUI 栅格化 |
+
+**限制**：行内公式的基线由 TextView 的图片布局决定；显示级公式无编号。
 
 ---
 
