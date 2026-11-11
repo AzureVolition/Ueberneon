@@ -1409,6 +1409,41 @@ impl Store {
         Ok(rows)
     }
 
+    /// Blocks belonging to one page of a material, in reading order.
+    ///
+    /// Separate from `list_blocks` on purpose: the Agent's chat context only
+    /// needs the page the user is looking at, and materialising an entire book
+    /// (hundreds of pages of text) to filter it in Rust is the difference
+    /// between a quick question and a multi-megabyte read.
+    ///
+    /// The `json_extract` expression must stay spelled exactly like this to hit
+    /// `idx_blocks_page` (see migration 0008).
+    pub fn blocks_in_page(&self, material_id: &str, page: u32) -> Result<Vec<MaterialBlock>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order
+             FROM document_blocks b
+             JOIN processing_runs r ON r.id = b.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
+             WHERE v.material_id = ?1
+               AND json_extract(b.locator_json, '$.page') = ?2
+             ORDER BY b.block_order",
+        )?;
+        let rows = stmt
+            .query_map(params![material_id, page], |row| {
+                Ok(MaterialBlock {
+                    id: row.get(0)?,
+                    processing_run_id: row.get(1)?,
+                    block_type: row.get(2)?,
+                    content: row.get(3)?,
+                    locator_json: row.get(4)?,
+                    block_order: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Substring search over parsed block text (CJK-safe; see `search_concepts`).
     pub fn search_blocks(&self, query: &str) -> Result<Vec<MaterialBlock>> {
         let q = query.trim();

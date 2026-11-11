@@ -1,0 +1,6 @@
+{
+  "startupModel": {
+    "model": "deepseek/deepseek-flash",
+    "thinkingLevel": "high"
+  }
+}

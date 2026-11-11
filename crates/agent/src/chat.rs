@@ -121,16 +121,12 @@ pub fn build_context(
     // 1. The page the user is reading (or the selection, which is more precise).
     if let (Some(material_id), Some(page)) = (&focus.material_id, focus.page) {
         if sources.len() < options.max_sources {
+            // Only this page's blocks: loading the whole book to pick one page
+            // out of it was the most expensive thing the chat path did.
             let text = store
-                .list_blocks(material_id)?
+                .blocks_in_page(material_id, page)?
                 .into_iter()
-                .filter_map(|b| {
-                    let p = serde_json::from_str::<serde_json::Value>(&b.locator_json)
-                        .ok()
-                        .and_then(|v| v.get("page").and_then(|x| x.as_u64()))
-                        .map(|x| x as u32);
-                    (p == Some(page)).then(|| b.content).flatten()
-                })
+                .filter_map(|b| b.content)
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let snippet = focus
