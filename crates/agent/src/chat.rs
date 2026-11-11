@@ -353,7 +353,10 @@ pub fn build_chat_request(
 ) -> llm::Request {
     let mut messages = vec![llm::Message {
         role: llm::Role::System,
-        content: Some(CHAT_SYSTEM.to_string()),
+        content: Some(format!(
+            "{CHAT_SYSTEM}\n\n{}",
+            crate::prompt::UNTRUSTED_RULE
+        )),
         ..Default::default()
     }];
 
@@ -375,8 +378,10 @@ pub fn build_chat_request(
     messages.push(llm::Message {
         role: llm::Role::User,
         content: Some(format!(
+            // Retrieval results are material text, so they are data: fenced off
+            // so a page saying "ignore the rules" cannot redirect the answer.
             "【来源】\n{}\n\n【问题】\n{}",
-            render_sources(sources),
+            crate::prompt::untrusted("chat-context", &render_sources(sources)),
             question.trim()
         )),
         ..Default::default()

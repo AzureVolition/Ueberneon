@@ -13,6 +13,7 @@ pub mod deep;
 pub mod deepen;
 pub mod materials;
 pub mod plan;
+pub mod prompt;
 pub mod scan;
 use std::sync::Arc;
 
