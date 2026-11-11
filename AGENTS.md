@@ -115,9 +115,11 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 ### 2.7 数据库连接锁不可重入
 
-`Store::conn()` 用 `try_lock` 而不是 `lock`：重入会**立刻 panic 并给出提示**，而不是永久挂死。写新方法时，如果要在循环里逐条查附加数据，先把外层 guard 用 `{ }` 作用域释放掉。
+`Store::conn()` 用 `lock()` + 一个 thread-local 重入标记：**同线程重入会立刻 panic 并给出提示**，而不是永久挂死；**跨线程争用正常阻塞**——后台扫描和 UI 线程共用同一个 `Arc<Store>`，阻塞是预期行为。
 
-这个坑已经踩过两次（`list_materials`、`proposed_relations`）。
+（曾经用过 `try_lock`，那样会把正常的跨线程争用误判成重入，已经改掉。）
+
+写新方法时，如果要在循环里逐条查附加数据，先把外层 guard 用 `{ }` 作用域释放掉。这个坑已经踩过两次（`list_materials`、`proposed_relations`）。
 
 ### 2.8 迁移是只追加的
 
@@ -140,8 +142,11 @@ ueberneon/
 │   ├── knowledge/         # KnowledgeService
 │   ├── learner/           # LearnerService
 │   ├── material/          # DocumentBlock / SourceLocator / DocumentParser
-│   ├── agent/             # AgentTools / ProposalService / CurationPolicy
-│   └── pdf/               # PDFium FFI（渲染 + 字符盒）
+│   ├── agent/             # AgentTools / ProposalService / CurationPolicy / 各层 workflow
+│   ├── pdf/               # PDFium FFI（渲染 + 字符盒）
+│   ├── ocr/               # UniMERNet ONNX 公式识别
+│   ├── providers/         # 合法材料来源（Project Gutenberg / OpenStax）
+│   └── verify/            # SymPy 侧进程，推导步骤代数校验
 ├── migrations/            # SQLite schema
 ├── src/                   # 旧代码（Legacy，保留不删）
 │   ├── llm/  pdf/  page_ocr/  formula_ocr/  permission/  tools/  ui/
