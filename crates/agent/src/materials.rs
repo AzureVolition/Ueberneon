@@ -42,15 +42,21 @@ pub async fn download_and_import(
     candidate: &MaterialCandidate,
 ) -> Result<ImportedMaterial> {
     let acquired = ueberneon_providers::acquire_candidate(candidate, None).await?;
-    let path: PathBuf = std::env::temp_dir().join(&acquired.file_name);
+
+    // The provider's file name is untrusted input (it may carry `/`, `..` or
+    // arbitrary length) and must never decide where we write. Only its
+    // extension is kept — `import` sniffs it to decide what the file is — and
+    // the rest of the name is generated locally.
+    let path: PathBuf = std::env::temp_dir().join(temp_file_name(&acquired.file_name));
     let bytes = acquired.bytes;
     let title = acquired.title.clone();
+    let import_title = title.clone();
 
     let service = service.clone();
     let report = tokio::task::spawn_blocking(move || {
         std::fs::write(&path, &bytes)
             .with_context(|| format!("写入临时文件失败: {}", path.display()))?;
-        let report = service.import(&path);
+        let report = service.import_titled(&path, Some(&import_title));
         // The original now lives in the workspace; the temp copy is disposable.
         let _ = std::fs::remove_file(&path);
         report
@@ -66,6 +72,29 @@ pub async fn download_and_import(
     })
 }
 
+/// A safe temp-file name that keeps only the extension of `original`.
+///
+/// `original` comes from a remote provider: taking its last path component is
+/// not enough (`..` is a component), so the stem is discarded entirely and only
+/// ASCII-alphanumeric extension characters are kept.
+fn temp_file_name(original: &str) -> String {
+    let ext: String = original
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != original)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let stem = ueberneon_storage::Store::next_id("download");
+    if ext.is_empty() {
+        stem
+    } else {
+        format!("{stem}.{}", ext.to_ascii_lowercase())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +102,39 @@ mod tests {
     /// The temp-file round trip is the only part testable without a network:
     /// `acquire` is exercised through provider tests; here we just make sure the
     /// download-and-import helper types line up.
+    /// The provider decides the file name, so it must never decide the path.
+    #[test]
+    fn temp_file_names_are_generated_locally() {
+        for hostile in [
+            "../../etc/passwd",
+            "/etc/passwd",
+            "a/b.pdf",
+            "..",
+            ".hidden",
+            "no-extension",
+            "file.",
+        ] {
+            let name = temp_file_name(hostile);
+            assert!(!name.is_empty(), "empty temp name for {hostile:?}");
+            assert!(
+                !name.contains('/') && !name.contains('\\'),
+                "{hostile:?} produced a path separator: {name}"
+            );
+            assert_ne!(name, ".");
+            assert_ne!(name, "..");
+            assert_eq!(
+                std::path::Path::new(&name).components().count(),
+                1,
+                "{hostile:?} produced a multi-component name: {name}"
+            );
+        }
+
+        // Only the extension survives, and only its alphanumeric characters.
+        assert!(temp_file_name("84.txt.utf-8").ends_with(".utf8"));
+        assert!(temp_file_name("book.pdf").ends_with(".pdf"));
+        assert!(!temp_file_name("book.p/d?f").contains('/'));
+    }
+
     #[test]
     fn search_query_respects_the_limit() {
         let q = MaterialSearchQuery::new("线性代数").with_limit(3);

@@ -328,6 +328,16 @@ impl MaterialService {
     /// original, (5) insert rows, (6) parse. A parse failure leaves a stored
     /// original plus a `Partial`/`Failed` run, never a half-written material.
     pub fn import(&self, source: &Path) -> Result<ImportReport> {
+        self.import_titled(source, None)
+    }
+
+    /// Import with an explicit title.
+    ///
+    /// The file name is not always a name: a download lands in a temp file
+    /// called `84.txt.utf-8` or a random slug, and using its stem as the title
+    /// produces a library entry nobody can recognize. The caller that *does*
+    /// know the title (a provider search result) passes it here.
+    pub fn import_titled(&self, source: &Path, title: Option<&str>) -> Result<ImportReport> {
         if !source.is_file() {
             return Err(anyhow!("文件不存在: {}", source.display()));
         }
@@ -363,11 +373,17 @@ impl MaterialService {
             .parse(source)
             .map_err(|e| anyhow!("无法解析为 PDF，导入已取消: {e}"))?;
 
-        let title = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        let title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                source
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "未命名材料".to_string());
 
         // Stable on-disk location keyed by material id, never by file name.

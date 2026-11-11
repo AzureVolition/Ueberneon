@@ -318,3 +318,39 @@ fn pdf_outline_produces_nested_sections() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The file name is not always a usable title. A downloaded file is called
+/// `84.txt.utf-8` or a random slug; the caller that knows the real title passes
+/// it in, and the library entry is recognizable.
+#[test]
+fn import_uses_the_explicit_title_when_given() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+
+    // A temp file whose *name* carries no meaning.
+    let temp = dir.join("download-9f3a.pdf");
+    std::fs::copy(fixture("sample-cjk.pdf"), &temp).unwrap();
+
+    let report = service
+        .import_titled(&temp, Some("  线性代数讲义  "))
+        .expect("import");
+    assert_eq!(report.material.title, "线性代数讲义", "title is trimmed");
+
+    // Dedupe is by content, not by title: importing the same bytes again
+    // returns the existing material instead of renaming it.
+    let report_same = service
+        .import_titled(&temp, Some("另一个标题"))
+        .expect("re-import");
+    assert!(report_same.reused);
+    assert_eq!(report_same.material.id, report.material.id);
+    assert_eq!(report_same.material.title, "线性代数讲义");
+
+    // A blank title falls back to the file stem rather than producing an
+    // unnamed material. Different bytes, so this is a fresh material.
+    let temp2 = dir.join("fallback-name.pdf");
+    std::fs::copy(fixture("sample-searchable.pdf"), &temp2).unwrap();
+    let report2 = service.import_titled(&temp2, Some("   ")).unwrap();
+    assert_eq!(report2.material.title, "fallback-name");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
