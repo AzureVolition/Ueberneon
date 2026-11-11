@@ -460,8 +460,10 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 渲染/显示比例拆分 | ✅ | `render_scale_for`；`wide_pages_are_downsampled_but_never_below_1x` |
 | 文字层几何缓存 | ✅ | `page_cache::load_chars`；`chars_roundtrip` |
 | PDF 书签回退目录 | ✅ | `OutlineEntry` + `doc.bookmarks()` |
+| 连续滚动阅读 | ✅ | 全书占位 + 可视范围加载；`on_reader_scroll` / `load_page_range` |
+| 页面尺寸缓存 | ✅ | `pages.json`；`metrics_roundtrip` |
 
-**参考旧 Dioxus 但未做**：连续滚动 + 滚动锚点、目录折叠、页面 OCR 兜底、
+**参考旧 Dioxus 但未做**：占位虚拟化、缩放页内锚点、目录折叠、页面 OCR 兜底、
 图片解码结果缓存。详见 `docs/refactor-plan.md` §18.4。
 
 ---
