@@ -50,6 +50,28 @@ pub enum CenterPane {
     Learning,
 }
 
+/// How the centre pane presents the selected concept's body.
+///
+/// The Wiki body is Markdown and lives in the filesystem, so *reading* it should
+/// not mean reading its source. `Read` renders it; `Edit` keeps the raw editor
+/// because that is the only way to write Markdown by hand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageMode {
+    Read,
+    Edit,
+}
+
+/// Markdown source actually handed to the renderer.
+///
+/// `page_body` already strips the YAML frontmatter when it loads a page, but the
+/// editor is free text: a pasted page or a hand-written `---` block would
+/// otherwise render as a horizontal rule plus a metadata list, which looks like
+/// content but is not. Strip it defensively.
+fn renderable_body(body: &str) -> &str {
+    let (_, stripped) = ueberneon_storage::markdown::split_frontmatter(body);
+    stripped.trim_start_matches('\n')
+}
+
 pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
@@ -331,6 +353,8 @@ pub struct WorkspaceView {
     llm_label: Option<String>,
 
     center: CenterPane,
+    /// Read renders the page's Markdown, Edit opens the raw editor.
+    page_mode: PageMode,
     status: String,
     dirty: bool,
 }
@@ -429,6 +453,9 @@ impl WorkspaceView {
             import_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
             center: CenterPane::Wiki,
+            // Reading is the default: the Wiki is mostly written by the Agent and
+            // approved by the user, so the common visit is "read what is here".
+            page_mode: PageMode::Read,
             status: String::new(),
             dirty: false,
         };
@@ -603,6 +630,8 @@ impl WorkspaceView {
                 self.reload(window, cx);
                 if let Some(ix) = self.rows.iter().position(|r| r.concept.id == concept.id) {
                     self.select(ix, window, cx);
+                    // A brand-new page is empty; reading it helps nobody.
+                    self.page_mode = PageMode::Edit;
                 }
             }
             Err(e) => self.status = format!("创建失败: {e}"),
@@ -2693,20 +2722,32 @@ impl WorkspaceView {
                     )
                     .when(is_wiki, |this| {
                         this.child(
-                            Button::new("save")
-                                .small()
-                                .label("保存")
-                                .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
+                            h_flex()
+                                .gap_1()
+                                .child(self.page_mode_button("阅读", PageMode::Read, cx))
+                                .child(self.page_mode_button("编辑", PageMode::Edit, cx)),
+                        )
+                        // Unsaved edits stay visible in read mode, so the way to
+                        // save them must stay visible too — hiding 保存 with the
+                        // editor would strand the change.
+                        .when(self.dirty, |this| {
+                            this.child(div().text_color(theme.yellow).child("未保存"))
+                        })
+                        .when(
+                            self.page_mode == PageMode::Edit || self.dirty,
+                            |this| {
+                                this.child(
+                                    Button::new("save")
+                                        .small()
+                                        .label("保存")
+                                        .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
+                                )
+                            },
                         )
                     }),
             )
             .child(if is_wiki {
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .p_2()
-                    .child(Textarea::new(&self.editor).h_full())
-                    .into_any_element()
+                self.page_body_view(cx)
             } else if self.center == CenterPane::Candidates {
                 self.candidates_view(cx)
             } else if self.center == CenterPane::Relations {
@@ -2726,6 +2767,75 @@ impl WorkspaceView {
                     .child(self.material_view(cx))
                     .into_any_element()
             })
+    }
+
+    /// Markdown source actually shown in `PageMode::Read`.
+    ///
+    /// Reads the editor rather than the saved page: previewing the file would
+    /// silently hide unsaved edits, and the user would see the save "fail to
+    /// apply" after switching modes.
+    fn page_source(&self, cx: &mut Context<Self>) -> String {
+        let body = self.editor.read(cx).value().to_string();
+        renderable_body(&body).to_string()
+    }
+
+    fn page_body_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = self.page_source(cx);
+        match self.page_mode {
+            PageMode::Edit => div()
+                .flex_1()
+                .overflow_hidden()
+                .p_2()
+                .child(Textarea::new(&self.editor).h_full())
+                .into_any_element(),
+            PageMode::Read if body.trim().is_empty() => div()
+                .flex_1()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .child("这个页面还是空的。切到「编辑」开始写，或让 Agent 提出内容后审批。")
+                .into_any_element(),
+            PageMode::Read => div()
+                .flex_1()
+                .overflow_hidden()
+                .p_4()
+                .child(
+                    gpui_kit::component::text::TextView::markdown(
+                        ElementId::Name("page-markdown".into()),
+                        body,
+                    )
+                    .selectable(true)
+                    .scrollable(true),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn set_page_mode(&mut self, mode: PageMode, cx: &mut Context<Self>) {
+        self.page_mode = mode;
+        cx.notify();
+    }
+
+    fn page_mode_button(
+        &self,
+        label: &'static str,
+        mode: PageMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let active = self.page_mode == mode;
+        div()
+            .id(label)
+            .px_2()
+            .py_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(active, |this| {
+                this.bg(theme.muted).text_color(theme.foreground)
+            })
+            .when(!active, |this| this.text_color(theme.muted_foreground))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_page_mode(mode, cx)))
     }
 
     fn tab_button(
@@ -5421,6 +5531,16 @@ mod ui_tests {
         (cx, handle, dir)
     }
 
+    /// Paint one frame of the workspace.
+    ///
+    /// In tests the window's root *is* the `WorkspaceView`, so a plain
+    /// `window.draw` runs its `render` — which is what actually exercises the
+    /// Markdown text view.
+    fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
+        gpui::VisualTestContext::from_window(handle.into(), cx)
+            .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
     fn index_of(view: &WorkspaceView, material_id: &str) -> usize {
         view.materials
             .iter()
@@ -5622,6 +5742,111 @@ mod ui_tests {
                 assert_eq!(view.hits[0].material_id, "mat-b");
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pasted page or a hand-written block must not render its frontmatter as
+    /// content (a `---` rule plus a metadata list) — the frontmatter is a mirror
+    /// of the database row, not part of the page.
+    #[test]
+    fn rendered_page_never_contains_its_frontmatter() {
+        let raw = "---\nid: concept-1\ntitle: 特征值\n---\n\n# 特征值\n\n正文\n";
+        assert_eq!(renderable_body(raw), "# 特征值\n\n正文\n");
+        // Idempotent on a body that never had frontmatter.
+        assert_eq!(renderable_body("# 标题\n"), "# 标题\n");
+    }
+
+    /// The page opens as readable Markdown, and the reader shows what the editor
+    /// currently holds — not the last saved file.
+    #[test]
+    fn page_opens_in_read_mode_and_previews_unsaved_edits() {
+        let (mut cx, handle, dir) = ui("page-mode");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+
+                assert_eq!(
+                    view.page_mode,
+                    PageMode::Edit,
+                    "a brand-new empty page should open in the editor"
+                );
+
+                view.editor.update(cx, |state, cx| {
+                    state.set_value("---\nid: x\n---\n\n# 特征值\n\n未保存的段落", window, cx)
+                });
+                view.dirty = true;
+                view.set_page_mode(PageMode::Read, cx);
+
+                let source = view.page_source(cx);
+                assert!(
+                    source.starts_with("# 特征值"),
+                    "frontmatter must be stripped, got {source:?}"
+                );
+                assert!(
+                    source.contains("未保存的段落"),
+                    "preview must follow the editor, not the saved file"
+                );
+
+                // Leaving read mode restores the raw text untouched: preview is a
+                // view, not a round-trip through a renderer.
+                let before = view.editor.read(cx).value().to_string();
+                view.set_page_mode(PageMode::Edit, cx);
+                assert_eq!(view.editor.read(cx).value().to_string(), before);
+                assert!(view.dirty, "switching modes must not clear the dirty flag");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rendering the read view must actually paint, not just compile.
+    ///
+    /// `TextView::markdown` depends on the app-level text-view defaults that
+    /// `gpui_kit::init` installs; missing them is the kind of wiring that type
+    /// checks and then panics on the first frame.
+    #[test]
+    fn read_and_edit_views_both_paint() {
+        let (mut cx, handle, dir) = ui("paint");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                view.editor.update(cx, |state, cx| {
+                    state.set_value(
+                        "# 特征值\n\n> 由 Agent 生成，尚未验证\n\n| 项 | 值 |\n|---|---|\n| a | 1 |\n\n```\nAv = λv\n```\n",
+                        window,
+                        cx,
+                    )
+                });
+            })
+            .unwrap();
+
+        // Edit mode paints the raw editor.
+        paint(handle, &mut cx);
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.set_page_mode(PageMode::Read, cx)
+            })
+            .unwrap();
+
+        // Read mode paints parsed Markdown (heading, quote, table, code block).
+        paint(handle, &mut cx);
+
+        // An empty page paints the hint instead of an empty renderer.
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.editor
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            })
+            .unwrap();
+        paint(handle, &mut cx);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
