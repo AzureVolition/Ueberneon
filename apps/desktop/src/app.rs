@@ -273,6 +273,11 @@ impl Services {
         // file write and the DB commit. Best-effort: cleanup must not block the
         // app from opening.
         let _ = store.sweep_orphan_pages();
+        // A process that died mid-import leaves runs claiming to be running
+        // forever; nothing else would ever close them.
+        if let Err(e) = store.fail_stale_runs() {
+            eprintln!("[pkos] 清理僵死的导入任务失败: {e}");
+        }
         let (verifier, verifier_label) = build_verifier(&root);
         let (math, math_label) = build_math(&root);
         Ok(Self {
@@ -477,6 +482,8 @@ pub struct WorkspaceView {
     /// True while a material import (hash + parse + rows) is in flight.
     importing: bool,
     import_task: Option<gpui::Task<()>>,
+    /// Pumps page-progress messages into the status bar during an import.
+    import_progress_task: Option<gpui::Task<()>>,
     llm_label: Option<String>,
 
     center: CenterPane,
@@ -585,6 +592,7 @@ impl WorkspaceView {
             curate_task: None,
             importing: false,
             import_task: None,
+            import_progress_task: None,
             llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
             center: CenterPane::Wiki,
             // Reading is the default: the Wiki is mostly written by the Agent and
@@ -881,9 +889,23 @@ impl WorkspaceView {
         cx.notify();
 
         let service = self.material.clone();
+        // Progress channel: the parse runs on a blocking thread, the status bar
+        // lives on the UI thread, so progress has to travel.
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, u32)>();
         self.import_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { service.import(&path) })
+                .background_spawn(async move {
+                    // One message per 25 pages: a 5400-page book would otherwise
+                    // repaint the header 5400 times.
+                    let mut last_sent = 0u32;
+                    let mut report = |done: u32, total: u32| {
+                        if done == total || done.saturating_sub(last_sent) >= 25 {
+                            last_sent = done;
+                            let _ = progress_tx.send((done, total));
+                        }
+                    };
+                    service.import_with_progress(&path, None, &mut report)
+                })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
@@ -922,6 +944,19 @@ impl WorkspaceView {
                 }
                 cx.notify();
             });
+        }));
+
+        self.import_progress_task = Some(cx.spawn(async move |this, cx| {
+            while let Some((done, total)) = progress_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    // A late message must not overwrite the final summary.
+                    if !this.importing {
+                        return;
+                    }
+                    this.status = format!("正在导入 {done}/{total} 页 …");
+                    cx.notify();
+                });
+            }
         }));
     }
 
