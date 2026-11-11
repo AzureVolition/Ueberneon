@@ -74,6 +74,23 @@ pub struct Rect {
 /// Always bound to a specific `material_version`: replacing the file can make
 /// an old locator point at the wrong place, which is why import never
 /// overwrites an existing version.
+/// One text line on a page: where it is, and what it says.
+///
+/// `rect` is in **page space — points, origin top-left, y down**. PDFium reports
+/// glyph boxes in bottom-left space; the flip happens once, at import, so every
+/// consumer (highlight, citation jump, future PDF features) shares one
+/// convention.
+///
+/// Lines, not glyph boxes: a page has ~50 lines and ~4000 glyphs. A highlight is
+/// a line band anyway, and storing glyphs would multiply the database by the
+/// text itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineBox {
+    pub rect: Rect,
+    /// The line's text, with spaces where the glyph gaps look like word breaks.
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceLocator {
@@ -81,6 +98,11 @@ pub enum SourceLocator {
     Pdf {
         page: u32,
         rect: Option<Rect>,
+        /// Per-line geometry, filled by the importer. `serde(default)` keeps
+        /// locators written before this existed readable — they simply carry no
+        /// lines, and search hits on them cannot be highlighted.
+        #[serde(default)]
+        lines: Vec<LineBox>,
     },
     Docx {
         paragraph_index: Option<u32>,
@@ -104,6 +126,16 @@ impl SourceLocator {
         SourceLocator::Pdf {
             page: page_1based,
             rect: None,
+            lines: Vec::new(),
+        }
+    }
+
+    /// A page locator that also knows where its lines are.
+    pub fn pdf_page_with_lines(page_1based: u32, lines: Vec<LineBox>) -> Self {
+        SourceLocator::Pdf {
+            page: page_1based,
+            rect: None,
+            lines,
         }
     }
 
@@ -113,6 +145,160 @@ impl SourceLocator {
             _ => None,
         }
     }
+
+    /// Line geometry, when the material was imported with it.
+    pub fn lines(&self) -> &[LineBox] {
+        match self {
+            SourceLocator::Pdf { lines, .. } => lines,
+            _ => &[],
+        }
+    }
+}
+
+// ── Line geometry ──────────────────────────────────────────────────────────
+
+/// Extract the page's text lines, in reading order, with their geometry.
+///
+/// Returns an empty vector when the page has no text layer (a scan) or PDFium
+/// fails: geometry is an enrichment, never a reason to reject an import.
+pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<LineBox> {
+    let Ok(glyphs) = doc.page_text_chars(page_index) else {
+        return Vec::new();
+    };
+    let Ok((_, height_pt)) = doc.page_size(page_index) else {
+        return Vec::new();
+    };
+    let mut glyphs: Vec<ueberneon_pdf::TextChar> = glyphs
+        .into_iter()
+        .filter(|glyph| !glyph.ch.is_control())
+        .collect();
+    if glyphs.is_empty() {
+        return Vec::new();
+    }
+    // PDF space has y growing upward, so "top to bottom" is descending top.
+    glyphs.sort_by(|a, b| {
+        b.top
+            .partial_cmp(&a.top)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.left
+                    .partial_cmp(&b.left)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+
+    let mut groups: Vec<Vec<ueberneon_pdf::TextChar>> = Vec::new();
+    for glyph in glyphs {
+        let center = (glyph.top + glyph.bottom) / 2.0;
+        let height = (glyph.top - glyph.bottom).abs().max(1.0);
+        let joins_last = match groups.last() {
+            Some(line) => {
+                let line_center: f64 =
+                    line.iter().map(|g| (g.top + g.bottom) / 2.0).sum::<f64>() / line.len() as f64;
+                let line_height = line
+                    .iter()
+                    .map(|g| (g.top - g.bottom).abs())
+                    .fold(0.0f64, f64::max)
+                    .max(1.0);
+                // Half a line height of vertical slack: ascenders, descenders and
+                // superscripts stay on their line; a real next line is a full
+                // line height away.
+                (center - line_center).abs() <= 0.5 * height.max(line_height)
+            }
+            None => false,
+        };
+        if joins_last {
+            groups.last_mut().expect("checked above").push(glyph);
+        } else {
+            groups.push(vec![glyph]);
+        }
+    }
+
+    groups
+        .into_iter()
+        .filter_map(|mut line| {
+            line.sort_by(|a, b| {
+                a.left
+                    .partial_cmp(&b.left)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let first = line.first()?;
+            let mut left = first.left;
+            let mut right = first.right;
+            let mut top = first.top;
+            let mut bottom = first.bottom;
+            let mut text = String::new();
+            let mut previous_right: Option<f64> = None;
+            for glyph in &line {
+                left = left.min(glyph.left);
+                right = right.max(glyph.right);
+                top = top.max(glyph.top);
+                bottom = bottom.min(glyph.bottom);
+                let height = (glyph.top - glyph.bottom).abs().max(1.0);
+                if let Some(previous) = previous_right
+                    && glyph.left - previous > 0.35 * height
+                    && !text.ends_with(' ')
+                {
+                    text.push(' ');
+                }
+                text.push(glyph.ch);
+                previous_right = Some(glyph.right);
+            }
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                return None;
+            }
+            Some(LineBox {
+                rect: Rect {
+                    x: left as f32,
+                    // Flip to top-left origin once, here.
+                    y: (height_pt as f64 - top) as f32,
+                    width: (right - left).max(0.0) as f32,
+                    height: (top - bottom).max(0.0) as f32,
+                },
+                text,
+            })
+        })
+        .collect()
+}
+
+/// Which lines of a page contain `query`.
+///
+/// Whitespace and case are ignored on both sides: PDFium splits words into runs,
+/// so the page says `线性 无关` where the index says `线性无关`, and a reader
+/// that respected that difference would highlight nothing.
+///
+/// A phrase can also wrap: when no single line matches, adjacent pairs are
+/// tried, and both lines are reported.
+pub fn matching_lines(lines: &[LineBox], query: &str) -> Vec<usize> {
+    let needle = normalize(query);
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let normalized: Vec<String> = lines.iter().map(|line| normalize(&line.text)).collect();
+    let mut hits: Vec<usize> = (0..normalized.len())
+        .filter(|index| normalized[*index].contains(needle.as_str()))
+        .collect();
+    for index in 0..normalized.len().saturating_sub(1) {
+        if hits.contains(&index) || hits.contains(&(index + 1)) {
+            continue;
+        }
+        let joined = format!("{}{}", normalized[index], normalized[index + 1]);
+        if joined.contains(&needle) {
+            hits.push(index);
+            hits.push(index + 1);
+        }
+    }
+    hits.sort_unstable();
+    hits.dedup();
+    hits
+}
+
+fn normalize(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 // ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
@@ -190,10 +376,13 @@ impl DocumentParser for PdfParser {
             if trimmed.is_empty() {
                 empty_pages += 1;
             }
+            // Line geometry travels with the block so a search hit can point at
+            // the line it came from instead of making the reader re-find it.
+            let lines = page_lines(&doc, index);
             blocks.push(RawBlock {
                 block_type: BlockType::Page,
                 text: (!trimmed.is_empty()).then(|| trimmed.to_string()),
-                locator: SourceLocator::pdf_page(index + 1),
+                locator: SourceLocator::pdf_page_with_lines(index + 1, lines),
                 order: index as i64,
             });
         }

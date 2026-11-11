@@ -354,3 +354,143 @@ fn import_uses_the_explicit_title_when_given() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── Line geometry (search highlight) ───────────────────────────────────────
+
+fn rect() -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    }
+}
+
+/// A search hit carries a page, not a position. Without line geometry the reader
+/// can only jump and leave the user to find the words — so the importer has to
+/// keep where each line sits.
+#[test]
+fn import_keeps_line_geometry_for_search_highlighting() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service.import(&fixture("sample-cjk.pdf")).expect("import");
+
+    // Read the block back from the database: JSON in, JSON out.
+    let blocks = service.blocks(&report.material.id).unwrap();
+    let block = blocks.first().expect("a page block");
+    let locator: SourceLocator =
+        serde_json::from_str(&block.locator_json).expect("locator is JSON");
+    let lines = locator.lines();
+    assert!(
+        !lines.is_empty(),
+        "a page with a text layer must keep its lines: {}",
+        block.locator_json
+    );
+
+    let doc = ueberneon_pdf::open(&fixture("sample-cjk.pdf")).unwrap();
+    let (width, height) = doc.page_size(0).unwrap();
+    let mut previous_y = f32::NEG_INFINITY;
+    for line in lines {
+        assert!(!line.text.trim().is_empty(), "a line must have text");
+        assert!(
+            line.rect.x >= -1.0 && line.rect.x <= width,
+            "line escapes the page horizontally: {line:?}"
+        );
+        assert!(
+            line.rect.y >= -1.0 && line.rect.y <= height,
+            "line escapes the page vertically: {line:?}"
+        );
+        assert!(
+            line.rect.width > 0.0 && line.rect.height > 0.0,
+            "a line band must have area: {line:?}"
+        );
+        // Lines are in reading order: y grows downward.
+        assert!(
+            line.rect.y >= previous_y - 1.0,
+            "lines must be top-to-bottom: {previous_y} then {}",
+            line.rect.y
+        );
+        previous_y = line.rect.y;
+    }
+
+    // The geometry is only useful if a line's own text finds that line.
+    let first = &lines[0];
+    assert!(
+        matching_lines(lines, &first.text).contains(&0),
+        "a line must match its own text: {:?}",
+        first.text
+    );
+
+    // …and a short CJK probe from inside a line finds it too.
+    let probe: String = lines
+        .iter()
+        .map(|line| {
+            line.text
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        })
+        .find(|tight| tight.chars().count() >= 2)
+        .map(|tight| tight.chars().take(2).collect())
+        .expect("some line has at least two glyphs");
+    assert!(
+        !matching_lines(lines, &probe).is_empty(),
+        "two-character CJK probe {:?} found no line",
+        probe
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn matching_lines_ignores_spacing_and_case() {
+    let lines = vec![
+        LineBox {
+            rect: rect(),
+            text: "Linear  MAP is".to_string(),
+        },
+        LineBox {
+            rect: rect(),
+            text: "线性 无关".to_string(),
+        },
+        LineBox {
+            rect: rect(),
+            text: "别的内容".to_string(),
+        },
+    ];
+    // PDFium splits words into runs; the index does not.
+    assert_eq!(matching_lines(&lines, "linearmapis"), vec![0]);
+    assert_eq!(matching_lines(&lines, "线性无关"), vec![1]);
+    assert_eq!(matching_lines(&lines, "不存在"), Vec::<usize>::new());
+    assert_eq!(matching_lines(&lines, "  "), Vec::<usize>::new());
+}
+
+#[test]
+fn matching_lines_reports_both_lines_when_a_phrase_wraps() {
+    let lines = vec![
+        LineBox {
+            rect: rect(),
+            text: "前面一句".to_string(),
+        },
+        LineBox {
+            rect: rect(),
+            text: "线性".to_string(),
+        },
+        LineBox {
+            rect: rect(),
+            text: "无关".to_string(),
+        },
+    ];
+    // Nothing single-line matches, but the phrase wraps across the break.
+    assert_eq!(matching_lines(&lines, "线性无关"), vec![1, 2]);
+}
+
+/// Locators written before line geometry existed must still deserialize — they
+/// simply carry no lines, and the reader says so instead of highlighting noise.
+#[test]
+fn old_locators_without_lines_still_deserialize() {
+    let json = r#"{"type":"pdf","page":3,"rect":null}"#;
+    let locator: SourceLocator = serde_json::from_str(json).expect("old locator");
+    assert_eq!(locator.page(), Some(3));
+    assert!(locator.lines().is_empty());
+}
