@@ -1577,6 +1577,100 @@ impl Store {
         Ok(block)
     }
 
+    /// Insert every block of a parse in **one transaction**.
+    ///
+    /// A block per transaction is one fsync per page: a 5400-page book paid 5400
+    /// of them. One transaction makes the import a single disk barrier.
+    pub fn add_blocks(&self, processing_run_id: &str, blocks: &[NewBlock<'_>]) -> Result<usize> {
+        if blocks.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO document_blocks
+                    (id,processing_run_id,section_id,parent_id,block_type,content,locator_json,block_order)
+                 VALUES (?1,?2,NULL,NULL,?3,?4,?5,?6)",
+            )?;
+            for block in blocks {
+                stmt.execute(params![
+                    new_id("block"),
+                    processing_run_id,
+                    block.block_type,
+                    block.content,
+                    block.locator_json,
+                    block.block_order,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(blocks.len())
+    }
+
+    /// Runs of a material version that never finished.
+    ///
+    /// `completed` and `partial` are finished states; `partial` means some pages
+    /// failed, not that the import was interrupted — re-parsing it would throw
+    /// away usable output.
+    pub fn incomplete_runs(&self, material_version_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM processing_runs
+              WHERE material_version_id = ?1 AND status IN ('pending','running','failed')
+              ORDER BY started_at",
+        )?;
+        let ids = stmt
+            .query_map(params![material_version_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
+    /// Throw away a run's derived output so the same version can be parsed again.
+    ///
+    /// Blocks and sections are derived data — the original file and the material
+    /// row are untouched. Deleting them is the only way to repair a half-written
+    /// import: the content hash says "already imported", so a fresh import would
+    /// otherwise be refused forever.
+    pub fn discard_run(&self, run_id: &str) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM document_blocks WHERE processing_run_id = ?1",
+            params![run_id],
+        )?;
+        tx.execute(
+            "DELETE FROM document_sections WHERE processing_run_id = ?1",
+            params![run_id],
+        )?;
+        // `cancelled`, not `failed`: this run was superseded, so it must not look
+        // like an unfinished import that still needs repairing.
+        tx.execute(
+            "UPDATE processing_runs
+                SET status='cancelled', error_message=?2, completed_at=?3
+              WHERE id = ?1",
+            params![run_id, "重新导入：上一次运行未完成", ts(now())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Close out runs left `running` by a process that died mid-import.
+    ///
+    /// Without this, a crash or a closed window during a long parse leaves a row
+    /// that claims to still be running forever, and the next start has no way to
+    /// tell it apart from real work. Single process per workspace is assumed:
+    /// two instances importing at once would fight over this.
+    pub fn fail_stale_runs(&self) -> Result<usize> {
+        let affected = self.conn().execute(
+            "UPDATE processing_runs
+                SET status='failed', error_message=?1, completed_at=?2
+              WHERE status='running'",
+            params!["进程在导入完成前退出", ts(now())],
+        )?;
+        Ok(affected)
+    }
+
     /// Blocks of a material ordered by their position in the original document.
     pub fn list_blocks(&self, material_id: &str) -> Result<Vec<MaterialBlock>> {
         let conn = self.conn();
@@ -3708,6 +3802,14 @@ impl ProposalRow {
     }
 }
 
+/// One block to insert, borrowed so callers do not clone their parse output.
+pub struct NewBlock<'a> {
+    pub block_type: &'a str,
+    pub content: Option<&'a str>,
+    pub locator_json: &'a str,
+    pub block_order: i64,
+}
+
 /// Result of applying a proposal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyReport {
@@ -4392,6 +4494,95 @@ mod proposal_tests {
 
         // Applying twice is refused.
         assert!(s.apply_proposal(&id).is_err());
+    }
+
+    /// One transaction for the whole parse: a 5400-page book used to pay 5400
+    /// separate commits.
+    #[test]
+    fn blocks_are_inserted_in_one_batch_in_order() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let _ = page_id;
+        let (material, version) = s
+            .create_material(
+                "mat-batch",
+                "批量",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "p/original.pdf",
+                    file_name: "original.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "batch",
+                },
+            )
+            .unwrap();
+        let _ = material;
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+
+        let rows: Vec<NewBlock<'_>> = (0..50)
+            .map(|index| NewBlock {
+                block_type: "page",
+                content: Some("page text"),
+                locator_json: "{\"type\":\"pdf\",\"page\":1,\"rect\":null}",
+                block_order: index,
+            })
+            .collect();
+        assert_eq!(s.add_blocks(&run, &rows).unwrap(), 50);
+        assert_eq!(
+            s.add_blocks(&run, &[]).unwrap(),
+            0,
+            "empty batch is a no-op"
+        );
+
+        let blocks = s.list_blocks_by_run(&run).unwrap();
+        assert_eq!(blocks.len(), 50);
+        let orders: Vec<i64> = blocks.iter().map(|b| b.block_order).collect();
+        assert_eq!(orders, (0..50).collect::<Vec<_>>(), "order is preserved");
+        assert!(blocks.iter().all(|b| b.locator_json.contains("pdf")));
+    }
+
+    /// A process that dies mid-import leaves `running`; only a startup sweep can
+    /// close it, and it must not touch finished work.
+    #[test]
+    fn stale_runs_are_failed_and_finished_ones_untouched() {
+        let s = store();
+        let (_, version) = s
+            .create_material(
+                "mat-stale",
+                "僵死",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "p/original.pdf",
+                    file_name: "original.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "stale",
+                },
+            )
+            .unwrap();
+        let stale = s.start_processing_run(&version.id, "test", None).unwrap();
+        let done = s.start_processing_run(&version.id, "test", None).unwrap();
+        s.finish_processing_run(&done, ProcessingStatus::Completed, None)
+            .unwrap();
+
+        assert_eq!(
+            s.fail_stale_runs().unwrap(),
+            1,
+            "only the running one flips"
+        );
+        let status_of = |id: &str| -> String {
+            s.conn()
+                .query_row(
+                    "SELECT status FROM processing_runs WHERE id = ?1",
+                    rusqlite::params![id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(status_of(&stale), "failed");
+        assert_eq!(status_of(&done), "completed");
+        assert_eq!(s.fail_stale_runs().unwrap(), 0, "second sweep is a no-op");
     }
 
     /// Undo puts the replaced body back — as a *new* version, so nothing that
