@@ -265,8 +265,16 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                 .when(!row.has_children, |this| this.child(" "))
                                 .when(row.has_children, |this| {
                                     this.on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.outline_collapsed.insert(title.clone()) {
-                                            this.outline_collapsed.remove(&title);
+                                        if let Some(id) = this
+                                            .current_material
+                                            .and_then(|ix| this.materials.get(ix))
+                                            .map(|m| m.material.id.clone())
+                                        {
+                                            let set = this.outline_collapsed.entry(id).or_default();
+                                            if !set.insert(title.clone()) {
+                                                set.remove(&title);
+                                            }
+                                            this.persist_ui(cx);
                                         }
                                         cx.notify();
                                     }))
@@ -663,6 +671,12 @@ struct OutlineRow {
 }
 
 fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
+    let collapsed: std::collections::HashSet<String> = view
+        .current_material
+        .and_then(|ix| view.materials.get(ix))
+        .and_then(|m| view.outline_collapsed.get(&m.material.id))
+        .cloned()
+        .unwrap_or_default();
     let mut rows = Vec::new();
     let mut skip_level: Option<u32> = None;
     for (ix, entry) in view.outline.iter().enumerate() {
@@ -676,15 +690,15 @@ fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
             .outline
             .get(ix + 1)
             .is_some_and(|next| next.level > entry.level);
-        let collapsed = view.outline_collapsed.contains(&entry.title);
+        let is_collapsed = collapsed.contains(&entry.title);
         rows.push(OutlineRow {
             title: entry.title.clone(),
             page: entry.page,
             indent: (entry.level.min(4) as f32) * 8.0,
             has_children,
-            collapsed,
+            collapsed: is_collapsed,
         });
-        if collapsed && has_children {
+        if is_collapsed && has_children {
             skip_level = Some(entry.level);
         }
     }

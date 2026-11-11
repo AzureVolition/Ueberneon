@@ -104,8 +104,9 @@ pub fn render_page(
     let raw_chars = doc
         .page_text_chars(index)
         .map_err(|e| format!("读取文字层失败: {e}"))?;
+    let image = Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone()));
     Ok(build_page(
-        index, scale, width_pt, height_pt, png, raw_chars,
+        index, scale, width_pt, height_pt, png, image, raw_chars,
     ))
 }
 
@@ -120,6 +121,7 @@ pub fn load_page(
     workspace_root: &str,
     material_id: &str,
     source: &std::path::Path,
+    images: &ImageCache,
 ) -> Result<(RenderedPage, bool), String> {
     let (width_pt, height_pt) = doc
         .page_size(index)
@@ -169,8 +171,18 @@ pub fn load_page(
         }
     };
 
+    let scale_key = (render_scale * 10.0).round().max(1.0) as u32;
+    let image = images.get_or_decode((material_id, page_no, scale_key), &png);
     Ok((
-        build_page(index, display_scale, width_pt, height_pt, png, raw_chars),
+        build_page(
+            index,
+            display_scale,
+            width_pt,
+            height_pt,
+            png,
+            image,
+            raw_chars,
+        ),
         png_cached && chars_cached,
     ))
 }
@@ -181,6 +193,7 @@ fn build_page(
     width_pt: f32,
     height_pt: f32,
     png: Vec<u8>,
+    image: Arc<Image>,
     raw_chars: Vec<ueberneon_pdf::TextChar>,
 ) -> RenderedPage {
     // PDFium reports boxes in PDF space: points, origin bottom-left. Flip to
@@ -202,7 +215,7 @@ fn build_page(
 
     RenderedPage {
         index,
-        image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())),
+        image,
         png: Arc::new(png),
         width: width_pt * display_scale,
         height: height_pt * display_scale,
@@ -1260,6 +1273,51 @@ pub mod page_cache {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// 已解码图片的小缓存。磁盘缓存命中时仍会走一次 PNG 解码，滚动来回时
+/// 这部分开销完全没必要。
+#[derive(Clone)]
+pub struct ImageCache {
+    inner: Arc<std::sync::Mutex<ImageCacheState>>,
+}
+
+struct ImageCacheState {
+    entries: std::collections::HashMap<(String, u32, u32), Arc<Image>>,
+    order: std::collections::VecDeque<(String, u32, u32)>,
+}
+
+/// 最多保留 16 页解码后的位图。
+const MAX_DECODED_IMAGES: usize = 16;
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(ImageCacheState {
+                entries: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+            })),
+        }
+    }
+}
+
+impl ImageCache {
+    pub fn get_or_decode(&self, key: (&str, u32, u32), png: &[u8]) -> Arc<Image> {
+        let key = (key.0.to_string(), key.1, key.2);
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(image) = guard.entries.get(&key) {
+            return image.clone();
+        }
+        let image = Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.to_vec()));
+        guard.entries.insert(key.clone(), image.clone());
+        guard.order.push_back(key.clone());
+        while guard.order.len() > MAX_DECODED_IMAGES {
+            if let Some(old) = guard.order.pop_front() {
+                guard.entries.remove(&old);
+            }
+        }
+        image
     }
 }
 

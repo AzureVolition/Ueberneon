@@ -55,6 +55,8 @@ pub struct UiPrefs {
     pub active_tab: usize,
     /// 每份材料上次读到的页码（0-based）。
     pub positions: HashMap<String, u32>,
+    /// 每份材料的大纲折叠节点（按标题）。
+    pub outline_collapsed: HashMap<String, Vec<String>>,
 }
 
 impl Default for UiPrefs {
@@ -69,6 +71,7 @@ impl Default for UiPrefs {
             tabs: Vec::new(),
             active_tab: 0,
             positions: HashMap::new(),
+            outline_collapsed: HashMap::new(),
         }
     }
 }
@@ -161,6 +164,7 @@ mod tests {
             }],
             active_tab: 1,
             positions: HashMap::from([("m1".to_string(), 12)]),
+            outline_collapsed: HashMap::from([("m1".to_string(), vec!["第二章".to_string()])]),
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

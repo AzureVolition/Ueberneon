@@ -505,8 +505,8 @@ pub struct WorkspaceView {
     reader_pages_material: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
-    /// 大纲里被折叠的节点（按标题记；换材料时清空）。
-    outline_collapsed: std::collections::HashSet<String>,
+    /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
+    outline_collapsed: std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
     reader_metrics: Vec<(f32, f32)>,
     reader_metrics_material: Option<String>,
@@ -522,6 +522,8 @@ pub struct WorkspaceView {
     reading_positions: std::collections::HashMap<String, u32>,
     /// 同一份材料的 PDF 只打开一次。
     pdf_cache: reader::PdfCache,
+    /// 已解码页面位图的小缓存，减少 PNG 反复解码。
+    image_cache: reader::ImageCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
     /// Drag anchor, set on mouse-down.
@@ -738,7 +740,11 @@ impl WorkspaceView {
             reader_pages: Vec::new(),
             reader_pages_material: None,
             outline: Vec::new(),
-            outline_collapsed: std::collections::HashSet::new(),
+            outline_collapsed: ui_prefs
+                .outline_collapsed
+                .iter()
+                .map(|(id, titles)| (id.clone(), titles.iter().cloned().collect()))
+                .collect(),
             reader_metrics: Vec::new(),
             reader_metrics_material: None,
             reader_loading_range: None,
@@ -747,6 +753,7 @@ impl WorkspaceView {
             reader_width_pending: false,
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
+            image_cache: reader::ImageCache::default(),
             selection: None,
             sel_anchor: None,
             page_bounds: Default::default(),
@@ -2790,7 +2797,6 @@ impl WorkspaceView {
 
         if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
             self.reader_metrics.clear();
-            self.outline_collapsed.clear();
         }
 
         self.page_load_gen = self.page_load_gen.wrapping_add(1);
@@ -2805,6 +2811,7 @@ impl WorkspaceView {
         let zoom = self.reader_zoom;
         let workspace_root = self.workspace_root.clone();
         let pdf_cache = self.pdf_cache.clone();
+        let image_cache = self.image_cache.clone();
         let load_material_id = material_id.clone();
         // 只复用同一份材料、同一缩放的页面。
         let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
@@ -2904,6 +2911,7 @@ impl WorkspaceView {
                             &workspace_root,
                             &load_material_id,
                             &file,
+                            &image_cache,
                         ) {
                             Ok((page, _fully_cached)) => pages.push(page),
                             Err(e) => {
@@ -3599,6 +3607,15 @@ impl WorkspaceView {
             tabs: self.tabs.iter().map(DocTab::pref).collect(),
             active_tab: self.active_tab,
             positions: self.reading_positions.clone(),
+            outline_collapsed: self
+                .outline_collapsed
+                .iter()
+                .map(|(id, titles)| {
+                    let mut titles: Vec<String> = titles.iter().cloned().collect();
+                    titles.sort();
+                    (id.clone(), titles)
+                })
+                .collect(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }
@@ -5926,6 +5943,12 @@ impl WorkspaceView {
     fn selection_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = self.selection_text.chars().count();
+        // 扫描页没有文字层：选中和引用都会失效，必须说清楚原因与现状。
+        let scanned_page = self
+            .reader_pages
+            .iter()
+            .find(|p| p.index == self.page_index)
+            .is_some_and(|p| p.chars.is_empty());
 
         h_flex()
             .w_full()
@@ -5944,6 +5967,13 @@ impl WorkspaceView {
                         format!("已选 {count} 字：{}", truncate(&self.selection_text, 60))
                     }),
             )
+            .when(scanned_page, |this| {
+                this.child(
+                    div()
+                        .text_color(theme.warning)
+                        .child("本页没有文字层（扫描页），无法选中或引用；页面 OCR 尚未配置。"),
+                )
+            })
             .when_some(self.formula_latex.clone(), |this, latex| {
                 this.child(
                     h_flex()
