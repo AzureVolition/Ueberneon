@@ -492,9 +492,16 @@ impl MaterialService {
         self.store.list_blocks(material_id)
     }
 
+    /// Substring search over the materials' parsed text.
+    ///
+    /// Capped at [`Self::SEARCH_LIMIT`]: an unqualified word in a long book can
+    /// match thousands of blocks, and the UI can only show a list.
     pub fn search(&self, query: &str) -> Result<Vec<MaterialBlock>> {
-        self.store.search_blocks(query)
+        self.store.search_blocks(query, Self::SEARCH_LIMIT)
     }
+
+    /// How many substring hits a plain `search` returns.
+    pub const SEARCH_LIMIT: usize = 200;
 
     /// Ranked hybrid search with page/section context, for the reader UI.
     ///

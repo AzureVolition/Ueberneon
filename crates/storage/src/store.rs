@@ -1446,7 +1446,12 @@ impl Store {
     }
 
     /// Substring search over parsed block text (CJK-safe; see `search_concepts`).
-    pub fn search_blocks(&self, query: &str) -> Result<Vec<MaterialBlock>> {
+    ///
+    /// Bounded on purpose: a common word in a long book matches thousands of
+    /// blocks, and returning all of them loads the whole text into memory to be
+    /// rendered as a list the user will never scroll to the end of. Use
+    /// [`Self::search_block_hits`] when a specific limit and ranking matter.
+    pub fn search_blocks(&self, query: &str, limit: usize) -> Result<Vec<MaterialBlock>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -1457,10 +1462,11 @@ impl Store {
             "SELECT id,processing_run_id,block_type,content,locator_json,block_order
              FROM document_blocks
              WHERE content LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-             ORDER BY block_order",
+             ORDER BY block_order
+             LIMIT ?2",
         )?;
         let rows = stmt
-            .query_map(params![pattern], |row| {
+            .query_map(params![pattern, limit.max(1) as i64], |row| {
                 Ok(MaterialBlock {
                     id: row.get(0)?,
                     processing_run_id: row.get(1)?,
