@@ -178,7 +178,7 @@ pub struct OutlineEntry {
 /// 阅读器页面之间的间距与上下留白。滚动偏移用同一组常量计算，避免视觉与
 /// 计算漂移。
 const READER_PAGE_GAP: f32 = 16.0;
-const READER_PAGE_PAD: f32 = 12.0;
+const READER_PAGE_PAD: f32 = 0.0;
 
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -515,7 +515,9 @@ pub struct WorkspaceView {
     /// 缩放前记录的「顶部页 + 页内比例」，加载完成后据此恢复视口。
     pending_zoom_anchor: Option<(u32, f32)>,
     /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
-    reader_scroll: ScrollHandle,
+    reader_scroll: gpui_kit::component::VirtualListScrollHandle,
+    /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
+    reader_width_pending: bool,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
     /// 同一份材料的 PDF 只打开一次。
@@ -741,7 +743,8 @@ impl WorkspaceView {
             reader_metrics_material: None,
             reader_loading_range: None,
             pending_zoom_anchor: None,
-            reader_scroll: ScrollHandle::new(),
+            reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            reader_width_pending: false,
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
             selection: None,
@@ -2755,14 +2758,14 @@ impl WorkspaceView {
         }
         let lo = self.page_index.saturating_sub(1);
         let hi = (self.page_index + 1).min(pages_total.saturating_sub(1));
-        self.load_page_range(lo, hi, cx);
+        self.load_page_range(lo, hi, true, cx);
     }
 
     /// 加载 `[lo, hi]` 的页面位图与全书页面尺寸。
     ///
     /// 连续滚动时调用方会按可视范围传入更大的区间；页面尺寸只算一次并落盘，
     /// 未加载的页在视图里用同尺寸占位，滚动条长度因此从一开始就是整本书。
-    fn load_page_range(&mut self, lo: u32, hi: u32, cx: &mut Context<Self>) {
+    fn load_page_range(&mut self, lo: u32, hi: u32, notify: bool, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             return;
         };
@@ -2794,7 +2797,9 @@ impl WorkspaceView {
         let generation = self.page_load_gen;
         self.page_loading = true;
         self.reader_loading_range = Some((lo, hi));
-        cx.notify();
+        if notify {
+            cx.notify();
+        }
 
         let service = self.material.clone();
         let zoom = self.reader_zoom;
@@ -2936,10 +2941,13 @@ impl WorkspaceView {
                             fraction,
                             this.reader_zoom,
                         );
-                        this.reader_scroll.set_offset(point(px(0.), -offset));
+                        this.reader_scroll
+                            .base_handle()
+                            .set_offset(point(px(0.), px(-offset.as_f32())));
                     }
                     None => {
-                        this.reader_scroll.scroll_to_item(this.page_index as usize);
+                        this.reader_scroll
+                            .scroll_to_item(this.page_index as usize, ScrollStrategy::Top);
                     }
                 }
                 this.pdf_error = match error {
@@ -2956,67 +2964,20 @@ impl WorkspaceView {
 
     /// 视口顶部所在的页与页内比例。
     fn reader_top_anchor(&self) -> (u32, f32) {
-        let last = self.reader_metrics.len().saturating_sub(1);
-        let page = self.reader_scroll.top_item().min(last) as u32;
-        let fraction = self
-            .reader_scroll
-            .bounds_for_item(page as usize)
-            .map(|bounds| {
-                let viewport_top = self.reader_scroll.bounds().top();
-                ((viewport_top - bounds.top()) / bounds.size.height).clamp(0.0, 1.0)
-            })
-            .unwrap_or(0.0);
-        (page, fraction)
-    }
-
-    /// 滚动时更新当前页，并按可视范围补齐页面。
-    ///
-    /// 只在页码变化时重绘；滚动本身由平台绘制，不需要每帧重排整本书的占位。
-    fn on_reader_scroll(&mut self, cx: &mut Context<Self>) {
-        let total = self.reader_metrics.len() as u32;
-        if total == 0 {
-            return;
-        }
-        // 刚切换材料/刚设好尺寸时，滚动容器的旧布局还在；此时 top_item 没有意义，
-        // 直接忽略一次，等下一帧占位布局完成。
-        if self.reader_scroll.bounds().size.height <= px(0.)
-            || self.reader_scroll.bounds_for_item(0).is_none()
-        {
-            return;
-        }
-        let last = total.saturating_sub(1) as usize;
-        let top = self.reader_scroll.top_item().min(last);
-        let bottom = self.reader_scroll.bottom_item().min(last);
-        let lo = top.saturating_sub(1) as u32;
-        let hi = ((bottom + 1) as u32).min(total - 1);
-
-        // 当前页取视口中心所在页，而不是「顶部露出来一点」的上一页。
-        let mut current = top;
-        let center_y =
-            self.reader_scroll.bounds().top() + self.reader_scroll.bounds().size.height.half();
-        while current < bottom {
-            match self.reader_scroll.bounds_for_item(current) {
-                Some(bounds) if bounds.bottom() < center_y => current += 1,
-                _ => break,
+        let zoom = self.reader_zoom;
+        let offset = (-self.reader_scroll.offset().y).max(px(0.)).as_f32();
+        let mut acc = 0.0;
+        for (index, (_, height_pt)) in self.reader_metrics.iter().enumerate() {
+            let page_h = height_pt * zoom;
+            if offset < acc + page_h {
+                return (
+                    index as u32,
+                    ((offset - acc) / page_h.max(1.0)).clamp(0.0, 1.0),
+                );
             }
+            acc += page_h + READER_PAGE_GAP;
         }
-        let page_changed = self.page_index != current as u32;
-        self.page_index = current as u32;
-
-        let covered = self
-            .reader_pages
-            .iter()
-            .filter(|p| p.index >= lo && p.index <= hi)
-            .count()
-            == (hi - lo + 1) as usize;
-        if !covered && self.reader_loading_range != Some((lo, hi)) {
-            self.load_page_range(lo, hi, cx);
-        }
-        if page_changed {
-            // 页码是标签恢复位置的一部分；跨页滚动不频繁，直接落盘。
-            self.persist_ui(cx);
-            cx.notify();
-        }
+        (self.reader_metrics.len().saturating_sub(1) as u32, 0.0)
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -5801,7 +5762,7 @@ impl WorkspaceView {
     }
 
     /// The reader: a small stack of pages you can drag-select across.
-    fn material_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
 
         if let Some(err) = &self.pdf_error {
@@ -5851,44 +5812,113 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        // 整本书的页面都占位，滚动条长度从一开始就是真实长度；只有可视范围
-        // 附近的页真正渲染。加载中的页显示同尺寸的占位，不会让滚动条跳动。
-        let pages = (0..total)
-            .map(|index| {
-                if let Some(page) = self.reader_pages.iter().find(|p| p.index == index as u32) {
-                    self.page_element(page, cx)
-                } else {
-                    let (w_pt, h_pt) = self.reader_metrics[index];
-                    // 占位保持极轻：没有 id、没有子元素、没有文本布局。
-                    // 800 页的书这里就是 800 个空 div，滚动时不参与绘制。
-                    div()
-                        .w(px(w_pt * zoom))
-                        .h(px(h_pt * zoom))
-                        .flex_none()
-                        .rounded(px(2.))
-                        .bg(theme.muted)
-                        .into_any_element()
-                }
+        // 阅读区宽度要等第一帧布局完成才知道；先用一个合理回退值，
+        // 量到真实宽度后重绘一次。VirtualList 的 item 宽度必须提前给定。
+        let measured = self.reader_scroll.bounds().size.width;
+        if measured <= px(10.) && !self.reader_width_pending {
+            self.reader_width_pending = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_spawn(async {}).await;
+                let _ = this.update(cx, |_this, cx| {
+                    // 只补一次重绘；量不到宽度就一直用回退值，避免无限重绘。
+                    cx.notify();
+                });
             })
-            .collect::<Vec<_>>();
+            .detach();
+        }
+        let width = if measured > px(10.) {
+            measured
+        } else {
+            px(760.)
+        };
+
+        // item 高度 = 页面高度 + 页间距；宽度取阅读区宽度，页面在 item 内居中。
+        let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
+            (0..total)
+                .map(|index| {
+                    gpui_kit::size(
+                        width,
+                        px(self.reader_metrics[index].1 * zoom + READER_PAGE_GAP),
+                    )
+                })
+                .collect(),
+        );
+
+        let list = gpui_kit::component::v_virtual_list(
+            cx.entity(),
+            "reader-pages",
+            sizes,
+            move |this, range: std::ops::Range<usize>, window, cx| {
+                let total = this.reader_metrics.len();
+                if total > 0 && range.start < range.end && range.start < total {
+                    let first = range.start.min(total - 1);
+                    let last = range.end.saturating_sub(1).min(total - 1);
+                    let center = ((first + last) / 2) as u32;
+                    let changed = this.page_index != center;
+                    this.page_index = center;
+
+                    let lo = (first as u32).saturating_sub(1);
+                    let hi = ((last as u32) + 1).min(total.saturating_sub(1) as u32);
+                    let covered = this
+                        .reader_pages
+                        .iter()
+                        .filter(|p| p.index >= lo && p.index <= hi)
+                        .count()
+                        == (hi - lo + 1) as usize;
+                    if !covered && this.reader_loading_range != Some((lo, hi)) {
+                        this.load_page_range(lo, hi, false, cx);
+                    }
+                    if changed {
+                        // 渲染期间不直接 notify；放到本帧结束后统一处理。
+                        cx.defer_in(window, |this, _window, cx| {
+                            this.persist_ui(cx);
+                            cx.notify();
+                        });
+                    }
+                }
+                range
+                    .map(|index| this.reader_page_slot(index, cx))
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.reader_scroll)
+        .w_full()
+        .h_full();
 
         v_flex()
             .size_full()
             .child(self.selection_bar(cx))
-            .child(
-                v_flex()
-                    .id("reader-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.reader_scroll)
-                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                        this.on_reader_scroll(cx);
-                    }))
-                    .items_center()
-                    .py(px(READER_PAGE_PAD))
-                    .gap(px(READER_PAGE_GAP))
-                    .children(pages),
-            )
+            .child(div().flex_1().min_h(px(0.)).child(list))
+            .into_any_element()
+    }
+
+    /// VirtualList 的一项：固定高度、页面水平居中。
+    fn reader_page_slot(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let zoom = self.reader_zoom;
+        let Some((w_pt, h_pt)) = self.reader_metrics.get(index).copied() else {
+            return div().into_any_element();
+        };
+        let page_h = h_pt * zoom;
+        let child = if let Some(page) = self.reader_pages.iter().find(|p| p.index == index as u32) {
+            self.page_element(page, cx)
+        } else {
+            div()
+                .w(px(w_pt * zoom))
+                .h(px(page_h))
+                .flex_none()
+                .rounded(px(2.))
+                .bg(theme.muted)
+                .into_any_element()
+        };
+        div()
+            .w_full()
+            .h(px(page_h + READER_PAGE_GAP))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .items_start()
+            .child(child)
             .into_any_element()
     }
 
@@ -6108,13 +6138,6 @@ impl WorkspaceView {
                             )
                             .child(canvas),
                     ),
-            )
-            .child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("第 {} 页", index + 1)),
             )
             .into_any_element()
     }
@@ -6692,9 +6715,9 @@ mod ui_tests {
     fn zoom_offset_accounts_for_gaps_and_page_fraction() {
         let metrics = vec![(600.0, 200.0), (600.0, 300.0)];
         let offset = reader_offset_for(&metrics, 1, 0.5, 2.0).as_f32();
-        // 12 + (200*2 + 16) + 300*2*0.5 = 728
-        assert!((offset - 728.0).abs() < 0.01, "got {offset}");
-        assert_eq!(reader_offset_for(&metrics, 0, 0.0, 2.0).as_f32(), 12.0);
+        // (200*2 + 16) + 300*2*0.5 = 716
+        assert!((offset - 716.0).abs() < 0.01, "got {offset}");
+        assert_eq!(reader_offset_for(&metrics, 0, 0.0, 2.0).as_f32(), 0.0);
     }
 
     /// 失败不能只写状态栏：记录要留在活动页签里，并且能清掉。
