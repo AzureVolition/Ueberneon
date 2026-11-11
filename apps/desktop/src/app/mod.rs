@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
-    h_flex, h_resizable, input::Input, input::InputEvent, input::InputState, input::Textarea,
-    input::TextareaState, resizable_panel, v_flex, v_resizable,
+    h_flex, input::Input, input::InputEvent, input::InputState, input::Textarea,
+    input::TextareaState, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -39,7 +39,11 @@ use ueberneon_verify::{SympyVerifier, Verifier};
 
 use crate::reader::{self, Pos, Selection};
 
+pub mod pages;
+pub mod shell;
 pub mod theme;
+
+use shell::{AgentPanelTab, WorkspacePage};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CenterPane {
@@ -488,6 +492,20 @@ pub struct WorkspaceView {
     import_progress_task: Option<gpui::Task<()>>,
     llm_label: Option<String>,
 
+    // ── Shell ──
+    /// Top-level workspace shown in the main column.
+    page: WorkspacePage,
+    /// Open workspace tabs, in order. Overview is always first.
+    tabs: Vec<WorkspacePage>,
+    nav_visible: bool,
+    agent_visible: bool,
+    focus_mode: bool,
+    agent_tab: AgentPanelTab,
+    /// 知识空间右侧的属性检查器默认收起，把宽度留给正文。
+    knowledge_inspector: bool,
+    /// Global search in the app bar. Enter hands the query to the concept search.
+    global_search: Entity<InputState>,
+
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
     page_mode: PageMode,
@@ -505,6 +523,7 @@ impl WorkspaceView {
         let new_prereq = cx.new(|cx| InputState::new(window, cx));
         let import_path = cx.new(|cx| InputState::new(window, cx));
         let material_search = cx.new(|cx| InputState::new(window, cx));
+        let global_search = cx.new(|cx| InputState::new(window, cx));
         let chat_input = cx.new(|cx| InputState::new(window, cx));
         let evidence_input = cx.new(|cx| InputState::new(window, cx));
         let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
@@ -600,6 +619,14 @@ impl WorkspaceView {
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
             page_mode: PageMode::Read,
+            page: WorkspacePage::Overview,
+            tabs: vec![WorkspacePage::Overview],
+            nav_visible: true,
+            agent_visible: true,
+            focus_mode: false,
+            agent_tab: AgentPanelTab::Chat,
+            knowledge_inspector: false,
+            global_search,
             status: String::new(),
             dirty: false,
         };
@@ -615,6 +642,32 @@ impl WorkspaceView {
         view.import_path.update(cx, |s, cx| {
             s.set_placeholder("PDF 绝对路径，或点「选择文件…」", window, cx)
         });
+        view.global_search.update(cx, |s, cx| {
+            s.set_placeholder("搜索概念、材料、计划…", window, cx)
+        });
+
+        // 全局搜索：回车把关键词交给知识空间的概念搜索并跳过去。
+        cx.subscribe_in(
+            &view.global_search,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let query = this.global_search.read(cx).value().trim().to_string();
+                    if query.is_empty() {
+                        this.status = "全局搜索：请输入关键词".into();
+                        cx.notify();
+                        return;
+                    }
+                    this.search
+                        .update(cx, |s, cx| s.set_value(&query, window, cx));
+                    this.reload(window, cx);
+                    this.go_to(WorkspacePage::Knowledge, cx);
+                    this.status = format!("全局搜索：{query}");
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
 
         // The editor is the only place page text changes, so this is where
         // "unsaved" and the cached preview both start.
@@ -935,7 +988,7 @@ impl WorkspaceView {
                             this.page_index = 0;
                             this.hits.clear();
                             this.active_hit = None;
-                            this.center = CenterPane::Material;
+                            this.show_center(CenterPane::Material);
                         }
                         this.load_current_page(cx);
                     }
@@ -1117,6 +1170,7 @@ impl WorkspaceView {
         if self.scanning {
             return;
         }
+        self.show_center(CenterPane::Candidates);
         let Some(ix) = self.current_material else {
             self.status = "请先选择一份材料".into();
             cx.notify();
@@ -1136,7 +1190,6 @@ impl WorkspaceView {
         };
         self.llm_label = Some(config.label());
         self.scanning = true;
-        self.center = CenterPane::Candidates;
         self.status = format!("正在扫描「{}」…", row.material.title);
         cx.notify();
 
@@ -1212,7 +1265,6 @@ impl WorkspaceView {
         };
         self.llm_label = Some(config.label());
         self.scanning = true;
-        self.center = CenterPane::Candidates;
 
         let chapter = section
             .title
@@ -2292,7 +2344,7 @@ impl WorkspaceView {
         {
             self.current_material = Some(ix);
             self.page_index = page.saturating_sub(1);
-            self.center = CenterPane::Material;
+            self.show_center(CenterPane::Material);
             self.load_current_page(cx);
             self.status = format!("跳转到第 {page} 页");
         } else {
@@ -2714,71 +2766,12 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(self.title_bar(cx))
-            .child(
-                h_resizable("workspace")
-                    .child(
-                        resizable_panel()
-                            .size(px(280.))
-                            .size_range(px(220.)..px(460.))
-                            .child(self.sidebar(cx)),
-                    )
-                    .child(resizable_panel().child(self.center_pane(cx)))
-                    .child(
-                        resizable_panel()
-                            .size(px(300.))
-                            .size_range(px(240.)..px(520.))
-                            .child(self.attributes_pane(cx)),
-                    ),
-            )
-            .child(self.status_bar(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_shell(window, cx)
     }
 }
 
 impl WorkspaceView {
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .w_full()
-            .px_3()
-            .py_2()
-            .gap_4()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(div().font_semibold().child("UeberNeon"))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Knowledge")
-                    .child("Learner")
-                    .child("Materials")
-                    .child("Learning")
-                    .child("Agent"),
-            )
-    }
-
-    /// Left column: Knowledge Wiki on top, Materials below.
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_resizable("sidebar")
-            .child(resizable_panel().child(self.knowledge_pane(cx)))
-            .child(
-                resizable_panel()
-                    .size(px(220.))
-                    .size_range(px(140.)..px(520.))
-                    .child(self.materials_pane(cx)),
-            )
-    }
-
     fn knowledge_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
 
@@ -2940,7 +2933,7 @@ impl WorkspaceView {
                                 this.page_index = 0;
                                 this.hits.clear();
                                 this.active_hit = None;
-                                this.center = CenterPane::Material;
+                                this.show_center(CenterPane::Material);
                                 this.load_current_page(cx);
                             }))
                     }))
@@ -2955,172 +2948,6 @@ impl WorkspaceView {
                         )
                     }),
             )
-    }
-
-    fn center_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let is_wiki = self.center == CenterPane::Wiki;
-        let pending_proposals = self
-            .proposals
-            .iter()
-            .filter(|row| row.status == ProposalStatus::Pending)
-            .count();
-        let is_material = self.center == CenterPane::Material;
-        let is_learning = self.center == CenterPane::Learning;
-        let title = self
-            .selected_row()
-            .map(|r| match &r.page {
-                Some(p) => format!("{} · v{}", p.title, p.version),
-                None => r.concept.title.clone(),
-            })
-            .unwrap_or_else(|| "未选择概念".into());
-
-        let material_name = self
-            .current_material
-            .and_then(|ix| self.materials.get(ix))
-            .map(|m| m.material.title.clone())
-            .unwrap_or_else(|| "无材料".into());
-        let pages = self
-            .current_material
-            .and_then(|ix| self.materials.get(ix))
-            .map(|m| m.pages)
-            .unwrap_or(0);
-
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .child(self.tab_button("Wiki 页面", CenterPane::Wiki, is_wiki, cx))
-                    .child(self.tab_button(
-                        "材料 · PDF",
-                        CenterPane::Material,
-                        self.center == CenterPane::Material,
-                        cx,
-                    ))
-                    .child(self.tab_button(
-                        "候选知识",
-                        CenterPane::Candidates,
-                        self.center == CenterPane::Candidates,
-                        cx,
-                    ))
-                    .child(self.tab_button("学习", CenterPane::Learning, is_learning, cx))
-                    .child(self.tab_button(
-                        "对话",
-                        CenterPane::Chat,
-                        self.center == CenterPane::Chat,
-                        cx,
-                    ))
-                    .child(self.tab_button(
-                        if self.pending_relations.is_empty() {
-                            "关系审核".to_string()
-                        } else {
-                            format!("关系审核 ({})", self.pending_relations.len())
-                        },
-                        CenterPane::Relations,
-                        self.center == CenterPane::Relations,
-                        cx,
-                    ))
-                    // The badge counts *pending* work only: applied proposals stay
-                    // in the list so they can be undone, but they are not a to-do.
-                    .child(self.tab_button(
-                        if pending_proposals == 0 {
-                            "提案".to_string()
-                        } else {
-                            format!("提案 ({pending_proposals})")
-                        },
-                        CenterPane::Proposals,
-                        self.center == CenterPane::Proposals,
-                        cx,
-                    ))
-                    .child(self.tab_button(
-                        "学习者",
-                        CenterPane::Learner,
-                        self.center == CenterPane::Learner,
-                        cx,
-                    ))
-                    .when(is_material, |this| {
-                        this.child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("prev-page").small().label("◀").on_click(
-                                        cx.listener(|this, _, _, cx| this.turn_page(-1, cx)),
-                                    ),
-                                )
-                                .child(div().text_color(theme.muted_foreground).child(
-                                    if pages == 0 {
-                                        "0 / 0".to_string()
-                                    } else {
-                                        format!("{} / {}", self.page_index + 1, pages)
-                                    },
-                                ))
-                                .child(
-                                    Button::new("next-page").small().label("▶").on_click(
-                                        cx.listener(|this, _, _, cx| this.turn_page(1, cx)),
-                                    ),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_color(theme.muted_foreground)
-                            .child(if is_wiki { title } else { material_name }),
-                    )
-                    .when(is_wiki, |this| {
-                        this.child(
-                            h_flex()
-                                .gap_1()
-                                .child(self.page_mode_button("阅读", PageMode::Read, cx))
-                                .child(self.page_mode_button("编辑", PageMode::Edit, cx)),
-                        )
-                        // Unsaved edits stay visible in read mode, so the way to
-                        // save them must stay visible too — hiding 保存 with the
-                        // editor would strand the change.
-                        .when(self.dirty, |this| {
-                            this.child(div().text_color(theme.yellow).child("未保存"))
-                        })
-                        .when(
-                            self.page_mode == PageMode::Edit || self.dirty,
-                            |this| {
-                                this.child(
-                                    Button::new("save")
-                                        .small()
-                                        .label("保存")
-                                        .on_click(cx.listener(|this, _, _, cx| this.save_page(cx))),
-                                )
-                            },
-                        )
-                    }),
-            )
-            .child(if is_wiki {
-                self.page_body_view(cx)
-            } else if self.center == CenterPane::Candidates {
-                self.candidates_view(cx)
-            } else if self.center == CenterPane::Relations {
-                self.relations_view(cx)
-            } else if self.center == CenterPane::Chat {
-                self.chat_view(cx)
-            } else if self.center == CenterPane::Learner {
-                self.learner_view(cx)
-            } else if self.center == CenterPane::Proposals {
-                self.proposals_view(cx)
-            } else if is_learning {
-                self.learning_view(cx)
-            } else {
-                v_flex()
-                    .size_full()
-                    .child(self.material_search_bar(cx))
-                    .child(self.material_view(cx))
-                    .into_any_element()
-            })
     }
 
     /// Markdown source actually shown in `PageMode::Read`.
@@ -3281,67 +3108,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn page_mode_button(
-        &self,
-        label: &'static str,
-        mode: PageMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let active = self.page_mode == mode;
-        div()
-            .id(label)
-            .px_2()
-            .py_1()
-            .rounded(px(4.))
-            .cursor_pointer()
-            .when(active, |this| {
-                this.bg(theme.muted).text_color(theme.foreground)
-            })
-            .when(!active, |this| this.text_color(theme.muted_foreground))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_page_mode(mode, cx)))
-    }
-
-    fn tab_button(
-        &self,
-        label: impl Into<gpui::SharedString>,
-        target: CenterPane,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let label = label.into();
-        div()
-            .id(label.clone())
-            .px_2()
-            .py_1()
-            .rounded(px(4.))
-            .cursor_pointer()
-            .when(active, |this| {
-                this.bg(theme.muted).text_color(theme.foreground)
-            })
-            .when(!active, |this| this.text_color(theme.muted_foreground))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.center = target;
-                match target {
-                    CenterPane::Material if this.reader_pages.is_empty() => {
-                        this.load_current_page(cx)
-                    }
-                    CenterPane::Candidates => this.reload_candidates(cx),
-                    CenterPane::Relations => this.reload_pending_relations(cx),
-                    CenterPane::Chat => this.reload_chat(cx),
-                    CenterPane::Learner => this.reload_learner(cx),
-                    CenterPane::Proposals => this.reload_proposals(cx),
-                    CenterPane::Learning => this.reload_plans(cx),
-                    _ => {}
-                }
-                cx.notify();
-            }))
-    }
-
-    /// Search bar above the PDF, plus the hit list when a query is active.
     fn material_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let has_hits = !self.hits.is_empty();
@@ -5872,32 +5638,6 @@ impl WorkspaceView {
                     .child(item)
             }))
     }
-
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let text = if self.status.is_empty() {
-            format!("Workspace: {}", self.workspace_root)
-        } else {
-            self.status.clone()
-        };
-        h_flex()
-            .w_full()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(text)
-            .when(self.page_loading, |this| this.child("·").child("渲染中…"))
-            .when(self.importing, |this| this.child("·").child("导入中…"))
-            .child("·")
-            .child(format!("{} 个概念", self.rows.len()))
-            .child("·")
-            .child(format!("{} 份材料", self.materials.len()))
-    }
 }
 
 /// Badge label for a learner status, plus the theme colour it should use.
@@ -6173,6 +5913,67 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// 外壳契约：导航切换工作区、标签能开能关、概览固定、布局可折叠。
+    #[test]
+    fn shell_navigation_tabs_and_layout_toggles() {
+        let (mut cx, handle, dir) = ui("shell");
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                assert_eq!(view.page, WorkspacePage::Overview);
+                assert_eq!(view.tabs, vec![WorkspacePage::Overview]);
+
+                view.go_to(WorkspacePage::Knowledge, cx);
+                assert_eq!(view.page, WorkspacePage::Knowledge);
+                assert_eq!(view.center, CenterPane::Wiki);
+                assert!(view.tabs.contains(&WorkspacePage::Knowledge));
+
+                view.go_to(WorkspacePage::Materials, cx);
+                assert_eq!(view.center, CenterPane::Material);
+                assert!(view.tabs.contains(&WorkspacePage::Materials));
+
+                // 关闭当前标签回落到相邻标签，而不是留在空白页。
+                view.close_tab(WorkspacePage::Materials, cx);
+                assert!(!view.tabs.contains(&WorkspacePage::Materials));
+                assert_eq!(view.page, WorkspacePage::Knowledge);
+
+                // 概览是常驻标签，关不掉。
+                view.close_tab(WorkspacePage::Overview, cx);
+                assert!(view.tabs.contains(&WorkspacePage::Overview));
+
+                // 内部跳转必须同步顶层导航，否则高亮和内容会对不上。
+                view.show_center(CenterPane::Proposals);
+                assert_eq!(view.page, WorkspacePage::Proposals);
+
+                view.nav_visible = false;
+                view.agent_visible = false;
+                view.focus_mode = true;
+                cx.notify();
+            })
+            .unwrap();
+
+        // 每种页面布局都要能画出来，不能因为折叠或空数据 panic。
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                for page in [
+                    WorkspacePage::Overview,
+                    WorkspacePage::Knowledge,
+                    WorkspacePage::Learner,
+                    WorkspacePage::Materials,
+                    WorkspacePage::Learning,
+                    WorkspacePage::Agent,
+                    WorkspacePage::Proposals,
+                    WorkspacePage::Settings,
+                ] {
+                    view.go_to(page, cx);
+                }
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn index_of(view: &WorkspaceView, material_id: &str) -> usize {

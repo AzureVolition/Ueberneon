@@ -78,7 +78,6 @@ fn palette(dark: bool) -> &'static Palette {
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 已经覆盖了大部分；
 /// 这三个是规范明确要求、但组件主题没有对应字段的。
 pub trait DesignTokens {
-    fn is_dark(&self) -> bool;
     /// 次级面板背景（侧栏里的筛选项、代码块底色）。
     fn surface_secondary(&self) -> Hsla;
     /// 悬停背景。比 `surface_secondary` 深一档，用于列表行。
@@ -87,14 +86,9 @@ pub trait DesignTokens {
     fn text_muted(&self) -> Hsla;
     /// 品牌色的浅底，用于选中行与 Agent 气泡。
     fn accent_soft(&self) -> Hsla;
-    fn accent_hover(&self) -> Hsla;
 }
 
 impl DesignTokens for Theme {
-    fn is_dark(&self) -> bool {
-        self.mode.is_dark()
-    }
-
     fn surface_secondary(&self) -> Hsla {
         hex(palette(self.is_dark()).surface_secondary)
     }
@@ -109,10 +103,6 @@ impl DesignTokens for Theme {
 
     fn accent_soft(&self) -> Hsla {
         hex(palette(self.is_dark()).accent_soft)
-    }
-
-    fn accent_hover(&self) -> Hsla {
-        hex(palette(self.is_dark()).accent_hover)
     }
 }
 
