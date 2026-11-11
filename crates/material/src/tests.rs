@@ -690,13 +690,6 @@ impl page_text::OcrPageProvider for FakeOcr {
                 },
                 text: "Hello OCR".into(),
             }],
-            chars: vec![PageChar {
-                ch: 'H',
-                x: 0.1,
-                y: 0.2,
-                w: 0.02,
-                h: 0.04,
-            }],
             source: PageTextSource::Ocr,
         })
     }
@@ -758,7 +751,7 @@ fn page_text_falls_back_to_ocr_and_backfills_the_block() {
         .expect("扫描页应由 OCR 补上");
     assert_eq!(page.source, PageTextSource::Ocr);
     assert_eq!(page.text, "Hello OCR");
-    assert_eq!(page.chars.len(), 1);
+    assert_eq!(page.lines.len(), 1, "行几何要一并返回");
     assert_eq!(
         fake.calls.load(std::sync::atomic::Ordering::SeqCst),
         before + 1,

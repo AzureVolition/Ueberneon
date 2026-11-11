@@ -23,24 +23,16 @@ pub enum PageTextSource {
     Ocr,
 }
 
-/// 一个字符在页面上的位置（归一化坐标，原点左上）。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PageChar {
-    pub ch: char,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-/// 一页的文本 + 几何。
+/// 一页的**文本 + 行几何**。
+///
+/// 这里刻意不含字符级几何：字符盒是渲染侧的派生数据（命中测试、选区），
+/// 由阅读器的页面缓存 `pNNNN.ocr.json` 提供。两件事两个拥有者——上一轮把
+/// 字符几何塞进来，导致「页块被回填后 `page_text` 走文字层分支、字符盒永久丢失」。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageText {
     pub text: String,
     /// 页面 pt 坐标的行框，可直接写进 `SourceLocator`。
     pub lines: Vec<LineBox>,
-    /// 字符级位置；空表示这一页没有字符级几何（文字层目前就是这种情况）。
-    pub chars: Vec<PageChar>,
     pub source: PageTextSource,
 }
 

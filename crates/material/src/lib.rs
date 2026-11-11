@@ -63,7 +63,7 @@ impl BlockType {
 
 pub mod page_text;
 
-pub use page_text::{OcrPageProvider, PageChar, PageText, PageTextRequest, PageTextSource};
+pub use page_text::{OcrPageProvider, PageText, PageTextRequest, PageTextSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
@@ -595,7 +595,6 @@ impl MaterialService {
             return Ok(Some(PageText {
                 text: block.content.clone().unwrap_or_default(),
                 lines,
-                chars: Vec::new(),
                 source: PageTextSource::TextLayer,
             }));
         }
