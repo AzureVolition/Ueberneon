@@ -24,7 +24,7 @@ impl Default for ReadingMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
     /// 深色主题。
@@ -35,6 +35,10 @@ pub struct UiPrefs {
     pub agent_visible: bool,
     /// 打开 Wiki 的默认模式。
     pub reading: ReadingMode,
+    /// 左导航宽度（像素）。
+    pub nav_width: f32,
+    /// Agent 面板宽度（像素）。
+    pub agent_width: f32,
 }
 
 impl Default for UiPrefs {
@@ -44,6 +48,8 @@ impl Default for UiPrefs {
             nav_visible: true,
             agent_visible: true,
             reading: ReadingMode::Read,
+            nav_width: 232.0,
+            agent_width: 340.0,
         }
     }
 }
@@ -126,6 +132,8 @@ mod tests {
             nav_visible: false,
             agent_visible: false,
             reading: ReadingMode::Edit,
+            nav_width: 260.0,
+            agent_width: 380.0,
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);
@@ -147,6 +155,7 @@ mod tests {
         assert!(prefs.dark);
         assert!(prefs.nav_visible);
         assert_eq!(prefs.reading, ReadingMode::Read);
+        assert_eq!(prefs.nav_width, 232.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

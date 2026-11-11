@@ -519,6 +519,11 @@ pub struct WorkspaceView {
     global_search: Entity<InputState>,
     /// 最近的后台失败，最新在前。只在本会话内累积。
     failures: Vec<JobFailure>,
+    /// 三栏的当前宽度。拖拽结束后写回偏好。
+    nav_width: f32,
+    agent_width: f32,
+    /// 三栏的拖拽状态。
+    shell_state: Entity<gpui_kit::component::ResizableState>,
 
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
@@ -546,6 +551,7 @@ impl WorkspaceView {
         let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
 
         let ui_prefs = prefs::load(&services.workspace_root);
+        let shell_state = cx.new(|_| gpui_kit::component::ResizableState::default());
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
@@ -646,9 +652,24 @@ impl WorkspaceView {
             knowledge_inspector: false,
             global_search,
             failures: Vec::new(),
+            nav_width: ui_prefs.nav_width,
+            agent_width: ui_prefs.agent_width,
+            shell_state,
             status: String::new(),
             dirty: false,
         };
+
+        // 拖拽结束后才发 Resized（不是每一帧），所以这里写文件不会打断拖动。
+        cx.subscribe_in(
+            &view.shell_state,
+            window,
+            |this, state, _: &gpui_kit::component::ResizablePanelEvent, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                this.capture_widths(&sizes);
+                this.persist_ui(cx);
+            },
+        )
+        .detach();
 
         view.search
             .update(cx, |s, cx| s.set_placeholder("搜索概念…", window, cx));
@@ -3158,8 +3179,27 @@ impl WorkspaceView {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
             },
+            nav_width: self.nav_width,
+            agent_width: self.agent_width,
         };
         prefs::save(&self.workspace_root, &prefs);
+    }
+
+    /// 把拖拽后的宽度记到视图状态，顺序取决于当前显示了哪几栏。
+    fn capture_widths(&mut self, sizes: &[gpui::Pixels]) {
+        match (self.nav_visible, self.agent_visible) {
+            (true, true) if sizes.len() >= 3 => {
+                self.nav_width = sizes[0].as_f32();
+                self.agent_width = sizes[2].as_f32();
+            }
+            (true, false) if sizes.len() >= 2 => {
+                self.nav_width = sizes[0].as_f32();
+            }
+            (false, true) if sizes.len() >= 2 => {
+                self.agent_width = sizes[1].as_f32();
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn set_nav_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -6024,6 +6064,38 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// 栏宽按当前可见的栏位顺序取，不能把 Agent 宽度记成主工作区宽度。
+    #[test]
+    fn panel_widths_follow_visible_columns() {
+        let (mut cx, handle, dir) = ui("widths");
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.capture_widths(&[px(250.), px(800.), px(360.)]);
+                assert_eq!(view.nav_width, 250.0);
+                assert_eq!(view.agent_width, 360.0);
+
+                view.agent_visible = false;
+                view.capture_widths(&[px(270.), px(900.)]);
+                assert_eq!(view.nav_width, 270.0);
+                assert_eq!(view.agent_width, 360.0, "hidden column keeps its width");
+
+                view.nav_visible = false;
+                view.agent_visible = true;
+                view.capture_widths(&[px(900.), px(390.)]);
+                assert_eq!(view.agent_width, 390.0);
+                assert_eq!(view.nav_width, 270.0);
+
+                view.persist_ui(cx);
+            })
+            .unwrap();
+
+        let prefs = prefs::load(dir.to_str().unwrap());
+        assert_eq!(prefs.nav_width, 270.0);
+        assert_eq!(prefs.agent_width, 390.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 失败不能只写状态栏：记录要留在活动页签里，并且能清掉。

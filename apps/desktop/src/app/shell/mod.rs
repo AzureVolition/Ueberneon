@@ -159,30 +159,33 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let shell_state = self.shell_state.clone();
         let body = if self.focus_mode {
             // 专注模式：只留主工作区，导航与 Agent 都不占宽度。
             self.main_workspace(cx)
         } else if self.nav_visible && self.agent_visible {
             h_resizable("shell")
+                .with_state(&shell_state)
                 .child(
                     resizable_panel()
-                        .size(px(232.))
+                        .size(px(self.nav_width))
                         .size_range(px(180.)..px(320.))
                         .child(self.navigation(cx)),
                 )
                 .child(resizable_panel().child(self.main_workspace(cx)))
                 .child(
                     resizable_panel()
-                        .size(px(340.))
+                        .size(px(self.agent_width))
                         .size_range(px(280.)..px(520.))
                         .child(self.agent_panel(cx)),
                 )
                 .into_any_element()
         } else if self.nav_visible {
             h_resizable("shell")
+                .with_state(&shell_state)
                 .child(
                     resizable_panel()
-                        .size(px(232.))
+                        .size(px(self.nav_width))
                         .size_range(px(180.)..px(320.))
                         .child(self.navigation(cx)),
                 )
@@ -190,10 +193,11 @@ impl WorkspaceView {
                 .into_any_element()
         } else if self.agent_visible {
             h_resizable("shell")
+                .with_state(&shell_state)
                 .child(resizable_panel().child(self.main_workspace(cx)))
                 .child(
                     resizable_panel()
-                        .size(px(340.))
+                        .size(px(self.agent_width))
                         .size_range(px(280.)..px(520.))
                         .child(self.agent_panel(cx)),
                 )

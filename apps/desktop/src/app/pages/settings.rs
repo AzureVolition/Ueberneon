@@ -112,6 +112,9 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                     this.set_nav_visible(true, cx);
                     this.set_agent_visible(true, cx);
                     this.focus_mode = false;
+                    this.nav_width = 232.0;
+                    this.agent_width = 340.0;
+                    this.shell_state.update(cx, |state, _| state.clear());
                     this.status = "布局已恢复默认".into();
                     cx.notify();
                 }))
