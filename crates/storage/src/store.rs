@@ -1229,40 +1229,41 @@ impl Store {
 
     pub fn list_materials(&self) -> Result<Vec<(Material, u32, i64)>> {
         // (material, page count, block count) so the UI can show what was parsed.
-        // The connection guard must be dropped before the per-material page
-        // count: `std::sync::Mutex` is not reentrant, and re-locking from the
-        // same thread would deadlock.
-        let rows = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT m.id,m.title,m.material_type,m.created_at,m.updated_at,
-                        (SELECT COUNT(*) FROM document_blocks b
-                           JOIN processing_runs r ON r.id = b.processing_run_id
-                           JOIN material_versions v2 ON v2.id = r.material_version_id
-                          WHERE v2.material_id = m.id) AS blocks
-                 FROM materials m
-                 ORDER BY m.created_at DESC",
-            )?;
-            stmt.query_map([], |row| {
-                let material = Material {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    material_type: row.get(2)?,
-                    created_at: parse_ts(&row.get::<_, String>(3)?),
-                    updated_at: parse_ts(&row.get::<_, String>(4)?),
-                };
-                let blocks: i64 = row.get(5)?;
-                Ok((material, blocks))
+        //
+        // Both aggregates are computed inside the same statement. Fetching the
+        // material rows first and then running one page-count query per material
+        // meant N extra round trips, each re-acquiring the connection lock.
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT m.id,m.title,m.material_type,m.created_at,m.updated_at,
+                    (SELECT COUNT(*) FROM document_blocks b
+                       JOIN processing_runs r ON r.id = b.processing_run_id
+                       JOIN material_versions v2 ON v2.id = r.material_version_id
+                      WHERE v2.material_id = m.id) AS blocks,
+                    (SELECT COALESCE(MAX(CAST(json_extract(b2.locator_json, '$.page') AS INTEGER)), 0)
+                       FROM document_blocks b2
+                       JOIN processing_runs r2 ON r2.id = b2.processing_run_id
+                       JOIN material_versions v3 ON v3.id = r2.material_version_id
+                      WHERE v3.material_id = m.id) AS pages
+             FROM materials m
+             ORDER BY m.created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    Material {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        material_type: row.get(2)?,
+                        created_at: parse_ts(&row.get::<_, String>(3)?),
+                        updated_at: parse_ts(&row.get::<_, String>(4)?),
+                    },
+                    row.get::<_, i64>(6)? as u32,
+                    row.get::<_, i64>(5)?,
+                ))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for (material, blocks) in rows {
-            let pages = self.page_count_inner(&material.id)?;
-            out.push((material, pages, blocks));
-        }
-        Ok(out)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Page count derived from the parsed page blocks (no stored counter, so it
