@@ -63,7 +63,8 @@
    git branch -d agent/<task-slug>              # 删分支（-d，不用 -D）
    ```
 
-   - 合并前：worktree 必须是干净状态，`cargo test -p <改动的包>` 已通过。
+   - 合并前：worktree 必须是干净状态，`cargo test -p <改动的包>` 已通过，
+     且本轮评审报告已提交、没有未解决的 blocker（见下节「实现完成后的评审」）。
    - 合并后：在 `main` 上再跑一次 `cargo check` / `cargo test -p <改动的包>`，**HEAD 必须可编译**。
    - 合并必须快进；出现非快进（`main` 已前进）就停下来问用户怎么处理，
      不要用 `-X ours` / `-s ours` 之类把冲突掩盖过去。
@@ -82,6 +83,24 @@ cargo check -p ueberneon         # 改动涉及公共依赖时，验证旧代码
 > ⚠️ **不要跑 `cargo fmt --all`**。遗留的 `src/` 并不是 rustfmt-clean，全量格式化会产生一堆与当前改动无关的 diff。只格式化**你实际改动的包**。
 
 规则：**HEAD 必须可编译**。测试失败要么修好，要么在 commit message 里明确写出「已知失败 + 原因」，不能默默提交。
+
+### 实现完成后的评审（子智能体）
+
+自检通过之后、请求合并之前，用 `software-review` 子智能体做一轮软件工程审查。
+它防的是「为了功能写依赖性强、泛化能力弱的代码」，不是风格检查（rustfmt 已经管了）。
+
+- **输入**：`git diff main...HEAD`、`docs/changes/<date>-<task-slug>.md`、worktree 路径
+- **只读**：不写源码、不 commit、不另建 worktree —— 就在当前 worktree 里读。
+  换一个 checkout 会读到别的 commit，等于审错代码。
+- **输出**：`docs/reviews/<date>-<task-slug>.md`，一行一条发现，带
+  `blocker | concern | suggestion`、`文件:行`、原文引用。报告由实现方提交，
+  评审方只写这一个文件。
+- **通过**：0 blocker，且每条 concern 有回应（已修，或写明不修的理由）。
+  suggestion 可以留到后续。
+- **复核**：有 blocker → 实现方在同一个 worktree 里修 → 只复审 blocker 项。
+- 一份报告对应一个 `<task-slug>`；多任务并行时各自 worktree、各自报告，互不串味。
+- 这个子智能体是为本仓库红线定制的。大型重构想用并行专家那套（`/skill:code-review`）
+  可以自己选，但**不要两套混用**在同一轮上。
 
 ### Commit message 格式
 

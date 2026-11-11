@@ -4,7 +4,7 @@
 - 分支：`agent/review-agent`
 - worktree：`.worktrees/review-agent`
 - 日期：2026-11-11
-- 状态：用户已确认方案（报告落盘 + 自维护 prompt，不复用 rpiv code-review）
+- 状态：已实现（待合并）
 
 ---
 
@@ -120,4 +120,34 @@ cargo check -p ueberneon-material
 
 ## 8. 执行记录
 
-（实现后填写）
+### 实际改动
+
+| commit | 内容 |
+|---|---|
+| 本文档 | `docs(scope)` |
+| AGENTS.md | §0 新增「实现完成后的评审（子智能体）」小节；第 4 步合并前置条件补一条「评审报告已提交、0 blocker」 |
+| `.pi/agents/software-review.md` | 新增：frontmatter（`name` / `description` / `tools` / `isolated`）+ 131 行 prompt |
+
+### 偏差
+
+- prompt 里把「缺测试」的定级直接绑到 `AGENTS.md` §6 的清单（SQL/迁移/图谱/`NULL`/
+  持久化/格式兼容 → `blocker`），不留给评审自由裁量。理由是这条仓库已经写成硬要求，
+  再让它成为「建议」等于自相矛盾。
+- 增加了一节「不要报的」（格式、命名、纯偏好、文档里明确写为非目标的东西），
+  否则这类 agent 最常见的失败就是输出 30 条体味把真问题稀释掉。
+
+### 验证
+
+```
+grep -n "实现完成后的评审" AGENTS.md          # 87 行，位置在「提交前检查」与 Commit 格式之间
+frontmatter 解析：name/description/tools 齐备，body 131 行
+cargo check -p ueberneon-material            通过（本次不动代码）
+```
+
+「agent 是否被 pi 正确加载」无法用命令验证，依赖运行期注册表；验收方式是下一次
+真实任务里跑一轮评审。
+
+### 未做
+
+- 没有加自动钩子强制调用评审（没有可靠的挂点）；目前靠 §0 契约 + 合并前置条件。
+- `docs/reviews/` 目录尚未建立，第一份报告落盘时创建。
