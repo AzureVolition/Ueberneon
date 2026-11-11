@@ -53,6 +53,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0008_lookup_indexes",
         include_str!("../../../migrations/0008_lookup_indexes.sql"),
     ),
+    (
+        "0009_unique_titles_and_hashes",
+        include_str!("../../../migrations/0009_unique_titles_and_hashes.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -156,9 +160,11 @@ mod tests {
                 .map(|r| r.unwrap())
                 .collect()
         };
+        // 0008 created plain lookup indexes; 0009 replaced the two that must be
+        // unique. What matters is the end state.
         for expected in [
-            "idx_concepts_title",
-            "idx_material_versions_sha256",
+            "idx_concepts_title_unique",
+            "idx_material_versions_sha256_unique",
             "idx_blocks_page",
         ] {
             assert!(
@@ -184,6 +190,186 @@ mod tests {
         assert!(
             plan.iter().any(|p| p.contains("idx_blocks_page")),
             "json page lookup must use the expression index: {plan:?}"
+        );
+    }
+
+    /// Apply only the first `upto` migrations, leaving the rest pending.
+    ///
+    /// Lets a test create the pre-migration data shape and then check what the
+    /// next migration does to it.
+    fn apply_prefix(conn: &rusqlite::Connection, upto: usize) {
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version    TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        for (name, sql) in &MIGRATIONS[..upto] {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 'test')",
+                [name],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Duplicate titles predate the unique index. The migration must make the
+    /// table valid without dropping rows that other tables point at.
+    #[test]
+    fn unique_title_migration_renames_duplicates_and_keeps_them() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        apply_prefix(&conn, MIGRATIONS.len() - 1);
+
+        // Same title twice: allowed before 0009.
+        for (id, created) in [
+            ("c1", "2026-01-01T00:00:00+00:00"),
+            ("c2", "2026-01-02T00:00:00+00:00"),
+        ] {
+            conn.execute(
+                "INSERT INTO concepts (id,title,created_at,updated_at) VALUES (?1,'线性映射',?2,?2)",
+                [id, created],
+            )
+            .unwrap();
+        }
+        // Data hangning off the duplicate must survive the migration.
+        conn.execute(
+            "INSERT INTO learner_states (id,concept_id,updated_at) VALUES ('s2','c2','n')",
+            [],
+        )
+        .unwrap();
+
+        apply_migrations(&conn).expect("0009 should apply");
+
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id,title FROM concepts ORDER BY created_at")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(rows.len(), 2, "no concept may be deleted");
+        assert_eq!(
+            rows[0],
+            ("c1".to_string(), "线性映射".to_string()),
+            "the oldest keeps its title"
+        );
+        assert!(
+            rows[1].1.starts_with("线性映射 #"),
+            "the duplicate is renamed, got {:?}",
+            rows[1].1
+        );
+
+        // The learner state still points at the renamed concept.
+        let state: Option<String> = conn
+            .query_row(
+                "SELECT concept_id FROM learner_states WHERE id='s2'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(state.as_deref(), Some("c2"));
+
+        // And the constraint is now real.
+        assert!(
+            conn.execute(
+                "INSERT INTO concepts (id,title,created_at,updated_at) VALUES ('c3','线性映射','n','n')",
+                [],
+            )
+            .is_err(),
+            "a duplicate title must be rejected after the migration"
+        );
+    }
+
+    /// A duplicate material version with no parse output is pure redundancy: the
+    /// migration drops it so the unique index can exist.
+    #[test]
+    fn unique_hash_migration_drops_unreferenced_duplicate_versions() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        apply_prefix(&conn, MIGRATIONS.len() - 1);
+
+        conn.execute(
+            "INSERT INTO materials (id,title,material_type,created_at,updated_at)
+             VALUES ('m1','线性代数','pdf','n','n')",
+            [],
+        )
+        .unwrap();
+        for (id, number) in [("v1", 1), ("v2", 2)] {
+            conn.execute(
+                "INSERT INTO material_versions
+                    (id,material_id,version_number,original_path,file_name,file_size,sha256,created_at)
+                 VALUES (?1,'m1',?2,'p/original.pdf','original.pdf',10,'samehash','n')",
+                rusqlite::params![id, number],
+            )
+            .unwrap();
+        }
+
+        apply_migrations(&conn).expect("0009 should apply");
+
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM material_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "the redundant version row is removed");
+
+        assert!(
+            conn.execute(
+                "INSERT INTO material_versions
+                    (id,material_id,version_number,original_path,file_name,file_size,sha256,created_at)
+                 VALUES ('v3','m1',3,'p/original.pdf','original.pdf',10,'samehash','n')",
+                [],
+            )
+            .is_err(),
+            "a duplicate content hash must be rejected after the migration"
+        );
+    }
+
+    /// The one case the migration will not fix by itself: a duplicate version
+    /// that already has parse output. Deleting it would throw away blocks and
+    /// evidence, so the migration fails loudly instead — silently keeping two
+    /// copies of the same content would be worse.
+    #[test]
+    fn unique_hash_migration_refuses_to_delete_parsed_duplicates() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        apply_prefix(&conn, MIGRATIONS.len() - 1);
+
+        conn.execute(
+            "INSERT INTO materials (id,title,material_type,created_at,updated_at)
+             VALUES ('m1','线性代数','pdf','n','n')",
+            [],
+        )
+        .unwrap();
+        for (id, number) in [("v1", 1), ("v2", 2)] {
+            conn.execute(
+                "INSERT INTO material_versions
+                    (id,material_id,version_number,original_path,file_name,file_size,sha256,created_at)
+                 VALUES (?1,'m1',?2,'p/original.pdf','original.pdf',10,'samehash','n')",
+                rusqlite::params![id, number],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO processing_runs (id,material_version_id,parser_name,status)
+             VALUES ('r2','v2','test','completed')",
+            [],
+        )
+        .unwrap();
+
+        let err = apply_migrations(&conn).expect_err("the index cannot be built");
+        assert!(
+            err.to_string().contains("0009"),
+            "the failure must name the migration: {err}"
+        );
+        // Nothing was deleted on the way out.
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM material_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            left, 2,
+            "a failed migration must not leave data half-cleaned"
         );
     }
 
