@@ -72,12 +72,22 @@ pub async fn search_all(
     .await
 }
 
-/// Convenience: search the default providers and flatten the hits, skipping
-/// failed providers.
+/// Convenience: search the default providers and flatten the hits.
+///
+/// Failures are dropped — use [`search_all`] (or
+/// [`search_default_reporting`]) when the caller needs to tell "nothing found"
+/// apart from "that source is down".
 pub async fn search_default(query: &MaterialSearchQuery) -> Vec<MaterialCandidate> {
-    search_all(&default_providers(), query)
+    search_default_reporting(query)
         .await
         .into_iter()
         .flat_map(|(_, result)| result.unwrap_or_default())
         .collect()
+}
+
+/// Search the default providers, keeping each source's own result.
+pub async fn search_default_reporting(
+    query: &MaterialSearchQuery,
+) -> Vec<(String, Result<Vec<MaterialCandidate>, ProviderError>)> {
+    search_all(&default_providers(), query).await
 }

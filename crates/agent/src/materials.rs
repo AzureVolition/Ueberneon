@@ -11,11 +11,48 @@ use anyhow::{Context as _, Result};
 use ueberneon_material::MaterialService;
 use ueberneon_providers::{MaterialCandidate, MaterialSearchQuery};
 
+/// What a provider search produced.
+#[derive(Debug, Clone, Default)]
+pub struct MaterialSearch {
+    pub candidates: Vec<MaterialCandidate>,
+    /// One line per source that failed, so the UI can tell "no such book" from
+    /// "Project Gutenberg is down".
+    pub warnings: Vec<String>,
+}
+
+impl MaterialSearch {
+    pub fn summary(&self, query: &str) -> String {
+        if self.candidates.is_empty() {
+            if self.warnings.is_empty() {
+                format!("「{query}」没有找到开放材料")
+            } else {
+                format!("「{query}」没有结果（{}）", self.warnings.join("；"))
+            }
+        } else if self.warnings.is_empty() {
+            format!("「{query}」找到 {} 份开放材料", self.candidates.len())
+        } else {
+            format!(
+                "「{query}」找到 {} 份开放材料（{}）",
+                self.candidates.len(),
+                self.warnings.join("；")
+            )
+        }
+    }
+}
+
 /// Search every default provider concurrently. A provider that fails is skipped
-/// rather than failing the whole search — a down source must not hide the rest.
-pub async fn search_materials(query: &str, limit: usize) -> Vec<MaterialCandidate> {
+/// rather than failing the whole search — a down source must not hide the rest,
+/// but the failure is reported instead of vanishing into an empty list.
+pub async fn search_materials(query: &str, limit: usize) -> MaterialSearch {
     let q = MaterialSearchQuery::new(query).with_limit(limit.max(1));
-    ueberneon_providers::search_default(&q).await
+    let mut out = MaterialSearch::default();
+    for (provider, result) in ueberneon_providers::search_default_reporting(&q).await {
+        match result {
+            Ok(mut hits) => out.candidates.append(&mut hits),
+            Err(e) => out.warnings.push(format!("{provider} 不可用：{e}")),
+        }
+    }
+    out
 }
 
 /// What came back from a download-and-import.
@@ -133,6 +170,42 @@ mod tests {
         assert!(temp_file_name("84.txt.utf-8").ends_with(".utf8"));
         assert!(temp_file_name("book.pdf").ends_with(".pdf"));
         assert!(!temp_file_name("book.p/d?f").contains('/'));
+    }
+
+    /// "Nothing found" and "that source is down" are different answers and the
+    /// status line must not merge them.
+    #[test]
+    fn a_failed_provider_is_reported_not_hidden() {
+        let empty = MaterialSearch::default();
+        assert_eq!(empty.summary("线性代数"), "「线性代数」没有找到开放材料");
+
+        let broken = MaterialSearch {
+            candidates: Vec::new(),
+            warnings: vec!["gutenberg 不可用：网络错误：timeout".into()],
+        };
+        let text = broken.summary("线性代数");
+        assert!(text.contains("gutenberg 不可用"), "{text}");
+        assert!(!text.contains("没有找到开放材料"), "{text}");
+
+        let partial = MaterialSearch {
+            candidates: vec![MaterialCandidate {
+                provider: "openstax".into(),
+                id: "college-algebra-2e".into(),
+                title: "College Algebra 2e".into(),
+                authors: Vec::new(),
+                subjects: Vec::new(),
+                languages: Vec::new(),
+                description: None,
+                license: Some("OpenStax (Creative Commons)".into()),
+                download_url: None,
+                page_url: None,
+                formats: Vec::new(),
+            }],
+            warnings: vec!["gutenberg 不可用：网络错误：timeout".into()],
+        };
+        let text = partial.summary("algebra");
+        assert!(text.contains("1 份"), "{text}");
+        assert!(text.contains("gutenberg 不可用"), "{text}");
     }
 
     #[test]

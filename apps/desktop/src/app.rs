@@ -1264,16 +1264,9 @@ impl WorkspaceView {
             let _ = this.update(cx, |this, cx| {
                 this.plan_material_searching = false;
                 match result {
-                    Ok(hits) => {
-                        this.plan_material_results = hits;
-                        this.status = if this.plan_material_results.is_empty() {
-                            format!("「{query}」没有找到开放材料")
-                        } else {
-                            format!(
-                                "「{query}」找到 {} 份开放材料",
-                                this.plan_material_results.len()
-                            )
-                        };
+                    Ok(found) => {
+                        this.status = found.summary(&query);
+                        this.plan_material_results = found.candidates;
                     }
                     Err(e) => this.status = format!("搜索材料失败: {e}"),
                 }

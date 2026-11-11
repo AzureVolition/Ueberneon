@@ -486,6 +486,7 @@ pub async fn generate_plan(
     // down provider must not block planning.
     let open_materials: Vec<String> = crate::materials::search_materials(&goal.topic, 6)
         .await
+        .candidates
         .into_iter()
         .map(|c| {
             let license = c.license.as_deref().unwrap_or("未知许可");
