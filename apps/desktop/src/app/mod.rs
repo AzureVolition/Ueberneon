@@ -3127,19 +3127,7 @@ impl WorkspaceView {
                                                 .map(|line| line.text.as_str())
                                                 .collect::<Vec<_>>()
                                                 .join("\n");
-                                            let boxes: Vec<ueberneon_material::LineBox> = ocr
-                                                .lines
-                                                .iter()
-                                                .map(|line| ueberneon_material::LineBox {
-                                                    rect: ueberneon_material::Rect {
-                                                        x: line.x0 as f32,
-                                                        y: line.y0 as f32,
-                                                        width: (line.x1 - line.x0) as f32,
-                                                        height: (line.y1 - line.y0) as f32,
-                                                    },
-                                                    text: line.text.clone(),
-                                                })
-                                                .collect();
+                                            let boxes = reader::line_boxes_from_ocr(&ocr.lines);
                                             // 失败只丢日志：扫描页已经能选中了，
                                             // 检索回填不该把这一页的加载搞崩。
                                             if let Err(e) = service.fill_page_text_from_ocr(

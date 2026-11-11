@@ -621,6 +621,28 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
 mod tests {
     use super::*;
 
+    /// 回填进数据库的行几何必须能被 `matching_lines` 定位到。
+    #[test]
+    fn ocr_line_boxes_become_citable_line_boxes() {
+        let boxes = line_boxes_from_ocr(&[ueberneon_page_ocr::OcrLineBox {
+            text: "Hello OCR".into(),
+            x0: 40.0,
+            y0: 300.0,
+            x1: 360.0,
+            y1: 336.0,
+        }]);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].text, "Hello OCR");
+        assert!((boxes[0].rect.x - 40.0).abs() < 1e-6);
+        assert!((boxes[0].rect.width - 320.0).abs() < 1e-6);
+        assert!((boxes[0].rect.height - 36.0).abs() < 1e-6);
+        assert_eq!(
+            ueberneon_material::matching_lines(&boxes, "hello"),
+            vec![0],
+            "引用/高亮链路要能定位到这一行"
+        );
+    }
+
     fn ch(text: &str, x: f32, y: f32, w: f32, h: f32) -> CharBox {
         CharBox {
             ch: text.chars().next().unwrap(),
@@ -1466,6 +1488,27 @@ pub fn ocr_page(
         lines: line_boxes,
         fresh: true,
     })
+}
+
+/// OCR 行几何 → 引用管线用的行框。
+///
+/// `OcrLineBox` 已经是页面 pt 坐标、原点左上，与 `ueberneon_material::LineBox`
+/// 同一套约定（`page_lines` 也在出口处翻转过 y），所以这里只做平移与改名。
+pub fn line_boxes_from_ocr(
+    lines: &[ueberneon_page_ocr::OcrLineBox],
+) -> Vec<ueberneon_material::LineBox> {
+    lines
+        .iter()
+        .map(|line| ueberneon_material::LineBox {
+            rect: ueberneon_material::Rect {
+                x: line.x0 as f32,
+                y: line.y0 as f32,
+                width: (line.x1 - line.x0).max(0.0) as f32,
+                height: (line.y1 - line.y0).max(0.0) as f32,
+            },
+            text: line.text.clone(),
+        })
+        .collect()
 }
 
 fn scale_normalized(
