@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::WorkspaceView;
+use super::super::{ProposalSub, WorkspaceView};
 use crate::app::theme::DesignTokens as _;
 
 use ueberneon_domain::ProposalStatus;
@@ -120,10 +120,10 @@ fn list_pane(
     theme: &gpui_kit::component::Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    let pending: Vec<&ProposalRow> = view
+    let rows: Vec<&ProposalRow> = view
         .proposals
         .iter()
-        .filter(|row| row.status == ProposalStatus::Pending)
+        .filter(|row| view.proposal_sub.matches(row.status))
         .collect();
 
     v_flex()
@@ -132,10 +132,16 @@ fn list_pane(
         .border_r_1()
         .border_color(theme.border)
         .child(
+            h_flex().px_2().pt_2().gap_1().children(
+                ProposalSub::ALL
+                    .into_iter()
+                    .map(|sub| filter_tab(view, sub, theme, cx)),
+            ),
+        )
+        .child(
             h_flex()
                 .px_3()
                 .py_2()
-                .gap_2()
                 .border_b_1()
                 .border_color(theme.border)
                 .child(
@@ -143,14 +149,7 @@ fn list_pane(
                         .text_size(px(10.))
                         .font_semibold()
                         .text_color(theme.text_muted())
-                        .child("待审核提案"),
-                )
-                .child(
-                    div()
-                        .ml_auto()
-                        .text_size(px(10.))
-                        .text_color(theme.text_muted())
-                        .child(format!("{}", pending.len())),
+                        .child(format!("{} · {}", view.proposal_sub.label(), rows.len())),
                 ),
         )
         .child(
@@ -160,20 +159,70 @@ fn list_pane(
                 .overflow_y_scroll()
                 .p_2()
                 .gap_1()
-                .when(pending.is_empty(), |this| {
+                .when(rows.is_empty(), |this| {
                     this.child(
-                        div().p_2().text_xs().text_color(theme.muted_foreground).child(
-                            "没有待审提案。Agent 的改动不会自动写进正式 Wiki —— 在知识空间选中一个\
-                             概念，点「深度整理当前概念」才会生成提案。",
-                        ),
+                        div()
+                            .p_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(empty_list_hint(view.proposal_sub)),
                     )
                 })
-                .children(
-                    pending
-                        .into_iter()
-                        .map(|row| list_row(view, row, theme, cx)),
-                ),
+                .children(rows.into_iter().map(|row| list_row(view, row, theme, cx))),
         )
+        .into_any_element()
+}
+
+/// 空列表按筛选分别给话：四种「空」是四件不同的事。
+fn empty_list_hint(sub: ProposalSub) -> &'static str {
+    match sub {
+        ProposalSub::Pending => {
+            "没有待审提案。Agent 的改动不会自动写进正式 Wiki —— 在知识空间选中一个概念，点「深度整理当前概念」才会生成提案。"
+        }
+        ProposalSub::Applied => "还没有应用过提案。应用会把 Agent 的正文写进正式 Wiki 并抬版本号。",
+        ProposalSub::Rejected => "没有拒绝过提案。拒绝不改任何数据，只是把这条提案归档。",
+        ProposalSub::Conflict => {
+            "没有冲突或已撤销的提案。页面在提案生成后被改过时，旧提案会落到这里，而不会被强行覆盖。"
+        }
+    }
+}
+
+/// 状态页签。计数与列表读同一份 `proposals`，不另存一份计数。
+fn filter_tab(
+    view: &WorkspaceView,
+    sub: ProposalSub,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let count = view
+        .proposals
+        .iter()
+        .filter(|row| sub.matches(row.status))
+        .count();
+    let active = view.proposal_sub == sub;
+
+    h_flex()
+        .id(ElementId::Name(format!("proposal-sub-{}", sub.id()).into()))
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded(px(4.))
+        .text_xs()
+        .cursor_pointer()
+        .when(active, |this| this.bg(theme.accent_soft()).font_semibold())
+        .child(sub.label())
+        .when(count > 0, |this| {
+            this.child(
+                div()
+                    .text_color(theme.text_muted())
+                    .child(format!("{count}")),
+            )
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.proposal_sub = sub;
+            this.ensure_proposal_selection();
+            cx.notify();
+        }))
         .into_any_element()
 }
 
@@ -247,10 +296,29 @@ fn list_row(
                 }),
         )
         .child(
-            div()
+            h_flex()
+                .gap_1()
                 .text_size(px(10.))
                 .text_color(theme.text_muted())
-                .child(meta),
+                // 待审列表里不带状态徽标：整列都是待审，重复四遍没有意义。
+                .when(view.proposal_sub != ProposalSub::Pending, |this| {
+                    let (label, color) = status_badge(row.status, theme);
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(color)
+                            .text_color(theme.background)
+                            .child(label),
+                    )
+                })
+                .child(meta)
+                .when_some(row.reviewed_at, |this, at| {
+                    this.child(div().child(format!(
+                        "处理于 {}",
+                        at.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                    )))
+                }),
         )
         .into_any_element()
 }
@@ -394,7 +462,6 @@ fn detail(
         .and_then(|r| r.as_str())
         .unwrap_or("")
         .to_string();
-    let is_create = row.proposal_type == "create_concept";
 
     v_flex()
         .size_full()
@@ -413,18 +480,39 @@ fn detail(
                             .child(reason),
                     )
                 })
-                .child(if is_create {
-                    body_preview(row, theme)
-                } else {
-                    diff_block(view, row, theme)
-                }),
+                .child(content(view, row, theme)),
         )
         .child(action_bar(view, row, theme, cx))
         .into_any_element()
 }
 
-/// `create_concept` 没有可比对的旧正文，直接把将要写入的正文显示出来。
-fn body_preview(row: &ProposalRow, theme: &gpui_kit::component::Theme) -> AnyElement {
+/// 已处理的提案没有 diff 可算（页面已经是提案写的那一版，或者根本没有页面），
+/// 但仍要能看到它当时打算写什么 —— 否则「我当初为什么拒绝这条」无从回顾。
+fn content(
+    view: &WorkspaceView,
+    row: &ProposalRow,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    let is_create = row.proposal_type == "create_concept";
+    if is_create {
+        return body_preview(row, theme, "将要写入的正文");
+    }
+    if row.status == ProposalStatus::Pending {
+        return diff_block(view, row, theme);
+    }
+    let (label, _) = status_badge(row.status, theme);
+    v_flex()
+        .gap_2()
+        .child(muted(
+            format!("这条提案{label}，以下是它当时建议的正文（不再与当前页面比对）。"),
+            theme,
+        ))
+        .child(body_preview(row, theme, "提案建议的正文"))
+        .into_any_element()
+}
+
+/// 把提案里的正文原样显示出来。
+fn body_preview(row: &ProposalRow, theme: &gpui_kit::component::Theme, label: &str) -> AnyElement {
     let body = row
         .payload
         .get("body")
@@ -434,7 +522,7 @@ fn body_preview(row: &ProposalRow, theme: &gpui_kit::component::Theme) -> AnyEle
 
     v_flex()
         .gap_1()
-        .child(muted("将要写入的正文", theme))
+        .child(muted(label.to_string(), theme))
         .child(
             div()
                 .p_2()
@@ -576,11 +664,27 @@ fn action_bar(
         }
         other => {
             let (label, _) = status_badge(other, theme);
+            // 冲突的提案不能应用：`apply_proposal` 会直接把它标成 conflict 并
+            // 拒绕。按钮不出不如说清楚为什么不出。
+            let why = match other {
+                ProposalStatus::Conflict => {
+                    "页面在提案生成之后被改过。强行应用会覆盖手写的内容，所以这里只能重新生成。"
+                }
+                ProposalStatus::Reverted => {
+                    "已经撤回过：正文回到了应用前的版本，并留下了一个新版本号。"
+                }
+                _ => "这条提案已经结束，不需要再做决定。",
+            };
             bar = bar.child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("这条提案已经结束：{label}。")),
+                    .when(other == ProposalStatus::Conflict, |this| {
+                        this.text_color(theme.red)
+                    })
+                    .when(other != ProposalStatus::Conflict, |this| {
+                        this.text_color(theme.muted_foreground)
+                    })
+                    .child(format!("{label}：{why}")),
             );
         }
     }

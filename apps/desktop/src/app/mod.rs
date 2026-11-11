@@ -223,8 +223,58 @@ impl PlanSub {
     }
 }
 
-/// 阅读器目录的一项。优先用导入器的章节；没有章节时退回 PDF 书签。
-#[derive(Clone, Debug, PartialEq)]
+/// 提案中心的状态筛选。
+///
+/// `Approved` 不设页签：没有任何代码写这个状态（`apply_proposal` 直接从
+/// pending 走到 applied），放上去只会是一个永远空的页签。`Conflict` 把
+/// 冲突与撤销并在一起：两者都是「这条提案已经作废」的终局。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProposalSub {
+    #[default]
+    Pending,
+    Applied,
+    Rejected,
+    Conflict,
+}
+
+impl ProposalSub {
+    pub const ALL: [ProposalSub; 4] = [
+        ProposalSub::Pending,
+        ProposalSub::Applied,
+        ProposalSub::Rejected,
+        ProposalSub::Conflict,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ProposalSub::Pending => "pending",
+            ProposalSub::Applied => "applied",
+            ProposalSub::Rejected => "rejected",
+            ProposalSub::Conflict => "conflict",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProposalSub::Pending => "待审",
+            ProposalSub::Applied => "已应用",
+            ProposalSub::Rejected => "已拒绝",
+            ProposalSub::Conflict => "冲突·回退",
+        }
+    }
+
+    pub fn matches(self, status: ueberneon_domain::ProposalStatus) -> bool {
+        use ueberneon_domain::ProposalStatus as S;
+        match self {
+            ProposalSub::Pending => status == S::Pending,
+            ProposalSub::Applied => status == S::Applied,
+            ProposalSub::Rejected => status == S::Rejected,
+            ProposalSub::Conflict => matches!(status, S::Conflict | S::Reverted),
+        }
+    }
+}
+
+/// 阅读器目录的一项。优先用导入器的章节；没有章节时退回 PDF 书签。#[derive(Clone, Debug, PartialEq)]
 pub struct OutlineEntry {
     pub title: String,
     pub page: Option<u32>,
@@ -641,6 +691,8 @@ pub struct WorkspaceView {
     open_proposal: Option<String>,
     /// 提案中心的证据栏是否展开（默认收起，把宽度留给 diff）。
     proposal_context: bool,
+    /// 提案中心看哪一类状态的提案。
+    proposal_sub: ProposalSub,
     /// Line diff per pending proposal: current page body vs what it would become.
     /// Computed on reload, not per frame — a diff costs O(lines²).
     proposal_diffs: std::collections::HashMap<String, Vec<ueberneon_knowledge::diff::DiffLine>>,
@@ -869,6 +921,7 @@ impl WorkspaceView {
             deepening: false,
             open_proposal: None,
             proposal_context: false,
+            proposal_sub: ProposalSub::default(),
             proposal_diffs: std::collections::HashMap::new(),
             verifier: verifier_handle,
             verifier_label,
@@ -2418,10 +2471,34 @@ impl WorkspaceView {
                         ueberneon_knowledge::diff::lines(&current, proposed),
                     );
                 }
+                // 应用/拒绝/切换筛选后，旧选中项可能已经不在当前列表里。
+                self.ensure_proposal_selection();
             }
             Err(e) => self.status = format!("读取提案失败: {e}"),
         }
         cx.notify();
+    }
+
+    /// 选中项必须落在当前筛选里。
+    ///
+    /// 应用或拒绝一条提案后它就从「待审」里消失了，详情区不能继续显示一条
+    /// 已经处理完的提案 —— 那会让用户以为还有东西等着决定。回退到当前筛选
+    /// 的第一条（列表按生成时间倒序）。
+    fn ensure_proposal_selection(&mut self) {
+        let sub = self.proposal_sub;
+        let still_visible = self.open_proposal.as_deref().is_some_and(|id| {
+            self.proposals
+                .iter()
+                .any(|row| row.id == id && sub.matches(row.status))
+        });
+        if still_visible {
+            return;
+        }
+        self.open_proposal = self
+            .proposals
+            .iter()
+            .find(|row| sub.matches(row.status))
+            .map(|row| row.id.clone());
     }
 
     /// Undo an applied proposal: the page goes back to the body it replaced,
@@ -6963,10 +7040,12 @@ mod ui_tests {
                 view.go_to(WorkspacePage::Proposals, window, cx);
                 assert_eq!(view.page, WorkspacePage::Proposals, "路由切到提案中心");
                 assert_eq!(view.proposals.len(), 1);
-                assert!(view.open_proposal.is_none(), "不默认选中，先看列表");
+                assert_eq!(
+                    view.open_proposal.as_deref(),
+                    Some(id.as_str()),
+                    "详情默认落在第一条待审提案上，而不是空白详情区"
+                );
                 assert!(!view.proposal_context, "依据栏默认收起，把宽度留给 diff");
-
-                view.open_proposal = Some(id.clone());
                 id
             })
             .unwrap();
@@ -6984,6 +7063,124 @@ mod ui_tests {
             })
             .unwrap();
         paint(handle, &mut cx);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 四种状态都要能看到、计数，且选中项跟着筛选走。
+    ///
+    /// 旧视图只渲染 pending 与 applied：被拒绝的、因页面改动而失效的提案
+    /// 在数据库里、在内存里，就是不在屏幕上。
+    #[test]
+    fn proposal_center_lists_every_status_with_counts() {
+        let (mut cx, handle, dir) = ui("proposal-filters");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+                let store = view.material.store_arc();
+
+                // 已应用：基于当前版本 → 应用成功，页面升到 v2。
+                let applied = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({"body": "# 特征值\n\n已应用的正文\n"}),
+                        Some(page.version),
+                        "r",
+                    )
+                    .unwrap();
+                store.apply_proposal(&applied).unwrap();
+                let now = store.get_page(&page.id).unwrap().unwrap().version;
+
+                let pending = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({
+                            "body": "# 特征值\n\n待审正文\n",
+                            "reason": "Level 3",
+                        }),
+                        Some(now),
+                        "r",
+                    )
+                    .unwrap();
+                let rejected = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({"body": "# 特征值\n\n被拒正文\n"}),
+                        Some(now),
+                        "r",
+                    )
+                    .unwrap();
+                store.reject_proposal(&rejected).unwrap();
+
+                // 冲突：基于旧版本生成，应用时 `is_stale` 会把它标成 conflict。
+                let conflict = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({"body": "# 特征值\n\n过期正文\n"}),
+                        Some(1),
+                        "r",
+                    )
+                    .unwrap();
+                assert!(store.apply_proposal(&conflict).is_err(), "过期提案拒绝应用");
+
+                view.reload_proposals(cx);
+                view.go_to(WorkspacePage::Proposals, window, cx);
+                assert_eq!(view.proposals.len(), 4, "四种状态都在列表里");
+
+                let count = |sub: ProposalSub| {
+                    view.proposals
+                        .iter()
+                        .filter(|row| sub.matches(row.status))
+                        .count()
+                };
+                for sub in ProposalSub::ALL {
+                    assert_eq!(count(sub), 1, "{} 应恰好一条", sub.label());
+                }
+
+                assert_eq!(view.proposal_sub, ProposalSub::Pending, "默认看在待审");
+                assert_eq!(
+                    view.open_proposal.as_deref(),
+                    Some(pending.as_str()),
+                    "选中项必须落在当前筛选里"
+                );
+
+                view.proposal_sub = ProposalSub::Applied;
+                view.ensure_proposal_selection();
+                assert_eq!(view.open_proposal.as_deref(), Some(applied.as_str()));
+
+                view.proposal_sub = ProposalSub::Conflict;
+                view.ensure_proposal_selection();
+                assert_eq!(view.open_proposal.as_deref(), Some(conflict.as_str()));
+                let row = view.proposals.iter().find(|r| r.id == conflict).unwrap();
+                assert_eq!(row.status, ProposalStatus::Conflict);
+                assert!(
+                    row.error.as_deref().unwrap_or("").contains("页面已更新"),
+                    "冲突原因要留在行上：{:?}",
+                    row.error
+                );
+            })
+            .unwrap();
+
+        // 四个页签都要能画，展开依据栏也要能画。
+        for sub in ProposalSub::ALL {
+            handle
+                .update(&mut cx, |view, _, cx| {
+                    view.proposal_sub = sub;
+                    view.proposal_context = true;
+                    view.ensure_proposal_selection();
+                    cx.notify();
+                })
+                .unwrap();
+            paint(handle, &mut cx);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
