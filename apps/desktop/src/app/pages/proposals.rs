@@ -1075,7 +1075,7 @@ fn evidence_rail(
             theme,
         ));
     } else {
-        rail = rail.children(evidence.into_iter().map(|item| {
+        rail = rail.children(evidence.into_iter().enumerate().map(|(ei, item)| {
             let material = view
                 .materials
                 .iter()
@@ -1087,8 +1087,9 @@ fn evidence_rail(
             let material_id = item.material_id.clone();
             let page = item.page;
             h_flex()
+                // 同一条提案可能有多处依据落在同一份材料上，id 必须带下标。
                 .id(ElementId::Name(
-                    format!("proposal-evidence-{}", item.material_id).into(),
+                    format!("proposal-evidence-{ei}-{}", item.material_id).into(),
                 ))
                 .gap_2()
                 .px_2()
