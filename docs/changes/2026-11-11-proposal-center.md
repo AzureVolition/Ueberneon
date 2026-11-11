@@ -2,7 +2,7 @@
 
 - 分支：`agent/proposal-center`
 - worktree：`.worktrees/proposal-center`
-- 状态：**待用户确认**（§8 的 5 个决策点未拍板前不写实现代码）
+- 状态：**已确认（2026-11-11）并实现完毕**，决策见 §8，偏差见 §9
 
 ---
 
@@ -229,6 +229,54 @@ scripts/dev-desktop.sh                # 手动：生成提案 → 筛选 → 看
 
 ---
 
-## 9. 进度与偏差（实现阶段填写）
+## 9. 进度与偏差（2026-11-11 收尾）
 
-（待确认后填写）
+### 9.1 决策结论（用户已确认）
+
+D1 四个页签（待审 / 已应用 / 已拒绝 / 冲突·回退）· D2 列表选中 → 中间常驻详情 ·
+D3 页签进 `TabPref.sub`、依据栏进 `UiPrefs.proposal_context` 且默认收起 ·
+D4「深度整理当前概念」留在提案中心页头 · D5 应用/拒绝后自动选中下一条待审（同筛选内）。
+口径确认为 **UI 重构 Phase 5**。
+
+### 9.2 commit 列表
+
+| commit | 内容 |
+|---|---|
+| `beece1c` | `docs(scope)` 本变更文档 |
+| `02c23c1` | `feat(desktop)` 提案页迁出为独立页面模块（三栏 + 路由 + 删 legacy 渲染） |
+| `b819971` | `feat(desktop)` 状态筛选与历史呈现（`ProposalSub` + 冲突不可应用） |
+| `fb318a2` | `feat(desktop)` 依据可跳转到原文页（`payload.evidence` → `open_evidence`） |
+| `742017e` | `feat(desktop)` 推导步骤级展开 + 误区/分歧/待确认条目 |
+| `5abfcd1` | `feat(desktop)` 筛选与依据栏跨重启保留（顺带修启动不读提案） |
+| 文档收尾 | `docs(desktop)` §20 + prd UI-7-A + 本文件 |
+
+### 9.3 与原计划的偏差
+
+1. **默认选中第一条待审**（原计划是「读到哪儿选到哪儿」，没说初始态）。
+   走 master-detail 时详情区空白等于让用户多点一次，所以 `reload_proposals`
+   现在会调 `ensure_proposal_selection`。已有测试的断言随之调整。
+2. **顺手修了启动缺口**（原计划没写）：`WorkspaceView::new` 从不读提案，
+   重启后导航徽标恒为 0、提案页空列表。现在构造时调 `reload_proposals`。
+3. **已处理提案也显示提案正文**（原计划只说「非 pending 不显示 diff」）。
+   只显示「无法计算改动」等于让用户没法回顾自己拒了什么，改为显示
+   「提案建议的正文」并注明不再与当前页面比对。
+4. **`derivations` / `string_list` 提成可测试的纯函数**（计划里是渲染内联）。
+   payload 是模型与旧版本写下的 JSON，解析逻辑需要能单独断言。
+5. **没有新增 storage / knowledge 接口**，符合 §3.2。
+
+### 9.4 验证结果
+
+```bash
+cargo fmt   -p ueberneon-desktop      # 只格式化改动的包
+cargo check -p ueberneon-desktop      # 0 warning
+cargo test  -p ueberneon-desktop      # 71 单元 + 16 集成（另有 1 个既有 ignored）全通过
+```
+
+新增测试 5 条（见 §7），原有 `proposals_show_a_diff_and_can_be_undone` 改为按 id
+选中并真正渲染提案页（旧版从未画过这个页面），断言未放宽。
+
+### 9.5 后续建议
+
+- 暂缓（Defer）需要 `pending → deferred` 的状态与 migration，值得单独一轮。
+- 批量操作只有在提案数量上到几十条时才有意义，先不做。
+- 若将来引入 `Approved` 语义（先批准、后应用两段式），页签需要再补一个。

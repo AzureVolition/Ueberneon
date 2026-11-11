@@ -496,6 +496,7 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 4 | 公式渲染 | ✅ 已完成（`crates/math`，§12.7） |
 | 5 | 概念改名/归档、前置关系删除 | 引用检查是前置条件，不能直接删 |
 | 6 | UI 重构 Phase 1：应用外壳 | ✅ 已完成（§14） |
+| 7 | UI 重构 Phase 5：提案中心 | ✅ 已完成（§20）
 
 
 ---
@@ -883,3 +884,73 @@ apps/desktop/src/app/prefs.rs
 ```
 
 `cargo test -p ueberneon-desktop`：62 单元 + 13 集成全通过。
+
+---
+
+## 20. UI 重构 Phase 5 执行记录（提案中心）
+
+前四个阶段覆盖了「读得到（材料）→ 改得对（知识）→ 记得住（学习者）→ 知道下一步
+做什么（计划）」。这一阶段补的是**「凭什么同意」**。
+
+### 20.1 为什么不是简单搬家
+
+提案是 Agent 与用户之间唯一的一道闸门，而旧视图只呈现了四分之一的信息：
+
+| 已有数据 | 旧 UI |
+|---|---|
+| `payload.evidence`（材料 + 页码 + 章节） | 从不渲染 |
+| `derivations[].steps[].verdict / verdict_detail` | 只有段级状态 |
+| `payload.misconceptions / conflicts / open_questions` | 只有条数 |
+| `reviewed_at`、`error`（冲突原因） | 从不渲染 |
+| `status = rejected / conflict / reverted` | 渲染只过滤 `pending` 与 `applied` |
+
+`reload_proposals` 一直读的是**全量** `proposals(false)`，三种状态就在内存里，
+只是没画出来。`ProposalStatus::Approved` 没有任何代码写入（`apply_proposal` 直接
+pending → applied），所以原型里的 "Approved" 页签在这份实现里永远是空的 —— 不设。
+
+### 20.2 已落地
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| 页面迁出 | 提案页由 `pages/proposals.rs` 渲染，`shell/mod.rs` 不再调 monolith | `pages::proposals::render` |
+| 三栏布局 | 左 264px 提案列表 + 状态页签；中间改动与验证；右侧 300px 依据栏（可收起） | `list_pane` / `detail` / `evidence_rail` |
+| 状态筛选 | 待审 / 已应用 / 已拒绝 / 冲突·回退，计数与列表同源 | `ProposalSub`、`filter_tab`；`proposal_center_lists_every_status_with_counts` |
+| 冲突不可应用 | 说明原因，不给应用按钮 | `action_bar`；`conflict` 由 `Store::apply_proposal` 的 `is_stale` 写入 |
+| 依据可跳转 | `payload.evidence` → `p.N` + 章节，点击走 `open_evidence` 跳原文页 | `evidence_rail`、`EvidenceItem`；`evidence_in_a_proposal_opens_the_material_page` |
+| 推导步骤级 | 每段推导可展开到步骤：断言 / 规则 / verdict / 证伪理由 | `derivations`、`step_row`；`derivation_steps_expand_to_step_level_verdicts` |
+| 明细条目化 | 误区 / 材料间分歧 / 待确认问题列出具体条目 | `notes_section`、`string_list` |
+| 已处理可回看 | 非待审提案显示它当时建议的正文（不再与当前页面比对） | `content` |
+| 持久化 | `ProposalSub` → `DocTab.proposal_sub` / `TabPref.sub`；依据栏 → `UiPrefs.proposal_context` | `sync_active_tab` / `apply_tab` / `restore_tabs`；`proposal_filter_survives_a_new_window` |
+| 选中项跟随筛选 | 应用/拒绝/切页签后回退到当前筛选的第一条 | `ensure_proposal_selection` |
+| 旧渲染删除 | `proposals_view` / `proposal_diff_view` 约 400 行移除，handler 保留 | — |
+
+### 20.3 顺手修掉的启动缺口
+
+构造函数只调了 `reload` / `reload_materials` / `reload_pending_relations` / `reload_plans`，
+**没有读提案**。于是重启后导航徽标的待审数量恒为 0、提案页列表为空，直到手动点「刷新」。
+现在 `WorkspaceView::new` 会调 `reload_proposals`。
+
+### 20.4 明确未做
+
+- **暂缓（Defer）**：原型里有，需要新状态 + migration，本次不动 schema。
+- **批量接受 / 拒绝**：一次误点会一次性写入多条正式知识，风险不对称。
+- **合并候选知识与关系审核**：两者数据源是 `knowledge_candidates` / `knowledge_relations`，
+  与 `change_proposals` 是两套东西（`AGENTS.md` §2.1），仍留在知识空间子页。
+- **提案对比 / 合并 / 评论**、提案全文搜索。
+- **`Approved` 状态**：没有写入方，不设页签。
+
+### 20.5 验收证据
+
+```
+apps/desktop/src/app/mod.rs
+  ✓ proposal_center_renders_three_columns_and_headers
+  ✓ proposal_center_lists_every_status_with_counts
+  ✓ evidence_in_a_proposal_opens_the_material_page
+  ✓ derivation_steps_expand_to_step_level_verdicts
+  ✓ proposal_filter_survives_a_new_window
+  ✓ proposals_show_a_diff_and_can_be_undone（原有，改为按 id 选中 + 真渲染）
+apps/desktop/src/app/prefs.rs
+  ✓ prefs_roundtrip_survive_reload（含 proposal_context）
+```
+
+`cargo test -p ueberneon-desktop`：71 单元 + 16 集成全通过。

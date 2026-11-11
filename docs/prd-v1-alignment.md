@@ -19,7 +19,7 @@
 | Phase 3 Material Storage | ✅ PDF 导入 + 渲染 + 逐页文本 + 章节树 + FTS5 + 命中行高亮 |
 | Phase 4 Progressive Ingestion | ✅ Level 1 全书扫描 + Level 2 按章深化 + **Level 3 深度整理** |
 | Phase 5 Agent Workspace | ✅ **对话 + 上下文组装 + 页码引用 + 跨页选区 + 多栏重排 + 公式识别**；无工具调用（多步 ReAct） |
-| Phase 6 Proposal System | ✅ 提案生成/应用/拒绝/冲突检测 + 逐行 diff + 撤销 |
+| Phase 6 Proposal System | ✅ 提案生成/应用/拒绝/冲突检测 + 逐行 diff + 撤销 + 提案中心页（`app/pages/proposals.rs`） |
 | Phase 7 Learner Wiki | ✅ 五项能力自评 + 证据录入 + 仪表盘 + 复习字段 |
 | Phase 8 高级能力 | ⬜ |
 
@@ -373,11 +373,11 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | `promote_candidate` 提案：候选 → 概念 + 页面 + 关系 | ✅ | `KnowledgeService::promote_candidate`；`Store::apply_create_concept_proposal` |
 | 接受/拒绝/应用 + 审计 | ✅ | `apply_proposal` / `reject_proposal`（`UPDATE ... WHERE status='pending'` 内含占用条件）+ `audit_logs` |
 | 冲突检测 | ✅ | `change_proposals.base_version` 比对，不一致标 `conflict` |
-| 逐行 diff 展示 | ✅ | `ueberneon_knowledge::diff`（LCS + `collapsed`）；UI 展开卡片显示 +/− 与上下文 |
+| 逐行 diff 展示 | ✅ | `ueberneon_knowledge::diff`（LCS + `collapsed`）；提案中心详情区显示 +/− 与上下文 |
 | 撤销 | ✅ | `migrations/0010_proposal_undo.sql`（`previous_body`）+ `Store::undo_proposal`；只允许 `applied`，页面改动过则拒绝 |
 
-**撤销的边界**：恢复旧正文写成一个**新版本**，不改写历史；已应用提案在页签下方可撤销，
-页签徽标只数待审。测试：`undo_restores_the_previous_body_as_a_new_version`、
+**撤销的边界**：恢复旧正文写成一个**新版本**，不改写历史；已应用提案在提案中心可撤销，
+导航徽标只数待审。测试：`undo_restores_the_previous_body_as_a_new_version`、
 `undo_refuses_when_the_page_changed_after_applying`、`undo_refuses_a_pending_proposal`、
 `proposals_show_a_diff_and_can_be_undone`。
 
@@ -495,6 +495,24 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 **未做**：依赖门禁与任务三态（`InProgress` / `Skipped`）、阶段与任务的手工增删改、
 按任务汇总用时、「下一步」跨计划汇总。详见 `docs/refactor-plan.md` §19.3。
+
+### UI-7-A 提案中心（Phase 5）✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 提案页迁出为独立页面模块 | ✅ | `app/pages/proposals.rs::render` |
+| 三栏：提案列表 / 改动与验证 / 依据栏 | ✅ | `list_pane` / `detail` / `evidence_rail` |
+| 状态筛选（待审 · 已应用 · 已拒绝 · 冲突·回退） | ✅ | `ProposalSub`；`proposal_center_lists_every_status_with_counts` |
+| 冲突提案显示原因且不可应用 | ✅ | `action_bar` + `Store::apply_proposal` 写入的 `conflict` |
+| 原文依据可跳到阅读器那一页 | ✅ | `payload.evidence` → `open_evidence`；`evidence_in_a_proposal_opens_the_material_page` |
+| 推导步骤级验证结论 | ✅ | `derivations` / `step_row`；`derivation_steps_expand_to_step_level_verdicts` |
+| 误区 / 分歧 / 待确认问题列出条目 | ✅ | `notes_section`、`string_list` |
+| 筛选与依据栏状态持久化 | ✅ | `DocTab.proposal_sub`、`TabPref.sub`、`UiPrefs.proposal_context`；`proposal_filter_survives_a_new_window` |
+| 旧 monolith 渲染删除 | ✅ | `proposals_view` / `proposal_diff_view` 约 400 行已移除 |
+
+**未做**：暂缓（Defer，需要新状态 + migration）、批量接受 / 拒绝、候选知识与关系审核合并、
+提案对比 / 合并 / 评论、提案全文搜索、`Approved` 状态（没有写入方）。
+详见 `docs/refactor-plan.md` §20.4。
 
 ---
 
