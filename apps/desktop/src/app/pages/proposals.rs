@@ -480,7 +480,9 @@ fn detail(
                             .child(reason),
                     )
                 })
-                .child(content(view, row, theme)),
+                .child(content(view, row, theme))
+                .child(derivations_section(view, row, theme, cx))
+                .child(notes_section(row, theme)),
         )
         .child(action_bar(view, row, theme, cx))
         .into_any_element()
@@ -593,6 +595,294 @@ fn diff_block(
                 }))
                 .when(hidden > 0, |this| {
                     this.child(muted(format!("⋯ 还有 {hidden} 行未显示"), theme))
+                }),
+        )
+        .into_any_element()
+}
+
+// ── 推导与明细 ────────────────────────────────────────────────────────────
+
+/// 提案里一段推导的可读视图。
+pub(in crate::app) struct DerivationView {
+    pub status: String,
+    pub summary: String,
+    pub premises: Vec<String>,
+    pub conclusion: String,
+    pub steps: Vec<StepView>,
+}
+
+pub(in crate::app) struct StepView {
+    pub statement: String,
+    pub rule: String,
+    /// `verified` / `rejected` / `unverified` / `error`；没有断言时为 `None`。
+    pub verdict: Option<String>,
+    pub detail: String,
+}
+
+/// 从 payload 解析推导。
+///
+/// payload 是模型与旧版本写下的 JSON，字段可能缺失或类型不对，所以全程
+/// 逐字段取值，缺什么就当空 —— 解析一条坏数据不该让整页画不出来。
+pub(in crate::app) fn derivations(row: &ProposalRow) -> Vec<DerivationView> {
+    let items = row
+        .payload
+        .get("derivations")
+        .and_then(|d| d.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+
+    items
+        .iter()
+        .map(|d| DerivationView {
+            status: str_field(d, "verification_status").unwrap_or_else(|| "unverified".into()),
+            summary: str_field(d, "verification_summary").unwrap_or_default(),
+            premises: string_list(d, "premises"),
+            conclusion: str_field(d, "conclusion").unwrap_or_default(),
+            steps: d
+                .get("steps")
+                .and_then(|s| s.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(|step| StepView {
+                    statement: str_field(step, "statement").unwrap_or_default(),
+                    rule: str_field(step, "rule").unwrap_or_default(),
+                    verdict: str_field(step, "verdict"),
+                    detail: str_field(step, "verdict_detail").unwrap_or_default(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// payload 里的字符串数组（误区 / 冲突 / 待确认问题）。
+pub(in crate::app) fn string_list(value: &serde_json::Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect()
+}
+
+fn str_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    value.get(key).and_then(|v| v.as_str()).map(str::to_string)
+}
+
+fn derivation_badge(status: &str, theme: &gpui_kit::component::Theme) -> (&'static str, Hsla) {
+    match status {
+        "verified_algebraic" => ("代数验证通过", theme.green),
+        "partially_verified" => ("部分验证（不算证明）", theme.yellow),
+        "rejected" => ("被证伪", theme.red),
+        _ => ("未验证", theme.muted_foreground),
+    }
+}
+
+fn step_badge(verdict: Option<&str>, theme: &gpui_kit::component::Theme) -> (&'static str, Hsla) {
+    match verdict {
+        Some("verified") => ("✓ 通过", theme.green),
+        Some("rejected") => ("✗ 被证伪", theme.red),
+        Some("error") => ("! 验证器出错", theme.yellow),
+        Some(_) => ("? 未能判定", theme.muted_foreground),
+        None => ("— 无断言", theme.muted_foreground),
+    }
+}
+
+fn derivations_section(
+    view: &WorkspaceView,
+    row: &ProposalRow,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let items = derivations(row);
+    if items.is_empty() {
+        return div().into_any_element();
+    }
+
+    v_flex()
+        .gap_2()
+        .child(muted(format!("推导 · {} 段", items.len()), theme))
+        .children(items.into_iter().enumerate().map(|(di, item)| {
+            let (label, color) = derivation_badge(&item.status, theme);
+            let key = format!("{}#{di}", row.id);
+            let open = view.proposal_steps.contains(&key);
+            let steps = item.steps.len();
+
+            v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .child(format!("推导 {}", di + 1)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .bg(color)
+                                .text_color(theme.background)
+                                .child(label),
+                        )
+                        .when(steps > 0, |this| {
+                            this.child(
+                                Button::new(ElementId::Name(
+                                    format!("proposal-steps-{key}").into(),
+                                ))
+                                .xsmall()
+                                .label(if open {
+                                    format!("收起 {steps} 步")
+                                } else {
+                                    format!("展开 {steps} 步")
+                                })
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if !this.proposal_steps.remove(&key) {
+                                            this.proposal_steps.insert(key.clone());
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .when(!item.summary.is_empty(), |this| {
+                    this.child(muted(item.summary, theme))
+                })
+                .when(!item.premises.is_empty(), |this| {
+                    this.child(muted(format!("前提：{}", item.premises.join("；")), theme))
+                })
+                .when_some(
+                    (!item.conclusion.is_empty()).then(|| item.conclusion),
+                    |this, conclusion| {
+                        this.child(div().text_xs().child(format!("结论：{conclusion}")))
+                    },
+                )
+                .when(open, |this| {
+                    this.child(
+                        v_flex().gap_1().children(
+                            item.steps
+                                .iter()
+                                .enumerate()
+                                .map(|(si, step)| step_row(si, step, theme)),
+                        ),
+                    )
+                })
+                .into_any_element()
+        }))
+        .into_any_element()
+}
+
+fn step_row(index: usize, step: &StepView, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let (label, color) = step_badge(step.verdict.as_deref(), theme);
+
+    v_flex()
+        .gap_0p5()
+        .px_2()
+        .py_1()
+        .rounded(px(3.))
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.text_muted())
+                        .child(format!("{}.", index + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_xs()
+                        .child(step.statement.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .flex_none()
+                        .text_color(color)
+                        .child(label),
+                ),
+        )
+        .when(!step.rule.is_empty(), |this| {
+            this.child(muted(format!("规则：{}", step.rule), theme))
+        })
+        .when(!step.detail.is_empty(), |this| {
+            this.child(muted(step.detail.clone(), theme))
+        })
+        .into_any_element()
+}
+
+/// 误区 / 冲突 / 待确认问题。
+///
+/// 旧视图只显示「N 个待确认」。数字不能让人做决定，条目才能：
+/// 「有 3 个待确认问题」和「有 3 个待确认问题，其中一条说这本教材的定义和
+/// 另一本冲突」是两件完全不同的事。
+fn notes_section(row: &ProposalRow, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let groups = [
+        (
+            "常见误区",
+            string_list(&row.payload, "misconceptions"),
+            theme.red,
+        ),
+        (
+            "材料间分歧",
+            string_list(&row.payload, "conflicts"),
+            theme.yellow,
+        ),
+        (
+            "待确认问题",
+            string_list(&row.payload, "open_questions"),
+            theme.info,
+        ),
+    ];
+
+    v_flex()
+        .gap_2()
+        .children(
+            groups
+                .into_iter()
+                .filter(|(_, items, _)| !items.is_empty())
+                .map(|(title, items, color)| {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .font_semibold()
+                                        .text_color(color)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.text_muted())
+                                        .child(format!("{}", items.len())),
+                                ),
+                        )
+                        .children(items.into_iter().map(|item| {
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().text_color(theme.text_muted()).child("·"))
+                                .child(div().flex_1().min_w(px(0.)).child(item))
+                        }))
+                        .into_any_element()
                 }),
         )
         .into_any_element()

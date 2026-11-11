@@ -693,6 +693,8 @@ pub struct WorkspaceView {
     proposal_context: bool,
     /// 提案中心看哪一类状态的提案。
     proposal_sub: ProposalSub,
+    /// 已展开步骤的推导，键是 `{proposal_id}#{推导下标}`。
+    proposal_steps: std::collections::HashSet<String>,
     /// Line diff per pending proposal: current page body vs what it would become.
     /// Computed on reload, not per frame — a diff costs O(lines²).
     proposal_diffs: std::collections::HashMap<String, Vec<ueberneon_knowledge::diff::DiffLine>>,
@@ -922,6 +924,7 @@ impl WorkspaceView {
             open_proposal: None,
             proposal_context: false,
             proposal_sub: ProposalSub::default(),
+            proposal_steps: std::collections::HashSet::new(),
             proposal_diffs: std::collections::HashMap::new(),
             verifier: verifier_handle,
             verifier_label,
@@ -7283,6 +7286,102 @@ mod ui_tests {
                 );
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 推导要能看到步骤级结论：段级「部分验证」不告诉用户哪一步没验证过。
+    #[test]
+    fn derivation_steps_expand_to_step_level_verdicts() {
+        let (mut cx, handle, dir) = ui("proposal-steps");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+
+                view.material
+                    .store_arc()
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({
+                            "body": "# 特征值\n\nAgent 写的定义\n",
+                            "derivations": [{
+                                "premises": ["A 可逆"],
+                                "conclusion": "det(A) ≠ 0",
+                                "verification_status": "partially_verified",
+                                "verification_summary": "2 步中 1 步通过符号验证",
+                                "steps": [
+                                    {
+                                        "statement": "det(A) = det(A)",
+                                        "rule": "恒等式",
+                                        "verdict": "verified",
+                                        "verdict_detail": "两边化简后相等",
+                                    },
+                                    {
+                                        "statement": "det(A) = 1",
+                                        "rule": "无",
+                                        "verdict": "rejected",
+                                        "verdict_detail": "反例 A = 2I",
+                                    }
+                                ]
+                            }],
+                            "misconceptions": ["把特征值当成向量"],
+                            "conflicts": ["两本教材对可对角化的前提说法不同"],
+                            "open_questions": ["特征值的几何意义"],
+                        }),
+                        Some(page.version),
+                        "Level 3",
+                    )
+                    .unwrap();
+
+                view.reload_proposals(cx);
+                view.go_to(WorkspacePage::Proposals, window, cx);
+
+                let row = &view.proposals[0];
+                let steps = super::pages::proposals::derivations(row);
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].status, "partially_verified");
+                assert_eq!(steps[0].premises, vec!["A 可逆".to_string()]);
+                assert_eq!(steps[0].conclusion, "det(A) ≠ 0");
+                assert_eq!(steps[0].steps.len(), 2, "步骤级结论要在");
+                assert_eq!(steps[0].steps[0].verdict.as_deref(), Some("verified"));
+                assert_eq!(steps[0].steps[1].verdict.as_deref(), Some("rejected"));
+                assert_eq!(steps[0].steps[1].detail, "反例 A = 2I");
+
+                assert_eq!(
+                    super::pages::proposals::string_list(&row.payload, "open_questions"),
+                    vec!["特征值的几何意义".to_string()],
+                    "待确认问题是条目，不是数字"
+                );
+                assert_eq!(
+                    super::pages::proposals::string_list(&row.payload, "misconceptions").len(),
+                    1
+                );
+                assert_eq!(
+                    super::pages::proposals::string_list(&row.payload, "conflicts").len(),
+                    1
+                );
+
+                // 展开/收起是独立开关，键按提案隔离。
+                let key = format!("{}#0", row.id);
+                assert!(!view.proposal_steps.contains(&key), "默认收起");
+                view.proposal_steps.insert(key.clone());
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                view.proposal_steps.clear();
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
