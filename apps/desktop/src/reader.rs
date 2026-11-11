@@ -1122,23 +1122,39 @@ pub mod page_cache {
         format!("p{page:04}.ocr.json")
     }
 
-    pub fn load_ocr_chars(
+    /// 一页 OCR 的落盘内容。
+    ///
+    /// `version` 是字符框/行几何的布局版本。算法升级后版本号加一，旧文件按
+    /// 未命中处理（下次打开该页自动重跑），不会继续复用旧的均分框。旧文件
+    /// 本身不删除，回退版本时还能读回来（解析失败也只是重新 OCR）。
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct OcrPage {
+        pub version: u32,
+        pub chars: Vec<ueberneon_page_ocr::NormalizedChar>,
+        #[serde(default)]
+        pub lines: Vec<ueberneon_page_ocr::OcrLineBox>,
+    }
+
+    pub fn load_ocr_page(
         workspace_root: &str,
         material_id: &str,
         source: &Path,
         page: u32,
-    ) -> Option<Vec<ueberneon_page_ocr::NormalizedChar>> {
+    ) -> Option<OcrPage> {
         let dir = prepare(workspace_root, material_id, source)?;
         let raw = std::fs::read_to_string(dir.join(ocr_file_name(page))).ok()?;
-        serde_json::from_str(&raw).ok()
+        // 旧格式是裸数组，没有 version 字段；解析成 OcrPage 会失败 → 未命中。
+        let parsed: OcrPage = serde_json::from_str(&raw).ok()?;
+        (parsed.version == ueberneon_page_ocr::CHAR_LAYOUT_VERSION).then_some(parsed)
     }
 
-    pub fn save_ocr_chars(
+    pub fn save_ocr_page(
         workspace_root: &str,
         material_id: &str,
         source: &Path,
         page: u32,
         chars: &[ueberneon_page_ocr::NormalizedChar],
+        lines: &[ueberneon_page_ocr::OcrLineBox],
     ) {
         let Some(dir) = prepare(workspace_root, material_id, source) else {
             return;
@@ -1149,7 +1165,12 @@ pub mod page_cache {
             ocr_file_name(page),
             std::process::id()
         ));
-        if let Ok(body) = serde_json::to_string(chars) {
+        let payload = OcrPage {
+            version: ueberneon_page_ocr::CHAR_LAYOUT_VERSION,
+            chars: chars.to_vec(),
+            lines: lines.to_vec(),
+        };
+        if let Ok(body) = serde_json::to_string(&payload) {
             if std::fs::write(&tmp, body).is_ok() {
                 let _ = std::fs::rename(&tmp, &path);
             }
@@ -1290,6 +1311,66 @@ pub mod page_cache {
         }
 
         #[test]
+        fn ocr_cache_roundtrips_chars_and_lines() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            let chars = vec![ueberneon_page_ocr::NormalizedChar {
+                ch: '你',
+                x: 0.1,
+                y: 0.2,
+                w: 0.05,
+                h: 0.03,
+            }];
+            let lines = vec![ueberneon_page_ocr::OcrLineBox {
+                text: "你好".into(),
+                x0: 60.0,
+                y0: 160.0,
+                x1: 300.0,
+                y1: 200.0,
+            }];
+            save_ocr_page(root, "mat-1", &src, 3, &chars, &lines);
+            let page = load_ocr_page(root, "mat-1", &src, 3).expect("命中缓存");
+            assert_eq!(page.version, ueberneon_page_ocr::CHAR_LAYOUT_VERSION);
+            assert_eq!(page.chars, chars);
+            assert_eq!(page.lines, lines);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// 旧缓存是裸数组（没有 version）。算法换了就必须重跑，否则会一直
+        /// 复用按字数均分的旧框。
+        #[test]
+        fn ocr_cache_with_old_layout_is_ignored() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            let dir_path = prepare(root, "mat-1", &src).unwrap();
+            std::fs::write(
+                dir_path.join(ocr_file_name(4)),
+                r#"[{"ch":"a","x":0.1,"y":0.1,"w":0.1,"h":0.1}]"#,
+            )
+            .unwrap();
+            assert!(
+                load_ocr_page(root, "mat-1", &src, 4).is_none(),
+                "旧格式必须当作未命中"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// 版本号差的缓存同理：不重跑就会把旧算法的框当成新算法的。
+        #[test]
+        fn ocr_cache_version_mismatch_is_ignored() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            let dir_path = prepare(root, "mat-1", &src).unwrap();
+            std::fs::write(
+                dir_path.join(ocr_file_name(5)),
+                r#"{"version":1,"chars":[],"lines":[]}"#,
+            )
+            .unwrap();
+            assert!(load_ocr_page(root, "mat-1", &src, 5).is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn metrics_roundtrip() {
             let (dir, src) = temp();
             let root = dir.to_str().unwrap();
@@ -1325,11 +1406,22 @@ fn page_ocr_backend() -> Option<std::sync::Arc<dyn ueberneon_page_ocr::PageOcrBa
         .clone()
 }
 
-/// 对扫描页跑一次 OCR，返回可选中/可引用的字符盒。
+/// 一页 OCR 的结果：可选中/可引用的字符盒 + 页面 pt 坐标的行几何。
+pub struct OcrResult {
+    pub chars: Vec<CharBox>,
+    /// 与文字层 `LineBox` 同构的行几何，供 `SourceLocator` 与命中高亮使用。
+    pub lines: Vec<ueberneon_page_ocr::OcrLineBox>,
+    /// 这次调用是否真的跑了模型（`false` = 命中磁盘缓存）。只有真跑过的页才需要
+    /// 回填数据库，命中缓存时块里早就有内容了。
+    pub fresh: bool,
+}
+
+/// 对扫描页跑一次 OCR。
 ///
-/// 结果按「材料 + 页码」缓存成归一化坐标，与缩放无关。未配置模型时返回
-/// `None`，调用方据此保留「扫描页无文字层」的状态。
-pub fn ocr_chars(
+/// 结果按「材料 + 页码」缓存：字符盒是页面归一化坐标（与缩放无关），行几何是
+/// 页面 pt 坐标（与缩放无关，可直接当引用定位）。未配置模型时返回 `None`，
+/// 调用方据此保留「扫描页无文字层」的状态。
+pub fn ocr_page(
     workspace_root: &str,
     material_id: &str,
     source: &std::path::Path,
@@ -1337,9 +1429,15 @@ pub fn ocr_chars(
     png: &[u8],
     width: f32,
     height: f32,
-) -> Option<Vec<CharBox>> {
-    if let Some(cached) = page_cache::load_ocr_chars(workspace_root, material_id, source, page_no) {
-        return Some(scale_normalized(&cached, width, height));
+    page_w_pt: f32,
+    page_h_pt: f32,
+) -> Option<OcrResult> {
+    if let Some(cached) = page_cache::load_ocr_page(workspace_root, material_id, source, page_no) {
+        return Some(OcrResult {
+            chars: scale_normalized(&cached.chars, width, height),
+            lines: cached.lines,
+            fresh: false,
+        });
     }
     let backend = page_ocr_backend()?;
     let image = image::load_from_memory(png).ok()?.to_rgba8();
@@ -1353,8 +1451,21 @@ pub fn ocr_chars(
     if normalized.is_empty() {
         return None;
     }
-    page_cache::save_ocr_chars(workspace_root, material_id, source, page_no, &normalized);
-    Some(scale_normalized(&normalized, width, height))
+    let line_boxes =
+        ueberneon_page_ocr::page_line_boxes(&lines, page_w_pt as f64, page_h_pt as f64);
+    page_cache::save_ocr_page(
+        workspace_root,
+        material_id,
+        source,
+        page_no,
+        &normalized,
+        &line_boxes,
+    );
+    Some(OcrResult {
+        chars: scale_normalized(&normalized, width, height),
+        lines: line_boxes,
+        fresh: true,
+    })
 }
 
 fn scale_normalized(

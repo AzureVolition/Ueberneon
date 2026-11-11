@@ -3104,7 +3104,9 @@ impl WorkspaceView {
                         ) {
                             Ok((mut page, _fully_cached)) => {
                                 if page.chars.is_empty() && index == focus_page {
-                                    if let Some(chars) = reader::ocr_chars(
+                                    let (pw_pt, ph_pt) =
+                                        doc.page_size(index).unwrap_or((612.0, 792.0));
+                                    if let Some(ocr) = reader::ocr_page(
                                         &workspace_root,
                                         &load_material_id,
                                         &file,
@@ -3112,8 +3114,12 @@ impl WorkspaceView {
                                         &page.png,
                                         page.width,
                                         page.height,
+                                        pw_pt,
+                                        ph_pt,
                                     ) {
-                                        page.chars = Arc::new(chars);
+                                        page.chars = Arc::new(ocr.chars);
+                                        // 行几何的回填在下一步接入。
+                                        let _ = ocr.lines;
                                     }
                                 }
                                 pages.push(page);

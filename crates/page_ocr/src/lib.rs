@@ -1212,7 +1212,7 @@ pub fn page_line_boxes(lines: &[OcrLine], page_w_pt: f64, page_h_pt: f64) -> Vec
 ///
 /// 有字符级对齐时直接用 rec 给的横区间；拿不到时（第三方后端、老缓存）
 /// 退化为按字符数均分行宽，保证阅读器总能按字符选中。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedChar {
     pub ch: char,
     pub x: f64,
