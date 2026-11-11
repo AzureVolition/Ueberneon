@@ -877,6 +877,7 @@ impl WorkspaceView {
         }
         self.importing = true;
         self.status = format!("正在导入 {} …", path.display());
+        eprintln!("[pkos] 导入开始: {}", path.display());
         cx.notify();
 
         let service = self.material.clone();
@@ -889,6 +890,12 @@ impl WorkspaceView {
                 this.importing = false;
                 match result {
                     Ok(report) => {
+                        eprintln!(
+                            "[pkos] 导入完成: {} 页 / {} 块 / {} 条警告",
+                            report.page_count,
+                            report.block_count,
+                            report.warnings.len()
+                        );
                         let mut status = report.summary();
                         if let Some(first) = report.warnings.first() {
                             status = format!("{status}（{first}）");
@@ -908,7 +915,10 @@ impl WorkspaceView {
                         }
                         this.load_current_page(cx);
                     }
-                    Err(e) => this.status = format!("导入失败: {e}"),
+                    Err(e) => {
+                        eprintln!("[pkos] 导入失败: {e}");
+                        this.status = format!("导入失败: {e}");
+                    }
                 }
                 cx.notify();
             });
@@ -950,27 +960,50 @@ impl WorkspaceView {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let picked = match receiver.await {
-                Ok(Ok(paths)) => paths,
-                // The platform refused to show a dialog (no display, sandbox).
-                Ok(Err(e)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.status = format!("打开文件选择器失败: {e}（可以直接填路径）");
+            // Every branch is distinct on purpose. "选完文件什么都没发生" is
+            // otherwise indistinguishable between cancel, a platform that
+            // cannot return a usable path (sandboxed URL), and a dead channel.
+            let outcome = match receiver.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => Ok(paths),
+                // The panel came back with nothing usable — on macOS this is
+                // usually a security-scoped URL that cannot be turned into a
+                // path, which is not the same as the user cancelling.
+                Ok(Ok(Some(_))) => {
+                    Err("选择器没有返回可用路径（可能是沙箱 URL 或权限问题）".to_string())
+                }
+                Ok(Ok(None)) => Err("已取消选择".to_string()),
+                // The platform refused to show a dialog at all.
+                Ok(Err(e)) => Err(format!("打开文件选择器失败: {e}")),
+                Err(_) => Err("已取消选择（选择器通道中断）".to_string()),
+            };
+            eprintln!("[pkos] 文件选择结果: {outcome:?}");
+
+            let paths = match outcome {
+                Ok(paths) => paths,
+                Err(message) => {
+                    let reported = this.update(cx, |this, cx| {
+                        this.status = if message.starts_with("已取消") {
+                            message
+                        } else {
+                            format!("{message}；也可以直接填路径导入")
+                        };
                         cx.notify();
                     });
+                    if reported.is_err() {
+                        eprintln!("[pkos] 更新状态失败：视图已消失");
+                    }
                     return;
                 }
-                // Sender dropped: treated as a cancel rather than a hang.
-                Err(_) => None,
             };
-            let Some(path) = picked.and_then(|paths| paths.into_iter().next()) else {
-                let _ = this.update(cx, |this, cx| {
-                    this.status = "已取消选择".into();
-                    cx.notify();
-                });
+            let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.import_file(path, cx));
+            if this
+                .update(cx, |this, cx| this.import_file(path, cx))
+                .is_err()
+            {
+                eprintln!("[pkos] 启动导入失败：视图已消失");
+            }
         })
         .detach();
     }
@@ -6499,6 +6532,32 @@ mod ui_tests {
             .unwrap();
 
         paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "选完文件什么都没发生" must never be the visible outcome: an empty pick is
+    /// its own message (macOS security-scoped URLs land here), not a cancel.
+    #[test]
+    fn an_empty_pick_says_so_instead_of_looking_cancelled() {
+        let (mut cx, handle, dir) = ui("picker-empty");
+
+        handle
+            .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
+            .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(Vec::new()));
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(view.materials.is_empty(), "nothing to import");
+                assert!(
+                    view.status.contains("没有返回可用路径"),
+                    "the empty pick needs its own explanation, got {:?}",
+                    view.status
+                );
+            })
+            .unwrap();
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
