@@ -19,7 +19,7 @@
 | Phase 3 Material Storage | ✅ PDF 导入 + 渲染 + 逐页文本 + 章节树 + FTS5（未做：命中文字在页面上高亮） |
 | Phase 4 Progressive Ingestion | ✅ Level 1 全书扫描 + Level 2 按章深化 + **Level 3 深度整理** |
 | Phase 5 Agent Workspace | ✅ **对话 + 上下文组装 + 页码引用 + 跨页选区 + 多栏重排 + 公式识别**；无工具调用（多步 ReAct） |
-| Phase 6 Proposal System | 🟡 提案生成/应用/拒绝/冲突检测 ✅；无逐行 diff、无撤销 |
+| Phase 6 Proposal System | ✅ 提案生成/应用/拒绝/冲突检测 + 逐行 diff + 撤销 |
 | Phase 7 Learner Wiki | ✅ 五项能力自评 + 证据录入 + 仪表盘 + 复习字段 |
 | Phase 8 高级能力 | ⬜ |
 
@@ -100,8 +100,10 @@
 | `concept_page_links` | `page_concepts` | 同一实体，命名不同 |
 | `proposals` / `proposal_changes` / `change_history` | `change_proposals` / `proposal_operations` / `audit_logs` | 同一职责，命名不同 |
 | `knowledge_sources` | ⬜ | 缺（来源的独立实体） |
-| `review_records`、`learning_sessions` | ⬜ | 缺（Phase 7） |
-| `agent_sessions`、`agent_messages` | ⬜ | 缺（Phase 5） |
+| `review_records`、`learning_sessions` | 🟡 | `learning_sessions` 已在 0007；`review_records` 仍缺（复习已有 `learner_states.next_review_at`） |
+| `agent_sessions`、`agent_messages` | ✅ | 0004 |
+
+**新增列**：`change_proposals.previous_body`（0010）—— 撤销要恢复的「应用前正文」。
 
 保留现有命名，不重命名（迁移成本高、收益低）；在文档里注明对应关系即可。
 
@@ -364,15 +366,20 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 **未做**：Agent 工具调用（多步 ReAct）、流式输出展示。
 
-### 6-A Proposal 最小版 — 🟡 主体完成，缺 diff 与撤销
+### 6-A Proposal 最小版 — ✅
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| `promote_candidate` 提案：候选 → 概念 + 页面 + 关系 | ✅ | `KnowledgeService::promote_candidate`；`Store::apply_proposal` |
-| 接受/拒绝/应用 + 审计 | ✅ | `get_proposal` / `apply_proposal`（`UPDATE ... WHERE` 内含占用条件，避免重复应用）+ 审计日志 |
-| 冲突检测 | ✅ | `change_proposals.base_version` 比对 |
-| 逐行 diff 展示 | 🟡 未做 | 提案页签只显示整体正文与说明，看不到「改了哪几句」 |
-| 撤销 | 🟡 未做 | 应用后只能靠版本回退页面，提案本身无 undo |
+| `promote_candidate` 提案：候选 → 概念 + 页面 + 关系 | ✅ | `KnowledgeService::promote_candidate`；`Store::apply_create_concept_proposal` |
+| 接受/拒绝/应用 + 审计 | ✅ | `apply_proposal` / `reject_proposal`（`UPDATE ... WHERE status='pending'` 内含占用条件）+ `audit_logs` |
+| 冲突检测 | ✅ | `change_proposals.base_version` 比对，不一致标 `conflict` |
+| 逐行 diff 展示 | ✅ | `ueberneon_knowledge::diff`（LCS + `collapsed`）；UI 展开卡片显示 +/− 与上下文 |
+| 撤销 | ✅ | `migrations/0010_proposal_undo.sql`（`previous_body`）+ `Store::undo_proposal`；只允许 `applied`，页面改动过则拒绝 |
+
+**撤销的边界**：恢复旧正文写成一个**新版本**，不改写历史；已应用提案在页签下方可撤销，
+页签徽标只数待审。测试：`undo_restores_the_previous_body_as_a_new_version`、
+`undo_refuses_when_the_page_changed_after_applying`、`undo_refuses_a_pending_proposal`、
+`proposals_show_a_diff_and_can_be_undone`。
 
 ---
 

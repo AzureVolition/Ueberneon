@@ -455,16 +455,30 @@ Phase 0 的 `TextView` spike 在换编辑器时丢了，Wiki 正文只能看到�
 
 **限制**：行内公式的基线由 TextView 的图片布局决定；显示级公式无编号。
 
+### 12.8 提案 diff 与撤销（2026-11-11）
+
+| 项 | 实现 |
+|---|---|
+| 记录被替换的正文 | `migrations/0010_proposal_undo.sql`（`change_proposals.previous_body`），`apply_proposal` 写盘前读一次 |
+| 撤销 | `Store::undo_proposal`：恢复成 **新版本**、状态置 `reverted`、写 `audit_logs` |
+| 拒绝条件 | 非 `applied` 状态；页面在应用后被改过（版本号不等于 `applied_version`） |
+| 「谁先认领」 | `UPDATE ... WHERE status='applied'` 的 `changes()` 决定胜负，与应用路径同款 |
+| 逐行 diff | `ueberneon_knowledge::diff`：LCS over lines，`MAX_LCS_CELLS` 兜底，`collapsed(context=3)` |
+| UI | 展开卡片显示 +/− 行；列表分「待审 / 已应用」；页签徽标只数待审 |
+
+**测试**：storage 3 个（恢复成新版本 / 页面改过则拒绝 / 未应用则拒绝）、knowledge 7 个（diff）、
+desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一帧）。
+
 ---
 
 ## 13. 当前下一步（2026-11-11 修订）
 
 原计划把 Phase 2 Learner Wiki 当下一步，实际早已落地（见 `docs/prd-v1-alignment.md` §六 7-A）。按「读得到 → 改得对 → 记得住」重排：
 
-| 顺序 | 事项 | 为什么在这个位置 |
+| 顺序 | 事项 | 状态 |
 |---|---|---|
-| 1 | 提案逐行 diff + 撤销 | 「Agent 不能直接写正式知识」这条红线的最后一块体验闭环：现在只能整篇接受/拒绝 |
+| 1 | 提案逐行 diff + 撤销 | ✅ 已完成（0010 + `ueberneon_knowledge::diff`） |
 | 2 | 搜索命中在 PDF 页面上高亮 | 现在只跳页，靠肉眼找字（§3-A 唯一剩下的 🟡） |
 | 3 | `learning_events` 时间线 | 表建了但零引用，掌握状态没有历史 |
-| 4 | 公式渲染（`$...$`） | 已接上 Markdown 渲染器（§12.6），插件终于有地方挂 |
+| 4 | 公式渲染 | ✅ 已完成（`crates/math`，§12.7） |
 | 5 | 概念改名/归档、前置关系删除 | 引用检查是前置条件，不能直接删 |
