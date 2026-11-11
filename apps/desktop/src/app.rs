@@ -29,7 +29,7 @@ use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
 use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
-use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
+use ueberneon_domain::{Concept, LearnerStatus, ProposalStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_material::MaterialService;
@@ -352,6 +352,9 @@ pub struct WorkspaceView {
     deepening: bool,
     /// Body of the proposal currently expanded for inspection.
     open_proposal: Option<String>,
+    /// Line diff per pending proposal: current page body vs what it would become.
+    /// Computed on reload, not per frame — a diff costs O(lines²).
+    proposal_diffs: std::collections::HashMap<String, Vec<ueberneon_knowledge::diff::DiffLine>>,
 
     /// Optional algebraic verifier. Absent when SymPy is not installed — the app
     /// keeps working, derivations simply stay unverified.
@@ -501,6 +504,7 @@ impl WorkspaceView {
             proposals: Vec::new(),
             deepening: false,
             open_proposal: None,
+            proposal_diffs: std::collections::HashMap::new(),
             verifier: verifier_handle,
             verifier_label,
             math: math_handle,
@@ -1734,10 +1738,62 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Load pending *and* applied proposals: the applied ones are what undo acts
+    /// on, and a list that only ever shows pending work has no way back.
     fn reload_proposals(&mut self, cx: &mut Context<Self>) {
-        match self.material.store().proposals(true) {
-            Ok(rows) => self.proposals = rows,
+        match self.material.store().proposals(false) {
+            Ok(rows) => {
+                self.proposals = rows;
+                self.proposal_diffs.clear();
+                for row in &self.proposals {
+                    if row.status != ProposalStatus::Pending {
+                        continue;
+                    }
+                    // A create_concept proposal has no page to diff against yet.
+                    let Some(page_id) = row.page_id.clone() else {
+                        continue;
+                    };
+                    let Ok(current) = self.knowledge.get_page_content(&page_id) else {
+                        continue;
+                    };
+                    let proposed = row
+                        .payload
+                        .get("body")
+                        .and_then(|b| b.as_str())
+                        .unwrap_or("");
+                    self.proposal_diffs.insert(
+                        row.id.clone(),
+                        ueberneon_knowledge::diff::lines(&current, proposed),
+                    );
+                }
+            }
             Err(e) => self.status = format!("读取提案失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Undo an applied proposal: the page goes back to the body it replaced,
+    /// as a new version. Refused when the user edited the page afterwards.
+    fn undo_proposal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.proposals.get(index) else {
+            return;
+        };
+        let id = row.id.clone();
+        let title = row.page_title.clone().unwrap_or_else(|| "页面".into());
+        let page_id = row.page_id.clone();
+        match self.material.store().undo_proposal(&id) {
+            Ok(report) => {
+                self.status = format!("已撤销「{}」：正文恢复为 v{}", title, report.new_version);
+                self.reload_proposals(cx);
+                self.reload(window, cx);
+                // If the undone page is the one on screen, show what it is now.
+                if let (Some(page_id), Some(ix)) = (page_id, self.selected)
+                    && self.rows[ix].page.as_ref().map(|p| &p.id) == Some(&page_id)
+                {
+                    self.load_into_editor(ix, window, cx);
+                }
+            }
+            Err(e) => self.status = format!("撤销失败: {e}"),
         }
         cx.notify();
     }
@@ -2728,6 +2784,11 @@ impl WorkspaceView {
     fn center_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_wiki = self.center == CenterPane::Wiki;
+        let pending_proposals = self
+            .proposals
+            .iter()
+            .filter(|row| row.status == ProposalStatus::Pending)
+            .count();
         let is_material = self.center == CenterPane::Material;
         let is_learning = self.center == CenterPane::Learning;
         let title = self
@@ -2790,11 +2851,13 @@ impl WorkspaceView {
                         self.center == CenterPane::Relations,
                         cx,
                     ))
+                    // The badge counts *pending* work only: applied proposals stay
+                    // in the list so they can be undone, but they are not a to-do.
                     .child(self.tab_button(
-                        if self.proposals.is_empty() {
+                        if pending_proposals == 0 {
                             "提案".to_string()
                         } else {
-                            format!("提案 ({})", self.proposals.len())
+                            format!("提案 ({pending_proposals})")
                         },
                         CenterPane::Proposals,
                         self.center == CenterPane::Proposals,
@@ -3186,6 +3249,17 @@ impl WorkspaceView {
             .selected_row()
             .map(|r| r.concept.title.clone())
             .unwrap_or_else(|| "未选择概念".into());
+        let pending = self
+            .proposals
+            .iter()
+            .filter(|row| row.status == ProposalStatus::Pending)
+            .count();
+        let applied: Vec<(usize, &ueberneon_storage::store::ProposalRow)> = self
+            .proposals
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.status == ProposalStatus::Applied)
+            .collect();
 
         v_flex()
             .size_full()
@@ -3202,7 +3276,7 @@ impl WorkspaceView {
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "{} 条待审提案 · 应用后才会写入 Wiki",
-                                self.proposals.len()
+                                pending
                             )),
                     )
                     .child(div().ml_auto())
@@ -3230,7 +3304,12 @@ impl WorkspaceView {
                     .overflow_y_scroll()
                     .p_2()
                     .gap_2()
-                    .children(self.proposals.iter().enumerate().map(|(ix, row)| {
+                    .children(
+                        self.proposals
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, row)| row.status == ProposalStatus::Pending)
+                            .map(|(ix, row)| {
                         let is_create_concept = row.proposal_type == "create_concept";
                         let title = if is_create_concept {
                             row.payload
@@ -3387,13 +3466,9 @@ impl WorkspaceView {
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child("提案内容（将写入页面）"),
+                                                .child("相对当前页面的改动"),
                                         )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .child(truncate(&body, 1200)),
-                                        ),
+                                        .child(self.proposal_diff_view(&row.id, cx)),
                                 )
                             })
                             .child(
@@ -3438,8 +3513,9 @@ impl WorkspaceView {
                                             })),
                                     ),
                             )
-                    }))
-                    .when(self.proposals.is_empty(), |this| {
+                    })
+                    )
+                    .when(pending == 0, |this| {
                         this.child(
                             div()
                                 .p_3()
@@ -3449,8 +3525,126 @@ impl WorkspaceView {
                                     "没有待审提案。选中一个概念后点「深度整理当前概念」                                     （当前选中：{selected_title}），Agent 会收集所有材料里的                                     相关段落、写出推导与常见误区，然后生成提案等你审核。"
                                 )),
                         )
+                    })
+                    .when(!applied.is_empty(), |this| {
+                        this.child(
+                            v_flex()
+                                .mt_2()
+                                .pt_2()
+                                .gap_1()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "已应用（{}）· 撤销会把正文恢复成应用前的版本，并留下新版本号",
+                                            applied.len()
+                                        )),
+                                )
+                                .children(applied.iter().map(|(ix, row)| {
+                                    let ix = *ix;
+                                    let title = row
+                                        .page_title
+                                        .clone()
+                                        .unwrap_or_else(|| "（无页面）".into());
+                                    let base = row.base_version.unwrap_or(0);
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .child(div().text_sm().child(title))
+                                        .child(div().ml_auto().text_color(theme.muted_foreground).child(format!(
+                                            "应用前是 v{base}"
+                                        )))
+                                        .child(
+                                            Button::new(("undo", ix))
+                                                .xsmall()
+                                                .label("撤销")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.undo_proposal(ix, window, cx)
+                                                    },
+                                                )),
+                                        )
+                                })),
+                        )
                     }),
             )
+            .into_any_element()
+    }
+
+    /// Line-level view of what a proposal would change.
+    ///
+    /// Unchanged runs are collapsed to a few lines of context: approving a
+    /// 200-line page because one line changed should not require reading 200.
+    fn proposal_diff_view(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(diff) = self.proposal_diffs.get(id) else {
+            return div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("（无法计算改动：页面或提案内容缺失）")
+                .into_any_element();
+        };
+        let (added, removed) = ueberneon_knowledge::diff::summary(diff);
+        if added == 0 && removed == 0 {
+            return div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("与当前页面相同，应用不会改变内容")
+                .into_any_element();
+        }
+        // A hard cap: the expanded card scrolls with the list, and a 120-line
+        // diff still reads while a 2000-line one is just noise.
+        const MAX_ROWS: usize = 120;
+        let visible = ueberneon_knowledge::diff::collapsed(diff, 3);
+        let hidden = visible.len().saturating_sub(MAX_ROWS);
+        v_flex()
+            .gap(px(1.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("+{added} 行 / −{removed} 行")),
+            )
+            .children(visible.into_iter().take(MAX_ROWS).map(|(elided, line)| {
+                let (marker, color) = match line.kind {
+                    ueberneon_knowledge::diff::DiffKind::Added => ("+", theme.green),
+                    ueberneon_knowledge::diff::DiffKind::Removed => ("−", theme.red),
+                    ueberneon_knowledge::diff::DiffKind::Equal => (" ", theme.muted_foreground),
+                };
+                v_flex()
+                    .when(elided, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("⋯"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family("Menlo")
+                            .text_color(color)
+                            .child(format!("{marker} {}", line.text)),
+                    )
+            }))
+            .when(hidden > 0, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("⋯ 还有 {hidden} 行未显示")),
+                )
+            })
             .into_any_element()
     }
 
@@ -5831,7 +6025,7 @@ mod ui_tests {
 
         handle
             .update(&mut cx, |view, _window, cx| {
-                let store = view.material.store();
+                let store = view.material.store_arc();
                 let (a, _) = store
                     .create_material(
                         "mat-a",
@@ -5915,7 +6109,7 @@ mod ui_tests {
 
         handle
             .update(&mut cx, |view, window, cx| {
-                let store = view.material.store();
+                let store = view.material.store_arc();
                 for (id, title, sha) in [("mat-a", "第一本", "aaa"), ("mat-b", "第二本", "bbb")]
                 {
                     let (_, version) = store
@@ -6026,6 +6220,109 @@ mod ui_tests {
             })
             .unwrap();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The proposal card must show *what changes*, and an applied proposal must
+    /// be undoable from the same list.
+    #[test]
+    fn proposals_show_a_diff_and_can_be_undone() {
+        let (mut cx, handle, dir) = ui("undo");
+
+        let (page_id, proposal_id) = handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+                view.editor.update(cx, |state, cx| {
+                    state.set_value("# 特征值\n\n手写的第一段\n", window, cx)
+                });
+                view.save_page(cx);
+
+                let store = view.material.store_arc();
+                let id = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({
+                            "body": "# 特征值\n\nAgent 写的定义\n\n新的推导\n",
+                            "reason": "Level 3",
+                        }),
+                        Some(2),
+                        "Level 3 深度整理",
+                    )
+                    .unwrap();
+
+                view.reload_proposals(cx);
+                view.center = CenterPane::Proposals;
+
+                // The diff is computed against the *current* page body.
+                let (added, removed) = {
+                    let diff = view
+                        .proposal_diffs
+                        .get(&id)
+                        .expect("a pending proposal gets a diff");
+                    ueberneon_knowledge::diff::summary(diff)
+                };
+                assert_eq!(added, 3, "two new lines + the separator stays");
+                assert_eq!(removed, 1, "the handwritten paragraph is replaced");
+                assert_eq!(view.proposals.len(), 1);
+                (page.id, id)
+            })
+            .unwrap();
+
+        // The diff card must also *paint*: colours, monospace rows and collapse
+        // markers are layout, not just data.
+        paint(handle, &mut cx);
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let store = view.material.store_arc();
+                let ix = view
+                    .proposals
+                    .iter()
+                    .position(|row| row.id == proposal_id)
+                    .expect("the proposal is in the list");
+
+                view.apply_proposal(ix, window, cx);
+                assert_eq!(
+                    view.proposals[ix].status,
+                    ProposalStatus::Applied,
+                    "the row must reflect the apply"
+                );
+                let page_now = store.get_page(&page_id).unwrap().unwrap();
+                assert!(
+                    store
+                        .page_body(&page_now)
+                        .unwrap()
+                        .contains("Agent 写的定义")
+                );
+
+                view.undo_proposal(ix, window, cx);
+                assert_eq!(
+                    view.proposals[ix].status,
+                    ProposalStatus::Reverted,
+                    "the row must reflect the undo"
+                );
+                let page_after = store.get_page(&page_id).unwrap().unwrap();
+                let body = store.page_body(&page_after).unwrap();
+                assert!(body.contains("手写的第一段"), "body restored: {body:?}");
+                assert!(!body.contains("Agent 写的定义"));
+                // v1 create → v2 hand-written save → v3 apply → v4 undo.
+                assert_eq!(page_after.version, 4, "undo moves forward");
+                assert!(
+                    view.status.contains("已撤销"),
+                    "status bar must say what happened: {}",
+                    view.status
+                );
+                // The undone page is the selected one, so the editor must show
+                // the restored body rather than the agent's text.
+                assert!(view.editor.read(cx).value().contains("手写的第一段"));
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
