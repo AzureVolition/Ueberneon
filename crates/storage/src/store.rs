@@ -3591,9 +3591,19 @@ impl Store {
 
         tx.execute(
             "UPDATE change_proposals SET status='applied', reviewed_at=?2, applied_version=?3
-             WHERE id=?1",
+             WHERE id=?1 AND status='pending'",
             params![id, t, new_version],
         )?;
+        // The `AND status='pending'` above is the real guard, not the check at
+        // the top of this function: that one reads through a separate query, so
+        // two appliers (a second process, or a future caller off the UI thread)
+        // can both pass it. Only one of them wins the row; the loser rolls the
+        // whole transaction back so derivations are not duplicated and the page
+        // version is not bumped twice.
+        let claimed = tx.changes();
+        if claimed == 0 {
+            return Err(anyhow!("提案已被其它进程处理: {id}"));
+        }
         tx.execute(
             "INSERT INTO audit_logs (id,operation,target_id,created_at)
              VALUES (?1,'apply_proposal',?2,?3)",
@@ -3746,9 +3756,16 @@ impl Store {
                 )?;
             }
             tx.execute(
-                "UPDATE change_proposals SET status='applied', reviewed_at=?2 WHERE id=?1",
+                "UPDATE change_proposals SET status='applied', reviewed_at=?2
+                 WHERE id=?1 AND status='pending'",
                 params![id, t],
             )?;
+            // Same guard as `apply_proposal`: the read-phase status check is not
+            // atomic, so the update itself must be conditional. Losing here
+            // rolls back the concept/page inserts above.
+            if tx.changes() == 0 {
+                return Err(anyhow!("提案已被其它进程处理: {id}"));
+            }
             tx.execute(
                 "INSERT INTO audit_logs (id,operation,target_id,created_at)
                  VALUES (?1,'apply_create_concept_proposal',?2,?3)",
@@ -3971,6 +3988,58 @@ mod proposal_tests {
         assert!(s.page_body(&page).unwrap().contains("用户手写的新内容"));
         let proposal = s.get_proposal(&id).unwrap().unwrap();
         assert_eq!(proposal.status, ProposalStatus::Conflict);
+    }
+
+    /// Applying a proposal is claimed by exactly one caller.
+    ///
+    /// Two `Store` handles on the same database stand for "a second process"
+    /// (a repeated click is already serialised by the UI thread). The loser must
+    /// fail *without* bumping the page version or duplicating derivations.
+    #[test]
+    fn a_proposal_can_only_be_applied_once_across_connections() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-proposal-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let a = Store::open(ws.clone()).unwrap();
+        let b = Store::open(ws).unwrap();
+
+        let concept = a.create_concept("特征值", None, None).unwrap();
+        let page = a.create_page("特征值", "# 特征值\n", "knowledge").unwrap();
+        a.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+        let payload = serde_json::json!({
+            "body": "# 特征值\n\n新内容\n",
+            "derivations": [{
+                "premises": ["Av = λv"],
+                "steps": [{"statement": "det(A-λI)=0", "rule": "行列式为零"}],
+                "conclusion": "λ 是特征值"
+            }]
+        });
+        let id = a
+            .create_proposal("deepen_concept", Some(&page.id), &payload, Some(1), "r")
+            .unwrap();
+
+        let first = a.apply_proposal(&id).expect("first apply wins");
+        assert_eq!(first.new_version, 2);
+        assert_eq!(first.derivations_saved, 1);
+
+        let second = b.apply_proposal(&id);
+        assert!(second.is_err(), "a second applier must be refused");
+
+        // Nothing was applied twice.
+        let page = b.get_page(&page.id).unwrap().unwrap();
+        assert_eq!(page.version, 2, "version bumped exactly once");
+        assert_eq!(
+            b.derivations(&concept.id).unwrap().len(),
+            1,
+            "derivations must not be duplicated"
+        );
+        assert_eq!(
+            b.get_proposal(&id).unwrap().unwrap().status,
+            ProposalStatus::Applied
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
