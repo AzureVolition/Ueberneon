@@ -12,8 +12,8 @@ use ueberneon_domain::{
     Concept, ConceptStatus, KnowledgeRelation, KnowledgeRelationType, LearnerState, RelationStatus,
     WikiPage,
 };
-use ueberneon_storage::store::ProposedRelationRow;
 use ueberneon_storage::Store;
+use ueberneon_storage::store::ProposedRelationRow;
 
 pub trait KnowledgeService: Send + Sync {
     fn create_concept(
@@ -147,10 +147,10 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn ensure_concept(&self, title: &str) -> anyhow::Result<Concept> {
-        if let Some(existing) = self.store.find_concept_by_title(title)? {
-            return Ok(existing);
-        }
-        self.store.create_concept(title.trim(), None, None)
+        // One transaction on the store side: a find-then-create here would let
+        // two callers both miss and both insert a second concept with the same
+        // title.
+        self.store.find_or_create_concept(title)
     }
 
     fn get_concept(&self, id: &str) -> anyhow::Result<Option<Concept>> {

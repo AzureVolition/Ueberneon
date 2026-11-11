@@ -87,6 +87,19 @@ fn like_pattern(query: &str) -> String {
     format!("%{escaped}%")
 }
 
+/// Title lookup shared by `find_concept_by_title` and `find_or_create_concept`,
+/// so the two can never disagree about what "already exists" means.
+///
+/// Exact title wins over an alias match (`ORDER BY`), because an alias hit is a
+/// guess and an exact title is not.
+const FIND_CONCEPT_BY_TITLE_SQL: &str = "\
+SELECT id,title,description,domain,aliases,status,created_at,updated_at
+ FROM concepts
+ WHERE title = ?1 COLLATE NOCASE
+    OR aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE
+ ORDER BY (title = ?1 COLLATE NOCASE) DESC
+ LIMIT 1";
+
 thread_local! {
     /// True while this thread holds a `Store` connection guard.
     static HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -247,6 +260,62 @@ impl Store {
         Ok(concept)
     }
 
+    /// The concept with this title, or a newly created one — atomically.
+    ///
+    /// `find_concept_by_title` followed by `create_concept` is a read-modify-write
+    /// across two lock acquisitions, so two callers can both miss and both
+    /// insert. `concepts.title` has no UNIQUE index (existing databases may
+    /// already hold duplicates, and title uniqueness would not cover aliases
+    /// anyway — see migration 0008), so the transaction is what stops the
+    /// duplicate: the loser fails with a busy/write error instead of silently
+    /// inventing a second "线性映射".
+    pub fn find_or_create_concept(&self, title: &str) -> Result<Concept> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("concept title must not be empty"));
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        if let Some(existing) = tx
+            .query_row(
+                FIND_CONCEPT_BY_TITLE_SQL,
+                params![title, like_pattern(title)],
+                row_to_concept,
+            )
+            .optional()?
+        {
+            // No writes happened; dropping the transaction rolls it back.
+            return Ok(existing);
+        }
+
+        let concept = Concept {
+            id: new_id("concept"),
+            title: title.to_string(),
+            description: None,
+            domain: None,
+            aliases: Vec::new(),
+            status: ConceptStatus::Active,
+            created_at: now(),
+            updated_at: now(),
+        };
+        tx.execute(
+            "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                concept.id,
+                concept.title,
+                concept.description,
+                concept.domain,
+                aliases_json(&concept.aliases),
+                concept.status.as_str(),
+                ts(concept.created_at),
+                ts(concept.updated_at),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(concept)
+    }
+
     /// Replace a concept's alias list.
     pub fn set_concept_aliases(&self, concept_id: &str, aliases: &[String]) -> Result<()> {
         self.conn().execute(
@@ -280,12 +349,7 @@ impl Store {
         let conn = self.conn();
         let c = conn
             .query_row(
-                "SELECT id,title,description,domain,aliases,status,created_at,updated_at
-                 FROM concepts
-                 WHERE title = ?1 COLLATE NOCASE
-                    OR aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE
-                 ORDER BY (title = ?1 COLLATE NOCASE) DESC
-                 LIMIT 1",
+                FIND_CONCEPT_BY_TITLE_SQL,
                 params![title.trim(), like_pattern(title.trim())],
                 row_to_concept,
             )
@@ -973,6 +1037,48 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    /// Two writers must not both create "线性映射".
+    ///
+    /// `concepts.title` deliberately has no UNIQUE index (existing databases may
+    /// already hold duplicates, and alias matches are not covered by it anyway),
+    /// so the transaction in `find_or_create_concept` is the only thing preventing
+    /// a duplicate. The loser may fail with a busy error — an error is fine, a
+    /// second concept with the same title is not.
+    #[test]
+    fn find_or_create_concept_never_duplicates_a_title() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-upsert-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+
+        for round in 0..10 {
+            let title = format!("线性映射 {round}");
+            let a = Store::open(ws.clone()).unwrap();
+            let b = Store::open(ws.clone()).unwrap();
+            let (ta, tb) = (title.clone(), title.clone());
+            let ha = std::thread::spawn(move || {
+                let _ = a.find_or_create_concept(&ta);
+            });
+            let hb = std::thread::spawn(move || {
+                let _ = b.find_or_create_concept(&tb);
+            });
+            ha.join().unwrap();
+            hb.join().unwrap();
+
+            let check = Store::open(ws.clone()).unwrap();
+            let count: i64 = check.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM concepts WHERE title = ?1",
+                    [&title],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            });
+            assert_eq!(count, 1, "round {round}: duplicated concept {title}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A throwaway workspace must not survive the store that made it.
@@ -1984,6 +2090,21 @@ impl Store {
         self.search_blocks_like(material_id, q, limit)
     }
 
+    /// Rebuild the block full-text index from `document_blocks`.
+    ///
+    /// The FTS table is external-content, so it holds no text of its own and is
+    /// fully rebuildable. Triggers keep it in sync during normal operation; this
+    /// is the repair path for the cases they cannot cover (an interrupted write,
+    /// a restored backup, a rowid shuffle).
+    pub fn rebuild_search_index(&self) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO document_blocks_fts(document_blocks_fts) VALUES('rebuild')",
+            [],
+        )?;
+        Ok(())
+    }
+
     fn search_blocks_fts(
         &self,
         material_id: Option<&str>,
@@ -2375,6 +2496,46 @@ mod search_tests {
             .search_block_hits_in(Some("material-does-not-exist"), "线性映射", 20)
             .unwrap();
         assert!(none.is_empty(), "unknown material must not match rows");
+    }
+
+    /// The FTS index is derived data: losing it must be repairable without
+    /// touching the material.
+    #[test]
+    fn the_full_text_index_can_be_rebuilt() {
+        let f = fixture();
+        let indexed = |store: &Store| -> usize {
+            store
+                .search_blocks_fts(None, "线性映射", 10)
+                .map(|h| h.len())
+                .unwrap_or(0)
+        };
+        assert!(indexed(&f.store) > 0);
+
+        // Simulate a drifted index. `delete-all` is the FTS5 command for an
+        // external-content table; a plain DELETE would consult the content table.
+        f.store.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO document_blocks_fts(document_blocks_fts) VALUES('delete-all')",
+                [],
+            )
+            .unwrap();
+        });
+        assert_eq!(indexed(&f.store), 0, "precondition: index is now empty");
+
+        // A drifted index degrades to the substring fallback rather than
+        // returning nothing at all.
+        assert!(
+            !f.store
+                .search_block_hits("线性映射", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        f.store.rebuild_search_index().unwrap();
+        assert!(
+            indexed(&f.store) > 0,
+            "rebuild must restore the index from document_blocks"
+        );
     }
 
     /// `LIKE` treats `%` and `_` as wildcards and `\` as the escape character.
