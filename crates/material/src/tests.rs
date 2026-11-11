@@ -677,8 +677,7 @@ struct FakeOcr {
 
 impl page_text::OcrPageProvider for FakeOcr {
     fn ocr_page(&self, req: &PageTextRequest<'_>) -> Option<PageText> {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(req.page_index, 0, "页码按 0-based 传下去");
         Some(PageText {
             text: "Hello OCR".into(),

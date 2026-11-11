@@ -748,6 +748,14 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
   Agent 能读到并引用。只写 `content` 为空的页块，文字层绝不被覆盖；
   `document_blocks_fts_au` 触发器负责重建索引，Agent 侧零改动。
 - **长目录默认折叠**：超过 12 项的目录首次打开只展开包含当前页的一级分支。
+- **OCR 加固**（三个独立小步，见 `docs/changes/2026-11-11-ocr-hardening.md`）：
+  ① `chars_are_plausible` —— 字符框先自证合理（数量/单调/覆盖度/在行框内），
+  不通过就丢弃、下游退回均分，把「映射错了」从静默变成可见；
+  ② `replace_block_content(.., only_if_empty)` —— 「能不能覆盖已有文本」这条策略
+  从 SQL 收口到调用方，storage 不再知道 OCR 这回事；
+  ③ `MaterialService::page_text` —— 一页文本的**唯一**入口（文字层 → OCR → 空），
+  OCR 以 `OcrPageProvider` 契约注入，material 不依赖模型运行时。阅读器与 Agent
+  从此走同一条路，扫描页不再依赖「用户先打开过这一页」。
 
 ### 18.3 证据
 
@@ -795,7 +803,22 @@ crates/storage/src/store.rs
 crates/material/src/tests.rs
   ✓ ocr_backfill_makes_a_scanned_page_searchable_and_citable
   ✓ ocr_backfill_never_overwrites_a_text_layer
+  ✓ page_text_prefers_the_text_layer_without_calling_ocr
+  ✓ page_text_falls_back_to_ocr_and_backfills_the_block
+crates/page_ocr/src/lib.rs
+  ✓ implausible_char_boxes_are_rejected
+crates/storage/src/store.rs
+  ✓ replace_block_content_honours_the_only_if_empty_flag
+apps/desktop/src/reader.rs
+  ✓ reader_provider_turns_a_scanned_page_into_page_text
 ```
+
+**文字层健康度实测**（`apps/desktop/tests/text_layer_probe.rs`，手动跑）：本机
+12 本出版商 PDF（Springer / Morgan Kaufmann / Prentice Hall 等，共 ~5000 页）
+`U+FFFD` 占比 **0.000%**、私用区 0.000–0.004%；中文《线性代数与几何》412 页
+**100% 无文字层**（整本扫描），现有「字符为空才 OCR」的触发条件正好覆盖它。
+也就是说：**「文字层看起来有、其实没法用」这个假设在样本里没出现**，所以不做
+文字层可用性判定——没有证据支撑的阈值只会是负债。
 
 实测（`sample-scanned.pdf` 第 1 页，`pp-ocr-v6-ch`）：标题行字符框宽度
 0.0167–0.0333（均分算法下恒等），相邻框连续、行内 x 单调、全部含于行框；

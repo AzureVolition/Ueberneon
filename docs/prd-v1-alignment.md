@@ -469,11 +469,15 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 目录折叠持久化 | ✅ | `ui.json` 的 `outline_collapsed` |
 | 扫描页 OCR | ✅ | `crates/page_ocr` + `reader::ocr_page`；`scanned_page_can_be_recognized_when_a_model_is_installed` |
 | OCR 字符级位置（CTC 时序） | ✅ | `ctc_decode_spans` / `DetBox::crop_span_to_page`；`char_boxes_are_ink_aware_not_an_even_split` |
-| 扫描页可检索/可引用（OCR 回填页块） | ✅ | `Store::fill_block_from_ocr` / `MaterialService::fill_page_text_from_ocr`；`ocr_of_a_scanned_page_becomes_searchable_and_citable` |
+| 扫描页可检索/可引用（OCR 回填页块） | ✅ | `Store::replace_block_content` / `MaterialService::fill_page_text_from_ocr`；`ocr_of_a_scanned_page_becomes_searchable_and_citable` |
+| 页文本统一入口（文字层 → OCR） | ✅ | `MaterialService::page_text` + `OcrPageProvider`；`page_text_falls_back_to_ocr_and_backfills_the_block` |
+| 字符框自证不合理时退回均分 | ✅ | `chars_are_plausible`；`implausible_char_boxes_are_rejected` |
 | 长目录默认折叠 | ✅ | `default_collapsed`；`long_outlines_only_expand_the_current_branch_by_default` |
 
 **未做**：OCR 文字准确率（置信度过滤/去噪）、设置页的模型选择入口、
-适宽模式下的锚点、OCR 行内的词级框与竖排。
+适宽模式下的锚点、OCR 行内的词级框与竖排。文字层「有但不可用」的判定**不做**：
+本机 12 本出版商 PDF 实测 `U+FFFD` 占比 0.000%（见 `refactor-plan.md` §18.3），
+没有证据支撑的阈值只会变成负债。
 详见 `docs/refactor-plan.md` §18.4。
 
 ### UI-6-A 学习计划工作区（Phase 4）✅ 已完成

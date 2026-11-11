@@ -4,7 +4,7 @@
 - 分支：`agent/ocr-hardening`
 - worktree：`.worktrees/ocr-hardening`
 - 日期：2026-11-11
-- 状态：用户已确认 A/B/C 三项，实施中
+- 状态：已实现（6 commit，测试全绿）
 
 ---
 
@@ -183,4 +183,62 @@ cargo check -p ueberneon
 
 ## 7. 执行记录
 
-（实现后填写）
+### commit
+
+| commit | 内容 |
+|---|---|
+| `81bec1d` | `docs(scope)` 变更文档 |
+| `21089d2` | A1 `fix(page_ocr)` `chars_are_plausible` + 调用点 + 测试 |
+| `137fa4f` | A2 `refactor(storage)` `replace_block_content(.., only_if_empty)`，策略收口 |
+| `77c37af` | C `test(desktop)` 文字层健康度诊断（手动） |
+| `d3488c3` | B `feat(material)` `page_text` 入口 + `OcrPageProvider` + reader provider + app 切换 |
+| 本提交 | docs：refactor-plan §18、prd §六、本文档 |
+
+### 偏差
+
+- **B 的实现比计划少了「全局注册表改成实例注入」这一步**：注册表仍是进程级
+  `OnceLock`（与既有 `page_ocr::backend_arc()` 同模式）。做成实例注入需要给
+  `MaterialService` 加字段并改掉所有构造点（含 20 个测试），收益是「同进程多
+  provider」——当前不存在这个需求。
+- `OcrResult.fresh` 在 B 之后没有消费者（回填搬进了 material），已删除，不留
+  dead code。
+- `reader::ocr_page` 不再返回屏幕像素的 `CharBox`，改成返回归一化字符；像素换算
+  挪到 `reader::scale_page_chars`，只给 UI 用。
+
+### C 的实测数字（本机真实 PDF，`text_layer_probe`）
+
+| 文件 | 页数 | 空文字层 | 字符 | U+FFFD | 私用区 |
+|---|---|---|---|---|---|
+| Analysis III (Amann) | 476 | 1 | 789,384 | 0.000% | 0.000% |
+| Modern Processor Design | 658 | 7 | 1,724,539 | 0.000% | 0.000% |
+| Pearls in Graph Theory | 293 | 1 | 287,125 | 0.000% | 0.000% |
+| Clean Code | 462 | 1 | 863,515 | 0.000% | 0.000% |
+| Computer Architecture (MK) | 1074 | 4 | 2,522,832 | 0.000% | 0.004% |
+| Linear Algebra (Lax) | 488 | 0 | 669,539 | 0.000% | 0.000% |
+| **线性代数与几何（中文）** | **412** | **412（100%）** | 0 | — | — |
+| 学籍在线验证报告 | 1 | 0 | 407 | 0.000% | 0.000% |
+
+结论：
+1. 出版商 PDF 的文字层是健康的（`U+FFFD` 全为 0），**没有**「有字符但全是乱码」
+   的样本 —— 之前担心的失败模式在这批样本里不存在，判定器不做。
+2. 唯一真实的缺口是「整本扫描」：中文那本 412 页全无文字层。现有触发条件
+   （字符为空才 OCR）正好覆盖；`page_text` 入口让它在被 Agent 读到时也能补上。
+
+### 测试
+
+```
+cargo test -p ueberneon-page-ocr                         7 passed
+cargo test -p ueberneon-storage                         72 passed
+cargo test -p ueberneon-material                        20 passed
+cargo test -p ueberneon-desktop --bin ueberneon-desktop 67 passed（含真实模型用例）
+cargo test -p ueberneon-desktop --test page_ocr_smoke        3 passed
+cargo test -p ueberneon-desktop --test page_ocr_citation     1 passed
+cargo check -p ueberneon（遗留代码）                       通过
+```
+
+### 未做 / 后续
+
+- 「用户显式触发本页 OCR」的 UI 入口（如果将来真遇到坏文字层再做，用结构性信号
+  `U+FFFD` 而不是统计阈值）。
+- Agent 侧目前只是**具备**调用 `page_text` 的能力，`scan`/`deepen` 还没有改成用它
+  ——那是下一个任务，且应该只改调用点，不再碰 OCR 实现。
