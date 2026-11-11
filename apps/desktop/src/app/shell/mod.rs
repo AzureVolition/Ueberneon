@@ -1033,7 +1033,7 @@ impl WorkspaceView {
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
             WorkspacePage::Learner => super::pages::learner::render(self, cx),
             WorkspacePage::Learning => super::pages::learning::render(self, cx),
-            WorkspacePage::Proposals => self.proposals_view(cx),
+            WorkspacePage::Proposals => super::pages::proposals::render(self, cx),
             WorkspacePage::Agent => self.agent_workspace(cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),
         }

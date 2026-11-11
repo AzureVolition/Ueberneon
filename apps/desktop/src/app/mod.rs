@@ -639,6 +639,8 @@ pub struct WorkspaceView {
     deepening: bool,
     /// Body of the proposal currently expanded for inspection.
     open_proposal: Option<String>,
+    /// 提案中心的证据栏是否展开（默认收起，把宽度留给 diff）。
+    proposal_context: bool,
     /// Line diff per pending proposal: current page body vs what it would become.
     /// Computed on reload, not per frame — a diff costs O(lines²).
     proposal_diffs: std::collections::HashMap<String, Vec<ueberneon_knowledge::diff::DiffLine>>,
@@ -866,6 +868,7 @@ impl WorkspaceView {
             proposals: Vec::new(),
             deepening: false,
             open_proposal: None,
+            proposal_context: false,
             proposal_diffs: std::collections::HashMap::new(),
             verifier: verifier_handle,
             verifier_label,
@@ -3964,412 +3967,6 @@ impl WorkspaceView {
             })
     }
 
-    /// Change proposals: what the Agent wants to change, and the decision.
-    fn proposals_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let selected_title = self
-            .selected_row()
-            .map(|r| r.concept.title.clone())
-            .unwrap_or_else(|| "未选择概念".into());
-        let pending = self
-            .proposals
-            .iter()
-            .filter(|row| row.status == ProposalStatus::Pending)
-            .count();
-        let applied: Vec<(usize, &ueberneon_storage::store::ProposalRow)> = self
-            .proposals
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.status == ProposalStatus::Applied)
-            .collect();
-
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} 条待审提案 · 应用后才会写入 Wiki",
-                                pending
-                            )),
-                    )
-                    .child(div().ml_auto())
-                    .child(
-                        Button::new("deep-curate")
-                            .small()
-                            .label(if self.deepening {
-                                "整理中…"
-                            } else {
-                                "深度整理当前概念"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.deep_curate(cx))),
-                    )
-                    .child(
-                        Button::new("reload-proposals")
-                            .small()
-                            .label("刷新")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_proposals(cx))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("proposal-list")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .gap_2()
-                    .children(
-                        self.proposals
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, row)| row.status == ProposalStatus::Pending)
-                            .map(|(ix, row)| {
-                        let is_create_concept = row.proposal_type == "create_concept";
-                        let title = if is_create_concept {
-                            row.payload
-                                .get("title")
-                                .and_then(|t| t.as_str())
-                                .unwrap_or("新概念")
-                                .to_string()
-                        } else {
-                            row.page_title.clone().unwrap_or_else(|| "（无页面）".into())
-                        };
-                        let reason = row
-                            .payload
-                            .get("reason")
-                            .and_then(|r| r.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let body = row
-                            .payload
-                            .get("body")
-                            .and_then(|b| b.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let open_questions = row
-                            .payload
-                            .get("open_questions")
-                            .and_then(|q| q.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        let derivations = row
-                            .payload
-                            .get("derivations")
-                            .and_then(|d| d.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        let verdicts = row
-                            .payload
-                            .get("derivations")
-                            .and_then(|d| d.as_array())
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .map(|d| {
-                                        (
-                                            d.get("verification_status")
-                                                .and_then(|s| s.as_str())
-                                                .unwrap_or("unverified")
-                                                .to_string(),
-                                            d.get("verification_summary")
-                                                .and_then(|s| s.as_str())
-                                                .unwrap_or("")
-                                                .to_string(),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        let stale = row.is_stale();
-                        let expanded = self.open_proposal.as_deref() == Some(row.id.as_str());
-
-                        v_flex()
-                            .w_full()
-                            .p_2()
-                            .gap_1()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(div().text_sm().font_semibold().child(title))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(if stale { theme.yellow } else { theme.muted })
-                                            .child(if stale {
-                                                "页面已变更".to_string()
-                                            } else {
-                                                row.proposal_type.to_string()
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .ml_auto()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "{} 字 · {} 段推导 · {} 个待确认",
-                                                body.chars().count(),
-                                                derivations,
-                                                open_questions
-                                            )),
-                                    ),
-                            )
-                            .when(!reason.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(reason.clone()),
-                                )
-                            })
-                            .when(!verdicts.is_empty(), |this| {
-                                this.child(
-                                    v_flex()
-                                        .gap_1()
-                                        .children(verdicts.iter().enumerate().map(
-                                            |(di, (status, summary))| {
-                                                let (label, color) = match status.as_str() {
-                                                    "verified_algebraic" => {
-                                                        ("代数验证通过", theme.green)
-                                                    }
-                                                    "partially_verified" => {
-                                                        ("部分验证（不算证明）", theme.yellow)
-                                                    }
-                                                    "rejected" => ("被证伪", theme.red),
-                                                    _ => ("未验证", theme.muted_foreground),
-                                                };
-                                                h_flex()
-                                                    .gap_2()
-                                                    .text_xs()
-                                                    .child(
-                                                        div()
-                                                            .text_color(color)
-                                                            .child(format!(
-                                                                "推导 {}：{label}",
-                                                                di + 1
-                                                            )),
-                                                    )
-                                                    .when(!summary.is_empty(), |this| {
-                                                        this.child(
-                                                            div()
-                                                                .text_color(
-                                                                    theme.muted_foreground,
-                                                                )
-                                                                .child(summary.clone()),
-                                                        )
-                                                    })
-                                            },
-                                        )),
-                                )
-                            })
-                            .when(expanded, |this| {
-                                this.child(
-                                    v_flex()
-                                        .mt_1()
-                                        .p_2()
-                                        .rounded(px(4.))
-                                        .bg(theme.background)
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child("相对当前页面的改动"),
-                                        )
-                                        .child(self.proposal_diff_view(&row.id, cx)),
-                                )
-                            })
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .pt_1()
-                                    .child(
-                                        Button::new(("toggle", ix))
-                                            .xsmall()
-                                            .label(if expanded { "收起" } else { "查看内容" })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let id = this
-                                                    .proposals
-                                                    .get(ix)
-                                                    .map(|p| p.id.clone())
-                                                    .unwrap_or_default();
-                                                this.open_proposal =
-                                                    if this.open_proposal.as_deref()
-                                                        == Some(id.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        Some(id)
-                                                    };
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("apply", ix))
-                                            .xsmall()
-                                            .label(if is_create_concept { "创建概念" } else { "应用" })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.apply_proposal(ix, window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("reject-prop", ix))
-                                            .xsmall()
-                                            .label("拒绝")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.reject_proposal(ix, cx);
-                                            })),
-                                    ),
-                            )
-                    })
-                    )
-                    .when(pending == 0, |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "没有待审提案。选中一个概念后点「深度整理当前概念」                                     （当前选中：{selected_title}），Agent 会收集所有材料里的                                     相关段落、写出推导与常见误区，然后生成提案等你审核。"
-                                )),
-                        )
-                    })
-                    .when(!applied.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .mt_2()
-                                .pt_2()
-                                .gap_1()
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "已应用（{}）· 撤销会把正文恢复成应用前的版本，并留下新版本号",
-                                            applied.len()
-                                        )),
-                                )
-                                .children(applied.iter().map(|(ix, row)| {
-                                    let ix = *ix;
-                                    let title = row
-                                        .page_title
-                                        .clone()
-                                        .unwrap_or_else(|| "（无页面）".into());
-                                    let base = row.base_version.unwrap_or(0);
-                                    h_flex()
-                                        .w_full()
-                                        .gap_2()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .text_xs()
-                                        .child(div().text_sm().child(title))
-                                        .child(div().ml_auto().text_color(theme.muted_foreground).child(format!(
-                                            "应用前是 v{base}"
-                                        )))
-                                        .child(
-                                            Button::new(("undo", ix))
-                                                .xsmall()
-                                                .label("撤销")
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.undo_proposal(ix, window, cx)
-                                                    },
-                                                )),
-                                        )
-                                })),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    /// Line-level view of what a proposal would change.
-    ///
-    /// Unchanged runs are collapsed to a few lines of context: approving a
-    /// 200-line page because one line changed should not require reading 200.
-    fn proposal_diff_view(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(diff) = self.proposal_diffs.get(id) else {
-            return div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("（无法计算改动：页面或提案内容缺失）")
-                .into_any_element();
-        };
-        let (added, removed) = ueberneon_knowledge::diff::summary(diff);
-        if added == 0 && removed == 0 {
-            return div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("与当前页面相同，应用不会改变内容")
-                .into_any_element();
-        }
-        // A hard cap: the expanded card scrolls with the list, and a 120-line
-        // diff still reads while a 2000-line one is just noise.
-        const MAX_ROWS: usize = 120;
-        let visible = ueberneon_knowledge::diff::collapsed(diff, 3);
-        let hidden = visible.len().saturating_sub(MAX_ROWS);
-        v_flex()
-            .gap(px(1.))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("+{added} 行 / −{removed} 行")),
-            )
-            .children(visible.into_iter().take(MAX_ROWS).map(|(elided, line)| {
-                let (marker, color) = match line.kind {
-                    ueberneon_knowledge::diff::DiffKind::Added => ("+", theme.green),
-                    ueberneon_knowledge::diff::DiffKind::Removed => ("−", theme.red),
-                    ueberneon_knowledge::diff::DiffKind::Equal => (" ", theme.muted_foreground),
-                };
-                v_flex()
-                    .when(elided, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("⋯"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family("Menlo")
-                            .text_color(color)
-                            .child(format!("{marker} {}", line.text)),
-                    )
-            }))
-            .when(hidden > 0, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("⋯ 还有 {hidden} 行未显示")),
-                )
-            })
-            .into_any_element()
-    }
-
     /// Learner Wiki: dashboard counts + self-assessment + evidence entry.
     ///
     /// This half of the product is what makes answers personal, so the panel is
@@ -7333,6 +6930,64 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 提案中心的三栏（列表 / 详情 / 依据）都要能画出来，选中项驱动详情。
+    ///
+    /// 旧视图没有任何渲染测试：`CenterPane::Proposals` 只改字段，页面根本画不到。
+    #[test]
+    fn proposal_center_renders_three_columns_and_headers() {
+        let (mut cx, handle, dir) = ui("proposal-center");
+
+        let proposal_id = handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+                let id = view
+                    .material
+                    .store_arc()
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({
+                            "body": "# 特征值\n\nAgent 写的定义\n",
+                            "reason": "Level 3 深度整理",
+                            "open_questions": ["特征值的几何意义"],
+                        }),
+                        Some(page.version),
+                        "Level 3 深度整理",
+                    )
+                    .unwrap();
+
+                view.reload_proposals(cx);
+                view.go_to(WorkspacePage::Proposals, window, cx);
+                assert_eq!(view.page, WorkspacePage::Proposals, "路由切到提案中心");
+                assert_eq!(view.proposals.len(), 1);
+                assert!(view.open_proposal.is_none(), "不默认选中，先看列表");
+                assert!(!view.proposal_context, "依据栏默认收起，把宽度留给 diff");
+
+                view.open_proposal = Some(id.clone());
+                id
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                assert!(
+                    view.proposal_diffs.contains_key(&proposal_id),
+                    "待审提案要有 diff 才能在详情里显示改动"
+                );
+                view.proposal_context = true;
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The proposal card must show *what changes*, and an applied proposal must
     /// be undoable from the same list.
     #[test]
@@ -7365,7 +7020,8 @@ mod ui_tests {
                     .unwrap();
 
                 view.reload_proposals(cx);
-                view.center = CenterPane::Proposals;
+                view.open_proposal = Some(id.clone());
+                view.go_to(WorkspacePage::Proposals, window, cx);
 
                 // The diff is computed against the *current* page body.
                 let (added, removed) = {

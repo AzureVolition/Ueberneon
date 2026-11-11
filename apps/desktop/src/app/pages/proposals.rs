@@ -1,0 +1,658 @@
+//! 提案中心页面。
+//!
+//! 左栏是提案列表，中间是选中提案的「改了什么 + 凭什么 + 验证到哪一步」，
+//! 右侧是可收起的证据栏。提案是 Agent 与用户之间唯一的一道闸门，所以这一页
+//! 要回答的不是「Agent 写了什么」，而是「我凭什么同意」。
+//!
+//! 旧视图只渲染 `Pending` 与 `Applied` 两种状态，`rejected / conflict /
+//! reverted` 三种在数据库里、在内存里，就是不在屏幕上。用户拒绝了什么、
+//! 哪条因为页面改动而失效，都查不到。
+
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::super::WorkspaceView;
+use crate::app::theme::DesignTokens as _;
+
+use ueberneon_domain::ProposalStatus;
+use ueberneon_storage::store::ProposalRow;
+
+/// 提案种类的人类可读名。未知类型原样显示，不猜测。
+fn type_label(proposal_type: &str) -> String {
+    match proposal_type {
+        "deepen_concept" => "深度整理".into(),
+        "create_concept" => "新建概念".into(),
+        other => other.to_string(),
+    }
+}
+
+/// 提案在列表与详情里显示的名字。
+///
+/// `create_concept` 没有页面，标题在 payload 里；页面类提案取页面当前标题
+/// （`ProposalRow` 用 LEFT JOIN 取的，页面被删了就是 `None`）。
+fn proposal_title(row: &ProposalRow) -> String {
+    if row.proposal_type == "create_concept" {
+        row.payload
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("新概念")
+            .to_string()
+    } else {
+        row.page_title
+            .clone()
+            .unwrap_or_else(|| "（无页面）".into())
+    }
+}
+
+/// 状态徽标的文字与颜色。`Reverted` 与 `Conflict` 都是「结束了」，
+/// 但结束的方式不同，颜色必须能区分。
+fn status_badge(
+    status: ProposalStatus,
+    theme: &gpui_kit::component::Theme,
+) -> (&'static str, gpui::Hsla) {
+    match status {
+        ProposalStatus::Pending => ("待审", theme.yellow),
+        ProposalStatus::Approved => ("已通过", theme.blue),
+        ProposalStatus::Applied => ("已应用", theme.green),
+        ProposalStatus::Rejected => ("已拒绝", theme.muted_foreground),
+        ProposalStatus::Conflict => ("已冲突", theme.red),
+        ProposalStatus::Reverted => ("已撤销", theme.info),
+    }
+}
+
+fn muted(text: impl Into<String>, theme: &gpui_kit::component::Theme) -> AnyElement {
+    div()
+        .text_xs()
+        .text_color(theme.text_muted())
+        .child(text.into())
+        .into_any_element()
+}
+
+pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let pending = view
+        .proposals
+        .iter()
+        .filter(|row| row.status == ProposalStatus::Pending)
+        .count();
+
+    h_flex()
+        .size_full()
+        .child(
+            div()
+                .w(px(264.))
+                .h_full()
+                .flex_none()
+                .child(list_pane(view, &theme, cx)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(head(view, pending, &theme, cx))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .child(detail(view, &theme, cx)),
+                        )
+                        .when(view.proposal_context, |this| {
+                            this.child(evidence_rail(view, &theme, cx))
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+// ── 左栏：提案列表 ────────────────────────────────────────────────────────
+
+fn list_pane(
+    view: &WorkspaceView,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let pending: Vec<&ProposalRow> = view
+        .proposals
+        .iter()
+        .filter(|row| row.status == ProposalStatus::Pending)
+        .collect();
+
+    v_flex()
+        .size_full()
+        .bg(theme.sidebar)
+        .border_r_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_semibold()
+                        .text_color(theme.text_muted())
+                        .child("待审核提案"),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_size(px(10.))
+                        .text_color(theme.text_muted())
+                        .child(format!("{}", pending.len())),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("proposal-list")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_2()
+                .gap_1()
+                .when(pending.is_empty(), |this| {
+                    this.child(
+                        div().p_2().text_xs().text_color(theme.muted_foreground).child(
+                            "没有待审提案。Agent 的改动不会自动写进正式 Wiki —— 在知识空间选中一个\
+                             概念，点「深度整理当前概念」才会生成提案。",
+                        ),
+                    )
+                })
+                .children(
+                    pending
+                        .into_iter()
+                        .map(|row| list_row(view, row, theme, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn list_row(
+    view: &WorkspaceView,
+    row: &ProposalRow,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let selected = view.open_proposal.as_deref() == Some(row.id.as_str());
+    let title = proposal_title(row);
+    let kind = type_label(&row.proposal_type);
+    let stale = row.is_stale();
+    let is_create = row.proposal_type == "create_concept";
+    let id = row.id.clone();
+    let meta = if is_create {
+        let body = row
+            .payload
+            .get("body")
+            .and_then(|b| b.as_str())
+            .unwrap_or("")
+            .chars()
+            .count();
+        format!("{} · {} 字", kind, body)
+    } else {
+        let derivations = row
+            .payload
+            .get("derivations")
+            .and_then(|d| d.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let questions = row
+            .payload
+            .get("open_questions")
+            .and_then(|q| q.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        format!("{} · {} 段推导 · {} 个待确认", kind, derivations, questions)
+    };
+
+    v_flex()
+        .id(ElementId::Name(format!("proposal-row-{id}").into()))
+        .w_full()
+        .px_2()
+        .py_2()
+        .gap_1()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .when(selected, |this| this.bg(theme.accent_soft()))
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(theme.surface_hover()))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_proposal = Some(id.clone());
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w(px(0.)).text_sm().child(title))
+                .when(stale, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(10.))
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(theme.yellow)
+                            .text_color(theme.background)
+                            .child("页面已变更"),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(theme.text_muted())
+                .child(meta),
+        )
+        .into_any_element()
+}
+
+// ── 页头 ─────────────────────────────────────────────────────────────────
+
+fn head(
+    view: &WorkspaceView,
+    pending: usize,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let selected = selected_row(view);
+    let title = selected.map(proposal_title);
+    let kind = selected.map(|row| type_label(&row.proposal_type));
+    let (label, color) = match selected {
+        Some(row) => status_badge(row.status, theme),
+        None => ("", theme.muted_foreground),
+    };
+    let versions = selected.and_then(|row| {
+        row.page_id.as_ref()?;
+        Some(format!(
+            "v{} → v{}",
+            row.base_version.unwrap_or(0),
+            row.current_version.unwrap_or(0)
+        ))
+    });
+
+    h_flex()
+        .flex_none()
+        .px_4()
+        .py_2()
+        .gap_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .when_some(title, |this, title| {
+            this.child(div().text_base().font_semibold().child(title))
+        })
+        .when(selected.is_none(), |this| {
+            this.child(div().text_base().font_semibold().child("提案审核"))
+        })
+        .when_some(kind, |this, kind| {
+            this.child(
+                div()
+                    .text_xs()
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(theme.muted)
+                    .child(kind),
+            )
+        })
+        .when(!label.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(color)
+                    .text_color(theme.background)
+                    .child(label),
+            )
+        })
+        .when_some(versions, |this, versions| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child(versions),
+            )
+        })
+        .child(
+            div()
+                .ml_auto()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} 条待审 · 应用后才会写入 Wiki", pending)),
+        )
+        .child(
+            Button::new("deep-curate")
+                .small()
+                .label(if view.deepening {
+                    "整理中…"
+                } else {
+                    "深度整理当前概念"
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.deep_curate(cx))),
+        )
+        .child(
+            Button::new("proposal-context-toggle")
+                .small()
+                .label(if view.proposal_context {
+                    "隐藏依据"
+                } else {
+                    "依据"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.proposal_context = !this.proposal_context;
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("reload-proposals")
+                .small()
+                .label("刷新")
+                .on_click(cx.listener(|this, _, _, cx| this.reload_proposals(cx))),
+        )
+        .into_any_element()
+}
+
+// ── 中间：选中提案的详情 ───────────────────────────────────────────────────
+
+fn selected_row(view: &WorkspaceView) -> Option<&ProposalRow> {
+    let id = view.open_proposal.as_deref()?;
+    view.proposals.iter().find(|row| row.id == id)
+}
+
+fn detail(
+    view: &WorkspaceView,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(row) = selected_row(view) else {
+        return v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("从左侧选一条提案，看它改了什么、凭什么改。"),
+            )
+            .child(muted("应用之前，Wiki 正文没有任何变化。", theme))
+            .into_any_element();
+    };
+
+    let reason = row
+        .payload
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_create = row.proposal_type == "create_concept";
+
+    v_flex()
+        .size_full()
+        .child(
+            v_flex()
+                .id("proposal-detail")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_4()
+                .gap_3()
+                .when(!reason.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(reason),
+                    )
+                })
+                .child(if is_create {
+                    body_preview(row, theme)
+                } else {
+                    diff_block(view, row, theme)
+                }),
+        )
+        .child(action_bar(view, row, theme, cx))
+        .into_any_element()
+}
+
+/// `create_concept` 没有可比对的旧正文，直接把将要写入的正文显示出来。
+fn body_preview(row: &ProposalRow, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let body = row
+        .payload
+        .get("body")
+        .and_then(|b| b.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    v_flex()
+        .gap_1()
+        .child(muted("将要写入的正文", theme))
+        .child(
+            div()
+                .p_2()
+                .rounded(px(4.))
+                .bg(theme.background)
+                .font_family("Menlo")
+                .text_xs()
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// Line-level view of what a proposal would change.
+///
+/// Unchanged runs are collapsed to a few lines of context: approving a
+/// 200-line page because one line changed should not require reading 200.
+fn diff_block(
+    view: &WorkspaceView,
+    row: &ProposalRow,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    let Some(diff) = view.proposal_diffs.get(&row.id) else {
+        // 已处理过的提案没有 diff：页面已经是提案写的那一版，或者根本没有页面。
+        return muted(
+            "（没有可显示的改动：这条提案不是待审状态，或页面已不存在）",
+            theme,
+        );
+    };
+    let (added, removed) = ueberneon_knowledge::diff::summary(diff);
+    if added == 0 && removed == 0 {
+        return muted("与当前页面相同，应用不会改变内容", theme);
+    }
+    // A hard cap: the detail scrolls, and a 120-line diff still reads while a
+    // 2000-line one is just noise.
+    const MAX_ROWS: usize = 120;
+    let visible = ueberneon_knowledge::diff::collapsed(diff, 3);
+    let hidden = visible.len().saturating_sub(MAX_ROWS);
+
+    v_flex()
+        .gap_1()
+        .child(muted(
+            format!("相对当前页面的改动 · +{added} 行 / −{removed} 行"),
+            theme,
+        ))
+        .child(
+            v_flex()
+                .gap(px(1.))
+                .p_2()
+                .rounded(px(4.))
+                .bg(theme.background)
+                .children(visible.into_iter().take(MAX_ROWS).map(|(elided, line)| {
+                    let (marker, color) = match line.kind {
+                        ueberneon_knowledge::diff::DiffKind::Added => ("+", theme.green),
+                        ueberneon_knowledge::diff::DiffKind::Removed => ("−", theme.red),
+                        ueberneon_knowledge::diff::DiffKind::Equal => (" ", theme.muted_foreground),
+                    };
+                    v_flex()
+                        .when(elided, |this| {
+                            this.child(div().text_xs().text_color(theme.text_muted()).child("⋯"))
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family("Menlo")
+                                .text_color(color)
+                                .child(format!("{marker} {}", line.text)),
+                        )
+                }))
+                .when(hidden > 0, |this| {
+                    this.child(muted(format!("⋯ 还有 {hidden} 行未显示"), theme))
+                }),
+        )
+        .into_any_element()
+}
+
+/// 决定按钮。放在详情下方而不是列表行上：用户读到哪儿，就在哪儿做决定。
+fn action_bar(
+    view: &WorkspaceView,
+    row: &ProposalRow,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(ix) = view.proposals.iter().position(|p| p.id == row.id) else {
+        return div().into_any_element();
+    };
+    let is_create = row.proposal_type == "create_concept";
+    let status = row.status;
+
+    let mut bar = h_flex()
+        .flex_none()
+        .px_4()
+        .py_2()
+        .gap_2()
+        .border_t_1()
+        .border_color(theme.border);
+
+    match status {
+        ProposalStatus::Pending => {
+            bar = bar
+                .child(
+                    Button::new("proposal-apply")
+                        .small()
+                        .label(if is_create { "创建概念" } else { "应用" })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_proposal(ix, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("proposal-reject")
+                        .small()
+                        .outline()
+                        .label("拒绝")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reject_proposal(ix, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("应用会写入官方 Wiki 并提升版本号；拒绝不改任何数据。"),
+                );
+        }
+        ProposalStatus::Applied => {
+            bar =
+                bar.child(Button::new("proposal-undo").small().label("撤销").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.undo_proposal(ix, window, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("撤销会把正文恢复为应用前的版本，并留下一个新的版本号。"),
+                );
+        }
+        other => {
+            let (label, _) = status_badge(other, theme);
+            bar = bar.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("这条提案已经结束：{label}。")),
+            );
+        }
+    }
+    bar.into_any_element()
+}
+
+// ── 右栏：证据与上下文 ─────────────────────────────────────────────────────
+
+fn evidence_rail(
+    view: &WorkspaceView,
+    theme: &gpui_kit::component::Theme,
+    _cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let mut rail = v_flex()
+        .id("proposal-evidence")
+        .w(px(300.))
+        .h_full()
+        .flex_none()
+        .overflow_y_scroll()
+        .bg(theme.surface_secondary())
+        .border_l_1()
+        .border_color(theme.border)
+        .p_3()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(10.))
+                .font_semibold()
+                .text_color(theme.text_muted())
+                .child("依据与上下文"),
+        );
+
+    let Some(row) = selected_row(view) else {
+        return rail
+            .child(muted(
+                "选中一条提案后，这里显示它的来源、版本与处理时间。",
+                theme,
+            ))
+            .into_any_element();
+    };
+
+    rail = rail.child(muted(
+        format!("类型：{}", type_label(&row.proposal_type)),
+        theme,
+    ));
+    rail = rail.child(muted(
+        format!(
+            "生成：{}",
+            row.created_at
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+        ),
+        theme,
+    ));
+    if let Some(reviewed) = row.reviewed_at {
+        rail = rail.child(muted(
+            format!(
+                "处理：{}",
+                reviewed
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+            ),
+            theme,
+        ));
+    }
+    if let Some(error) = row.error.clone() {
+        rail = rail.child(
+            div()
+                .text_xs()
+                .text_color(theme.red)
+                .child(format!("无法应用：{error}")),
+        );
+    }
+    rail.into_any_element()
+}
