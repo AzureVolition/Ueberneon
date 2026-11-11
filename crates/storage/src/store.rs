@@ -114,6 +114,18 @@ impl Drop for ConnGuard<'_> {
 pub struct Store {
     conn: Mutex<Connection>,
     workspace: Workspace,
+    /// Set only by [`Store::open_in_memory`]: the throwaway directory to remove
+    /// when the store goes away. `None` for real workspaces — dropping a `Store`
+    /// must never delete a user's knowledge base.
+    scratch_root: Option<PathBuf>,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if let Some(dir) = self.scratch_root.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 impl Store {
@@ -122,16 +134,23 @@ impl Store {
         Ok(Self {
             conn: Mutex::new(conn),
             workspace,
+            scratch_root: None,
         })
     }
 
+    /// An in-memory database with a throwaway workspace on disk.
+    ///
+    /// The directory is removed by `Drop`: Markdown pages are files, so the
+    /// workspace cannot be purely in memory, and leaving one temp directory
+    /// behind per store added up fast across a test run.
     pub fn open_in_memory() -> Result<Self> {
         let conn = crate::sqlite::open_in_memory()?;
         let tmp = std::env::temp_dir().join(format!("ueberneon-store-{}", uuid_v4()));
         std::fs::create_dir_all(&tmp)?;
         Ok(Self {
             conn: Mutex::new(conn),
-            workspace: Workspace::open(tmp)?,
+            workspace: Workspace::open(&tmp)?,
+            scratch_root: Some(tmp),
         })
     }
 
@@ -954,6 +973,42 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    /// A throwaway workspace must not survive the store that made it.
+    #[test]
+    fn in_memory_store_removes_its_scratch_directory() {
+        let root = {
+            let s = Store::open_in_memory().unwrap();
+            let root = s.workspace().root().to_path_buf();
+            // Pages are real files, so the directory has to exist while in use.
+            assert!(
+                root.is_dir(),
+                "scratch dir should exist: {}",
+                root.display()
+            );
+            root
+        };
+        assert!(
+            !root.exists(),
+            "scratch dir leaked after drop: {}",
+            root.display()
+        );
+    }
+
+    /// A real workspace is not scratch space: dropping the store must leave it
+    /// (and the user's pages) untouched.
+    #[test]
+    fn dropping_a_file_backed_store_keeps_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-keep-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+            let s = Store::open(ws).unwrap();
+            s.create_page("保留", "# 保留\n", "knowledge").unwrap();
+        }
+        assert!(dir.is_dir(), "workspace must survive the store");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
