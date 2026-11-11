@@ -32,18 +32,33 @@ pub struct ImportedMaterial {
 /// Bytes go to a temp file first, then through `MaterialService::import`, which
 /// dedupes by content hash and validates the PDF before writing any rows. The
 /// temp file is removed afterwards; the original lives in the workspace.
+///
+/// The file write and the parse run on a blocking pool. `import` is a full
+/// PDFium pass over every page — seconds for a real textbook — and running that
+/// directly inside an `async fn` stalls the runtime that is supposed to be
+/// driving the network I/O.
 pub async fn download_and_import(
     service: &MaterialService,
     candidate: &MaterialCandidate,
 ) -> Result<ImportedMaterial> {
     let acquired = ueberneon_providers::acquire_candidate(candidate, None).await?;
     let path: PathBuf = std::env::temp_dir().join(&acquired.file_name);
-    std::fs::write(&path, &acquired.bytes)
-        .with_context(|| format!("写入临时文件失败: {}", path.display()))?;
+    let bytes = acquired.bytes;
+    let title = acquired.title.clone();
 
-    let report = service.import(&path);
-    let _ = std::fs::remove_file(&path);
-    let report = report.with_context(|| format!("导入《{}》失败", acquired.title))?;
+    let service = service.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        std::fs::write(&path, &bytes)
+            .with_context(|| format!("写入临时文件失败: {}", path.display()))?;
+        let report = service.import(&path);
+        // The original now lives in the workspace; the temp copy is disposable.
+        let _ = std::fs::remove_file(&path);
+        report
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("导入线程异常: {e}"))?
+    .with_context(|| format!("导入《{title}》失败"))?;
+
     Ok(ImportedMaterial {
         material_id: report.material.id,
         title: report.material.title,
