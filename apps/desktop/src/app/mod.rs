@@ -2878,6 +2878,27 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 从提案跳回它改的那一页 Wiki。
+    ///
+    /// 走 `go_to(Knowledge)`：它按 `selected` 打开对应概念标签，所以必须先
+    /// 把选中项对准那个页面，否则会打开一个不相关的概念。
+    fn open_proposal_page(&mut self, page_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self
+            .rows
+            .iter()
+            .position(|row| row.page.as_ref().map(|p| p.id.as_str()) == Some(page_id));
+        match found {
+            Some(ix) => {
+                self.selected = Some(ix);
+                self.go_to(WorkspacePage::Knowledge, window, cx);
+            }
+            None => {
+                self.status = "这条提案对应的页面已经不在知识空间里".into();
+                cx.notify();
+            }
+        }
+    }
+
     /// Jump to the material page backing a proposed relation.
     fn open_evidence(&mut self, material_id: &str, page: u32, cx: &mut Context<Self>) {
         self.open_material_at(material_id, page, cx);
@@ -7181,6 +7202,87 @@ mod ui_tests {
                 .unwrap();
             paint(handle, &mut cx);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 提案里记的原文依据要能跳回去。不能核对的「依据」只是一个数字。
+    #[test]
+    fn evidence_in_a_proposal_opens_the_material_page() {
+        let (mut cx, handle, dir) = ui("proposal-evidence");
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                view.import_file(PathBuf::from(SAMPLE_PDF), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                assert_eq!(view.materials.len(), 1, "样本 PDF 导入完成");
+                let material_id = view.materials[0].material.id.clone();
+
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+
+                view.material
+                    .store_arc()
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({
+                            "body": "# 特征值\n\nAgent 写的定义\n",
+                            "evidence": [{
+                                "material_id": material_id,
+                                "page": 2,
+                                "section": "第一章",
+                            }],
+                        }),
+                        Some(page.version),
+                        "Level 3 深度整理",
+                    )
+                    .unwrap();
+
+                view.reload_proposals(cx);
+                view.go_to(WorkspacePage::Proposals, window, cx);
+                view.proposal_context = true;
+
+                // 依据条目从 payload 解析出来，材料标题在本地库里能解析到。
+                let row = &view.proposals[0];
+                assert_eq!(
+                    row.payload["evidence"][0]["material_id"],
+                    serde_json::json!(material_id)
+                );
+
+                // 点依据 → 打开材料并落到那一页。样本 PDF 只有一页，所以这里
+                // 只能验证「跳进去了、页码被夹在有效范围内」；页码从 1 起换算
+                // 成从 0 起的索引由 `open_material_at` 负责。
+                view.open_evidence(&material_id, 1, cx);
+                assert_eq!(view.page, WorkspacePage::Materials);
+                assert_eq!(view.current_material, Some(0));
+                assert_eq!(view.page_index, 0);
+                assert!(
+                    view.materials[0].pages == 1,
+                    "样本 PDF 单页，所以越界页码会被夹回 0：{}",
+                    view.materials[0].pages
+                );
+
+                // 关联页面把用户送回它改的那一页 Wiki。
+                view.go_to(WorkspacePage::Proposals, window, cx);
+                view.open_proposal_page(&page.id, window, cx);
+                assert_eq!(view.page, WorkspacePage::Knowledge);
+                assert_eq!(
+                    view.rows[view.selected.unwrap()]
+                        .page
+                        .as_ref()
+                        .map(|p| p.id.clone()),
+                    Some(page.id.clone())
+                );
+            })
+            .unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

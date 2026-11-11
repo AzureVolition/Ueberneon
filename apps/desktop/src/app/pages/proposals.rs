@@ -696,7 +696,7 @@ fn action_bar(
 fn evidence_rail(
     view: &WorkspaceView,
     theme: &gpui_kit::component::Theme,
-    _cx: &mut Context<WorkspaceView>,
+    cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let mut rail = v_flex()
         .id("proposal-evidence")
@@ -726,19 +726,20 @@ fn evidence_rail(
             .into_any_element();
     };
 
-    rail = rail.child(muted(
-        format!("类型：{}", type_label(&row.proposal_type)),
-        theme,
-    ));
-    rail = rail.child(muted(
-        format!(
-            "生成：{}",
-            row.created_at
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-        ),
-        theme,
-    ));
+    rail = rail
+        .child(muted(
+            format!("类型：{}", type_label(&row.proposal_type)),
+            theme,
+        ))
+        .child(muted(
+            format!(
+                "生成：{}",
+                row.created_at
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+            ),
+            theme,
+        ));
     if let Some(reviewed) = row.reviewed_at {
         rail = rail.child(muted(
             format!(
@@ -758,5 +759,120 @@ fn evidence_rail(
                 .child(format!("无法应用：{error}")),
         );
     }
+
+    // 来源依据：提案凭什么这么说。每条都能跳回原文那一页 —— 不能核对的
+    // 「依据」只是一个数字。
+    let evidence: Vec<EvidenceItem> = row
+        .payload
+        .get("evidence")
+        .and_then(|e| e.as_array())
+        .map(|items| items.iter().map(EvidenceItem::parse).collect())
+        .unwrap_or_default();
+
+    rail = rail.child(
+        div()
+            .pt_2()
+            .text_size(px(10.))
+            .font_semibold()
+            .text_color(theme.text_muted())
+            .child(format!("来源依据 · {}", evidence.len())),
+    );
+    if evidence.is_empty() {
+        rail = rail.child(muted(
+            "这条提案没有记录原文依据。新建概念的提案来自候选知识，不绑定具体页码。",
+            theme,
+        ));
+    } else {
+        rail = rail.children(evidence.into_iter().map(|item| {
+            let material = view
+                .materials
+                .iter()
+                .find(|row| row.material.id == item.material_id);
+            let (title, missing) = match material {
+                Some(row) => (row.material.title.clone(), false),
+                None => (format!("（材料已移除：{}）", item.material_id), true),
+            };
+            let material_id = item.material_id.clone();
+            let page = item.page;
+            h_flex()
+                .id(ElementId::Name(
+                    format!("proposal-evidence-{}", item.material_id).into(),
+                ))
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .bg(theme.background)
+                .text_xs()
+                .when(!missing, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_evidence(&material_id, page, cx);
+                        }))
+                })
+                .child(div().flex_1().min_w(px(0.)).child(title))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.text_muted())
+                        .child(format!("p.{}", item.page)),
+                )
+                .when(!item.section.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .max_w(px(110.))
+                            .overflow_hidden()
+                            .text_color(theme.text_muted())
+                            .child(item.section),
+                    )
+                })
+                .into_any_element()
+        }));
+    }
+
+    // 关联页面：从提案直接回到它改的那一页，而不是让用户自己在树里找。
+    if let Some(page_id) = row.page_id.clone() {
+        rail = rail.child(
+            Button::new("proposal-open-page")
+                .small()
+                .label("在知识空间打开该页面")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_proposal_page(&page_id, window, cx);
+                })),
+        );
+    }
+
     rail.into_any_element()
+}
+
+/// 提案 payload 里的一条原文依据。字段缺失时退化成空值，不 panic ——
+/// payload 是模型与旧版本写下的 JSON，不能假设它有全部字段。
+struct EvidenceItem {
+    material_id: String,
+    page: u32,
+    section: String,
+}
+
+impl EvidenceItem {
+    fn parse(value: &serde_json::Value) -> Self {
+        Self {
+            material_id: value
+                .get("material_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            page: value
+                .get("page")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(u32::MAX as u64) as u32,
+            section: value
+                .get("section")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+        }
+    }
 }
