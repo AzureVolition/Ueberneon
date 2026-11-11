@@ -62,6 +62,21 @@ pub enum PageMode {
     Edit,
 }
 
+/// Append a crash report to `<workspace>/.app/crash.log`.
+///
+/// A GPUI panic while the platform holds its borrow aborts the process, and the
+/// default hook's output can be swallowed by the abort ("failed to initiate
+/// panic"). A file is the only report that survives.
+pub fn append_crash_log(dir: &std::path::Path, report: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("crash.log"))?;
+    writeln!(file, "{report}")
+}
+
 /// Markdown source actually handed to the renderer.
 ///
 /// `page_body` already strips the YAML frontmatter when it loads a page, but the
@@ -6349,6 +6364,19 @@ mod ui_tests {
             })
             .unwrap();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The crash log is the only diagnostic that survives an aborting panic, so it
+    /// must not be the thing that fails.
+    #[test]
+    fn crash_reports_are_appended_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-crash-{}", Store::next_id("t")));
+        append_crash_log(&dir, "first panic").unwrap();
+        append_crash_log(&dir, "second panic").unwrap();
+        let log = std::fs::read_to_string(dir.join("crash.log")).unwrap();
+        assert!(log.contains("first panic"), "{log}");
+        assert!(log.contains("second panic"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

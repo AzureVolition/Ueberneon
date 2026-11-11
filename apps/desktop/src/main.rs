@@ -31,6 +31,23 @@ fn main() {
     };
     eprintln!("[pkos] workspace: {}", services.workspace_root);
 
+    // A panic inside a platform callback aborts before the message can be read.
+    // Keep a copy on disk so the next crash is diagnosable instead of "直接崩溃".
+    let crash_dir = std::path::Path::new(&services.workspace_root)
+        .join(".app")
+        .to_path_buf();
+    std::panic::set_hook(Box::new(move |info| {
+        let report = format!(
+            "=== {} ===\n{info}\n\n{}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        eprintln!("{report}");
+        if let Err(e) = app::append_crash_log(&crash_dir, &report) {
+            eprintln!("[pkos] 写崩溃日志失败: {e}");
+        }
+    }));
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
