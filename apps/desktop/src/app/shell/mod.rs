@@ -350,6 +350,9 @@ impl WorkspaceView {
             if matches!(tab.kind, super::TabKind::Learning { .. }) {
                 tab.plan_sub = super::PlanSub::from_id(p.sub.as_deref().unwrap_or(""));
             }
+            if matches!(tab.kind, super::TabKind::Proposals) {
+                tab.proposal_sub = super::ProposalSub::from_id(p.sub.as_deref().unwrap_or(""));
+            }
             if tabs.iter().any(|t| t.kind == tab.kind) {
                 continue;
             }
@@ -687,6 +690,7 @@ impl WorkspaceView {
             }
             super::TabKind::Material { .. } => tab.page_index = page_index,
             super::TabKind::Learning { .. } => tab.plan_sub = self.plan_sub,
+            super::TabKind::Proposals => tab.proposal_sub = self.proposal_sub,
             _ => {}
         }
     }
@@ -701,6 +705,8 @@ impl WorkspaceView {
         let page_index = tab.page_index;
         let draft = tab.draft.clone();
         let dirty = tab.dirty;
+        let plan_sub = tab.plan_sub;
+        let proposal_sub = tab.proposal_sub;
         self.page = kind.page();
 
         match kind {
@@ -753,7 +759,7 @@ impl WorkspaceView {
             }
             super::TabKind::Learning { plan_id } => {
                 self.center = super::CenterPane::Learning;
-                self.plan_sub = tab.plan_sub;
+                self.plan_sub = plan_sub;
                 match plan_id {
                     Some(id) => {
                         if let Some(plan_ix) = self.plans.iter().position(|p| p.plan.id == id) {
@@ -775,7 +781,12 @@ impl WorkspaceView {
                 self.center = super::CenterPane::Chat;
                 self.reload_chat(cx);
             }
-            super::TabKind::Proposals => self.center = super::CenterPane::Proposals,
+            super::TabKind::Proposals => {
+                self.center = super::CenterPane::Proposals;
+                self.proposal_sub = proposal_sub;
+                // 切回提案标签时，选中项要落在该标签记着的筛选里。
+                self.ensure_proposal_selection();
+            }
         }
     }
 

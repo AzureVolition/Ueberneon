@@ -221,6 +221,7 @@ fn filter_tab(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.proposal_sub = sub;
             this.ensure_proposal_selection();
+            this.persist_ui(cx);
             cx.notify();
         }))
         .into_any_element()
@@ -416,6 +417,7 @@ fn head(
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.proposal_context = !this.proposal_context;
+                    this.persist_ui(cx);
                     cx.notify();
                 })),
         )

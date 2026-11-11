@@ -132,6 +132,8 @@ pub struct DocTab {
     pub sub: CenterPane,
     /// 学习计划标签正在看哪个上下文子页。
     pub plan_sub: PlanSub,
+    /// 提案中心标签正在看哪一类状态。
+    pub proposal_sub: ProposalSub,
     pub page_index: u32,
     pub draft: Option<String>,
     pub dirty: bool,
@@ -144,6 +146,7 @@ impl DocTab {
             title: title.into(),
             sub: CenterPane::Wiki,
             plan_sub: PlanSub::default(),
+            proposal_sub: ProposalSub::default(),
             page_index: 0,
             draft: None,
             dirty: false,
@@ -168,6 +171,7 @@ impl DocTab {
             sub: match &self.kind {
                 TabKind::Knowledge { .. } => Some(self.sub.id().to_string()),
                 TabKind::Learning { .. } => Some(self.plan_sub.id().to_string()),
+                TabKind::Proposals => Some(self.proposal_sub.id().to_string()),
                 _ => None,
             },
         }
@@ -251,6 +255,15 @@ impl ProposalSub {
             ProposalSub::Applied => "applied",
             ProposalSub::Rejected => "rejected",
             ProposalSub::Conflict => "conflict",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "applied" => ProposalSub::Applied,
+            "rejected" => ProposalSub::Rejected,
+            "conflict" => ProposalSub::Conflict,
+            _ => ProposalSub::Pending,
         }
     }
 
@@ -922,7 +935,6 @@ impl WorkspaceView {
             proposals: Vec::new(),
             deepening: false,
             open_proposal: None,
-            proposal_context: false,
             proposal_sub: ProposalSub::default(),
             proposal_steps: std::collections::HashSet::new(),
             proposal_diffs: std::collections::HashMap::new(),
@@ -992,6 +1004,7 @@ impl WorkspaceView {
             tabs: vec![DocTab::new(TabKind::Overview, "概览")],
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
+            proposal_context: ui_prefs.proposal_context,
             nav_visible: ui_prefs.nav_visible,
             agent_visible: ui_prefs.agent_visible,
             focus_mode: false,
@@ -1169,6 +1182,9 @@ impl WorkspaceView {
         view.reload_materials(cx);
         view.reload_pending_relations(cx);
         view.reload_plans(cx);
+        // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
+        // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
+        view.reload_proposals(cx);
         view.restore_tabs(&ui_prefs, window, cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
@@ -3915,6 +3931,7 @@ impl WorkspaceView {
             p.nav_visible = self.nav_visible;
             p.agent_visible = self.agent_visible;
             p.plan_context = self.plan_context;
+            p.proposal_context = self.proposal_context;
             p.reading = match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
@@ -3929,6 +3946,7 @@ impl WorkspaceView {
             nav_visible: self.nav_visible,
             agent_visible: self.agent_visible,
             plan_context: self.plan_context,
+            proposal_context: self.proposal_context,
             reading: match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
@@ -7383,6 +7401,70 @@ mod ui_tests {
             .unwrap();
         paint(handle, &mut cx);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 提案中心的筛选页签与依据栏状态要跨重启保留：审核过程常常隔一会儿
+    /// 继续，每次重开都回到「待审」等于让人重新定位自己看到哪儿。
+    #[test]
+    fn proposal_filter_survives_a_new_window() {
+        let (mut cx, handle, dir) = ui("proposal-tabs");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                let page = view.rows[0].page.clone().unwrap();
+                let store = view.material.store_arc();
+                let rejected = store
+                    .create_proposal(
+                        "deepen_concept",
+                        Some(&page.id),
+                        &serde_json::json!({"body": "# 特征值\n\n被拒正文\n"}),
+                        Some(page.version),
+                        "r",
+                    )
+                    .unwrap();
+                store.reject_proposal(&rejected).unwrap();
+
+                view.reload_proposals(cx);
+                view.go_to(WorkspacePage::Proposals, window, cx);
+                assert_eq!(view.proposal_sub, ProposalSub::Pending);
+                assert!(!view.proposal_context, "默认收起，把宽度留给 diff");
+
+                view.proposal_sub = ProposalSub::Rejected;
+                view.proposal_context = true;
+                view.persist_ui(cx);
+            })
+            .unwrap();
+
+        let prefs = prefs::load(dir.to_str().unwrap());
+        assert!(prefs.proposal_context, "依据栏展开状态要写进偏好");
+        assert_eq!(
+            prefs.tabs[1].sub.as_deref(),
+            Some("rejected"),
+            "提案标签记住自己的筛选"
+        );
+
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let services = Services::at(ws, None).unwrap();
+        let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+        reopened
+            .update(&mut cx, |view, _window, cx| {
+                assert_eq!(view.page, WorkspacePage::Proposals, "恢复到提案标签");
+                assert_eq!(view.proposal_sub, ProposalSub::Rejected, "筛选跨重启保留");
+                assert!(view.proposal_context, "依据栏状态跨重启保留");
+                assert_eq!(
+                    view.open_proposal.as_deref(),
+                    Some(view.proposals[0].id.as_str()),
+                    "选中项落在该筛选的第一条上"
+                );
+                cx.notify();
+            })
+            .unwrap();
+
+        paint(reopened, &mut cx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
