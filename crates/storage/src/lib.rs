@@ -57,6 +57,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0009_unique_titles_and_hashes",
         include_str!("../../../migrations/0009_unique_titles_and_hashes.sql"),
     ),
+    (
+        "0010_proposal_undo",
+        include_str!("../../../migrations/0010_proposal_undo.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -197,6 +201,19 @@ mod tests {
     ///
     /// Lets a test create the pre-migration data shape and then check what the
     /// next migration does to it.
+    /// Apply everything *before* the named migration.
+    ///
+    /// By name, not by index: `MIGRATIONS.len() - 1` silently starts meaning a
+    /// different migration the moment one is appended, and these tests are all
+    /// about what a specific later migration does to pre-existing data.
+    fn apply_before(conn: &rusqlite::Connection, name: &str) {
+        let upto = MIGRATIONS
+            .iter()
+            .position(|(version, _)| *version == name)
+            .unwrap_or_else(|| panic!("未知迁移: {name}"));
+        apply_prefix(conn, upto);
+    }
+
     fn apply_prefix(conn: &rusqlite::Connection, upto: usize) {
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         conn.execute_batch(
@@ -221,7 +238,7 @@ mod tests {
     #[test]
     fn unique_title_migration_renames_duplicates_and_keeps_them() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        apply_prefix(&conn, MIGRATIONS.len() - 1);
+        apply_before(&conn, "0009_unique_titles_and_hashes");
 
         // Same title twice: allowed before 0009.
         for (id, created) in [
@@ -290,7 +307,7 @@ mod tests {
     #[test]
     fn unique_hash_migration_drops_unreferenced_duplicate_versions() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        apply_prefix(&conn, MIGRATIONS.len() - 1);
+        apply_before(&conn, "0009_unique_titles_and_hashes");
 
         conn.execute(
             "INSERT INTO materials (id,title,material_type,created_at,updated_at)
@@ -334,7 +351,7 @@ mod tests {
     #[test]
     fn unique_hash_migration_refuses_to_delete_parsed_duplicates() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        apply_prefix(&conn, MIGRATIONS.len() - 1);
+        apply_before(&conn, "0009_unique_titles_and_hashes");
 
         conn.execute(
             "INSERT INTO materials (id,title,material_type,created_at,updated_at)

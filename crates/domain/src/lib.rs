@@ -381,6 +381,9 @@ pub enum ProposalStatus {
     Applied,
     /// The page changed after the proposal was generated.
     Conflict,
+    /// Applied and then undone: the page is back to the pre-apply body, as a
+    /// *new* version. Reverted is a terminal state — history is not rewritten.
+    Reverted,
 }
 
 impl ProposalStatus {
@@ -391,6 +394,7 @@ impl ProposalStatus {
             ProposalStatus::Rejected => "rejected",
             ProposalStatus::Applied => "applied",
             ProposalStatus::Conflict => "conflict",
+            ProposalStatus::Reverted => "reverted",
         }
     }
 
@@ -400,6 +404,7 @@ impl ProposalStatus {
             "rejected" => ProposalStatus::Rejected,
             "applied" => ProposalStatus::Applied,
             "conflict" => ProposalStatus::Conflict,
+            "reverted" => ProposalStatus::Reverted,
             _ => ProposalStatus::Pending,
         }
     }

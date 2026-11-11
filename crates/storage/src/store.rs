@@ -3716,6 +3716,16 @@ pub struct ApplyReport {
     pub derivations_saved: usize,
 }
 
+/// Result of undoing an applied proposal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndoReport {
+    pub page_id: Id,
+    /// Version the restore created (always one ahead).
+    pub new_version: i64,
+    /// Version the proposal had produced, i.e. what is being undone.
+    pub restored_version: i64,
+}
+
 /// Result of applying a `create_concept` proposal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateConceptReport {
@@ -3879,6 +3889,10 @@ impl Store {
             .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
         let concept_id = page_concept_of(&page_id, self)?;
 
+        // Keep the body being replaced: undo has to restore exactly what the
+        // user had, and reconstructing it from a diff would be a guess.
+        let previous_body = self.page_body(&page)?;
+
         // File first: Markdown is the authoritative body. Atomic temp+rename.
         // If the transaction below fails, the file is at most "one version
         // ahead" of the DB — re-applying is safe because the version only
@@ -3916,9 +3930,10 @@ impl Store {
         }
 
         tx.execute(
-            "UPDATE change_proposals SET status='applied', reviewed_at=?2, applied_version=?3
-             WHERE id=?1 AND status='pending'",
-            params![id, t, new_version],
+            "UPDATE change_proposals
+                SET status='applied', reviewed_at=?2, applied_version=?3, previous_body=?4
+              WHERE id=?1 AND status='pending'",
+            params![id, t, new_version, previous_body],
         )?;
         // The `AND status='pending'` above is the real guard, not the check at
         // the top of this function: that one reads through a separate query, so
@@ -3954,6 +3969,95 @@ impl Store {
             return Err(anyhow!("提案不存在或已处理: {id}"));
         }
         Ok(())
+    }
+
+    /// Undo an applied page proposal: put back the body it replaced.
+    ///
+    /// **Goes forward, never rewrites.** The restored body becomes a new version
+    /// (v+1) rather than deleting the version the proposal created. Anything that
+    /// read the applied version — a citation, a screenshot, the audit log — still
+    /// refers to a version that exists.
+    ///
+    /// Refuses when the page moved on after the apply: the user edited it, and
+    /// silently replacing their edit with an older body is exactly the class of
+    /// mistake the proposal flow exists to prevent.
+    pub fn undo_proposal(&self, id: &str) -> Result<UndoReport> {
+        let (status, page_id, previous_body, applied_version) = {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT status, page_id, previous_body, applied_version
+                 FROM change_proposals WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("提案不存在: {id}"))?
+        };
+
+        if status != ProposalStatus::Applied.as_str() {
+            return Err(anyhow!("只有已应用的提案可以撤销（当前状态：{}）", status));
+        }
+        let page_id = page_id.ok_or_else(|| anyhow!("提案没有关联页面"))?;
+        let previous_body =
+            previous_body.ok_or_else(|| anyhow!("提案没有保存应用前的正文，无法撤销"))?;
+        let page = self
+            .get_page(&page_id)?
+            .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
+        if let Some(applied) = applied_version
+            && page.version != applied
+        {
+            return Err(anyhow!(
+                "页面在应用之后又被修改（应用时 v{applied}，现在 v{}），撤销会覆盖这些修改",
+                page.version
+            ));
+        }
+
+        let abs = self.workspace.knowledge_dir().join(&page.path);
+        let front = format!("---\nid: {}\ntitle: {}\n---\n\n", page.id, page.title);
+        markdown::write_page_atomic(&abs, &format!("{front}{previous_body}"))?;
+
+        let t = ts(now());
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE wiki_pages SET version = version + 1, updated_at = ?2 WHERE id = ?1",
+            params![page_id, t],
+        )?;
+        let new_version: i64 = tx.query_row(
+            "SELECT version FROM wiki_pages WHERE id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )?;
+        let claimed = tx.execute(
+            "UPDATE change_proposals SET status='reverted', reviewed_at=?2
+             WHERE id=?1 AND status='applied'",
+            params![id, t],
+        )?;
+        // Same guard shape as `apply_proposal`: the status check above reads a
+        // separate query, so only the conditional UPDATE can actually claim the
+        // row. Losing that race must roll the version bump back too.
+        if claimed == 0 {
+            return Err(anyhow!("提案已被其它进程处理: {id}"));
+        }
+        tx.execute(
+            "INSERT INTO audit_logs (id,operation,target_id,created_at)
+             VALUES (?1,'undo_proposal',?2,?3)",
+            params![new_id("audit"), id, t],
+        )?;
+        tx.commit()?;
+
+        Ok(UndoReport {
+            page_id,
+            new_version,
+            restored_version: applied_version.unwrap_or(page.version),
+        })
     }
 
     /// Apply a `create_concept` proposal atomically.
@@ -4288,6 +4392,116 @@ mod proposal_tests {
 
         // Applying twice is refused.
         assert!(s.apply_proposal(&id).is_err());
+    }
+
+    /// Undo puts the replaced body back — as a *new* version, so nothing that
+    /// refers to the applied version starts pointing at content that changed
+    /// under it.
+    #[test]
+    fn undo_restores_the_previous_body_as_a_new_version() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let before = {
+            let page = s.get_page(&page_id).unwrap().unwrap();
+            s.page_body(&page).unwrap()
+        };
+        let id = s
+            .create_proposal(
+                "deepen_concept",
+                Some(&page_id),
+                &serde_json::json!({"body": "# 特征值\n\nAgent 写的版本\n"}),
+                Some(1),
+                "r",
+            )
+            .unwrap();
+        s.apply_proposal(&id).unwrap();
+
+        let report = s.undo_proposal(&id).unwrap();
+        assert_eq!(report.new_version, 3, "undo moves forward, not back");
+        assert_eq!(report.restored_version, 2);
+
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        assert_eq!(page.version, 3);
+        let body = s.page_body(&page).unwrap();
+        assert_eq!(body.trim_end(), before.trim_end(), "body must be restored");
+        assert!(
+            !body.contains("Agent 写的版本"),
+            "the proposal body is gone"
+        );
+
+        let proposal = s.get_proposal(&id).unwrap().unwrap();
+        assert_eq!(proposal.status, ProposalStatus::Reverted);
+
+        // The audit trail keeps both decisions.
+        let operations: Vec<String> = {
+            let conn = s.conn();
+            let mut stmt = conn
+                .prepare("SELECT operation FROM audit_logs WHERE target_id = ?1 ORDER BY operation")
+                .unwrap();
+            stmt.query_map(rusqlite::params![id], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .unwrap()
+        };
+        assert_eq!(operations, vec!["apply_proposal", "undo_proposal"]);
+
+        // Reverting twice is refused rather than flipping the page again.
+        assert!(s.undo_proposal(&id).is_err());
+    }
+
+    /// If the user edited the page after the apply, undo would silently discard
+    /// that edit — the same mistake as applying a stale proposal.
+    #[test]
+    fn undo_refuses_when_the_page_changed_after_applying() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let id = s
+            .create_proposal(
+                "deepen_concept",
+                Some(&page_id),
+                &serde_json::json!({"body": "# 特征值\n\nAgent 写的版本\n"}),
+                Some(1),
+                "r",
+            )
+            .unwrap();
+        s.apply_proposal(&id).unwrap();
+
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        s.save_page_body(&page, "# 特征值\n\n用户在应用之后的手写内容\n")
+            .unwrap();
+
+        let err = s.undo_proposal(&id).unwrap_err().to_string();
+        assert!(err.contains("又被修改"), "unexpected error: {err}");
+
+        let page = s.get_page(&page_id).unwrap().unwrap();
+        assert!(
+            s.page_body(&page)
+                .unwrap()
+                .contains("用户在应用之后的手写内容"),
+            "a refused undo must not touch the page"
+        );
+        assert_eq!(
+            s.get_proposal(&id).unwrap().unwrap().status,
+            ProposalStatus::Applied,
+            "a refused undo leaves the proposal applied"
+        );
+    }
+
+    #[test]
+    fn undo_refuses_a_pending_proposal() {
+        let s = store();
+        let (page_id, _) = page_with_concept(&s);
+        let id = s
+            .create_proposal(
+                "deepen_concept",
+                Some(&page_id),
+                &serde_json::json!({"body": "x"}),
+                Some(1),
+                "r",
+            )
+            .unwrap();
+        let err = s.undo_proposal(&id).unwrap_err().to_string();
+        assert!(err.contains("只有已应用"), "unexpected error: {err}");
     }
 
     /// The failure mode the proposal flow exists to prevent: model output based
