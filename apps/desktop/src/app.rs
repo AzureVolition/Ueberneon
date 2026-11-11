@@ -165,6 +165,10 @@ impl Services {
         let workspace = ueberneon_storage::filesystem::Workspace::default_local()?;
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
+        // Reconcile any orphan page file left by a crash between the atomic
+        // file write and the DB commit. Best-effort: cleanup must not block the
+        // app from opening.
+        let _ = store.sweep_orphan_pages();
         let (verifier, verifier_label) = build_verifier(&root);
         Ok(Self {
             knowledge: Arc::new(SqliteKnowledgeService::new(store.clone())),

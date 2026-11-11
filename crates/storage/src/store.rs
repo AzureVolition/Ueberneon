@@ -616,6 +616,44 @@ impl Store {
         Ok(version)
     }
 
+    /// Remove Markdown files under `knowledge/pages/` that have no matching
+    /// `wiki_pages` row.
+    ///
+    /// This is the reconciliation half of the atomic write: a crash between
+    /// "file written" and "DB transaction committed" leaves an orphan file,
+    /// which is harmless but should not accumulate. Safe to run at startup.
+    pub fn sweep_orphan_pages(&self) -> Result<usize> {
+        let pages_dir = self.workspace.knowledge_dir().join("pages");
+        if !pages_dir.is_dir() {
+            return Ok(0);
+        }
+        let conn = self.conn();
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(&pages_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM wiki_pages WHERE id = ?1 LIMIT 1",
+                    params![id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !exists {
+                std::fs::remove_file(&path)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     // ── Learner ────────────────────────────────────────────────────────────
 
     /// Create or fetch the learner state row for a concept.
@@ -923,6 +961,30 @@ mod tests {
 
         let pages = s.pages_for_concept(&c.id).unwrap();
         assert_eq!(pages.len(), 1);
+    }
+
+    #[test]
+    fn sweep_removes_orphan_page_files_but_keeps_live_ones() {
+        let s = store();
+        let c = s.create_concept("x", None, None).unwrap();
+        let page = s.create_page("x", "# x\n", "knowledge").unwrap();
+        s.link_page_concept(&page.id, &c.id, "describes").unwrap();
+
+        // An orphan file: on disk, but no wiki_pages row.
+        let pages_dir = s.workspace().knowledge_dir().join("pages");
+        std::fs::create_dir_all(&pages_dir).unwrap();
+        let orphan = pages_dir.join("orphan-123.md");
+        std::fs::write(&orphan, "---\nid: orphan-123\n---\n\n").unwrap();
+
+        let removed = s.sweep_orphan_pages().unwrap();
+        assert_eq!(removed, 1);
+        assert!(!orphan.exists(), "orphan file must be removed");
+        assert!(s.get_page(&page.id).unwrap().is_some(), "live page stays");
+        let abs = s.workspace().knowledge_dir().join(&page.path);
+        assert!(abs.exists(), "live page file stays");
+
+        // A second sweep is a no-op.
+        assert_eq!(s.sweep_orphan_pages().unwrap(), 0);
     }
 
     #[test]
@@ -3334,7 +3396,11 @@ impl Store {
         Ok(self.proposals(false)?.into_iter().find(|p| p.id == id))
     }
 
-    /// Apply a proposal: write the page body, bump the version, log it.
+    /// Apply a proposal: write the page body (atomic file write first), then
+    /// bump the version, save derivations and mark the proposal applied — all
+    /// in one SQLite transaction. The single transaction is what prevents the
+    /// crash window where the page changed but the proposal is still `pending`;
+    /// that state would then look stale and refuse a re-apply.
     ///
     /// Refuses when the page moved on since the proposal was generated —
     /// overwriting a fresh user edit with stale model output is exactly the
@@ -3370,8 +3436,29 @@ impl Store {
         let page = self
             .get_page(&page_id)?
             .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
+        let concept_id = page_concept_of(&page_id, self)?;
 
-        let new_version = self.save_page_body(&page, body)?;
+        // File first: Markdown is the authoritative body. Atomic temp+rename.
+        // If the transaction below fails, the file is at most "one version
+        // ahead" of the DB — re-applying is safe because the version only
+        // moves inside the transaction.
+        let abs = self.workspace.knowledge_dir().join(&page.path);
+        let front = format!("---\nid: {}\ntitle: {}\n---\n\n", page.id, page.title);
+        markdown::write_page_atomic(&abs, &format!("{front}{body}"))?;
+
+        // One transaction for every DB write.
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let t = ts(now());
+        tx.execute(
+            "UPDATE wiki_pages SET version = version + 1, updated_at = ?2 WHERE id = ?1",
+            params![page_id, t],
+        )?;
+        let new_version: i64 = tx.query_row(
+            "SELECT version FROM wiki_pages WHERE id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )?;
 
         // Derivations carried by the proposal become first-class records.
         let mut saved = 0usize;
@@ -3381,23 +3468,21 @@ impl Store {
             .and_then(|d| d.as_array())
         {
             for derivation in derivations {
-                if self.save_derivation(&page_concept_of(&page_id, self)?, Some(id), derivation)? {
+                if insert_derivation(&tx, &concept_id, Some(id), derivation)? {
                     saved += 1;
                 }
             }
         }
 
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE change_proposals SET status='applied', reviewed_at=?2, applied_version=?3
              WHERE id=?1",
-            params![id, ts(now()), new_version],
+            params![id, t, new_version],
         )?;
         tx.execute(
             "INSERT INTO audit_logs (id,operation,target_id,created_at)
              VALUES (?1,'apply_proposal',?2,?3)",
-            params![new_id("audit"), id, ts(now())],
+            params![new_id("audit"), id, t],
         )?;
         tx.commit()?;
 
@@ -3581,59 +3666,8 @@ impl Store {
         proposal_id: Option<&str>,
         derivation: &serde_json::Value,
     ) -> Result<bool> {
-        let steps = derivation
-            .get("steps")
-            .and_then(|s| s.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if steps.is_empty() {
-            return Ok(false);
-        }
-        let conclusion = derivation
-            .get("conclusion")
-            .and_then(|c| c.as_str())
-            .unwrap_or("")
-            .to_string();
-        let premises = derivation
-            .get("premises")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-
-        // The verdict, when present, comes from the verifier that ran during
-        // generation. Absent → `unverified`, never a silent "verified".
-        let status = derivation
-            .get("verification_status")
-            .and_then(|s| s.as_str())
-            .filter(|s| {
-                matches!(
-                    *s,
-                    "unverified" | "partially_verified" | "verified_algebraic" | "rejected"
-                )
-            })
-            .unwrap_or("unverified");
-        let verifier = derivation
-            .get("verifier")
-            .and_then(|v| v.as_str())
-            .unwrap_or("none");
-
-        self.conn().execute(
-            "INSERT INTO derivations
-                (id,concept_id,proposal_id,premises_json,steps_json,conclusion,
-                 verification_status,verifier,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                new_id("deriv"),
-                concept_id,
-                proposal_id,
-                premises.to_string(),
-                serde_json::Value::Array(steps).to_string(),
-                conclusion,
-                status,
-                verifier,
-                ts(now()),
-            ],
-        )?;
-        Ok(true)
+        let conn = self.conn();
+        insert_derivation(&conn, concept_id, proposal_id, derivation)
     }
 
     /// Derivations of a concept, newest first.
@@ -3674,6 +3708,69 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Insert one derivation on an existing connection/transaction. Extracted so
+/// `apply_proposal` can run it inside the same transaction as the version bump.
+fn insert_derivation(
+    conn: &Connection,
+    concept_id: &str,
+    proposal_id: Option<&str>,
+    derivation: &serde_json::Value,
+) -> Result<bool> {
+    let steps = derivation
+        .get("steps")
+        .and_then(|s| s.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if steps.is_empty() {
+        return Ok(false);
+    }
+    let conclusion = derivation
+        .get("conclusion")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    let premises = derivation
+        .get("premises")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+
+    // The verdict, when present, comes from the verifier that ran during
+    // generation. Absent → `unverified`, never a silent "verified".
+    let status = derivation
+        .get("verification_status")
+        .and_then(|s| s.as_str())
+        .filter(|s| {
+            matches!(
+                *s,
+                "unverified" | "partially_verified" | "verified_algebraic" | "rejected"
+            )
+        })
+        .unwrap_or("unverified");
+    let verifier = derivation
+        .get("verifier")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+
+    conn.execute(
+        "INSERT INTO derivations
+            (id,concept_id,proposal_id,premises_json,steps_json,conclusion,
+             verification_status,verifier,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            new_id("deriv"),
+            concept_id,
+            proposal_id,
+            premises.to_string(),
+            serde_json::Value::Array(steps).to_string(),
+            conclusion,
+            status,
+            verifier,
+            ts(now()),
+        ],
+    )?;
+    Ok(true)
 }
 
 fn page_concept_of(page_id: &str, store: &Store) -> Result<String> {
