@@ -504,6 +504,18 @@ impl MaterialService {
         self.store.search_block_hits(query, limit)
     }
 
+    /// Same search, restricted to one material — what the reader's search bar
+    /// needs, since a hit only carries a page number.
+    pub fn search_hits_in(
+        &self,
+        material_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<BlockHit>> {
+        self.store
+            .search_block_hits_in(Some(material_id), query, limit)
+    }
+
     /// Chapter tree of a material (empty when the PDF has no outline).
     pub fn sections(&self, material_id: &str) -> Result<Vec<DocumentSection>> {
         self.store.list_sections(material_id)

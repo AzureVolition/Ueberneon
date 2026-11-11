@@ -1651,6 +1651,10 @@ pub struct DocumentSection {
 #[derive(Debug, Clone)]
 pub struct BlockHit {
     pub block: MaterialBlock,
+    /// Which material this block belongs to. **Required for navigation**: a
+    /// global search spans every material, so a page number alone is not a
+    /// location — 42 in one book is a different place than 42 in another.
+    pub material_id: Id,
     pub page: Option<u32>,
     pub section_title: Option<String>,
     /// Matched text with `[` `]` markers, or a plain prefix for LIKE fallback.
@@ -1814,7 +1818,22 @@ impl Store {
     ///   with `[highlight]`.
     /// * shorter → `LIKE`. This is not an optimisation fallback: trigram
     ///   **cannot** match a 2-character CJK term at all.
+    /// Hybrid search over every material's blocks (used by the Agent context).
     pub fn search_block_hits(&self, query: &str, limit: usize) -> Result<Vec<BlockHit>> {
+        self.search_block_hits_in(None, query, limit)
+    }
+
+    /// Same search, optionally restricted to one material.
+    ///
+    /// `Some(material_id)` is what the reader's search bar wants: a hit carries
+    /// only a page number, which is meaningless without knowing which book it
+    /// came from.
+    pub fn search_block_hits_in(
+        &self,
+        material_id: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<BlockHit>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -1823,7 +1842,7 @@ impl Store {
         let chars = q.chars().count();
 
         if chars >= FTS_MIN_CHARS {
-            match self.search_blocks_fts(q, limit) {
+            match self.search_blocks_fts(material_id, q, limit) {
                 Ok(hits) if !hits.is_empty() => return Ok(hits),
                 // A very short but >=3-char query can still miss in trigram
                 // (e.g. punctuation-heavy); fall through rather than return
@@ -1834,25 +1853,34 @@ impl Store {
                 }
             }
         }
-        self.search_blocks_like(q, limit)
+        self.search_blocks_like(material_id, q, limit)
     }
 
-    fn search_blocks_fts(&self, query: &str, limit: i64) -> Result<Vec<BlockHit>> {
+    fn search_blocks_fts(
+        &self,
+        material_id: Option<&str>,
+        query: &str,
+        limit: i64,
+    ) -> Result<Vec<BlockHit>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
                     snippet(document_blocks_fts, 0, '[', ']', '…', 12),
                     bm25(document_blocks_fts),
-                    s.title
+                    s.title,
+                    v.material_id
              FROM document_blocks_fts
              JOIN document_blocks b ON b.rowid = document_blocks_fts.rowid
+             JOIN processing_runs r ON r.id = b.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
              LEFT JOIN document_sections s ON s.id = b.section_id
              WHERE document_blocks_fts MATCH ?1
+               AND (?2 IS NULL OR v.material_id = ?2)
              ORDER BY bm25(document_blocks_fts)
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
         let rows = stmt
-            .query_map(params![quote_fts_query(query), limit], |row| {
+            .query_map(params![quote_fts_query(query), material_id, limit], |row| {
                 let block = MaterialBlock {
                     id: row.get(0)?,
                     processing_run_id: row.get(1)?,
@@ -1867,6 +1895,7 @@ impl Store {
                 Ok(BlockHit {
                     page: page_of(&block.locator_json),
                     block,
+                    material_id: row.get(9)?,
                     section_title,
                     snippet,
                     score: Some(score),
@@ -1877,20 +1906,29 @@ impl Store {
         Ok(rows)
     }
 
-    fn search_blocks_like(&self, query: &str, limit: i64) -> Result<Vec<BlockHit>> {
+    fn search_blocks_like(
+        &self,
+        material_id: Option<&str>,
+        query: &str,
+        limit: i64,
+    ) -> Result<Vec<BlockHit>> {
         let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
-                    s.title
+                    s.title,
+                    v.material_id
              FROM document_blocks b
+             JOIN processing_runs r ON r.id = b.processing_run_id
+             JOIN material_versions v ON v.id = r.material_version_id
              LEFT JOIN document_sections s ON s.id = b.section_id
              WHERE b.content LIKE ?1 ESCAPE '\\' COLLATE NOCASE
+               AND (?2 IS NULL OR v.material_id = ?2)
              ORDER BY b.block_order
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
         let rows = stmt
-            .query_map(params![pattern, limit], |row| {
+            .query_map(params![pattern, material_id, limit], |row| {
                 let block = MaterialBlock {
                     id: row.get(0)?,
                     processing_run_id: row.get(1)?,
@@ -1904,6 +1942,7 @@ impl Store {
                 Ok(BlockHit {
                     page: page_of(&block.locator_json),
                     block,
+                    material_id: row.get(7)?,
                     section_title,
                     snippet,
                     score: None,
@@ -2104,7 +2143,7 @@ mod search_tests {
         // Guard the premise: the trigram index really does fail here.
         let raw_fts = f
             .store
-            .search_blocks_fts("空间", 10)
+            .search_blocks_fts(None, "空间", 10)
             .map(|h| h.len())
             .unwrap_or(0);
         assert_eq!(raw_fts, 0, "trigram must not match a 2-char CJK query");
@@ -2136,6 +2175,78 @@ mod search_tests {
             "stale FTS entries after UPDATE"
         );
         assert_eq!(f.store.search_block_hits("无关内容", 10).unwrap().len(), 1);
+    }
+
+    /// A page number is only a location once you know which book it is in.
+    ///
+    /// This is the regression for "search in book A, click a hit from book B,
+    /// land on page N of book A".
+    #[test]
+    fn hits_carry_their_material_and_can_be_scoped() {
+        let f = fixture();
+
+        // A second material whose pages reuse the same numbers and the same
+        // search term.
+        let other_id = Store::next_id("material");
+        let (other, other_version) = f
+            .store
+            .create_material(
+                &other_id,
+                "抽象代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/y/original.pdf",
+                    file_name: "y.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "beef",
+                },
+            )
+            .unwrap();
+        let other_run = f
+            .store
+            .start_processing_run(&other_version.id, "test", None)
+            .unwrap();
+        f.store
+            .add_block(
+                &other_run,
+                "page",
+                Some("第1章 群：线性映射在这里不存在，但这句话提到过线性映射。"),
+                r#"{"type":"pdf","page":1}"#,
+                0,
+            )
+            .unwrap();
+
+        // Global search sees both materials and labels each hit correctly.
+        let all = f.store.search_block_hits("线性映射", 20).unwrap();
+        let from_other = all.iter().filter(|h| h.material_id == other.id).count();
+        let from_first = all
+            .iter()
+            .filter(|h| h.material_id == f.material_id)
+            .count();
+        assert!(from_other > 0, "expected a hit in the second material");
+        assert!(from_first > 0, "expected a hit in the first material");
+
+        // Scoped search returns only the second material — including through the
+        // LIKE fallback, which has its own query.
+        for query in ["线性映射", "群"] {
+            let scoped = f
+                .store
+                .search_block_hits_in(Some(&other.id), query, 20)
+                .unwrap();
+            assert!(!scoped.is_empty(), "scoped query {query:?} found nothing");
+            assert!(
+                scoped.iter().all(|h| h.material_id == other.id),
+                "scoped search leaked another material for {query:?}"
+            );
+        }
+
+        // And scoping to an unknown material yields nothing rather than everything.
+        let none = f
+            .store
+            .search_block_hits_in(Some("material-does-not-exist"), "线性映射", 20)
+            .unwrap();
+        assert!(none.is_empty(), "unknown material must not match rows");
     }
 
     /// User input must not be able to inject FTS5 operators.

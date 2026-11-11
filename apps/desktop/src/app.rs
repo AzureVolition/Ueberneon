@@ -717,7 +717,11 @@ impl WorkspaceView {
         }
     }
 
-    /// Hybrid search over the current material's blocks.
+    /// Hybrid search over the **current** material's blocks.
+    ///
+    /// Scoped on purpose: a hit carries only a page number, so a global search
+    /// would show "p.42" for a different book and jump to page 42 of whatever
+    /// happens to be open.
     fn run_material_search(&mut self, cx: &mut Context<Self>) {
         let query = self.material_search.read(cx).value().to_string();
         self.active_hit = None;
@@ -726,7 +730,14 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        match self.material.search_hits(&query, 50) {
+        let Some(row) = self.current_material.and_then(|ix| self.materials.get(ix)) else {
+            self.status = "请先选择一份材料".into();
+            self.hits.clear();
+            cx.notify();
+            return;
+        };
+        let material_id = row.material.id.clone();
+        match self.material.search_hits_in(&material_id, &query, 50) {
             Ok(hits) => {
                 let mode = hits
                     .first()
@@ -1946,6 +1957,11 @@ impl WorkspaceView {
     }
 
     /// Jump to the page of a search hit.
+    ///
+    /// Goes through `open_evidence` rather than poking `page_index` directly:
+    /// the hit knows which material it belongs to, and jumping must switch that
+    /// too. Setting only the page number is how "search hit in book B" used to
+    /// land on page N of book A.
     fn jump_to_hit(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(hit) = self.hits.get(index) else {
             return;
@@ -1955,16 +1971,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        // Copy what we need before mutating self (the borrow checker is right:
-        // `hit` borrows `self.hits`, and `load_current_page` needs `&mut self`).
+        let material_id = hit.material_id.clone();
         let chapter = hit
             .section_title
             .clone()
             .unwrap_or_else(|| "（无章节）".into());
         self.active_hit = Some(index);
-        self.center = CenterPane::Material;
-        self.page_index = page.saturating_sub(1);
-        self.load_current_page(cx);
+        self.open_evidence(&material_id, page, cx);
         self.status = format!("跳转到第 {page} 页 · {chapter}");
         cx.notify();
     }
