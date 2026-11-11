@@ -6,6 +6,8 @@
 //!
 //! **Synchronous by design** — see `ueberneon_storage::store` for the rationale.
 
+pub mod diff;
+
 use std::sync::Arc;
 
 use ueberneon_domain::{
