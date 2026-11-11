@@ -3420,14 +3420,23 @@ impl Store {
         Ok(())
     }
 
-    /// Apply a `create_concept` proposal: create the concept, its wiki page,
-    /// mark the candidate accepted, and re-point the plan's link from the
-    /// candidate to the new concept.
+    /// Apply a `create_concept` proposal atomically.
     ///
-    /// Note: concept + page creation touch both SQLite and the Markdown file, so
-    /// this is not a single SQL transaction (consistent with `apply_proposal`).
-    /// The proposal status is committed in a transaction last.
+    /// Two media are involved (the Markdown body and SQLite), so one SQL
+    /// transaction cannot cover both. The order that keeps the invariant safe:
+    ///
+    /// 1. **Write the Markdown body first** (atomic temp+rename). If anything
+    ///    later fails, the leftover is an orphan *file* without a page row —
+    ///    harmless and invisible, since the system reads pages from SQLite.
+    /// 2. **Run every SQLite write in one transaction** — concept, page row,
+    ///    page↔concept link, candidate status, plan re-point, proposal status,
+    ///    audit — so the database is never left half-written.
+    /// 3. On transaction failure, remove the file we just wrote (compensation).
+    ///
+    /// The opposite order (DB first, file second) is the one to avoid: a
+    /// committed page row with no body file breaks "Markdown is the authority".
     pub fn apply_create_concept_proposal(&self, id: &str) -> Result<CreateConceptReport> {
+        // ── Read phase: no writes. ──
         let proposal = self
             .get_proposal(id)?
             .ok_or_else(|| anyhow!("提案不存在: {id}"))?;
@@ -3441,61 +3450,127 @@ impl Store {
             .payload
             .get("candidate_id")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("提案缺少 candidate_id"))?;
-        let plan_id = proposal.payload.get("plan_id").and_then(|v| v.as_str());
+            .ok_or_else(|| anyhow!("提案缺少 candidate_id"))?
+            .to_string();
+        let plan_id = proposal
+            .payload
+            .get("plan_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         let title = proposal
             .payload
             .get("title")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("提案缺少 title"))?;
+            .ok_or_else(|| anyhow!("提案缺少 title"))?
+            .to_string();
         let body = proposal
             .payload
             .get("body")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_string();
 
         let candidate = self
-            .get_candidate(candidate_id)?
+            .get_candidate(&candidate_id)?
             .ok_or_else(|| anyhow!("候选知识不存在: {candidate_id}"))?;
 
-        // Reuse an already-matched concept instead of creating a duplicate.
-        let concept = if let Some(concept_id) = &candidate.matched_concept_id {
-            self.get_concept(concept_id)?
-                .ok_or_else(|| anyhow!("已匹配的概念不存在: {concept_id}"))?
-        } else {
-            self.create_concept(title, candidate.description.as_deref(), None)?
+        // Concept: reuse an already-matched one, else a new id (the page file's
+        // frontmatter needs the id before the transaction).
+        let (concept_id, concept_is_new) = match &candidate.matched_concept_id {
+            Some(cid) => {
+                self.get_concept(cid)?
+                    .ok_or_else(|| anyhow!("已匹配的概念不存在: {cid}"))?;
+                (cid.clone(), false)
+            }
+            None => (new_id("concept"), true),
         };
 
-        let page = self.create_page(title, body, "knowledge")?;
-        self.link_page_concept(&page.id, &concept.id, "describes")?;
-        self.set_candidate_status(candidate_id, CandidateStatus::Accepted, Some(&concept.id))?;
+        // Page: reuse the concept's existing page, else write a fresh body file.
+        let existing_page = self.pages_for_concept(&concept_id)?.into_iter().next();
+        let (page_id, page_is_new, new_file) = match &existing_page {
+            Some(page) => (page.id.clone(), false, None),
+            None => {
+                let page_id = new_id("page");
+                let rel_path = PathBuf::from("pages").join(format!("{page_id}.md"));
+                let abs_path = self.workspace.knowledge_dir().join(&rel_path);
+                let front = format!("---\nid: {page_id}\ntitle: {title}\n---\n\n");
+                markdown::write_page_atomic(&abs_path, &format!("{front}{body}"))
+                    .context("写入 Wiki 页面失败")?;
+                (
+                    page_id,
+                    true,
+                    Some((rel_path.to_string_lossy().to_string(), abs_path)),
+                )
+            }
+        };
 
-        // The plan referenced the candidate; now it should reference the concept.
-        if let Some(plan_id) = plan_id {
-            self.conn().execute(
-                "UPDATE plan_knowledge SET concept_id = ?2, candidate_id = NULL, updated_at = ?3
-                 WHERE plan_id = ?1 AND candidate_id = ?4",
-                params![plan_id, concept.id, ts(now()), candidate_id],
+        // ── Write phase: one SQLite transaction for every DB write. ──
+        let tx_outcome = (|| -> Result<CreateConceptReport> {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let t = ts(now());
+            if concept_is_new {
+                tx.execute(
+                    "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
+                     VALUES (?1,?2,?3,NULL,'[]','active',?4,?4)",
+                    params![concept_id, title, candidate.description, t],
+                )?;
+            }
+            if page_is_new {
+                tx.execute(
+                    "INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at)
+                     VALUES (?1,?2,?3,'knowledge','active',1,?4,?4)",
+                    params![
+                        page_id,
+                        title,
+                        new_file.as_ref().map(|(p, _)| p.as_str()).unwrap_or(""),
+                        t
+                    ],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO page_concepts (page_id,concept_id,relation_type)
+                 VALUES (?1,?2,'describes')",
+                params![page_id, concept_id],
             )?;
+            tx.execute(
+                "UPDATE knowledge_candidates SET status='accepted', matched_concept_id=?2, updated_at=?3
+                 WHERE id=?1",
+                params![candidate_id, concept_id, t],
+            )?;
+            if let Some(plan_id) = &plan_id {
+                tx.execute(
+                    "UPDATE plan_knowledge SET concept_id=?2, candidate_id=NULL, updated_at=?3
+                     WHERE plan_id=?1 AND candidate_id=?4",
+                    params![plan_id, concept_id, t, candidate_id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE change_proposals SET status='applied', reviewed_at=?2 WHERE id=?1",
+                params![id, t],
+            )?;
+            tx.execute(
+                "INSERT INTO audit_logs (id,operation,target_id,created_at)
+                 VALUES (?1,'apply_create_concept_proposal',?2,?3)",
+                params![new_id("audit"), id, t],
+            )?;
+            tx.commit()?;
+            Ok(CreateConceptReport {
+                concept_id,
+                page_id,
+            })
+        })();
+
+        // ── Compensation: remove the file we wrote if the DB rejected us. ──
+        match tx_outcome {
+            Ok(report) => Ok(report),
+            Err(e) => {
+                if let Some((_, abs)) = &new_file {
+                    let _ = std::fs::remove_file(abs);
+                }
+                Err(e)
+            }
         }
-
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE change_proposals SET status='applied', reviewed_at=?2 WHERE id=?1",
-            params![id, ts(now())],
-        )?;
-        tx.execute(
-            "INSERT INTO audit_logs (id,operation,target_id,created_at)
-             VALUES (?1,'apply_create_concept_proposal',?2,?3)",
-            params![new_id("audit"), id, ts(now())],
-        )?;
-        tx.commit()?;
-
-        Ok(CreateConceptReport {
-            concept_id: concept.id,
-            page_id: page.id,
-        })
     }
 
     /// Persist one derivation. Only structurally valid ones are stored, and the
@@ -3888,6 +3963,84 @@ mod proposal_tests {
 
         // Applying twice is refused.
         assert!(s.apply_create_concept_proposal(&prop).is_err());
+    }
+
+    /// A candidate already matched to an existing concept must not spawn a
+    /// duplicate page — the existing page is reused.
+    #[test]
+    fn create_concept_proposal_reuses_an_existing_page() {
+        let s = store();
+        let (material, version) = s
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+
+        // Concept + page already exist.
+        let concept = s.create_concept("线性映射", None, None).unwrap();
+        let page = s
+            .create_page("线性映射", "# 线性映射\n", "knowledge")
+            .unwrap();
+        s.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+
+        // A candidate the scan matched to that concept.
+        let (candidate, _) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "线性映射",
+                Some("向量空间之间的线性函数"),
+                Some(0.9),
+                Some(&concept.id),
+            )
+            .unwrap();
+
+        let goal = ueberneon_domain::LearningGoal {
+            topic: "线性代数".into(),
+            description: None,
+            outcomes: Vec::new(),
+            constraints: ueberneon_domain::GoalConstraints::default(),
+        };
+        let plan = s
+            .create_plan("p", None, &goal, ueberneon_domain::PlanStatus::Active)
+            .unwrap();
+        s.add_plan_candidate(
+            &plan.id,
+            &candidate.id,
+            ueberneon_domain::PlanKnowledgeRole::Target,
+            0,
+        )
+        .unwrap();
+
+        let prop = s
+            .propose_concept_from_candidate(&candidate.id, Some(&plan.id), "r")
+            .unwrap();
+        let report = s.apply_create_concept_proposal(&prop).unwrap();
+
+        // Same concept, no duplicate page.
+        assert_eq!(report.concept_id, concept.id);
+        assert_eq!(s.pages_for_concept(&concept.id).unwrap().len(), 1);
+
+        // Candidate accepted + plan re-pointed to the concept.
+        let candidate_after = s.get_candidate(&candidate.id).unwrap().unwrap();
+        assert_eq!(
+            candidate_after.status,
+            ueberneon_domain::CandidateStatus::Accepted
+        );
+        let rows = s.plan_knowledge(&plan.id).unwrap();
+        assert_eq!(rows[0].concept_id.as_deref(), Some(concept.id.as_str()));
     }
 }
 
