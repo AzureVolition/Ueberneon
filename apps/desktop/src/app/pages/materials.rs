@@ -235,17 +235,15 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                             .child("这份材料没有解析出章节，也没有 PDF 书签。"),
                     )
                 })
-                .children(view.outline.iter().enumerate().map(|(ix, entry)| {
-                    let label = entry.title.clone();
-                    let indent = (entry.level.min(4) as f32) * 8.0;
-                    let page = entry.page;
-                    let active = page == Some(current_page);
+                .children(outline_rows(view).into_iter().enumerate().map(|(ix, row)| {
+                    let active = row.page == Some(current_page);
+                    let title = row.title.clone();
                     h_flex()
                         .id(("outline-item", ix))
                         .w_full()
                         .px_2()
                         .py_1()
-                        .gap_2()
+                        .gap_1()
                         .justify_between()
                         .rounded(px(4.))
                         .cursor_pointer()
@@ -254,12 +252,38 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                         .when(!active, |this| {
                             this.hover(|style| style.bg(theme.surface_hover()))
                         })
-                        .child(div().flex_1().min_w(px(0.)).pl(px(indent)).child(label))
-                        .when_some(page, |this, page| {
+                        .child(
+                            div()
+                                .id(("outline-toggle", ix))
+                                .w(px(12.))
+                                .occlude()
+                                .cursor_pointer()
+                                .text_color(theme.text_muted())
+                                .when(row.has_children, |this| {
+                                    this.child(if row.collapsed { "▸" } else { "▾" })
+                                })
+                                .when(!row.has_children, |this| this.child(" "))
+                                .when(row.has_children, |this| {
+                                    this.on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.outline_collapsed.insert(title.clone()) {
+                                            this.outline_collapsed.remove(&title);
+                                        }
+                                        cx.notify();
+                                    }))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .pl(px(row.indent))
+                                .child(row.title),
+                        )
+                        .when_some(row.page, |this, page| {
                             this.child(div().text_color(theme.text_muted()).child(page.to_string()))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(page) = page {
+                            if let Some(page) = row.page {
                                 this.page_index = page.saturating_sub(1);
                                 this.load_current_page(cx);
                             }
@@ -362,36 +386,47 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 .child("没有目录"),
         );
     } else {
-        body = body.child(
-            v_flex()
-                .px_2()
-                .children(view.outline.iter().take(30).enumerate().map(|(ix, entry)| {
-                    let label = entry.title.clone();
-                    let indent = (entry.level.min(4) as f32) * 8.0;
-                    let page = entry.page;
-                    h_flex()
-                        .id(("detail-section", ix))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .justify_between()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_xs()
-                        .hover(|style| style.bg(theme.surface_hover()))
-                        .child(div().flex_1().min_w(px(0.)).pl(px(indent)).child(label))
-                        .when_some(page, |this, page| {
-                            this.child(div().text_color(theme.text_muted()).child(page.to_string()))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(page) = page {
-                                this.page_index = page.saturating_sub(1);
-                                this.load_current_page(cx);
-                            }
-                        }))
-                })),
-        );
+        body =
+            body.child(
+                v_flex()
+                    .px_2()
+                    .children(outline_rows(view).into_iter().take(30).enumerate().map(
+                        |(ix, row)| {
+                            let page = row.page;
+                            h_flex()
+                                .id(("detail-section", ix))
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .gap_2()
+                                .justify_between()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_xs()
+                                .hover(|style| style.bg(theme.surface_hover()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .pl(px(row.indent))
+                                        .child(row.title),
+                                )
+                                .when_some(page, |this, page| {
+                                    this.child(
+                                        div()
+                                            .text_color(theme.text_muted())
+                                            .child(page.to_string()),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(page) = page {
+                                        this.page_index = page.saturating_sub(1);
+                                        this.load_current_page(cx);
+                                    }
+                                }))
+                        },
+                    )),
+            );
     }
 
     body.child(side_section("相关知识", &theme))
@@ -616,4 +651,42 @@ fn status_line(
                 .child(value),
         )
         .into_any_element()
+}
+
+/// 目录的可视行：折叠节点的子树不进入列表。
+struct OutlineRow {
+    title: String,
+    page: Option<u32>,
+    indent: f32,
+    has_children: bool,
+    collapsed: bool,
+}
+
+fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
+    let mut rows = Vec::new();
+    let mut skip_level: Option<u32> = None;
+    for (ix, entry) in view.outline.iter().enumerate() {
+        if let Some(level) = skip_level {
+            if entry.level > level {
+                continue;
+            }
+            skip_level = None;
+        }
+        let has_children = view
+            .outline
+            .get(ix + 1)
+            .is_some_and(|next| next.level > entry.level);
+        let collapsed = view.outline_collapsed.contains(&entry.title);
+        rows.push(OutlineRow {
+            title: entry.title.clone(),
+            page: entry.page,
+            indent: (entry.level.min(4) as f32) * 8.0,
+            has_children,
+            collapsed,
+        });
+        if collapsed && has_children {
+            skip_level = Some(entry.level);
+        }
+    }
+    rows
 }

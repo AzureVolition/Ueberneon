@@ -175,6 +175,11 @@ pub struct OutlineEntry {
     pub level: u32,
 }
 
+/// 阅读器页面之间的间距与上下留白。滚动偏移用同一组常量计算，避免视觉与
+/// 计算漂移。
+const READER_PAGE_GAP: f32 = 16.0;
+const READER_PAGE_PAD: f32 = 12.0;
+
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MaterialPanel {
@@ -500,11 +505,15 @@ pub struct WorkspaceView {
     reader_pages_material: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
+    /// 大纲里被折叠的节点（按标题记；换材料时清空）。
+    outline_collapsed: std::collections::HashSet<String>,
     /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
     reader_metrics: Vec<(f32, f32)>,
     reader_metrics_material: Option<String>,
     /// 正在加载的范围，避免滚动事件重复提交同一个请求。
     reader_loading_range: Option<(u32, u32)>,
+    /// 缩放前记录的「顶部页 + 页内比例」，加载完成后据此恢复视口。
+    pending_zoom_anchor: Option<(u32, f32)>,
     /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
     reader_scroll: ScrollHandle,
     /// 每份材料上次读到的页，跨重启保留。
@@ -727,9 +736,11 @@ impl WorkspaceView {
             reader_pages: Vec::new(),
             reader_pages_material: None,
             outline: Vec::new(),
+            outline_collapsed: std::collections::HashSet::new(),
             reader_metrics: Vec::new(),
             reader_metrics_material: None,
             reader_loading_range: None,
+            pending_zoom_anchor: None,
             reader_scroll: ScrollHandle::new(),
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
@@ -2776,6 +2787,7 @@ impl WorkspaceView {
 
         if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
             self.reader_metrics.clear();
+            self.outline_collapsed.clear();
         }
 
         self.page_load_gen = self.page_load_gen.wrapping_add(1);
@@ -2914,9 +2926,22 @@ impl WorkspaceView {
                 this.reader_metrics_material = Some(material_id.clone());
                 this.reader_pages = pages;
                 this.reader_pages_material = Some(material_id);
-                // 连续滚动：把当前页对齐到视口顶部。列表现在包含整本书的占位，
-                // scroll_to_item 的索引与页码一致。
-                this.reader_scroll.scroll_to_item(this.page_index as usize);
+                // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
+                let anchor = this.pending_zoom_anchor.take();
+                match anchor {
+                    Some((page, fraction)) => {
+                        let offset = reader_offset_for(
+                            &this.reader_metrics,
+                            page,
+                            fraction,
+                            this.reader_zoom,
+                        );
+                        this.reader_scroll.set_offset(point(px(0.), -offset));
+                    }
+                    None => {
+                        this.reader_scroll.scroll_to_item(this.page_index as usize);
+                    }
+                }
                 this.pdf_error = match error {
                     Some(error) => {
                         this.record_failure("页面渲染", &error);
@@ -2927,6 +2952,21 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    /// 视口顶部所在的页与页内比例。
+    fn reader_top_anchor(&self) -> (u32, f32) {
+        let last = self.reader_metrics.len().saturating_sub(1);
+        let page = self.reader_scroll.top_item().min(last) as u32;
+        let fraction = self
+            .reader_scroll
+            .bounds_for_item(page as usize)
+            .map(|bounds| {
+                let viewport_top = self.reader_scroll.bounds().top();
+                ((viewport_top - bounds.top()) / bounds.size.height).clamp(0.0, 1.0)
+            })
+            .unwrap_or(0.0);
+        (page, fraction)
     }
 
     /// 滚动时更新当前页，并按可视范围补齐页面。
@@ -3190,6 +3230,10 @@ impl WorkspaceView {
         let next = (self.reader_zoom + delta).clamp(1.0, 2.5);
         if (next - self.reader_zoom).abs() < 0.001 {
             return;
+        }
+        // 缩放前记住视口顶部落在哪一页、页内多少比例，加载完成后恢复。
+        if self.current_material.is_some() && !self.reader_metrics.is_empty() {
+            self.pending_zoom_anchor = Some(self.reader_top_anchor());
         }
         self.reader_zoom = next;
         self.status = format!("缩放 {:.0}%", next * 100.0);
@@ -5815,24 +5859,14 @@ impl WorkspaceView {
                     self.page_element(page, cx)
                 } else {
                     let (w_pt, h_pt) = self.reader_metrics[index];
+                    // 占位保持极轻：没有 id、没有子元素、没有文本布局。
+                    // 800 页的书这里就是 800 个空 div，滚动时不参与绘制。
                     div()
-                        .id(("page-placeholder", index))
                         .w(px(w_pt * zoom))
                         .h(px(h_pt * zoom))
                         .flex_none()
                         .rounded(px(2.))
                         .bg(theme.muted)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("第 {} 页", index + 1)),
-                        )
                         .into_any_element()
                 }
             })
@@ -5851,8 +5885,8 @@ impl WorkspaceView {
                         this.on_reader_scroll(cx);
                     }))
                     .items_center()
-                    .py_3()
-                    .gap_4()
+                    .py(px(READER_PAGE_PAD))
+                    .gap(px(READER_PAGE_GAP))
                     .children(pages),
             )
             .into_any_element()
@@ -6266,6 +6300,20 @@ impl WorkspaceView {
     }
 }
 
+/// 缩放后要把视口放到「第 page 页、页内 fraction 处」时，内容坐标该滚到哪。
+/// 与 `material_view` 使用的 `READER_PAGE_GAP` / `READER_PAGE_PAD` 必须一致。
+fn reader_offset_for(metrics: &[(f32, f32)], page: u32, fraction: f32, zoom: f32) -> gpui::Pixels {
+    let page = page.min(metrics.len().saturating_sub(1) as u32) as usize;
+    let mut offset = READER_PAGE_PAD;
+    for (_, height_pt) in metrics.iter().take(page) {
+        offset += height_pt * zoom + READER_PAGE_GAP;
+    }
+    if let Some((_, height_pt)) = metrics.get(page) {
+        offset += height_pt * zoom * fraction.clamp(0.0, 1.0);
+    }
+    px(offset)
+}
+
 /// Badge label for a learner status, plus the theme colour it should use.
 /// `Unknown` returns `None` so no badge is shown: absence of a badge means
 /// "no evidence yet", which is deliberately different from "weak".
@@ -6637,6 +6685,16 @@ mod ui_tests {
         assert_eq!(prefs.nav_width, 270.0);
         assert_eq!(prefs.agent_width, 390.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 缩放恢复的偏移量要和渲染用的间距、留白一致。
+    #[test]
+    fn zoom_offset_accounts_for_gaps_and_page_fraction() {
+        let metrics = vec![(600.0, 200.0), (600.0, 300.0)];
+        let offset = reader_offset_for(&metrics, 1, 0.5, 2.0).as_f32();
+        // 12 + (200*2 + 16) + 300*2*0.5 = 728
+        assert!((offset - 728.0).abs() < 0.01, "got {offset}");
+        assert_eq!(reader_offset_for(&metrics, 0, 0.0, 2.0).as_f32(), 12.0);
     }
 
     /// 失败不能只写状态栏：记录要留在活动页签里，并且能清掉。
