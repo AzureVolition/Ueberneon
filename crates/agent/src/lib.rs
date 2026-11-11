@@ -11,6 +11,7 @@
 pub mod chat;
 pub mod deep;
 pub mod deepen;
+pub mod json;
 pub mod materials;
 pub mod plan;
 pub mod prompt;

@@ -453,7 +453,7 @@ pub fn build_deep_request(
 
 /// Parse the deep-curation JSON, tolerating fences, prose, and missing fields.
 pub fn parse_deepening(raw: &str) -> Result<ConceptDeepening> {
-    let json = extract_json_block(raw).context("模型输出里找不到 JSON")?;
+    let json = crate::json::extract_json_block(raw).context("模型输出里找不到 JSON")?;
     let mut parsed: ConceptDeepening =
         serde_json::from_str(&json).map_err(|e| anyhow!("JSON 结构不符合预期: {e}"))?;
 
@@ -510,38 +510,6 @@ pub fn parse_deepening(raw: &str) -> Result<ConceptDeepening> {
         .filter(|d| !d.is_empty());
 
     Ok(parsed)
-}
-
-fn extract_json_block(raw: &str) -> Option<String> {
-    let chars: Vec<char> = raw.chars().collect();
-    let start = chars.iter().position(|c| *c == '{')?;
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, ch) in chars.iter().enumerate().skip(start) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *ch == '\\' {
-                escaped = true;
-            } else if *ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(chars[start..=i].iter().collect());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 // ── Orchestration ──────────────────────────────────────────────────────────

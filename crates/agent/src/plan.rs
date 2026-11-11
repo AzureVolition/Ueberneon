@@ -187,7 +187,7 @@ pub fn build_plan_request(
 
 /// Parse the plan JSON, tolerating fences, prose, and partial output.
 pub fn parse_plan(raw: &str) -> Result<PlanDraft> {
-    let json = extract_json_block(raw).context("模型输出里找不到 JSON")?;
+    let json = crate::json::extract_json_block(raw).context("模型输出里找不到 JSON")?;
     let mut draft: PlanDraft =
         serde_json::from_str(&json).map_err(|e| anyhow!("JSON 结构不符合预期: {e}"))?;
 
@@ -217,38 +217,6 @@ pub fn parse_plan(raw: &str) -> Result<PlanDraft> {
     draft.gaps.retain(|g| !g.trim().is_empty());
     draft.open_questions.retain(|q| !q.trim().is_empty());
     Ok(draft)
-}
-
-fn extract_json_block(raw: &str) -> Option<String> {
-    let chars: Vec<char> = raw.chars().collect();
-    let start = chars.iter().position(|c| *c == '{')?;
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, ch) in chars.iter().enumerate().skip(start) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *ch == '\\' {
-                escaped = true;
-            } else if *ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(chars[start..=i].iter().collect());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 // ── Materializing ──────────────────────────────────────────────────────────

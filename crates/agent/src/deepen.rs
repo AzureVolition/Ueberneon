@@ -172,7 +172,7 @@ pub fn build_deepen_request(
 /// Parse model output for Level 2. Tolerant for the same reasons as Level 1:
 /// code fences, a prose preamble, or a missing field are not failures.
 pub fn parse_deepened(raw: &str) -> Result<DeepenedChapter> {
-    let json = extract_json_block(raw).context("模型输出里找不到 JSON")?;
+    let json = crate::json::extract_json_block(raw).context("模型输出里找不到 JSON")?;
     let mut parsed: DeepenedChapter =
         serde_json::from_str(&json).map_err(|e| anyhow!("JSON 结构不符合预期: {e}"))?;
 
@@ -235,41 +235,6 @@ fn normalize_relation_type(raw: &str) -> &'static str {
         "applies_to" | "applied_in" => "applied_in",
         _ => "related_to",
     }
-}
-
-fn extract_json_block(raw: &str) -> Option<String> {
-    let chars: Vec<char> = raw.chars().collect();
-    let start = chars.iter().position(|c| *c == '{' || *c == '[')?;
-    let open = chars[start];
-    let close = if open == '{' { '}' } else { ']' };
-
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, ch) in chars.iter().enumerate().skip(start) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *ch == '\\' {
-                escaped = true;
-            } else if *ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            c if *c == open => depth += 1,
-            c if *c == close => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(chars[start..=i].iter().collect());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 // ── 3. Apply ───────────────────────────────────────────────────────────────

@@ -196,7 +196,7 @@ struct ScanEnvelope {
 /// or emit a bare array instead of the envelope. Rejecting all of those would
 /// turn a cosmetic deviation into a failed scan.
 pub fn parse_extracted(raw: &str) -> Result<Vec<ExtractedConcept>> {
-    let json = extract_json_block(raw).context("模型输出里找不到 JSON")?;
+    let json = crate::json::extract_json_block(raw).context("模型输出里找不到 JSON")?;
 
     // Envelope form first, then a bare array.
     let concepts: Vec<ExtractedConcept> =
@@ -222,42 +222,6 @@ pub fn parse_extracted(raw: &str) -> Result<Vec<ExtractedConcept>> {
             Some(c)
         })
         .collect())
-}
-
-/// Cut the first balanced `{...}` or `[...]` out of the response.
-fn extract_json_block(raw: &str) -> Option<String> {
-    let bytes: Vec<char> = raw.chars().collect();
-    let start = bytes.iter().position(|c| *c == '{' || *c == '[')?;
-    let open = bytes[start];
-    let close = if open == '{' { '}' } else { ']' };
-
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, ch) in bytes.iter().enumerate().skip(start) {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if *ch == '\\' {
-                escaped = true;
-            } else if *ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            c if *c == open => depth += 1,
-            c if *c == close => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(bytes[start..=i].iter().collect());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 // ── 3. Apply ───────────────────────────────────────────────────────────────
