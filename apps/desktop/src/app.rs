@@ -913,21 +913,51 @@ impl WorkspaceView {
         self.import_file(path, cx);
     }
 
-    /// Native file picker. Runs a blocking modal; anything that goes wrong is
-    /// reported rather than swallowed, and the path field remains as a fallback.
+    /// Native file picker, **asynchronously**.
+    ///
+    /// `rfd::FileDialog::pick_file()` runs a nested modal event loop on the UI
+    /// thread while GPUI still holds its `App` borrow. The first event that
+    /// nested loop dispatches reenters the borrow and aborts the process with
+    /// "RefCell already borrowed" — clicking 选择材料 crashed the app 100% of the
+    /// time. GPUI's own prompt posts the dialog and hands the result back
+    /// through a channel, so the UI thread never reenters itself.
+    ///
+    /// The typed-path field stays as a fallback for headless or broken
+    /// environments.
     fn pick_and_import(&mut self, cx: &mut Context<Self>) {
-        let picked = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .set_title("选择要导入的材料")
-            .pick_file();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择要导入的材料".into()),
+        });
+        self.status = "等待选择文件…".into();
+        cx.notify();
 
-        match picked {
-            Some(path) => self.import_file(path, cx),
-            None => {
-                self.status = "已取消选择".into();
-                cx.notify();
-            }
-        }
+        cx.spawn(async move |this, cx| {
+            let picked = match receiver.await {
+                Ok(Ok(paths)) => paths,
+                // The platform refused to show a dialog (no display, sandbox).
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = format!("打开文件选择器失败: {e}（可以直接填路径）");
+                        cx.notify();
+                    });
+                    return;
+                }
+                // Sender dropped: treated as a cancel rather than a hang.
+                Err(_) => None,
+            };
+            let Some(path) = picked.and_then(|paths| paths.into_iter().next()) else {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = "已取消选择".into();
+                    cx.notify();
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.import_file(path, cx));
+        })
+        .detach();
     }
 
     /// Hybrid search over the **current** material's blocks.
@@ -6316,6 +6346,66 @@ mod ui_tests {
                 view.set_page_mode(PageMode::Edit, cx);
                 assert_eq!(view.editor.read(cx).value().to_string(), before);
                 assert!(view.dirty, "switching modes must not clear the dirty flag");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression for "点选择材料直接崩": the picker must not run a nested modal
+    /// loop inside the click handler, because that reenters the `App` borrow the
+    /// handler is already holding ("RefCell already borrowed").
+    ///
+    /// The test platform records the prompt instead of showing it, which is
+    /// exactly the shape the app needs: request → channel → task → import.
+    #[test]
+    fn the_file_picker_returns_through_a_channel_and_imports() {
+        let (mut cx, handle, dir) = ui("picker");
+
+        handle
+            .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
+            .unwrap();
+
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files, "files must be selectable");
+            assert!(!options.directories, "a directory is not a material");
+            assert!(!options.multiple, "import takes one file at a time");
+            Some(vec![PathBuf::from(SAMPLE_PDF)])
+        });
+        cx.run_until_parked();
+        // The import itself runs off the UI thread; drain that too.
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert_eq!(
+                    view.materials.len(),
+                    1,
+                    "the picked file must end up imported: {}",
+                    view.status
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cancelled prompt (or a platform that cannot show one) must leave the app
+    /// alive and say what happened.
+    #[test]
+    fn cancelling_the_file_picker_is_not_an_error() {
+        let (mut cx, handle, dir) = ui("picker-cancel");
+
+        handle
+            .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
+            .unwrap();
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(view.materials.is_empty());
+                assert!(view.status.contains("取消"), "{}", view.status);
             })
             .unwrap();
 
