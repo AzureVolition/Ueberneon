@@ -464,9 +464,10 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 页面尺寸缓存 | ✅ | `pages.json`；`metrics_roundtrip` |
 | 缩放页内锚点 | ✅ | `pending_zoom_anchor` / `reader_offset_for`；`zoom_offset_accounts_for_gaps_and_page_fraction` |
 | 目录折叠 | ✅ | `outline_rows` / `outline_collapsed` |
+| 页面虚拟列表 | ✅ | `v_virtual_list` + `reader_page_slot` |
 
-**参考旧 Dioxus 但未做**：占位虚拟化、目录折叠持久化、页面 OCR 兜底、
-图片解码结果缓存。详见 `docs/refactor-plan.md` §18.4。
+**参考旧 Dioxus 但未做**：目录折叠持久化、页面 OCR 兜底、图片解码结果缓存、
+宽度变化时的页内锚点。详见 `docs/refactor-plan.md` §18.4。
 
 ---
 
