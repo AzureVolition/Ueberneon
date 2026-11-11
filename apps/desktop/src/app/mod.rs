@@ -500,6 +500,11 @@ pub struct WorkspaceView {
     reader_pages_material: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
+    /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
+    reader_metrics: Vec<(f32, f32)>,
+    reader_metrics_material: Option<String>,
+    /// 正在加载的范围，避免滚动事件重复提交同一个请求。
+    reader_loading_range: Option<(u32, u32)>,
     /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
     reader_scroll: ScrollHandle,
     /// 每份材料上次读到的页，跨重启保留。
@@ -722,6 +727,9 @@ impl WorkspaceView {
             reader_pages: Vec::new(),
             reader_pages_material: None,
             outline: Vec::new(),
+            reader_metrics: Vec::new(),
+            reader_metrics_material: None,
+            reader_loading_range: None,
             reader_scroll: ScrollHandle::new(),
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
@@ -2721,20 +2729,12 @@ impl WorkspaceView {
         let Some(row) = self.materials.get(ix) else {
             return;
         };
-        let material_id = row.material.id.clone();
         let pages_total = row.pages;
-
-        // The selection refers to page/char indices; if the page window moves,
-        // the old selection is no longer meaningful. Clear it now rather than
-        // when the render lands, so a drag cannot start on stale geometry.
-        self.selection = None;
-        self.sel_anchor = None;
-        self.selection_text.clear();
-        self.formula_latex = None;
-
         if pages_total == 0 {
+            let material_id = row.material.id.clone();
             self.sections = self.material.sections(&material_id).unwrap_or_default();
             self.reader_pages.clear();
+            self.reader_metrics.clear();
             self.pdf_error = Some("这份材料还没有解析出页面".into());
             cx.notify();
             return;
@@ -2742,18 +2742,46 @@ impl WorkspaceView {
         if self.page_index >= pages_total {
             self.page_index = pages_total - 1;
         }
-
         let lo = self.page_index.saturating_sub(1);
         let hi = (self.page_index + 1).min(pages_total.saturating_sub(1));
+        self.load_page_range(lo, hi, cx);
+    }
 
-        // Opening the document and rendering three pages (bitmap + glyph boxes
-        // + PNG encode) is the most expensive thing the reader does. Doing it on
-        // the UI thread made every page turn a visible stall, so it runs on the
-        // background pool and the result is published only if the user has not
-        // already turned to another page.
+    /// 加载 `[lo, hi]` 的页面位图与全书页面尺寸。
+    ///
+    /// 连续滚动时调用方会按可视范围传入更大的区间；页面尺寸只算一次并落盘，
+    /// 未加载的页在视图里用同尺寸占位，滚动条长度因此从一开始就是整本书。
+    fn load_page_range(&mut self, lo: u32, hi: u32, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        let material_id = row.material.id.clone();
+        let pages_total = row.pages;
+        if pages_total == 0 {
+            return;
+        }
+        let lo = lo.min(pages_total - 1);
+        let hi = hi.min(pages_total - 1);
+
+        // The selection refers to page/char indices; if the loaded range moves,
+        // the old selection is no longer meaningful. Clear it now rather than
+        // when the render lands, so a drag cannot start on stale geometry.
+        self.selection = None;
+        self.sel_anchor = None;
+        self.selection_text.clear();
+        self.formula_latex = None;
+
+        if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
+            self.reader_metrics.clear();
+        }
+
         self.page_load_gen = self.page_load_gen.wrapping_add(1);
         let generation = self.page_load_gen;
         self.page_loading = true;
+        self.reader_loading_range = Some((lo, hi));
         cx.notify();
 
         let service = self.material.clone();
@@ -2761,7 +2789,7 @@ impl WorkspaceView {
         let workspace_root = self.workspace_root.clone();
         let pdf_cache = self.pdf_cache.clone();
         let load_material_id = material_id.clone();
-        // 只复用同一份材料、同一缩放的页面；翻页时保留相邻页，避免重复渲染。
+        // 只复用同一份材料、同一缩放的页面。
         let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
             self.reader_pages.clone()
         } else {
@@ -2778,12 +2806,14 @@ impl WorkspaceView {
                                 sections,
                                 Vec::new(),
                                 Vec::new(),
+                                Vec::new(),
                                 Some("找不到原始文件".to_string()),
                             );
                         }
                         Err(e) => {
                             return (
                                 sections,
+                                Vec::new(),
                                 Vec::new(),
                                 Vec::new(),
                                 Some(format!("读取原件路径失败: {e}")),
@@ -2793,7 +2823,7 @@ impl WorkspaceView {
                     let doc = match pdf_cache.get_or_open(&load_material_id, &file) {
                         Ok(doc) => doc,
                         Err(e) => {
-                            return (sections, Vec::new(), Vec::new(), Some(e));
+                            return (sections, Vec::new(), Vec::new(), Vec::new(), Some(e));
                         }
                     };
 
@@ -2822,6 +2852,24 @@ impl WorkspaceView {
                             .collect()
                     };
 
+                    // 全书页面尺寸：命中缓存就直接用，否则读一遍并落盘。
+                    let metrics =
+                        reader::page_cache::load_metrics(&workspace_root, &load_material_id, &file)
+                            .unwrap_or_else(|| {
+                                let mut metrics = Vec::with_capacity(pages_total as usize);
+                                for index in 0..pages_total {
+                                    let (w, h) = doc.page_size(index).unwrap_or((612.0, 792.0));
+                                    metrics.push((w, h));
+                                }
+                                reader::page_cache::save_metrics(
+                                    &workspace_root,
+                                    &load_material_id,
+                                    &file,
+                                    &metrics,
+                                );
+                                metrics
+                            });
+
                     let mut pages = Vec::new();
                     let mut first_error = None;
                     for index in lo..=hi {
@@ -2848,29 +2896,27 @@ impl WorkspaceView {
                             }
                         }
                     }
-                    (sections, outline, pages, first_error)
+                    (sections, outline, metrics, pages, first_error)
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                // A newer page was requested while this one rendered; its result
-                // is the one that matters.
+                // A newer range was requested while this one rendered.
                 if this.page_load_gen != generation {
                     return;
                 }
                 this.page_loading = false;
-                let (sections, outline, pages, error) = rendered;
-                // 窗口是 [上一页, 当前页, 下一页]；当前页在索引 1。不主动对齐的话，
-                // 打开第 50 页会从第 49 页顶部开始，用户以为跳错了。
-                if pages.len() > 1 {
-                    this.reader_scroll.scroll_to_item(1);
-                } else {
-                    this.reader_scroll.scroll_to_item(0);
-                }
+                this.reader_loading_range = None;
+                let (sections, outline, metrics, pages, error) = rendered;
                 this.sections = sections;
                 this.outline = outline;
+                this.reader_metrics = metrics;
+                this.reader_metrics_material = Some(material_id.clone());
                 this.reader_pages = pages;
                 this.reader_pages_material = Some(material_id);
+                // 连续滚动：把当前页对齐到视口顶部。列表现在包含整本书的占位，
+                // scroll_to_item 的索引与页码一致。
+                this.reader_scroll.scroll_to_item(this.page_index as usize);
                 this.pdf_error = match error {
                     Some(error) => {
                         this.record_failure("页面渲染", &error);
@@ -2881,6 +2927,49 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    /// 滚动时更新当前页，并按可视范围补齐页面。
+    ///
+    /// 只在页码变化时重绘；滚动本身由平台绘制，不需要每帧重排整本书的占位。
+    fn on_reader_scroll(&mut self, cx: &mut Context<Self>) {
+        let total = self.reader_metrics.len() as u32;
+        if total == 0 {
+            return;
+        }
+        let last = total.saturating_sub(1) as usize;
+        let top = self.reader_scroll.top_item().min(last);
+        let bottom = self.reader_scroll.bottom_item().min(last);
+        let lo = top.saturating_sub(1) as u32;
+        let hi = ((bottom + 1) as u32).min(total - 1);
+
+        // 当前页取视口中心所在页，而不是「顶部露出来一点」的上一页。
+        let mut current = top;
+        let center_y =
+            self.reader_scroll.bounds().top() + self.reader_scroll.bounds().size.height.half();
+        while current < bottom {
+            match self.reader_scroll.bounds_for_item(current) {
+                Some(bounds) if bounds.bottom() < center_y => current += 1,
+                _ => break,
+            }
+        }
+        let page_changed = self.page_index != current as u32;
+        self.page_index = current as u32;
+
+        let covered = self
+            .reader_pages
+            .iter()
+            .filter(|p| p.index >= lo && p.index <= hi)
+            .count()
+            == (hi - lo + 1) as usize;
+        if !covered && self.reader_loading_range != Some((lo, hi)) {
+            self.load_page_range(lo, hi, cx);
+        }
+        if page_changed {
+            // 页码是标签恢复位置的一部分；跨页滚动不频繁，直接落盘。
+            self.persist_ui(cx);
+            cx.notify();
+        }
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -5680,7 +5769,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if self.reader_pages.is_empty() {
+        if self.current_material.is_none() {
             return v_flex()
                 .flex_1()
                 .items_center()
@@ -5694,6 +5783,54 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
+        let zoom = self.reader_zoom;
+        let total = self.reader_metrics.len();
+        if total == 0 {
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(
+                    if self.page_loading {
+                        "正在读取页面尺寸…"
+                    } else {
+                        "这份材料还没有可显示的页面。"
+                    },
+                ))
+                .into_any_element();
+        }
+
+        // 整本书的页面都占位，滚动条长度从一开始就是真实长度；只有可视范围
+        // 附近的页真正渲染。加载中的页显示同尺寸的占位，不会让滚动条跳动。
+        let pages = (0..total)
+            .map(|index| {
+                if let Some(page) = self.reader_pages.iter().find(|p| p.index == index as u32) {
+                    self.page_element(page, cx)
+                } else {
+                    let (w_pt, h_pt) = self.reader_metrics[index];
+                    div()
+                        .id(("page-placeholder", index))
+                        .w(px(w_pt * zoom))
+                        .h(px(h_pt * zoom))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(theme.muted)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("第 {} 页", index + 1)),
+                        )
+                        .into_any_element()
+                }
+            })
+            .collect::<Vec<_>>();
+
         v_flex()
             .size_full()
             .child(self.selection_bar(cx))
@@ -5703,14 +5840,13 @@ impl WorkspaceView {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.reader_scroll)
+                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                        this.on_reader_scroll(cx);
+                    }))
                     .items_center()
                     .py_3()
                     .gap_4()
-                    .children(
-                        self.reader_pages
-                            .iter()
-                            .map(|page| self.page_element(page, cx)),
-                    ),
+                    .children(pages),
             )
             .into_any_element()
     }

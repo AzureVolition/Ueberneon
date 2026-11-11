@@ -1055,6 +1055,45 @@ pub mod page_cache {
         format!("p{page:04}.chars.json")
     }
 
+    /// 全书的页面尺寸（点）。连续滚动需要它来排布未加载页的占位高度。
+    pub fn load_metrics(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+    ) -> Option<Vec<(f32, f32)>> {
+        let dir = prepare(workspace_root, material_id, source)?;
+        let raw = std::fs::read_to_string(dir.join("pages.json")).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_metrics(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        metrics: &[(f32, f32)],
+    ) {
+        let Some(dir) = prepare(workspace_root, material_id, source) else {
+            return;
+        };
+        let tmp = dir.join(format!("pages.json.tmp-{}", std::process::id()));
+        if let Ok(body) = serde_json::to_string(metrics) {
+            if std::fs::write(&tmp, body).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join("pages.json"));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn metrics_roundtrip_for_test(
+        root: &str,
+        id: &str,
+        src: &Path,
+        metrics: &[(f32, f32)],
+    ) -> Option<Vec<(f32, f32)>> {
+        save_metrics(root, id, src, metrics);
+        load_metrics(root, id, src)
+    }
+
     pub fn load_chars(
         workspace_root: &str,
         material_id: &str,
@@ -1196,6 +1235,16 @@ pub mod page_cache {
             let c = loaded.into_iter().next().unwrap().into_text_char();
             assert_eq!(c.ch, 'λ');
             assert_eq!(c.font_size, 12.0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn metrics_roundtrip() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            let metrics = vec![(612.0, 792.0), (595.0, 842.0)];
+            let loaded = metrics_roundtrip_for_test(root, "mat-1", &src, &metrics).unwrap();
+            assert_eq!(loaded, metrics);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
