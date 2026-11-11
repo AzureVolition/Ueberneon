@@ -1174,6 +1174,40 @@ pub fn sort_lines(lines: &mut [OcrLine]) {
     }
 }
 
+/// 一行的页面几何(pt 坐标,原点左上)。
+///
+/// 与 `ueberneon_material::LineBox` 同构:文字层的行几何就是这个形状,
+/// OCR 只要产出同样的东西,就能直接进 `SourceLocator`、搜索命中高亮与
+/// Agent 引用链路,不需要任何特殊分支。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrLineBox {
+    pub text: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+/// OCR 行(归一化) → 页面 pt 坐标的行几何。
+///
+/// 纯换算,不调模型、不改顺序:行的阅读顺序与 `OcrLine` 一致。
+pub fn page_line_boxes(lines: &[OcrLine], page_w_pt: f64, page_h_pt: f64) -> Vec<OcrLineBox> {
+    if page_w_pt <= 0.0 || page_h_pt <= 0.0 {
+        return Vec::new();
+    }
+    lines
+        .iter()
+        .filter(|line| !line.text.trim().is_empty())
+        .map(|line| OcrLineBox {
+            text: line.text.trim().to_string(),
+            x0: line.x0 * page_w_pt,
+            y0: line.y0 * page_h_pt,
+            x1: line.x1 * page_w_pt,
+            y1: line.y1 * page_h_pt,
+        })
+        .collect()
+}
+
 /// 归一化坐标（0..1，原点左上）的单字符盒。
 ///
 /// 有字符级对齐时直接用 rec 给的横区间；拿不到时（第三方后端、老缓存）
@@ -1384,5 +1418,32 @@ mod tests {
             assert!(c.y0 >= page.1 - 1e-9 && c.y1 <= page.3 + 1e-9);
         }
         assert!((chars[0].x0 - page.0).abs() < 1e-9);
+    }
+
+    /// 行几何要能直接当作引用管线的行框用：pt 坐标、顺序不变、空行不入。
+    #[test]
+    fn line_boxes_carry_pt_geometry_in_reading_order() {
+        let line = |text: &str, x0: f64, y0: f64, x1: f64, y1: f64| OcrLine {
+            text: text.into(),
+            x0,
+            y0,
+            x1,
+            y1,
+            chars: Vec::new(),
+        };
+        let lines = vec![
+            line("first", 0.1, 0.2, 0.5, 0.25),
+            line("  ", 0.0, 0.0, 0.1, 0.1),
+            line("second", 0.1, 0.3, 0.6, 0.35),
+        ];
+        let boxes = page_line_boxes(&lines, 600.0, 800.0);
+        assert_eq!(boxes.len(), 2, "空行不入几何");
+        assert_eq!(boxes[0].text, "first");
+        assert!((boxes[0].x0 - 60.0).abs() < 1e-9);
+        assert!((boxes[0].y0 - 160.0).abs() < 1e-9);
+        assert!((boxes[0].x1 - 300.0).abs() < 1e-9);
+        assert!((boxes[0].y1 - 200.0).abs() < 1e-9);
+        assert_eq!(boxes[1].text, "second");
+        assert!(page_line_boxes(&lines, 0.0, 800.0).is_empty());
     }
 }
