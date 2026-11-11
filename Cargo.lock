@@ -9764,6 +9764,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ueberneon-macros",
+ "ueberneon-math",
  "url",
  "walkdir",
 ]
@@ -9870,6 +9871,15 @@ dependencies = [
  "ueberneon-domain",
  "ueberneon-pdf",
  "ueberneon-storage",
+]
+
+[[package]]
+name = "ueberneon-math"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
