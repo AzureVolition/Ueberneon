@@ -2937,6 +2937,13 @@ impl WorkspaceView {
         if total == 0 {
             return;
         }
+        // 刚切换材料/刚设好尺寸时，滚动容器的旧布局还在；此时 top_item 没有意义，
+        // 直接忽略一次，等下一帧占位布局完成。
+        if self.reader_scroll.bounds().size.height <= px(0.)
+            || self.reader_scroll.bounds_for_item(0).is_none()
+        {
+            return;
+        }
         let last = total.saturating_sub(1) as usize;
         let top = self.reader_scroll.top_item().min(last);
         let bottom = self.reader_scroll.bottom_item().min(last);
