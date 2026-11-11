@@ -494,3 +494,90 @@ fn old_locators_without_lines_still_deserialize() {
     assert_eq!(locator.page(), Some(3));
     assert!(locator.lines().is_empty());
 }
+
+/// A long parse has to be visible: without progress the window shows one frozen
+/// line for ~35 s on a textbook and the user closes the app (which is how a
+/// half-written material with a `running` run was left behind).
+#[test]
+fn import_reports_page_progress_up_to_the_total() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+
+    let mut seen: Vec<(u32, u32)> = Vec::new();
+    let report = service
+        .import_with_progress(&fixture("sample-cjk.pdf"), None, &mut |done, total| {
+            seen.push((done, total));
+        })
+        .expect("import");
+
+    assert!(!seen.is_empty(), "progress must be reported while parsing");
+    assert!(
+        seen.windows(2).all(|w| w[0].0 <= w[1].0),
+        "progress must not go backwards: {seen:?}"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&(report.page_count, report.page_count)),
+        "the last report is the last page"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A long parse has to be visible: without progress the window shows one frozen
+/// line for ~34 s on a textbook and the user closes the app — which is how a
+/// half-written material with a `running` run was left behind.
+#[test]
+fn reimporting_repairs_an_interrupted_import() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+
+    let first = service.import(&fixture("sample-cjk.pdf")).expect("import");
+    assert!(!first.reused);
+
+    // Simulate the process dying mid-import: the run is still `running` and half
+    // the blocks are gone.
+    let run_id: String = store.with_conn(|conn| {
+        conn.query_row(
+            "SELECT r.id FROM processing_runs r
+               JOIN material_versions v ON v.id = r.material_version_id
+              WHERE v.material_id = ?1",
+            rusqlite::params![first.material.id],
+            |row| row.get(0),
+        )
+        .expect("one run")
+    });
+    store.with_conn(|conn| {
+        conn.execute(
+            "UPDATE processing_runs SET status='running', completed_at=NULL WHERE id = ?1",
+            rusqlite::params![run_id],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM document_blocks WHERE processing_run_id = ?1 AND block_order > 0",
+            rusqlite::params![run_id],
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        store.page_count(&first.material.id).unwrap(),
+        1,
+        "half-written"
+    );
+
+    // Same bytes, same file: this must repair rather than answer "reused".
+    let again = service
+        .import(&fixture("sample-cjk.pdf"))
+        .expect("re-import");
+    assert_eq!(again.material.id, first.material.id, "same material row");
+    assert_eq!(
+        again.page_count, first.page_count,
+        "the repair restores every page"
+    );
+    assert!(
+        store.incomplete_runs(&again.version.id).unwrap().is_empty(),
+        "the repaired import leaves no interrupted run behind"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

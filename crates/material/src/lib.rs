@@ -303,10 +303,23 @@ fn normalize(text: &str) -> String {
 
 // ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
 
+/// Progress of a long parse: `done` units out of `total`.
+pub type ParseProgress<'a> = &'a mut dyn FnMut(u32, u32);
+
 pub trait DocumentParser: Send + Sync {
     fn supports(&self, mime_type: &str) -> bool;
-    /// Parse into blocks. Partial output is allowed and expected.
-    fn parse(&self, input: &Path) -> Result<ParsedDocument>;
+    /// Parse into blocks, reporting progress. Partial output is allowed and
+    /// expected.
+    fn parse_with_progress(
+        &self,
+        input: &Path,
+        progress: ParseProgress<'_>,
+    ) -> Result<ParsedDocument>;
+
+    /// Parse without caring about progress.
+    fn parse(&self, input: &Path) -> Result<ParsedDocument> {
+        self.parse_with_progress(input, &mut |_, _| {})
+    }
 }
 
 pub struct ParsedDocument {
@@ -352,7 +365,11 @@ impl DocumentParser for PdfParser {
         mime_type == "application/pdf"
     }
 
-    fn parse(&self, input: &Path) -> Result<ParsedDocument> {
+    fn parse_with_progress(
+        &self,
+        input: &Path,
+        progress: ParseProgress<'_>,
+    ) -> Result<ParsedDocument> {
         let doc = ueberneon_pdf::open(input).map_err(|e| anyhow!("PDF 打开失败: {e}"))?;
         let page_count = doc.page_count();
         if page_count == 0 {
@@ -385,6 +402,9 @@ impl DocumentParser for PdfParser {
                 locator: SourceLocator::pdf_page_with_lines(index + 1, lines),
                 order: index as i64,
             });
+            // A 5400-page book parses in ~34 s; without this the window shows one
+            // frozen line and the user concludes it hung.
+            progress(index + 1, page_count);
         }
 
         if empty_pages > 0 {
@@ -514,8 +534,8 @@ impl MaterialService {
     /// Import a file into the workspace.
     ///
     /// Order matters: (1) hash, (2) dedupe, (3) validate it parses, (4) copy the
-    /// original, (5) insert rows, (6) parse. A parse failure leaves a stored
-    /// original plus a `Partial`/`Failed` run, never a half-written material.
+    /// original, (5) insert rows, (6) write blocks. A parse failure leaves a
+    /// stored original plus a `Failed` run, never a half-written material.
     pub fn import(&self, source: &Path) -> Result<ImportReport> {
         self.import_titled(source, None)
     }
@@ -527,6 +547,30 @@ impl MaterialService {
     /// produces a library entry nobody can recognize. The caller that *does*
     /// know the title (a provider search result) passes it here.
     pub fn import_titled(&self, source: &Path, title: Option<&str>) -> Result<ImportReport> {
+        self.import_inner(source, title, &mut |_, _| {})
+    }
+
+    /// Import while reporting parse progress, in pages.
+    ///
+    /// A 5400-page book parses in ~34 s. The window has to be able to say
+    /// "512 / 5400" instead of showing one frozen line — otherwise the user
+    /// reasonably concludes it hung and closes the app, which is how a
+    /// half-written material with a `running` run was left behind.
+    pub fn import_with_progress(
+        &self,
+        source: &Path,
+        title: Option<&str>,
+        progress: ParseProgress<'_>,
+    ) -> Result<ImportReport> {
+        self.import_inner(source, title, progress)
+    }
+
+    fn import_inner(
+        &self,
+        source: &Path,
+        title: Option<&str>,
+        progress: ParseProgress<'_>,
+    ) -> Result<ImportReport> {
         if !source.is_file() {
             return Err(anyhow!("文件不存在: {}", source.display()));
         }
@@ -539,28 +583,34 @@ impl MaterialService {
 
         // Dedupe by content, never by file name: the same book renamed is the
         // same material.
-        if let Some((material, version)) = self.store.find_version_by_sha256(&sha256)? {
-            let page_count = self.store.page_count(&material.id)?;
-            let block_count = self.store.list_blocks(&material.id)?.len() as u32;
-            let section_count = self.store.list_sections(&material.id)?.len() as u32;
-            return Ok(ImportReport {
-                material,
-                version,
-                reused: true,
-                page_count,
-                block_count,
-                section_count,
-                warnings: Vec::new(),
-                notes: Vec::new(),
-                imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
-            });
+        //
+        // …but "we already have these bytes" is only an answer if the previous
+        // import **finished**. An interrupted run means the material is half
+        // written, and returning early would freeze it forever: the content hash
+        // makes re-importing the same file impossible to use as a repair. So
+        // throw the incomplete runs away and parse again into the same version.
+        let mut existing = self.store.find_version_by_sha256(&sha256)?;
+        if let Some((material, version)) = &existing {
+            let pending = self.store.incomplete_runs(&version.id)?;
+            if pending.is_empty() {
+                return Ok(self.reused_report(material, version));
+            }
+            for run_id in &pending {
+                self.store.discard_run(run_id)?;
+            }
         }
 
         // Validate before writing anything: a corrupt PDF must not create rows.
         let parsed = self
             .parser
-            .parse(source)
+            .parse_with_progress(source, progress)
             .map_err(|e| anyhow!("无法解析为 PDF，导入已取消: {e}"))?;
+
+        if let Some((material, version)) = existing.take() {
+            // The file on disk is the same bytes, so only the derived text needs
+            // to be rebuilt.
+            return self.write_parsed(material, version, parsed, true);
+        }
 
         let title = title
             .map(str::trim)
@@ -617,28 +667,75 @@ impl MaterialService {
             }
         };
 
+        self.write_parsed(material, version, parsed, false)
+    }
+
+    /// Report for a material we already had, so the caller can say "reused".
+    fn reused_report(&self, material: &Material, version: &MaterialVersion) -> ImportReport {
+        let page_count = self.store.page_count(&material.id).unwrap_or(0);
+        let block_count = self
+            .store
+            .list_blocks(&material.id)
+            .map(|b| b.len() as u32)
+            .unwrap_or(0);
+        let section_count = self
+            .store
+            .list_sections(&material.id)
+            .map(|s| s.len() as u32)
+            .unwrap_or(0);
+        ImportReport {
+            material: material.clone(),
+            version: version.clone(),
+            reused: true,
+            page_count,
+            block_count,
+            section_count,
+            warnings: Vec::new(),
+            notes: Vec::new(),
+            imported_at: ueberneon_domain::Timestamp::from(chrono::Utc::now()),
+        }
+    }
+
+    /// Write one parse result into a material version: blocks, chapter tree, run.
+    fn write_parsed(
+        &self,
+        material: Material,
+        version: MaterialVersion,
+        parsed: ParsedDocument,
+        reused: bool,
+    ) -> Result<ImportReport> {
         let run_id = self
             .store
             .start_processing_run(&version.id, "ueberneon-pdf/pdfium", None)?;
 
-        let mut block_count = 0u32;
         let mut parse_error = None;
         let mut warnings = parsed.warnings.clone();
         let notes = parsed.notes.clone();
+
+        // Serialise first, then insert in one transaction: one commit for the
+        // whole book instead of one per page.
+        let mut locators = Vec::with_capacity(parsed.blocks.len());
         for block in &parsed.blocks {
-            let locator = serde_json::to_string(&block.locator)?;
-            if let Err(e) = self.store.add_block(
-                &run_id,
-                block.block_type.as_str(),
-                block.text.as_deref(),
-                &locator,
-                block.order,
-            ) {
-                parse_error = Some(format!("写入文本块失败: {e}"));
-                break;
-            }
-            block_count += 1;
+            locators.push(serde_json::to_string(&block.locator)?);
         }
+        let rows: Vec<ueberneon_storage::store::NewBlock<'_>> = parsed
+            .blocks
+            .iter()
+            .zip(locators.iter())
+            .map(|(block, locator)| ueberneon_storage::store::NewBlock {
+                block_type: block.block_type.as_str(),
+                content: block.text.as_deref(),
+                locator_json: locator.as_str(),
+                block_order: block.order,
+            })
+            .collect();
+        let block_count = match self.store.add_blocks(&run_id, &rows) {
+            Ok(count) => count as u32,
+            Err(e) => {
+                parse_error = Some(format!("写入文本块失败: {e}"));
+                0
+            }
+        };
 
         // Persist the chapter tree, then attach each page to its chapter.
         let section_count = parsed.sections.len() as u32;
@@ -680,7 +777,7 @@ impl MaterialService {
             page_count: parsed.blocks.len() as u32,
             material,
             version,
-            reused: false,
+            reused,
             block_count,
             section_count,
             warnings,
