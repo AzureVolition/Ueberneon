@@ -15,15 +15,17 @@
 | 架构方向（四空间 / 双 Wiki / 提案制 / 本地优先） | ✅ 已按文档落地 |
 | 数据模型 | 🟡 主干表齐全，字段有缺口（见 §3） |
 | Phase 1 工程基础 | ✅ |
-| Phase 2 Knowledge Wiki | ✅（缺别名、概念状态、FTS5） |
-| Phase 3 Material Storage | 🟡（PDF 导入 + 渲染 + 逐页文本；缺目录/章节与 FTS5） |
+| Phase 2 Knowledge Wiki | ✅ 别名 + 概念状态已补（0002）；概念搜索有意用 `LIKE`，不接 FTS5（`AGENTS.md` §2.9） |
+| Phase 3 Material Storage | ✅ PDF 导入 + 渲染 + 逐页文本 + 章节树 + FTS5（未做：命中文字在页面上高亮） |
 | Phase 4 Progressive Ingestion | ✅ Level 1 全书扫描 + Level 2 按章深化 + **Level 3 深度整理** |
-| Phase 5 Agent Workspace | 🟡 **对话 + 上下文组装 + 页码引用**；无真选区、无工具调用 |
+| Phase 5 Agent Workspace | ✅ **对话 + 上下文组装 + 页码引用 + 跨页选区 + 多栏重排 + 公式识别**；无工具调用（多步 ReAct） |
 | Phase 6 Proposal System | 🟡 提案生成/应用/拒绝/冲突检测 ✅；无逐行 diff、无撤销 |
 | Phase 7 Learner Wiki | ✅ 五项能力自评 + 证据录入 + 仪表盘 + 复习字段 |
 | Phase 8 高级能力 | ⬜ |
 
-代码量：新代码约 5.3k 行 / 26 个测试；遗留 `src/` 52.9k 行未改动。
+代码量：新代码约 26k 行（`crates/*` + `apps/desktop`）/ 236 个测试
+（storage 66 · agent 81 · desktop 33 · knowledge 12 · material 10 · ocr 12 · providers 9 · verify 13）；
+遗留 `src/` 52.9k 行未改动。
 
 ---
 
@@ -207,11 +209,18 @@ Level 1 全未做：目录识别、章节识别、关键词、摘要、概念候
 
 **未做**：自动复习调度（间隔重复算法）、Agent 评估提案、能力趋势图。
 
-### 3-A 收尾 Material（Phase 3 补完）
+### 3-A 收尾 Material（Phase 3 补完）— 已完成，除「页面上高亮命中」
 
-1. 用 PDFium 书签 + 标题启发式生成 `document_sections`（章节树）。
-2. `document_blocks` 建 FTS5（trigram）+ 长查询回退 `LIKE`。
-3. 材料搜索面板：结果列表 → 点击跳页并高亮。
+| 项 | 状态 | 证据 |
+|---|---|---|
+| PDFium 书签 → `document_sections` 章节树 | ✅ | `crates/material/src/lib.rs` `PdfParser::parse`（`doc.bookmarks()` → `RawSection`）；`Store::insert_sections` / `assign_blocks_to_sections`；测试 `outline_becomes_a_section_tree_and_blocks_are_assigned`、`pdf_outline_produces_nested_sections` |
+| `document_blocks_fts`（trigram）+ 短查询回退 `LIKE` | ✅ | `migrations/0003_sections_and_fts.sql`；`Store::search_blocks_fts` / `search_blocks_like`（`>3` 字符走 FTS，否则 `LIKE`）；UI 状态栏显示本次命中的是「倒排索引」还是「子串匹配」；测试 `long_query_uses_ranked_full_text_search`、`short_cjk_query_falls_back_to_substring_search` |
+| 搜索面板 → 点击跳页 | ✅ | `WorkspaceView::run_material_search` / `jump_to_hit`（经 `open_evidence`，会切换材料，不跨书错页）；测试 `jumping_to_a_hit_switches_to_the_materials_book`、`material_search_only_returns_hits_from_the_open_material` |
+| 命中文字在页面上高亮 | 🟡 **未做** | `active_hit` 只高亮结果列表行（`app.rs` 列表渲染处）；`page_element` 的 `selection_rects` 只画选区。跳页后用户要靠肉眼在整页里找命中的字 |
+
+**原始计划的一条被推翻**：「用标题启发式生成章节」没有做，也不打算做 ——
+没有书签的 PDF 就拿不到章节树，而不是从字号/加粗去猜（猜错的章节会污染
+Level 2 的深化作用域）。见 `crates/material/src/lib.rs` 中该处的注释。
 
 ### 4-A Progressive Ingestion Level 1 ✅ 已完成
 
@@ -341,10 +350,15 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 **未做**：Agent 工具调用（多步 ReAct）、流式输出展示。
 
-### 6-A Proposal 最小版
+### 6-A Proposal 最小版 — 🟡 主体完成，缺 diff 与撤销
 
-11. `promote_candidate` 提案：候选 → 概念 + 页面 + 关系。
-12. Diff 展示 + 接受/拒绝 + 应用 + 审计。
+| 项 | 状态 | 证据 |
+|---|---|---|
+| `promote_candidate` 提案：候选 → 概念 + 页面 + 关系 | ✅ | `KnowledgeService::promote_candidate`；`Store::apply_proposal` |
+| 接受/拒绝/应用 + 审计 | ✅ | `get_proposal` / `apply_proposal`（`UPDATE ... WHERE` 内含占用条件，避免重复应用）+ 审计日志 |
+| 冲突检测 | ✅ | `change_proposals.base_version` 比对 |
+| 逐行 diff 展示 | 🟡 未做 | 提案页签只显示整体正文与说明，看不到「改了哪几句」 |
+| 撤销 | 🟡 未做 | 应用后只能靠版本回退页面，提案本身无 undo |
 
 ---
 
@@ -354,3 +368,23 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 - Prompt 工程细节
 - 向量检索选型（Phase 8）
 - 多设备同步（非目标）
+
+---
+
+## 八、文档核对记录（2026-11-11）
+
+按 `AGENTS.md` §0「给 ✅ 之前先用 grep/测试证明」逐条核对，发现文档与代码的偏差分三类：
+
+| 偏差 | 项 | 处置 |
+|---|---|---|
+| 文档落后于代码 | §3-A 章节树 / FTS5 / 搜索面板三条早已落地却仍列在待办 | 已改标 ✅ 并附证据（见 §3-A 表） |
+| 文档超出代码 | 「点击跳页**并高亮**」只做到跳页 | 已改为 🟡，写明 `active_hit` 只高亮列表行 |
+| 代码超出文档 | 跨页选区、多栏重排、公式识别（Phase 5-B/5-C）早已完成，§一 表里仍写「无真选区」 | 已改为 ✅ |
+
+**核对中发现、但本表原先没有记录的两个缺口**：
+
+1. **Markdown 只剩纯文本编辑**：`apps/desktop` 里 Wiki 页面就是 `Textarea`（`app.rs` `is_wiki` 分支），
+   没有任何渲染路径。Phase 0 的 spike 里 `TextView` 是渲染过的，后来换编辑器时丢掉了。
+   → 连带地，LaTeX 公式渲染没有意义：正文根本没有经过渲染器。
+2. **`learning_events` 是空表**：`migrations/0001_init.sql` 建了表，`crates/` 与 `apps/` 里**零引用**。
+   掌握状态变更目前只体现为 `learner_states.updated_at`，没有时间线。
