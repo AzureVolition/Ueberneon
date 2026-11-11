@@ -444,8 +444,22 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 标签持久化 | ✅ | `prefs::TabPref`；`ui_prefs_survive_a_new_window` |
 | 脏标签拒绝关闭 | ✅ | `close_tab_at` 的状态与测试 |
 
-**未做**：滚动位置 / 选区 / 命中列表随标签保存、拖出成新窗口、概念改名刷新标签标题。
-详见 `docs/refactor-plan.md` §17.4。
+**未做**：滚动位置 / 选区 / 命中列表随标签保存、概念改名刷新标签标题、
+新窗口标签拖回主窗口。详见 `docs/refactor-plan.md` §17.4。
+
+**已补**：`⋯` 菜单的「关闭其他 / 关闭全部」；拖到正文区域拆成新窗口。
+
+### UI-5-A PDF 阅读器优化 ✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 页面 PNG 磁盘缓存（源文件变化即失效） | ✅ | `reader::page_cache`；`source_change_invalidates_the_whole_cache` |
+| 同一材料只打开一次 PDF | ✅ | `reader::PdfCache`；`document_is_opened_once_per_material` |
+| 翻页复用已渲染相邻页 | ✅ | `load_current_page` 的 existing 复用 |
+| 每材料记忆阅读页码 | ✅ | `ui.json` 的 `positions` |
+
+**参考旧 Dioxus 但未做**：连续滚动 + 滚动锚点、渲染/显示比例拆分、
+PDF 书签 TOC、文字层几何缓存。详见 `docs/refactor-plan.md` §18.4。
 
 ---
 

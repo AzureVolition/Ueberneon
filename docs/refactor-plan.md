@@ -679,6 +679,58 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
 ### 17.4 明确未做
 
 - 标签内的滚动位置、PDF 选区、搜索命中列表不随标签保存（页码会保存）。
-- 标签不能拖出成新窗口，也不支持「全部关闭」「关闭其他」。
 - 概念改名后，已打开标签的标题不会自动刷新（重新打开即可）。
 - 学习计划的子页签状态未持久化（计划详情当前是单页滚动）。
+- 拖出只会拆成新窗口，不能把新窗口的标签再拖回主窗口。
+
+**收尾（2026-11-11）：** 标签栏 `⋯` 菜单提供「关闭其他 / 关闭全部」（概览固定保留，
+有未保存修改时拒绝关闭）；把标签拖到正文区域会拆成独立窗口，副窗口共享同一
+工作区服务且不覆盖主窗口的标签偏好。测试：
+`close_other_and_close_all_keep_pinned_overview`、`tearing_off_a_tab_opens_a_second_window`。
+
+
+---
+
+## 18. PDF 阅读器优化（参考旧 Dioxus 实现）
+
+旧 Dioxus 阅读器（`src/pdf/` + `src/ui/components/reader_panel.rs`）的几个设计值得
+保留，本次先落地其中三个最直接影响体验的。
+
+### 18.1 从旧实现吸收的设计
+
+| 旧实现 | 为什么值得参考 | 本次是否落地 |
+|---|---|---|
+| `cached_page_png` / `save_page_png`：PNG 按页 + 缩放落盘，manifest 记录源文件 size/mtime，变化即整份作废；写入临时文件 + rename；上限 200 页 | 重开、翻回已读页、缩放后切回都不再重新渲染 PDF | ✅ 改为每材料目录、上限 120 页、按最久未用清理；`reader::page_cache` |
+| 一个会话只打开一次 PDFium 文档 | 打开 800 页的书不便宜，新实现原先每翻一页都 `open()` 一次 | ✅ `reader::PdfCache`，同一材料复用 |
+| `render_scale_for_page`：按页宽把渲染比例压到 `MAX_RENDER_WIDTH_PX` 以内 | 超大页面渲染 3x 位图没有收益，只吃内存 | ⬜ 未落地（GPUI 显示尺寸与渲染比例耦合，需要拆分 display/render scale） |
+| 连续滚动 + 页前缀高度、`scroll_to_page` / anchor 恢复 | 长文阅读更自然，缩放时保住阅读位置 | ⬜ 未落地（当前是 3 页窗口，滚动位置按标签不保存） |
+| `reading_position::load`：每本书记住上次页 | 重开书直接回到上次位置 | ✅ 用 `ui.json` 的 `positions` 实现 |
+| TOC：PDF 书签 + 标题检测 + 折叠状态 | 比只靠导入器章节更全 | ⬜ 未落地（当前用 `sections`） |
+| 文字层 overlay / 分栏校准 / 扫描页 OCR 兜底 | 选中与公式识别的精度 | 🟡 新实现已有自绘选区与分栏重排；页面 OCR 兜底未接 |
+
+### 18.2 本次落地的实现
+
+- `reader::page_cache`：`<workspace>/.app/page-cache/<material>/p0007@s15.png`，
+  `source.json` 记录 size/mtime；缓存命中直接解码 PNG，不再调用 PDFium 渲染。
+- `reader::PdfCache`：`Arc<PdfDocument>` 按材料缓存；切换材料才重新打开。
+- 翻页复用：同一材料、同一缩放下，窗口内已渲染的相邻页直接复用，只渲染新进入
+  窗口的那一页（原先每翻一页重渲染 3 页）。
+- `reading_positions`：翻页时写入 `ui.json`，重新从材料库打开该材料会回到上次页。
+
+### 18.3 证据
+
+```
+apps/desktop/src/reader.rs
+  ✓ png_roundtrips_and_scales_do_not_collide
+  ✓ source_change_invalidates_the_whole_cache
+  ✓ document_is_opened_once_per_material
+apps/desktop/src/app/prefs.rs
+  ✓ prefs_roundtrip_survive_reload（含 positions）
+```
+
+### 18.4 下一步（按收益排序）
+
+1. **连续滚动阅读**：用页前缀高度 + 滚动锚点，替代 3 页窗口；同时把滚动位置写进标签。
+2. **渲染/显示比例拆分**：超大页降采样，显示宽度不变。
+3. **TOC 回退到 PDF 书签**：`ueberneon_pdf::bookmarks()` 已有接口。
+4. **页面文字层缓存**：缓存 `chars` 或直接缓存 `RenderedPage` 的几何，省去每次取字。
