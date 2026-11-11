@@ -237,12 +237,16 @@ fn pick_format(
     formats.iter().next().map(|(m, u)| (m.clone(), u.clone()))
 }
 
+/// What we are willing to *claim* about a book's license.
+///
+/// Gutendex reports `copyright` as `Some(false)` for public domain and `null`
+/// when it does not know. Only an explicit `false` becomes a license claim:
+/// labelling an unknown work "Public Domain" is a legal statement we cannot back
+/// up, and the UI renders this string verbatim.
 fn license_label(copyright: Option<bool>) -> Option<String> {
-    // Gutenberg's `copyright` is null when unknown and false for public domain.
-    // Only an explicit `true` is treated as non-public-domain.
     match copyright {
-        Some(true) => None,
-        _ => Some("Public Domain".into()),
+        Some(false) => Some("Public Domain".into()),
+        _ => None,
     }
 }
 
@@ -316,6 +320,13 @@ mod tests {
         let mut b = book();
         b.copyright = Some(true);
         assert_eq!(license_label(b.copyright), None);
+    }
+
+    /// "Unknown" must not be rendered as a license claim.
+    #[test]
+    fn an_unknown_copyright_is_not_labelled_public_domain() {
+        assert_eq!(license_label(None), None);
+        assert_eq!(license_label(Some(false)).as_deref(), Some("Public Domain"));
     }
 
     #[test]
