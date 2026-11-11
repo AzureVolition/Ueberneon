@@ -28,7 +28,7 @@ impl Default for OpenStaxProvider {
 impl OpenStaxProvider {
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::provider::http_client(),
             catalog_url: CATALOG.to_string(),
         }
     }
@@ -110,15 +110,7 @@ impl MaterialProvider for OpenStaxProvider {
         let pdf = book
             .pdf_url()
             .ok_or_else(|| ProviderError::NotDownloadable(format!("OpenStax {id} 没有 PDF")))?;
-        let resp = self.client.get(&pdf).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(ProviderError::Http {
-                status: status.as_u16(),
-                url: pdf.clone(),
-            });
-        }
-        let bytes = resp.bytes().await?.to_vec();
+        let bytes = crate::provider::download_bytes(&self.client, &pdf).await?;
         Ok(AcquiredMaterial {
             title: book.title.clone(),
             file_name: format!("{id}.pdf"),

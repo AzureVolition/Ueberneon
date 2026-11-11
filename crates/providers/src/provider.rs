@@ -47,6 +47,8 @@ pub enum ProviderError {
     Network(String),
     /// The payload did not match the expected shape.
     Parse(String),
+    /// The download exceeded [`MAX_DOWNLOAD_BYTES`].
+    TooLarge(String),
 }
 
 impl fmt::Display for ProviderError {
@@ -57,6 +59,7 @@ impl fmt::Display for ProviderError {
             ProviderError::Http { status, url } => write!(f, "HTTP {status}: {url}"),
             ProviderError::Network(m) => write!(f, "网络错误：{m}"),
             ProviderError::Parse(m) => write!(f, "响应解析失败：{m}"),
+            ProviderError::TooLarge(m) => write!(f, "文件过大：{m}"),
         }
     }
 }
@@ -72,5 +75,147 @@ impl From<reqwest::Error> for ProviderError {
 impl From<serde_json::Error> for ProviderError {
     fn from(e: serde_json::Error) -> Self {
         ProviderError::Parse(e.to_string())
+    }
+}
+
+// ── HTTP helpers ──────────────────────────────────────────────────────────
+
+/// Upper bound for one downloaded file.
+///
+/// A college textbook PDF is tens of megabytes. Anything past this is either a
+/// misconfigured provider or a hostile endpoint, and buffering it into a
+/// `Vec<u8>` would simply be an OOM — so the download is cut off instead.
+pub const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The client every provider shares.
+///
+/// `reqwest::Client::new()` has a 30 s total timeout, which a large PDF on a
+/// slow link will blow through; the connect phase still gets a short leash so a
+/// dead host fails fast.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("ueberneon/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .unwrap_or_default()
+}
+
+/// GET a URL into memory, refusing to buffer more than [`MAX_DOWNLOAD_BYTES`].
+///
+/// Streams chunk by chunk instead of `Response::bytes()` so the limit is
+/// enforced *while* downloading: a hostile server cannot make us allocate the
+/// whole payload before we get to check it.
+pub(crate) async fn download_bytes(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    download_bytes_limited(client, url, MAX_DOWNLOAD_BYTES).await
+}
+
+/// [`download_bytes`] with an explicit budget (tests use a small one).
+pub(crate) async fn download_bytes_limited(
+    client: &reqwest::Client,
+    url: &str,
+    limit: u64,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut resp = client.get(url).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ProviderError::Http {
+            status: status.as_u16(),
+            url: url.to_string(),
+        });
+    }
+    if let Some(len) = resp.content_length()
+        && len > limit
+    {
+        return Err(ProviderError::TooLarge(format!(
+            "{url}：声明大小 {len} 字节，超过上限 {limit}"
+        )));
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len() as u64 + chunk.len() as u64 > limit {
+            return Err(ProviderError::TooLarge(format!(
+                "{url}：下载超过上限 {limit} 字节，已中止"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-shot HTTP server: replies with `response` to the first request.
+    ///
+    /// Hand-rolled with `std::net` so the download limit can be tested without
+    /// pulling in a test-server dependency or reaching the network.
+    fn serve_once(response: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                // Read the request head so the client does not see a reset.
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/file")
+    }
+
+    fn body_response(body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[tokio::test]
+    async fn download_stops_at_the_size_limit() {
+        let url = serve_once(body_response(&vec![b'x'; 100]));
+        let client = http_client();
+        let err = download_bytes_limited(&client, &url, 10).await.unwrap_err();
+        assert!(
+            matches!(err, ProviderError::TooLarge(_)),
+            "expected TooLarge, got {err:?}"
+        );
+    }
+
+    /// Without a Content-Length the client cannot know the size up front, so the
+    /// limit has to be enforced while streaming.
+    #[tokio::test]
+    async fn download_stops_at_the_limit_while_streaming() {
+        let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+              Connection: close\r\n\r\n"
+            .to_vec();
+        response.extend_from_slice(&vec![b'y'; 4096]);
+        let url = serve_once(response);
+        let client = http_client();
+
+        let err = download_bytes_limited(&client, &url, 64).await.unwrap_err();
+        assert!(
+            matches!(err, ProviderError::TooLarge(_)),
+            "expected TooLarge, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_small_download_is_returned_whole() {
+        let url = serve_once(body_response(b"hello"));
+        let client = http_client();
+        let bytes = download_bytes_limited(&client, &url, 64).await.unwrap();
+        assert_eq!(bytes, b"hello");
     }
 }

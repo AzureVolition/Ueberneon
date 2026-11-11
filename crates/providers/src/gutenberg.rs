@@ -67,6 +67,9 @@ impl GutenbergProvider {
     }
 
     async fn fetch_book(&self, id: &str) -> Result<GutenbergBook, ProviderError> {
+        // The id is echoed into the request path, and it comes from a search
+        // result that may itself be untrusted: encode it instead of pasting it.
+        let id = urlencoding_minimal(id);
         let url = format!("{}/books/{id}", self.base);
         self.get_json(&url).await
     }
@@ -113,15 +116,7 @@ impl MaterialProvider for GutenbergProvider {
         let (mime, url) = pick_format(&book.formats, format).ok_or_else(|| {
             ProviderError::NotDownloadable(format!("Gutenberg #{id} 没有任何可下载格式"))
         })?;
-        let resp = self.client.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(ProviderError::Http {
-                status: status.as_u16(),
-                url: url.clone(),
-            });
-        }
-        let bytes = resp.bytes().await?.to_vec();
+        let bytes = crate::provider::download_bytes(&self.client, &url).await?;
         Ok(AcquiredMaterial {
             title: book.title.clone(),
             file_name: format!("{id}{}", extension_for_mime(&mime)),
@@ -131,6 +126,23 @@ impl MaterialProvider for GutenbergProvider {
             license: license_label(book.copyright),
         })
     }
+}
+
+/// Percent-encode everything that could change the shape of a URL path segment.
+///
+/// The id is echoed into `{base}/books/{id}`; without this, an id containing
+/// `/`, `?` or `..` would silently retarget the request.
+fn urlencoding_minimal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 // ── wire types ─────────────────────────────────────────────────────────────
