@@ -52,14 +52,23 @@
    - 收尾时在文档里补：实际改动、测试结果、未做项、后续建议。
    - 完成后报告：worktree 路径、分支名、commit 列表、验证结果。
 
-4. **清理必须等用户确认**：
+4. **用户确认后：合并 → 删除 worktree → 删除分支**
+
+   用户明确说「合并 / 可以了」之后，按顺序做完这三步，并报告结果：
 
    ```bash
-   git worktree remove .worktrees/<task-slug>
-   git branch -d agent/<task-slug>      # 确认已合并后
+   cd /Users/linjiageng/code/rust/ueberneon     # 回到主 checkout，不要在工作树里合并
+   git merge --ff-only agent/<task-slug>        # 合回 main
+   git worktree remove .worktrees/<task-slug>   # 删工作树
+   git branch -d agent/<task-slug>              # 删分支（-d，不用 -D）
    ```
 
-   不要自行删除 worktree 或分支，也不要把未确认的改动直接合并回 `main`。
+   - 合并前：worktree 必须是干净状态，`cargo test -p <改动的包>` 已通过。
+   - 合并后：在 `main` 上再跑一次 `cargo check` / `cargo test -p <改动的包>`，**HEAD 必须可编译**。
+   - 合并必须快进；出现非快进（`main` 已前进）就停下来问用户怎么处理，
+     不要用 `-X ours` / `-s ours` 之类把冲突掩盖过去。
+   - 用户没明确说合并之前：不合并、不删 worktree、不删分支。
+   - 合并与清理不需要再写变更文档——它是本流程的固定收尾动作。
 
 ### 提交前必须过的检查
 
