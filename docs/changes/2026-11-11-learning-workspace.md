@@ -210,6 +210,54 @@ scripts/dev-desktop.sh                 # 手动验收：建计划 → 看下一�
 | 2 页面迁出（合并了原步骤 3 的会话绑定：会话入口就在任务行上，拆开只能先写一个没人用的入口） | ✅ | `feat(desktop): 学习计划页迁出为独立页面模块` |
 | 3 计划状态（启动/暂停/继续/归档/删除确认） | ✅ | `feat(desktop): 计划状态操作与两次点击删除` |
 | 4 子页签持久化 + 上下文栏展开状态 | ✅ | `feat(desktop): 计划子页签跨重启保留` |
-| 5 文档收尾 | ⬜ | |
+| 5 文档收尾 | ✅ | `docs(desktop): 记录学习计划工作区 Phase 4` |
 
 收尾时在末尾追加「实际改动 / 测试结果 / 偏差 / 未做项」。
+
+---
+
+## 10. 收尾记录
+
+### 10.1 实际改动
+
+| 文件 | 改动 |
+|---|---|
+| `apps/desktop/src/app/pages/learning.rs` | 新增，约 1300 行：`render` / `plan_pane` / `plan_row` / `plan_head` / `status_actions` / `mainline` / `next_up` / `stage_block` / `task_row` / `outcomes` / `context_rail` / `context_tab` + 四个面板 |
+| `apps/desktop/src/app/pages/mod.rs` | 加 `pub mod learning;`，注释同步 |
+| `apps/desktop/src/app/shell/mod.rs` | 路由改 `pages::learning::render`；`sync_active_tab` / `apply_tab` / `restore_tabs` 支持 `PlanSub`；`open_plan` 重置删除上膛 |
+| `apps/desktop/src/app/mod.rs` | 删 7 个 legacy 渲染函数（约 800 行）；新增 `PlanSub`、`plan_next` / `plan_context` / `plan_sub` / `plan_delete_armed` 状态；`start_session_on` / `set_plan_status` / `request_plan_delete` / `cancel_plan_delete` / `confirm_plan_delete`；5 个新测试 |
+| `apps/desktop/src/app/prefs.rs` | `UiPrefs.plan_context`；`TabPref.sub` 值域扩展到计划子页 |
+| `docs/refactor-plan.md` | 新增 §19；§17.4 的「子页签未持久化」改标已修 |
+| `docs/prd-v1-alignment.md` | 新增 §六 UI-6-A |
+
+无 schema 变更、无 migration、`crates/*` 未改。
+
+### 10.2 测试结果
+
+```
+cargo test -p ueberneon-desktop
+  62 passed（原 57 → 62，新增 5）
+  + ocr smoke 1 / phase1 2 / phase3 7 / verify 3，全通过
+cargo test -p ueberneon-storage   # 未改 storage，确认无回归
+```
+
+新增测试：`learning_page_renders_three_columns_and_headers`、
+`next_tasks_track_plan_progress`、`session_records_the_task_it_started_from`、
+`plan_can_be_paused_archived_and_deleted`、`plan_sub_tab_survives_a_new_window`。
+
+### 10.3 偏差
+
+1. **原步骤 2 与 3 合并**：会话的入口就在任务行上，先写一个「计划级开始」再改成
+   任务级，等于故意做两遍。
+2. **上下文子页定为 4 页**（知识 / 材料 / 笔记 / 会话），不是决策时提的 5 页：
+   任务主线常驻中间，再给「任务」一个子页会制造两个真相。
+3. **`plan_context` 存全局而非每标签**：`UiPrefs` 里没有 per-tab 的布局字段，
+   而 `knowledge_inspector` 至今不持久化。这里选了「全局记住」，比现状多做一步。
+4. **依赖门禁未做**（用户未选）：被阻塞的任务不显示具体前置任务名，仍只有「前置 N 项」。
+
+### 10.4 未做（留给后续）
+
+- 任务三态（`InProgress` / `Skipped`）与依赖门禁。
+- 阶段/任务手工增删改。
+- 按任务汇总用时（会话已带 `task_id`，但没有聚合视图）。
+- 「下一步」跨计划汇总（概览页有独立推荐）。

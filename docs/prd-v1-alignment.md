@@ -473,6 +473,22 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 **未做**：OCR 字符级精度、设置页的模型选择入口、适宽模式下的锚点。
 详见 `docs/refactor-plan.md` §18.4。
 
+### UI-6-A 学习计划工作区（Phase 4）✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 学习页迁出为独立页面模块 | ✅ | `app/pages/learning.rs::render` |
+| 三栏：计划列表 / 任务主线 / 上下文栏 | ✅ | `plan_pane` / `mainline` / `context_rail` |
+| 「下一步」置顶（依赖已满足的任务） | ✅ | `next_up` + `Store::actionable_tasks`；`next_tasks_track_plan_progress` |
+| 阶段与任务主线 | ✅ | `stage_block` / `task_row` |
+| 会话绑定具体任务 | ✅ | `start_session_on`、`task_title`；`session_records_the_task_it_started_from` |
+| 计划启动 / 暂停 / 继续 / 归档 / 删除 | ✅ | `status_actions`、`set_plan_status`、`confirm_plan_delete`；`plan_can_be_paused_archived_and_deleted` |
+| 计划子页签 + 上下文栏状态持久化 | ✅ | `PlanSub`、`DocTab.plan_sub`、`UiPrefs.plan_context`；`plan_sub_tab_survives_a_new_window` |
+| 旧 monolith 渲染删除 | ✅ | `learning_view` / `learning_list` / `learning_detail` 及四段 section 已移除 |
+
+**未做**：依赖门禁与任务三态（`InProgress` / `Skipped`）、阶段与任务的手工增删改、
+按任务汇总用时、「下一步」跨计划汇总。详见 `docs/refactor-plan.md` §19.3。
+
 ---
 
 ## 七、本文档不覆盖的内容

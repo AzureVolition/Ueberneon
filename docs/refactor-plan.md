@@ -680,7 +680,7 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
 
 - 标签内的滚动位置、PDF 选区、搜索命中列表不随标签保存（页码会保存）。
 - 概念改名后，已打开标签的标题不会自动刷新（重新打开即可）。
-- 学习计划的子页签状态未持久化（计划详情当前是单页滚动）。
+- ~~学习计划的子页签状态未持久化（计划详情当前是单页滚动）~~ —— **已修**，见 §19。
 - 拖出只会拆成新窗口，不能把新窗口的标签再拖回主窗口。
 
 **收尾（2026-11-11）：** 标签栏 `⋯` 菜单提供「关闭其他 / 关闭全部」（概览固定保留，
@@ -768,3 +768,53 @@ apps/desktop/src/app/prefs.rs
 2. **OCR 配置入口**：模型目录仍靠约定路径；设置页没有「选择页面 OCR 模型」。
 3. **宽度变化时的滚动锚点**：纵向位置只依赖页高与缩放，宽度变化不影响页码；
    但若未来加入「适宽」模式，需要重新处理。
+
+---
+
+## 19. UI 重构 Phase 4 执行记录（学习计划工作区）
+
+前三个阶段说的是「读得到（材料）→ 改得对（知识）→ 记得住（学习者）」；这一个
+阶段补的是**「知道下一步做什么」**。
+
+### 19.1 为什么不是简单搬家
+
+旧视图把「知识范围 / 临时笔记 / 材料 / 会话」四张卡片堆在阶段树之前，打开计划
+先读一屏参考资料，才看到任务。而 storage 早就提供了「现在能做哪些」的答案
+（`Store::actionable_tasks`），UI 从没用过。
+
+### 19.2 已落地
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| 页面迁出 | 学习页由 `pages/learning.rs` 渲染，`shell/mod.rs` 不再调 monolith | `pages::learning::render` |
+| 三栏布局 | 左 264px 计划列表 + 目标输入/生成；中间任务主线；右侧 300px 上下文栏 | `plan_pane` / `mainline` / `context_rail` |
+| 「下一步」置顶 | 最多 3 条 `actionable_tasks`，可直接开始会话 | `next_up`；`plan_next` 字段 |
+| 任务主线 | 阶段分组 + 任务行（类型、预估、前置数）+ 二值勾选 | `stage_block` / `task_row` |
+| 上下文子页 | 知识 / 材料 / 笔记 / 会话，默认收起 | `knowledge_panel` / `materials_panel` / `notes_panel` / `sessions_panel` |
+| 会话绑定任务 | 任务行「开始」→ `start_session(plan_id, Some(task_id))`；历史显示任务名 | `start_session_on`、`task_title` |
+| 计划状态 | 启动 / 暂停 / 继续 / 归档 / 删除（两次点击） | `status_actions`、`set_plan_status`、`confirm_plan_delete` |
+| 子页签持久化 | `PlanSub` + `DocTab.plan_sub` + `TabPref.sub`；上下文栏展开状态进 `UiPrefs.plan_context` | `shell/mod.rs` 的 `sync_active_tab` / `apply_tab` / `restore_tabs` |
+| 旧渲染删除 | `learning_view` / `learning_list` / `learning_detail` + 四段 section 共约 800 行移除，handler 保留 | — |
+
+### 19.3 明确未做
+
+- **依赖门禁与任务三态**（`InProgress` / `Skipped` / `Pending`）：`set_task_status` 仍不做门禁，
+  UI 保持二值勾选；被阻塞的任务只显示「前置 N 项」，不显示是哪几项。
+- **阶段/任务手工增删改**：仍只由 Agent 计划生成写入（`Store::add_stage` / `add_task`）。
+- **任务级时间统计**：会话已带 `task_id`，但没有按任务汇总用时。
+- **「下一步」跨计划**：只覆盖打开的计划，概览页另有自己的推荐。
+
+### 19.4 验收证据
+
+```
+apps/desktop/src/app/mod.rs
+  ✓ learning_page_renders_three_columns_and_headers
+  ✓ next_tasks_track_plan_progress
+  ✓ session_records_the_task_it_started_from
+  ✓ plan_can_be_paused_archived_and_deleted
+  ✓ plan_sub_tab_survives_a_new_window
+apps/desktop/src/app/prefs.rs
+  ✓ prefs_roundtrip_survive_reload（含 plan_context）
+```
+
+`cargo test -p ueberneon-desktop`：62 单元 + 13 集成全通过。
