@@ -524,11 +524,12 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | Agent 工作区 | 任务状态、能力分组、对话 | `app/pages/agent.rs` |
 | 布局持久化 | 主题 / 导航与 Agent 显示 / 默认阅读模式写入 `<workspace>/.app/ui.json` | `app/prefs.rs`；测试 `prefs_roundtrip_survive_reload`、`ui_prefs_survive_a_new_window` |
 | 失败态 | 后台失败保留最近 20 条，顶栏 / 状态栏 / 活动页签 / 概览可见，可清除 | `JobFailure`、`record_failure`；测试 `failures_are_recorded_newest_first_and_clearable` |
+| 命令面板 | ⌘K / Ctrl+K，过滤 + 回车执行；命令都落到真实动作 | `app/shell/command_palette.rs`；测试 `cmd_k_opens_and_closes_the_command_palette`、`palette_commands_are_real_actions` |
 
 ### 14.2 明确未做
 
 - **文档级标签与拖拽重排**：当前标签粒度是工作区；一个概念一个标签、PDF 与 Wiki 并排、标签拖动排序，都要到阅读器重做时再落。
-- **命令面板（⌘K）**：顶栏搜索可用，但还没有命令列表与快捷键注册。
+- **命令面板的键盘上下选择 / Esc 关闭**：目前是输入过滤 + 回车执行第一项 + 点击执行；Esc 未绑定，⌘K 可关闭。
 - **栏宽持久化**：折叠状态与主题已经落盘，但拖拽后的具体像素宽度还没有读回。
 - **全局跨类型搜索**：全局搜索目前把关键词交给概念搜索并跳转知识空间，材料 / 计划 / 学习证据尚未合并进结果。
 
@@ -590,3 +591,40 @@ apps/desktop/src/app/mod.rs
 
 `cargo test -p ueberneon-storage` 71 通过；`-p ueberneon-knowledge` 20 通过；
 `-p ueberneon-desktop` 41 + 2 + 7 + 3 通过。
+
+
+---
+
+## 16. UI 重构 Phase 3 执行记录（材料与阅读器）
+
+### 16.1 已落地
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| 材料库 | 列表、搜索、导入入口、选择材料 | `app/pages/materials.rs`、`materials_pane` |
+| 导入对话框 | 路径输入 / 文件选择 / 开始导入；说明只支持 PDF 与自动流水线 | `app/shell/import_dialog.rs` |
+| 阅读器三栏 | 左：章节大纲；中：PDF；右：材料详情或知识上下文 | `materials.rs`：`outline_panel` / `detail_panel` / `context_panel` |
+| 阅读工具栏 | 页码显示与跳转、上一页/下一页、100%–250% 缩放、面板开关 | `toolbar`、`set_reader_zoom` |
+| 材料详情 | 类型 / 页数 / 块数 / 导入时间、处理状态、目录、候选知识 | `detail_panel` |
+| 知识上下文 | 选中概念、学习状态、前置知识、材料相关 Agent 动作 | `context_panel` |
+| 选区动作 | 复制、识别公式、让 Agent 解释（真正填入输入框）、在知识中查找、清除 | `selection_bar`、`explain_selection`、`lookup_selection_in_knowledge` |
+
+### 16.2 明确未做
+
+- **拖拽文件导入**：只能走文件选择器或路径输入。
+- **EPUB / Markdown 解析**：当前只有 PDF 解析器，对话框里已注明。
+- **阅读器内标注 / 笔记**：选区动作没有「创建笔记」。
+- **缩放档位持久化**：缩放是会话状态，不写 `ui.json`。
+- **命中高亮与大纲联动**：搜索命中会跳页并高亮行，但不会自动展开/滚动大纲。
+
+### 16.3 验收证据
+
+```
+apps/desktop/src/app/mod.rs
+  ✓ cmd_k_opens_and_closes_the_command_palette
+  ✓ palette_commands_are_real_actions
+  ✓ shell_navigation_tabs_and_layout_toggles（含大纲/详情/上下文/导入/面板绘制）
+  ✓ panel_widths_follow_visible_columns
+```
+
+`cargo test -p ueberneon-desktop`：43 + 2 + 7 + 3 通过；实际启动窗口正常。

@@ -397,7 +397,10 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 后台失败态 | ✅ | `JobFailure` / `record_failure`；`failures_are_recorded_newest_first_and_clearable` |
 | 测试 | ✅ | `shell_navigation_tabs_and_layout_toggles` 等；bin 测试 41 个全过 |
 
-**未做**：文档级标签（含拖拽重排）、命令面板（⌘K）、栏宽持久化、跨类型全局搜索。
+| 命令面板 | ✅ | `app/shell/command_palette.rs`；`cmd_k_opens_and_closes_the_command_palette` |
+| 栏宽持久化 | ✅ | `ResizableState` + `ui.json`；`panel_widths_follow_visible_columns` |
+
+**未做**：文档级标签（含拖拽重排）、跨类型全局搜索、命令面板的上下键/Esc。
 详见 `docs/refactor-plan.md` §14.2。
 
 ### UI-2-A 知识与学习者详情（Phase 2）✅ 已完成
@@ -413,6 +416,19 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 **未做**：概念正文结构化分节、非前置关系的来源检查器、证据回放学习会话。
 详见 `docs/refactor-plan.md` §15.2。
+
+### UI-3-A 材料与阅读器（Phase 3）✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 材料库 | ✅ | `app/pages/materials.rs`、`materials_pane` |
+| 导入对话框 | ✅ | `app/shell/import_dialog.rs` |
+| 阅读器大纲 / 详情 / 知识上下文 | ✅ | `outline_panel`、`detail_panel`、`context_panel` |
+| 页码跳转 / 缩放 / 翻页 | ✅ | 阅读工具栏、`set_reader_zoom` |
+| 选区动作 | ✅ | `selection_bar`：复制、公式识别、Agent 解释、知识查找、清除 |
+
+**未做**：拖拽导入、EPUB/Markdown 解析、标注与笔记、缩放持久化。
+详见 `docs/refactor-plan.md` §16.2。
 
 ---
 
