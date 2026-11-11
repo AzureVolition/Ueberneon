@@ -39,6 +39,8 @@ use ueberneon_verify::{SympyVerifier, Verifier};
 
 use crate::reader::{self, Pos, Selection};
 
+pub mod theme;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CenterPane {
     Wiki,

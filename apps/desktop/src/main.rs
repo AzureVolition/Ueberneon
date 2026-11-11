@@ -52,6 +52,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            app::theme::apply(cx, false);
             let services = services;
             gpui_kit::open_window(
                 WindowOptions {
