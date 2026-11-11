@@ -9,3 +9,6 @@ src/llm/target/
 
 # Archify skill run artifacts (not project sources)
 .archify/
+
+# Agent task worktrees (one per task, ignored)
+.worktrees/

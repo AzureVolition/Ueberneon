@@ -13,6 +13,54 @@
 - 一个 commit 只做一件事。如果同时改了两件不相关的事，拆成两个 commit。
 - 改动被后续工作覆盖/推翻时，用新的 commit 修正，不要 amend 已推送的历史。
 
+### 新任务：先建 worktree、先写变更文档、等用户确认
+
+**适用范围**：任何会改动仓库文件的新任务。纯问答 / 只读调研不用，但只要准备写文件，就必须先走完本节。
+
+1. **一个任务一个 worktree**，不要在共享 checkout 里直接改：
+
+   ```bash
+   git fetch origin                     # 有远端时先同步
+   git worktree add .worktrees/<task-slug> -b agent/<task-slug> main
+   cd .worktrees/<task-slug>
+   ```
+
+   - `<task-slug>` 用小写英文/数字/连字符，能描述任务，例如 `ui-learning-tabs`。
+   - 一个任务一个 worktree、一个分支；多个 Agent 并行时互不覆盖。
+   - 不要在主 checkout 或别人的 worktree 里改文件。
+   - `.worktrees/` 已被 `.gitignore` 忽略，不会污染主仓库状态。
+
+2. **先写变更文档，不写代码**：
+
+   - 路径：`docs/changes/<YYYY-MM-DD>-<task-slug>.md`
+   - 必填内容：
+     - 目标与验收标准
+     - 范围 / 非目标
+     - 计划步骤（可核对的小步）
+     - 涉及的文件、crate、数据/迁移
+     - 风险、回滚方式
+     - 验证命令与测试
+     - 需要用户拍板的决策点
+   - 文档先单独提交一个 `docs(scope): ...` commit，或至少先完整展示给用户。
+   - **然后停下来等待用户明确确认。** 用户确认前不得开始实现。
+   - 需求变化时先更新文档并重新确认，不要边写边改计划。
+
+3. **实现与提交**：
+
+   - 严格按变更文档的步骤小步提交，每个 commit 只做一件事。
+   - 每完成一步，更新文档里的进度、决策与偏差。
+   - 收尾时在文档里补：实际改动、测试结果、未做项、后续建议。
+   - 完成后报告：worktree 路径、分支名、commit 列表、验证结果。
+
+4. **清理必须等用户确认**：
+
+   ```bash
+   git worktree remove .worktrees/<task-slug>
+   git branch -d agent/<task-slug>      # 确认已合并后
+   ```
+
+   不要自行删除 worktree 或分支，也不要把未确认的改动直接合并回 `main`。
+
 ### 提交前必须过的检查
 
 ```bash
