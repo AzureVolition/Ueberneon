@@ -195,6 +195,11 @@ pub struct WorkspaceView {
     current_material: Option<usize>,
     page_index: u32,
     pdf_error: Option<String>,
+    /// True while the page window is being rendered off the UI thread.
+    page_loading: bool,
+    /// Monotonic counter used to discard results of superseded page loads.
+    page_load_gen: u64,
+    page_task: Option<gpui::Task<()>>,
 
     /// Pages currently loaded in the reader (previous / current / next).
     reader_pages: Vec<reader::RenderedPage>,
@@ -348,6 +353,9 @@ impl WorkspaceView {
             current_material: None,
             page_index: 0,
             pdf_error: None,
+            page_loading: false,
+            page_load_gen: 0,
+            page_task: None,
             reader_pages: Vec::new(),
             selection: None,
             sel_anchor: None,
@@ -2039,9 +2047,17 @@ impl WorkspaceView {
         };
         let material_id = row.material.id.clone();
         let pages_total = row.pages;
-        self.sections = self.material.sections(&material_id).unwrap_or_default();
+
+        // The selection refers to page/char indices; if the page window moves,
+        // the old selection is no longer meaningful. Clear it now rather than
+        // when the render lands, so a drag cannot start on stale geometry.
+        self.selection = None;
+        self.sel_anchor = None;
+        self.selection_text.clear();
+        self.formula_latex = None;
 
         if pages_total == 0 {
+            self.sections = self.material.sections(&material_id).unwrap_or_default();
             self.reader_pages.clear();
             self.pdf_error = Some("这份材料还没有解析出页面".into());
             cx.notify();
@@ -2051,52 +2067,70 @@ impl WorkspaceView {
             self.page_index = pages_total - 1;
         }
 
-        let file = match self.material.original_file(&material_id) {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                self.pdf_error = Some("找不到原始文件".into());
-                cx.notify();
-                return;
-            }
-            Err(e) => {
-                self.pdf_error = Some(format!("读取原件路径失败: {e}"));
-                cx.notify();
-                return;
-            }
-        };
-
-        let doc = match ueberneon_pdf::open(&file) {
-            Ok(doc) => doc,
-            Err(e) => {
-                self.pdf_error = Some(format!("打开 PDF 失败: {e}"));
-                cx.notify();
-                return;
-            }
-        };
-
         let lo = self.page_index.saturating_sub(1);
         let hi = (self.page_index + 1).min(pages_total.saturating_sub(1));
-        let mut pages = Vec::new();
-        let mut first_error = None;
-        for index in lo..=hi {
-            match reader::render_page(&doc, index, 1.5) {
-                Ok(page) => pages.push(page),
-                Err(e) => {
-                    if first_error.is_none() {
-                        first_error = Some(e);
-                    }
-                }
-            }
-        }
 
-        // The selection refers to page/char indices; if the page window moved,
-        // the old selection is no longer meaningful.
-        self.selection = None;
-        self.sel_anchor = None;
-        self.selection_text.clear();
-        self.reader_pages = pages;
-        self.pdf_error = first_error;
+        // Opening the document and rendering three pages (bitmap + glyph boxes
+        // + PNG encode) is the most expensive thing the reader does. Doing it on
+        // the UI thread made every page turn a visible stall, so it runs on the
+        // background pool and the result is published only if the user has not
+        // already turned to another page.
+        self.page_load_gen = self.page_load_gen.wrapping_add(1);
+        let generation = self.page_load_gen;
+        self.page_loading = true;
         cx.notify();
+
+        let service = self.material.clone();
+        self.page_task = Some(cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_spawn(async move {
+                    let sections = service.sections(&material_id).unwrap_or_default();
+                    let file = match service.original_file(&material_id) {
+                        Ok(Some(path)) => path,
+                        Ok(None) => {
+                            return (sections, Vec::new(), Some("找不到原始文件".to_string()));
+                        }
+                        Err(e) => {
+                            return (sections, Vec::new(), Some(format!("读取原件路径失败: {e}")));
+                        }
+                    };
+                    let doc = match ueberneon_pdf::open(&file) {
+                        Ok(doc) => doc,
+                        Err(e) => {
+                            return (sections, Vec::new(), Some(format!("打开 PDF 失败: {e}")));
+                        }
+                    };
+
+                    let mut pages = Vec::new();
+                    let mut first_error = None;
+                    for index in lo..=hi {
+                        match reader::render_page(&doc, index, 1.5) {
+                            Ok(page) => pages.push(page),
+                            Err(e) => {
+                                if first_error.is_none() {
+                                    first_error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    (sections, pages, first_error)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                // A newer page was requested while this one rendered; its result
+                // is the one that matters.
+                if this.page_load_gen != generation {
+                    return;
+                }
+                this.page_loading = false;
+                let (sections, pages, error) = rendered;
+                this.sections = sections;
+                this.reader_pages = pages;
+                this.pdf_error = error;
+                cx.notify();
+            });
+        }));
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -5101,6 +5135,8 @@ impl WorkspaceView {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(text)
+            .when(self.page_loading, |this| this.child("·").child("渲染中…"))
+            .when(self.importing, |this| this.child("·").child("导入中…"))
             .child("·")
             .child(format!("{} 个概念", self.rows.len()))
             .child("·")
