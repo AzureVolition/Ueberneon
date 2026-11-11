@@ -656,11 +656,95 @@ mod tests {
 
         assert_eq!(text.source, ueberneon_material::PageTextSource::Ocr);
         assert!(text.text.contains("Hello"), "OCR 文本: {:?}", text.text);
-        assert!(!text.chars.is_empty(), "字符级位置应一并产出");
+        // 字符级几何不在这里：它是渲染侧的派生数据，见 `cached_ocr_geometry_*`。
         assert!(!text.lines.is_empty(), "行几何应一并产出");
         assert!(
             ueberneon_material::matching_lines(&text.lines, "Hello").len() > 0,
             "行几何要能被引用链路定位"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：扫描页被回填之后，字符盒必须仍然存在。
+    ///
+    /// 修复前它走 `page_text`——页块一旦有内容就走文字层分支、返回空 chars，
+    /// 字符盒永久丢失。现在字符盒只从页面缓存取，命中即得，不需要模型。
+    #[test]
+    fn cached_ocr_geometry_comes_back_without_a_model() {
+        let dir = std::env::temp_dir().join(format!(
+            "pkos-ocr-cache-{}",
+            ueberneon_storage::Store::next_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap().to_string();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/sample-scanned.pdf");
+
+        let chars = vec![
+            ueberneon_page_ocr::NormalizedChar {
+                ch: 'A',
+                x: 0.10,
+                y: 0.20,
+                w: 0.05,
+                h: 0.03,
+            },
+            ueberneon_page_ocr::NormalizedChar {
+                ch: 'B',
+                x: 0.15,
+                y: 0.20,
+                w: 0.07,
+                h: 0.03,
+            },
+        ];
+        let lines = vec![ueberneon_page_ocr::OcrLineBox {
+            text: "AB".into(),
+            x0: 60.0,
+            y0: 160.0,
+            x1: 300.0,
+            y1: 200.0,
+        }];
+        // 页码 3 用 1-based 传给缓存。
+        page_cache::save_ocr_page(&root, "mat-cache", &source, 3, &chars, &lines);
+
+        let hit = ocr_page(&root, "mat-cache", &source, 3, &[], 612.0, 792.0)
+            .expect("缓存命中应返回字符几何（不需要模型）");
+        assert_eq!(hit.chars, chars, "字符几何必须与缓存一致");
+        assert_eq!(hit.lines, lines, "行几何也要一并返回");
+
+        // 渲染侧落点：同一份缓存必须变成可用的像素框。
+        let boxes = ocr_page_chars(
+            &root,
+            "mat-cache",
+            &source,
+            3,
+            &[],
+            612.0,
+            792.0,
+            612.0,
+            792.0,
+        );
+        assert_eq!(boxes.len(), "AB".chars().count(), "字符数必须与文本一致");
+        assert!(
+            (boxes[0].x - 0.10 * 612.0).abs() < 1e-3,
+            "坐标要按显示宽度缩放"
+        );
+
+        // 没有缓存的页：返回空（不 panic、不静默编造）。
+        assert!(ocr_page(&root, "mat-cache", &source, 4, &[], 612.0, 792.0).is_none());
+        assert!(
+            ocr_page_chars(
+                &root,
+                "mat-cache",
+                &source,
+                4,
+                &[],
+                612.0,
+                792.0,
+                612.0,
+                792.0
+            )
+            .is_empty()
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1528,9 +1612,9 @@ pub fn ocr_page(
     })
 }
 
-/// 页面归一化的字符盒 → 屏幕像素的 `CharBox`。
+/// 页面归一化的字符盒 → 屏幕像素的 `CharBox`（渲染侧：命中测试与选区用）。
 pub fn scale_page_chars(
-    chars: &[ueberneon_material::PageChar],
+    chars: &[ueberneon_page_ocr::NormalizedChar],
     width: f32,
     height: f32,
 ) -> Vec<CharBox> {
@@ -1546,7 +1630,44 @@ pub fn scale_page_chars(
         .collect()
 }
 
+/// 扫描页的字符盒（渲染侧落点）。
+///
+/// 缓存优先 → 换算成屏幕像素；拿不到就返回空。它原先内联在 UI 的加载闭包里，
+/// 没有测试能覆盖——而「页块被回填后字符盒是否还在」正是要锁住的行为，
+/// 所以单独成函数。
+#[allow(clippy::too_many_arguments)]
+pub fn ocr_page_chars(
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    page_no: u32,
+    png: &[u8],
+    width: f32,
+    height: f32,
+    page_w_pt: f32,
+    page_h_pt: f32,
+) -> Vec<CharBox> {
+    match ocr_page(
+        workspace_root,
+        material_id,
+        source,
+        page_no,
+        png,
+        page_w_pt,
+        page_h_pt,
+    ) {
+        Some(ocr) if !ocr.chars.is_empty() => scale_page_chars(&ocr.chars, width, height),
+        // 没有模型 / 没有缓存 / OCR 失败：这一页就是没有字符盒，
+        // 页面照常渲染。不要在这里向上报错。
+        _ => Vec::new(),
+    }
+}
+
 /// 宿主注入给 `material::page_text` 的 OCR 实现。
+///
+/// 只产出**文本 + 行几何**（内容侧）。字符盒属于渲染侧（命中测试、选区），
+/// 由 [`ocr_page`] 直接提供给阅读器——两件事分开，避免「页块被回填后
+/// 字符几何就从唯一的入口消失了」。
 ///
 /// 渲染、缓存、坐标换算都留在这一层：`material` 只依赖 `ueberneon-pdf` 与
 /// 一个 trait，不依赖 ONNX 运行时。
@@ -1578,17 +1699,6 @@ impl ueberneon_material::OcrPageProvider for ReaderOcrProvider {
                 .collect::<Vec<_>>()
                 .join("\n"),
             lines: line_boxes_from_ocr(&ocr.lines),
-            chars: ocr
-                .chars
-                .iter()
-                .map(|c| ueberneon_material::PageChar {
-                    ch: c.ch,
-                    x: c.x,
-                    y: c.y,
-                    w: c.w,
-                    h: c.h,
-                })
-                .collect(),
             source: ueberneon_material::PageTextSource::Ocr,
         })
     }

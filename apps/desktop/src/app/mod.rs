@@ -3226,28 +3226,35 @@ impl WorkspaceView {
                             &image_cache,
                         ) {
                             Ok((mut page, _fully_cached)) => {
-                                // 扫描页没有文字层时，page_text 会走 OCR 并把结果
-                                // 回填页块；这里只负责把字符盒交给选区用。
+                                // 扫描页两件事分开做，各自失败都不阻塞页面渲染：
+                                //   1. 字符盒（渲染侧）：页面缓存优先，取不到就没有选区；
+                                //   2. 文本（内容侧）：交给 page_text 走 OCR 并回填页块。
                                 if page.chars.is_empty() && index == focus_page {
-                                    match service.page_text_with_doc(
+                                    let (pw_pt, ph_pt) =
+                                        doc.page_size(index).unwrap_or((612.0, 792.0));
+                                    let boxes = reader::ocr_page_chars(
+                                        &workspace_root,
+                                        &load_material_id,
+                                        &file,
+                                        index + 1,
+                                        &page.png,
+                                        page.width,
+                                        page.height,
+                                        pw_pt,
+                                        ph_pt,
+                                    );
+                                    if !boxes.is_empty() {
+                                        page.chars = Arc::new(boxes);
+                                    }
+                                    if let Err(e) = service.page_text_with_doc(
                                         &load_material_id,
                                         index + 1,
                                         &doc,
                                     ) {
-                                        Ok(Some(text)) if !text.chars.is_empty() => {
-                                            page.chars = Arc::new(reader::scale_page_chars(
-                                                &text.chars,
-                                                page.width,
-                                                page.height,
-                                            ));
-                                        }
-                                        Ok(_) => {}
-                                        // 失败只丢日志：扫描页本身照样能读，
-                                        // OCR 不该把这一页的加载搞崩。
-                                        Err(e) => eprintln!(
+                                        eprintln!(
                                             "[pkos] 扫描页文本获取失败（第 {} 页）: {e}",
                                             index + 1
-                                        ),
+                                        );
                                     }
                                 }
                                 pages.push(page);
