@@ -1792,25 +1792,32 @@ impl Store {
         Ok(rows)
     }
 
-    /// 用 OCR 的结果补齐一个「没有文字层」的页块。
+    /// 替换一个块的内容与定位。
     ///
-    /// 扫描件导入时页块存在但 `content` 为空：全文检索搜不到、命中无法高亮、
-    /// Agent 读不到也引用不了。OCR 完成后把文本与行几何写回这个块即可，
-    /// `document_blocks_fts_au` 触发器会自己重建倒排索引。
+    /// `only_if_empty` 决定「能不能覆盖已有文本」这条**策略**——storage 只负责
+    /// 按调用方的要求执行，不替上层判断哪种来源更权威（OCR?重新解析?）。
+    /// 策略条件放进 SQL 而不是先查后写，避免两个写者之间的竞态。
     ///
-    /// **只写空的块**：`WHERE content IS NULL OR trim(content) = ''` 保证有文字层
-    /// 的页面绝不会被 OCR 结果覆盖。返回是否真的写了（重复调用返回 false）。
-    pub fn fill_block_from_ocr(
+    /// 内容变更后 `document_blocks_fts_au` 触发器会重建倒排索引。
+    /// 返回是否真的写了（`only_if_empty` 挡住或块不存在时为 false）。
+    pub fn replace_block_content(
         &self,
         block_id: &str,
         content: &str,
         locator_json: &str,
+        only_if_empty: bool,
     ) -> Result<bool> {
+        let guard = if only_if_empty {
+            "AND (content IS NULL OR trim(content) = '')"
+        } else {
+            ""
+        };
         let written = self.conn().execute(
-            "UPDATE document_blocks
-                SET content = ?2, locator_json = ?3
-              WHERE id = ?1
-                AND (content IS NULL OR trim(content) = '')",
+            &format!(
+                "UPDATE document_blocks
+                        SET content = ?2, locator_json = ?3
+                      WHERE id = ?1 {guard}"
+            ),
             params![block_id, content, locator_json],
         )?;
         Ok(written > 0)
@@ -1965,9 +1972,10 @@ mod prd_alignment_tests {
         assert_eq!(titles, vec!["线性映射", "向量空间"]);
     }
 
-    /// OCR 只能补「没有文字层」的块，并且补完必须能被全文检索搜到。
+    /// 「能不能覆盖已有文本」是调用方的策略，storage 只按 flag 执行；
+    /// 写入后倒排索引必须自动跟上。
     #[test]
-    fn ocr_fills_only_empty_blocks_and_reindexes_search() {
+    fn replace_block_content_honours_the_only_if_empty_flag() {
         let s = store();
         let (material, version) = s
             .create_material(
@@ -2000,20 +2008,27 @@ mod prd_alignment_tests {
 
         let locator = r#"{"type":"pdf","page":1,"lines":[{"rect":{"x":0.0,"y":0.0,"width":1.0,"height":1.0},"text":"Hello OCR"}]}"#;
         assert!(
-            s.fill_block_from_ocr(&scanned.id, "Hello OCR", locator)
+            s.replace_block_content(&scanned.id, "Hello OCR", locator, true)
                 .unwrap(),
             "空块应被写入"
         );
         // 幂等：同一个块第二次不再写（content 已非空）。
         assert!(
-            !s.fill_block_from_ocr(&scanned.id, "另一次", locator)
+            !s.replace_block_content(&scanned.id, "另一次", locator, true)
                 .unwrap(),
             "重复回填不应覆盖"
         );
         assert!(
-            !s.fill_block_from_ocr(&text_layer.id, "OCR 覆盖", locator)
+            !s.replace_block_content(&text_layer.id, "OCR 覆盖", locator, true)
                 .unwrap(),
-            "有文字层的块绝不被 OCR 覆盖"
+            "有文字层的块绝不被覆盖"
+        );
+        // 策略由调用方决定：`only_if_empty=false` 时必须能覆盖。
+        let locator_page_two = r#"{"type":"pdf","page":2}"#;
+        assert!(
+            s.replace_block_content(&text_layer.id, "重新解析的文字", locator_page_two, false)
+                .unwrap(),
+            "only_if_empty=false 时必须能覆盖"
         );
 
         let blocks = s.blocks_in_page(&material.id, 1).unwrap();
@@ -2028,8 +2043,8 @@ mod prd_alignment_tests {
             "回填后应能被全文检索命中"
         );
 
-        let untouched = s.blocks_in_page(&material.id, 2).unwrap();
-        assert_eq!(untouched[0].content.as_deref(), Some("原始文字层"));
+        let rewritten = s.blocks_in_page(&material.id, 2).unwrap();
+        assert_eq!(rewritten[0].content.as_deref(), Some("重新解析的文字"));
     }
 
     #[test]

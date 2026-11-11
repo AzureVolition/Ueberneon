@@ -548,14 +548,10 @@ impl MaterialService {
             if block.block_type != BlockType::Page.as_str() {
                 continue;
             }
-            if block
-                .content
-                .as_deref()
-                .is_some_and(|existing| !existing.trim().is_empty())
-            {
-                continue;
-            }
-            written |= self.store.fill_block_from_ocr(&block.id, text, &locator)?;
+            // 策略只在这里写一次：OCR 结果只补空块，绝不覆盖已有文字层。
+            written |= self
+                .store
+                .replace_block_content(&block.id, text, &locator, true)?;
         }
         Ok(written)
     }
