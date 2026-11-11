@@ -54,8 +54,7 @@ pub(super) fn agent_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>)
                             .label("×")
                             .tooltip("收起 Agent 面板")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.agent_visible = false;
-                                cx.notify();
+                                this.set_agent_visible(false, cx);
                             })),
                     ),
                 ),

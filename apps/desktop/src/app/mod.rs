@@ -40,6 +40,7 @@ use ueberneon_verify::{SympyVerifier, Verifier};
 use crate::reader::{self, Pos, Selection};
 
 pub mod pages;
+pub mod prefs;
 pub mod shell;
 pub mod theme;
 
@@ -531,6 +532,7 @@ impl WorkspaceView {
         let note_title_input = cx.new(|cx| InputState::new(window, cx));
         let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
 
+        let ui_prefs = prefs::load(&services.workspace_root);
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
@@ -618,11 +620,14 @@ impl WorkspaceView {
             center: CenterPane::Wiki,
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
-            page_mode: PageMode::Read,
+            page_mode: match ui_prefs.reading {
+                prefs::ReadingMode::Read => PageMode::Read,
+                prefs::ReadingMode::Edit => PageMode::Edit,
+            },
             page: WorkspacePage::Overview,
             tabs: vec![WorkspacePage::Overview],
-            nav_visible: true,
-            agent_visible: true,
+            nav_visible: ui_prefs.nav_visible,
+            agent_visible: ui_prefs.agent_visible,
             focus_mode: false,
             agent_tab: AgentPanelTab::Chat,
             knowledge_inspector: false,
@@ -3103,8 +3108,41 @@ impl WorkspaceView {
         });
     }
 
+    /// 界面偏好落盘。只在用户真的改了布局时调用，渲染路径不写文件。
+    fn persist_ui(&self, cx: &Context<Self>) {
+        let prefs = prefs::UiPrefs {
+            dark: cx.theme().mode.is_dark(),
+            nav_visible: self.nav_visible,
+            agent_visible: self.agent_visible,
+            reading: match self.page_mode {
+                PageMode::Read => prefs::ReadingMode::Read,
+                PageMode::Edit => prefs::ReadingMode::Edit,
+            },
+        };
+        prefs::save(&self.workspace_root, &prefs);
+    }
+
+    pub(crate) fn set_nav_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.nav_visible == visible {
+            return;
+        }
+        self.nav_visible = visible;
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_agent_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.agent_visible == visible {
+            return;
+        }
+        self.agent_visible = visible;
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
     fn set_page_mode(&mut self, mode: PageMode, cx: &mut Context<Self>) {
         self.page_mode = mode;
+        self.persist_ui(cx);
         cx.notify();
     }
 
@@ -5913,6 +5951,37 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// 布局偏好必须跨窗口存活：展开新窗口时读回上次的折叠状态与阅读模式。
+    #[test]
+    fn ui_prefs_survive_a_new_window() {
+        let (mut cx, handle, dir) = ui("prefs");
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.set_nav_visible(false, cx);
+                view.set_page_mode(PageMode::Edit, cx);
+            })
+            .unwrap();
+
+        let prefs = prefs::load(dir.to_str().unwrap());
+        assert!(!prefs.nav_visible);
+        assert_eq!(prefs.reading, prefs::ReadingMode::Edit);
+        assert!(prefs.agent_visible, "untouched panels keep their default");
+
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let services = Services::at(ws, None).unwrap();
+        let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+        reopened
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(!view.nav_visible, "collapsed nav must survive a restart");
+                assert_eq!(view.page_mode, PageMode::Edit);
+                assert!(view.agent_visible);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 外壳契约：导航切换工作区、标签能开能关、概览固定、布局可折叠。

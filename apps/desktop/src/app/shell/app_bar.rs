@@ -108,6 +108,7 @@ pub(super) fn app_bar(
                             } else {
                                 "已切换到浅色主题".into()
                             };
+                            this.persist_ui(cx);
                             cx.notify();
                         })),
                 )
@@ -119,8 +120,7 @@ pub(super) fn app_bar(
                             "显示导航"
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.nav_visible = !this.nav_visible;
-                            cx.notify();
+                            this.set_nav_visible(!this.nav_visible, cx);
                         })),
                 )
                 .child(
@@ -131,8 +131,7 @@ pub(super) fn app_bar(
                             "显示 Agent"
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.agent_visible = !this.agent_visible;
-                            cx.notify();
+                            this.set_agent_visible(!this.agent_visible, cx);
                         })),
                 )
                 .child(

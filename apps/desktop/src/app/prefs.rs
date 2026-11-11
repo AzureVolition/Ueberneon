@@ -1,0 +1,152 @@
+//! 界面偏好持久化。
+//!
+//! 只存「用户怎么用界面」：主题、两栏的显示状态、默认阅读模式。领域数据
+//! （概念、关系、学习证据）一律不在这里。
+//!
+//! 文件位置：`<workspace>/.app/ui.json`。损坏或缺失都退回默认值——一个配置
+//! 文件坏掉不该让应用打不开。写入走临时文件 + rename，避免半截 JSON。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 打开 Wiki 页面时的默认模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingMode {
+    Read,
+    Edit,
+}
+
+impl Default for ReadingMode {
+    fn default() -> Self {
+        Self::Read
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// 深色主题。
+    pub dark: bool,
+    /// 左侧导航是否显示。
+    pub nav_visible: bool,
+    /// 右侧 Agent 面板是否显示。
+    pub agent_visible: bool,
+    /// 打开 Wiki 的默认模式。
+    pub reading: ReadingMode,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            dark: false,
+            nav_visible: true,
+            agent_visible: true,
+            reading: ReadingMode::Read,
+        }
+    }
+}
+
+pub fn path(workspace_root: &str) -> PathBuf {
+    Path::new(workspace_root).join(".app").join("ui.json")
+}
+
+/// 读取偏好。缺失、不可读、坏 JSON 都返回默认值。
+pub fn load(workspace_root: &str) -> UiPrefs {
+    let path = path(workspace_root);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return UiPrefs::default();
+    };
+    match serde_json::from_str(&raw) {
+        Ok(prefs) => prefs,
+        Err(e) => {
+            eprintln!("[pkos] 界面偏好无法解析，使用默认布局: {e}");
+            UiPrefs::default()
+        }
+    }
+}
+
+/// 原子写入偏好。失败只打日志：偏好丢了不影响使用。
+pub fn save(workspace_root: &str, prefs: &UiPrefs) {
+    let path = path(workspace_root);
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("[pkos] 创建界面偏好目录失败: {e}");
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let body = match serde_json::to_string_pretty(prefs) {
+        Ok(body) => body,
+        Err(e) => {
+            eprintln!("[pkos] 序列化界面偏好失败: {e}");
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(&tmp, body) {
+        eprintln!("[pkos] 写界面偏好失败: {e}");
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        eprintln!("[pkos] 替换界面偏好失败: {e}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pkos-prefs-{label}-{}",
+            ueberneon_storage::Store::next_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let dir = temp_root("missing");
+        assert_eq!(load(dir.to_str().unwrap()), UiPrefs::default());
+        assert!(load(dir.to_str().unwrap()).nav_visible);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_roundtrip_survive_reload() {
+        let dir = temp_root("roundtrip");
+        let root = dir.to_str().unwrap();
+        let prefs = UiPrefs {
+            dark: true,
+            nav_visible: false,
+            agent_visible: false,
+            reading: ReadingMode::Edit,
+        };
+        save(root, &prefs);
+        assert_eq!(load(root), prefs);
+        assert!(path(root).ends_with(".app/ui.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_or_partial_file_falls_back_to_defaults() {
+        let dir = temp_root("corrupt");
+        let root = dir.to_str().unwrap();
+        std::fs::create_dir_all(path(root).parent().unwrap()).unwrap();
+        std::fs::write(path(root), "{ not json").unwrap();
+        assert_eq!(load(root), UiPrefs::default());
+
+        // 缺字段按默认值补齐，而不是整份丢弃。
+        std::fs::write(path(root), r#"{"dark":true}"#).unwrap();
+        let prefs = load(root);
+        assert!(prefs.dark);
+        assert!(prefs.nav_visible);
+        assert_eq!(prefs.reading, ReadingMode::Read);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

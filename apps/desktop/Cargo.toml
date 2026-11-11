@@ -18,6 +18,7 @@ ueberneon-providers = { path = "../../crates/providers" }
 llm = { path = "../../src/llm" }
 tokio = { workspace = true }
 ueberneon-pdf = { path = "../../crates/pdf" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }

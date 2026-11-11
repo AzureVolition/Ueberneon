@@ -81,7 +81,7 @@ pub(in crate::app) fn agent_workspace(
                         .outline()
                         .label("在侧栏中打开对话")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.agent_visible = true;
+                            this.set_agent_visible(true, cx);
                             this.agent_tab = AgentPanelTab::Chat;
                             cx.notify();
                         })),

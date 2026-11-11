@@ -32,6 +32,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                         .on_click(cx.listener(|this, _, _, cx| {
                             theme::apply(cx, false);
                             this.status = "已切换到浅色主题".into();
+                            this.persist_ui(cx);
                             cx.notify();
                         })),
                 )
@@ -43,6 +44,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                         .on_click(cx.listener(|this, _, _, cx| {
                             theme::apply(cx, true);
                             this.status = "已切换到深色主题".into();
+                            this.persist_ui(cx);
                             cx.notify();
                         })),
                 )
@@ -58,7 +60,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 "显示导航",
                 "隐藏导航",
                 cx,
-                |this| this.nav_visible = !this.nav_visible,
+                |this, cx| this.set_nav_visible(!this.nav_visible, cx),
             ),
             &t,
         ),
@@ -75,7 +77,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 "显示面板",
                 "隐藏面板",
                 cx,
-                |this| this.agent_visible = !this.agent_visible,
+                |this, cx| this.set_agent_visible(!this.agent_visible, cx),
             ),
             &t,
         ),
@@ -92,7 +94,10 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 "开启",
                 "关闭",
                 cx,
-                |this| this.focus_mode = !this.focus_mode,
+                |this, cx| {
+                    this.focus_mode = !this.focus_mode;
+                    cx.notify();
+                },
             ),
             &t,
         ),
@@ -104,8 +109,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 .outline()
                 .label("恢复")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.nav_visible = true;
-                    this.agent_visible = true;
+                    this.set_nav_visible(true, cx);
+                    this.set_agent_visible(true, cx);
                     this.focus_mode = false;
                     this.status = "布局已恢复默认".into();
                     cx.notify();
@@ -200,8 +205,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                     .label("阅读")
                     .when(view.page_mode == PageMode::Read, |b| b.outline())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.page_mode = PageMode::Read;
-                        cx.notify();
+                        this.set_page_mode(PageMode::Read, cx);
                     })),
             )
             .child(
@@ -210,8 +214,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                     .label("编辑")
                     .when(view.page_mode == PageMode::Edit, |b| b.outline())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.page_mode = PageMode::Edit;
-                        cx.notify();
+                        this.set_page_mode(PageMode::Edit, cx);
                     })),
             )
             .into_any_element(),
@@ -322,7 +325,7 @@ fn toggle(
     on_label: &'static str,
     off_label: &'static str,
     cx: &mut Context<WorkspaceView>,
-    handler: impl Fn(&mut WorkspaceView) + 'static,
+    handler: impl Fn(&mut WorkspaceView, &mut Context<WorkspaceView>) + 'static,
 ) -> AnyElement {
     // 按钮写的是「点了会发生什么」：当前显示 → 隐藏。
     Button::new(id)
@@ -330,7 +333,7 @@ fn toggle(
         .outline()
         .label(if on { off_label } else { on_label })
         .on_click(cx.listener(move |this, _, _, cx| {
-            handler(this);
+            handler(this, cx);
             cx.notify();
         }))
         .into_any_element()
