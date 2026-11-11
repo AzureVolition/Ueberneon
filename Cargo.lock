@@ -9800,6 +9800,7 @@ dependencies = [
  "gpui-pre",
  "image",
  "llm",
+ "serde",
  "serde_json",
  "tokio",
  "ueberneon-agent",
