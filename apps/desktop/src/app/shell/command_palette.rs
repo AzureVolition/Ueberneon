@@ -278,7 +278,7 @@ impl WorkspaceView {
     ) {
         self.close_palette(window, cx);
         match cmd {
-            PaletteCmd::Page(page) => self.go_to(page, cx),
+            PaletteCmd::Page(page) => self.go_to(page, window, cx),
             PaletteCmd::ToggleTheme => {
                 let dark = theme::toggle(cx);
                 self.status = if dark {
@@ -295,13 +295,13 @@ impl WorkspaceView {
                 self.focus_mode = !self.focus_mode;
             }
             PaletteCmd::NewConcept => {
-                self.go_to(WorkspacePage::Knowledge, cx);
+                self.go_to(WorkspacePage::Knowledge, window, cx);
                 self.center = CenterPane::Wiki;
                 window.focus(&self.new_concept.read(cx).focus_handle(cx), cx);
                 self.status = "输入概念名称，回车创建".into();
             }
             PaletteCmd::ImportMaterial => {
-                self.go_to(WorkspacePage::Materials, cx);
+                self.go_to(WorkspacePage::Materials, window, cx);
                 self.open_import_dialog(cx);
             }
         }

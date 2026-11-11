@@ -487,8 +487,12 @@ fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                             .xsmall()
                             .outline()
                             .label("打开知识概念 →")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.go_to(super::super::shell::WorkspacePage::Knowledge, cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go_to(
+                                    super::super::shell::WorkspacePage::Knowledge,
+                                    window,
+                                    cx,
+                                )
                             })),
                     ),
             )
@@ -554,8 +558,8 @@ fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                         .xsmall()
                         .outline()
                         .label(format!("关系审核 ({})", view.pending_relations.len()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_center(super::super::CenterPane::Relations);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_center(super::super::CenterPane::Relations, window, cx);
                             cx.notify();
                         })),
                 )

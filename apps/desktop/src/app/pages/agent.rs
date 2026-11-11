@@ -148,8 +148,8 @@ fn task_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElemen
                         .small()
                         .outline()
                         .label(format!("候选知识 {}", view.candidates.len()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_center(CenterPane::Candidates);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_center(CenterPane::Candidates, window, cx);
                             cx.notify();
                         })),
                 )
@@ -158,8 +158,8 @@ fn task_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElemen
                         .small()
                         .outline()
                         .label(format!("关系审核 {}", view.pending_relations.len()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_center(CenterPane::Relations);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_center(CenterPane::Relations, window, cx);
                             cx.notify();
                         })),
                 )
@@ -168,9 +168,9 @@ fn task_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElemen
                         .small()
                         .outline()
                         .label("提案")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.go_to(WorkspacePage::Proposals, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.go_to(WorkspacePage::Proposals, window, cx)
+                        })),
                 ),
         )
         .into_any_element()

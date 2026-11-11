@@ -107,10 +107,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                                     }),
                             )
                             .child(Button::new("overview-continue").label("继续学习").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_plan = Some(ix);
-                                    this.reload_plan_detail(ix, cx);
-                                    this.go_to(WorkspacePage::Learning, cx);
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_plan(ix, window, cx);
                                 }),
                             )),
                     )
@@ -168,8 +166,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             "知识概念".to_string(),
             false,
             move |this, window, cx| {
-                this.select(ix, window, cx);
-                this.go_to(WorkspacePage::Knowledge, cx);
+                this.open_concept(ix, window, cx);
             },
             cx,
         ));
@@ -186,7 +183,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             format!("{pending_proposals} 条提案待审核"),
             "Agent 想把改动写进正式 Wiki".to_string(),
             true,
-            |this, _window, cx| this.go_to(WorkspacePage::Proposals, cx),
+            |this, window, cx| this.go_to(WorkspacePage::Proposals, window, cx),
             cx,
         ));
     }
@@ -196,7 +193,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             format!("{n} 条关系待确认"),
             "未确认的关系不进入前置知识链".to_string(),
             true,
-            |this, _window, _cx| this.show_center(CenterPane::Relations),
+            |this, window, cx| this.show_center(CenterPane::Relations, window, cx),
             cx,
         ));
     }
@@ -205,7 +202,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             format!("{unassessed} 个概念尚无学习证据"),
             "未评估 ≠ 掌握，也不等于薄弱".to_string(),
             false,
-            |this, _window, cx| this.go_to(WorkspacePage::Learner, cx),
+            |this, window, cx| this.go_to(WorkspacePage::Learner, window, cx),
             cx,
         ));
     }
@@ -220,9 +217,9 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             format!("{n} 个后台任务失败"),
             latest,
             true,
-            |this, _window, cx| {
+            |this, window, cx| {
                 this.agent_tab = super::super::shell::AgentPanelTab::Activity;
-                this.go_to(WorkspacePage::Agent, cx);
+                this.go_to(WorkspacePage::Agent, window, cx);
             },
             cx,
         ));
@@ -232,7 +229,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             "材料正在导入".to_string(),
             "解析与索引在后台进行".to_string(),
             false,
-            |this, _window, cx| this.go_to(WorkspacePage::Materials, cx),
+            |this, window, cx| this.go_to(WorkspacePage::Materials, window, cx),
             cx,
         ));
     }
@@ -297,8 +294,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             "知识概念".to_string(),
             false,
             move |this, window, cx| {
-                this.select(ix, window, cx);
-                this.go_to(WorkspacePage::Knowledge, cx);
+                this.open_concept(ix, window, cx);
             },
             cx,
         ));
@@ -310,10 +306,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 format!("▤  {title}"),
                 "材料".to_string(),
                 false,
-                move |this, _window, cx| {
-                    this.current_material = Some(ix);
-                    this.show_center(CenterPane::Material);
-                    this.load_current_page(cx);
+                move |this, window, cx| {
+                    this.open_material(ix, window, cx);
                 },
                 cx,
             ));
@@ -326,10 +320,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 format!("◷  {title}"),
                 "学习计划".to_string(),
                 false,
-                move |this, _window, cx| {
-                    this.open_plan = Some(ix);
-                    this.reload_plan_detail(ix, cx);
-                    this.go_to(WorkspacePage::Learning, cx);
+                move |this, window, cx| {
+                    this.open_plan(ix, window, cx);
                 },
                 cx,
             ));
@@ -356,16 +348,16 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             .child(
                 Button::new("overview-import")
                     .label("导入材料")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.go_to(WorkspacePage::Materials, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_to(WorkspacePage::Materials, window, cx);
                     })),
             )
             .child(
                 Button::new("overview-new-plan")
                     .outline()
                     .label("新建学习计划")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.go_to(WorkspacePage::Learning, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_to(WorkspacePage::Learning, window, cx);
                     })),
             ),
     );
@@ -419,7 +411,7 @@ fn empty_card(
             Button::new("empty-card-action")
                 .outline()
                 .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to(page, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| this.go_to(page, window, cx))),
         );
     }
     card.into_any_element()

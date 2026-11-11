@@ -159,7 +159,9 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 .small()
                 .outline()
                 .label("打开知识空间")
-                .on_click(cx.listener(|this, _, _, cx| this.go_to(WorkspacePage::Knowledge, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_to(WorkspacePage::Knowledge, window, cx)
+                }))
                 .into_any_element(),
             &t,
         ),
@@ -188,7 +190,9 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 .small()
                 .outline()
                 .label("去审核")
-                .on_click(cx.listener(|this, _, _, cx| this.go_to(WorkspacePage::Proposals, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_to(WorkspacePage::Proposals, window, cx)
+                }))
                 .into_any_element(),
             &t,
         ),

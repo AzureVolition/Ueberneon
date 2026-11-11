@@ -59,11 +59,6 @@ impl WorkspacePage {
             Self::Settings => "settings",
         }
     }
-
-    /// 概览是常驻标签，不能被关闭。
-    pub fn pinned(self) -> bool {
-        self == Self::Overview
-    }
 }
 
 /// Agent 侧栏的四个页签。
@@ -87,70 +82,652 @@ impl AgentPanelTab {
 }
 
 impl WorkspaceView {
-    /// 切到某个工作区，并确保它出现在标签栏里。
-    pub(super) fn go_to(&mut self, page: WorkspacePage, cx: &mut Context<Self>) {
-        self.page = page;
-        // 内部视图跟着导航走；从其他空间回来时保留知识空间里正在看的子页
-        // （候选知识 / 关系审核），用户不会因为点了别处就丢掉位置。
-        self.center = match page {
-            WorkspacePage::Knowledge => match self.center {
-                super::CenterPane::Wiki
-                | super::CenterPane::Candidates
-                | super::CenterPane::Relations => self.center,
-                _ => super::CenterPane::Wiki,
-            },
-            WorkspacePage::Materials => super::CenterPane::Material,
-            WorkspacePage::Learning => super::CenterPane::Learning,
-            WorkspacePage::Learner => super::CenterPane::Learner,
-            WorkspacePage::Proposals => super::CenterPane::Proposals,
-            WorkspacePage::Agent => super::CenterPane::Chat,
-            WorkspacePage::Overview | WorkspacePage::Settings => self.center,
+    /// 切到某个工作区：能定位到具体文档就开文档标签，否则开工作区标签。
+    pub(crate) fn go_to(
+        &mut self,
+        page: WorkspacePage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match page {
+            WorkspacePage::Knowledge => {
+                let ix = self
+                    .selected
+                    .or(if self.rows.is_empty() { None } else { Some(0) });
+                if let Some(ix) = ix {
+                    self.open_concept(ix, window, cx);
+                } else {
+                    self.open_kind(
+                        super::TabKind::Knowledge { concept_id: None },
+                        "知识空间",
+                        window,
+                        cx,
+                    );
+                }
+            }
+            WorkspacePage::Materials => {
+                let ix = self.current_material.or(if self.materials.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                });
+                if let Some(ix) = ix {
+                    self.open_material(ix, window, cx);
+                } else {
+                    self.open_kind(
+                        super::TabKind::Material { material_id: None },
+                        "材料",
+                        window,
+                        cx,
+                    );
+                }
+            }
+            WorkspacePage::Learning => {
+                let ix = self
+                    .open_plan
+                    .or(if self.plans.is_empty() { None } else { Some(0) });
+                if let Some(ix) = ix {
+                    self.open_plan(ix, window, cx);
+                } else {
+                    self.open_kind(
+                        super::TabKind::Learning { plan_id: None },
+                        "学习计划",
+                        window,
+                        cx,
+                    );
+                }
+            }
+            WorkspacePage::Overview => self.open_kind(super::TabKind::Overview, "概览", window, cx),
+            WorkspacePage::Learner => {
+                self.open_kind(super::TabKind::Learner, "学习者空间", window, cx)
+            }
+            WorkspacePage::Agent => {
+                self.open_kind(super::TabKind::Agent, "Agent 工作区", window, cx)
+            }
+            WorkspacePage::Proposals => {
+                self.open_kind(super::TabKind::Proposals, "提案审核", window, cx)
+            }
+            WorkspacePage::Settings => self.open_kind(super::TabKind::Settings, "设置", window, cx),
+        }
+    }
+
+    /// 后台任务（导入完成、扫描开始）没有 `Window`，但仍要落到材料/知识标签。
+    /// 这里只切换标签与派生数据，不碰需要窗口的编辑器。
+    pub(crate) fn attach_material_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
         };
-        if !self.tabs.contains(&page) {
-            self.tabs.push(page);
+        let id = self.materials[ix].material.id.clone();
+        let title = self.materials[ix].material.title.clone();
+        self.sync_active_tab(cx);
+        if let Some(pos) = self.tabs.iter().position(
+            |t| matches!(&t.kind, super::TabKind::Material { material_id: Some(m) } if *m == id),
+        ) {
+            self.active_tab = pos;
+            self.tabs[pos].page_index = self.page_index;
+        } else {
+            let mut tab = super::DocTab::new(
+                super::TabKind::Material {
+                    material_id: Some(id),
+                },
+                title,
+            );
+            tab.page_index = self.page_index;
+            self.tabs.push(tab);
+            self.active_tab = self.tabs.len() - 1;
         }
-        // 对话历史是按材料懒加载的；进入 Agent 空间时补一次，否则首次进入
-        // 看到的会是空对话。
-        if page == WorkspacePage::Agent {
-            self.reload_chat(cx);
-        }
+        self.page = WorkspacePage::Materials;
+        self.center = super::CenterPane::Material;
+        self.persist_ui(cx);
         cx.notify();
     }
 
-    /// `CenterPane` 的内部跳转（导入完成、命中跳转等）也要让顶层导航跟上，
-    /// 否则界面会显示「材料」内容却高亮着「概览」。
-    pub(crate) fn show_center(&mut self, center: super::CenterPane) {
+    /// 后台扫描切到候选/关系审核，同样不依赖 `Window`。
+    pub(crate) fn attach_knowledge_sub(
+        &mut self,
+        center: super::CenterPane,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_active_tab(cx);
+        let existing = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.kind, super::TabKind::Knowledge { .. }));
+        match existing {
+            Some(pos) => {
+                self.active_tab = pos;
+                self.tabs[pos].sub = center;
+            }
+            None => {
+                let mut tab =
+                    super::DocTab::new(super::TabKind::Knowledge { concept_id: None }, "知识空间");
+                tab.sub = center;
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+            }
+        }
+        self.page = WorkspacePage::Knowledge;
         self.center = center;
-        self.page = match center {
-            super::CenterPane::Wiki
-            | super::CenterPane::Candidates
-            | super::CenterPane::Relations => WorkspacePage::Knowledge,
-            super::CenterPane::Material => WorkspacePage::Materials,
-            super::CenterPane::Learning => WorkspacePage::Learning,
-            super::CenterPane::Learner => WorkspacePage::Learner,
-            super::CenterPane::Proposals => WorkspacePage::Proposals,
-            super::CenterPane::Chat => WorkspacePage::Agent,
+        if center == super::CenterPane::Candidates {
+            self.reload_candidates(cx);
+        } else {
+            self.reload_pending_relations(cx);
+        }
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 打开材料并定位到指定页。证据引用必须跳到它指向的页，而不是标签记住的页。
+    pub(crate) fn open_material_at(
+        &mut self,
+        material_id: &str,
+        page: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mat_ix) = self
+            .materials
+            .iter()
+            .position(|m| m.material.id == material_id)
+        else {
+            self.status = "该证据所属材料不在材料库中".into();
+            cx.notify();
+            return;
         };
-        if !self.tabs.contains(&self.page) {
-            self.tabs.push(self.page);
+        let page_index = page.saturating_sub(1);
+        self.sync_active_tab(cx);
+        if let Some(pos) = self.tabs.iter().position(|t| {
+            matches!(&t.kind, super::TabKind::Material { material_id: Some(m) } if m == material_id)
+        }) {
+            self.tabs[pos].page_index = page_index;
+            self.active_tab = pos;
+        } else {
+            let title = self.materials[mat_ix].material.title.clone();
+            let mut tab = super::DocTab::new(
+                super::TabKind::Material {
+                    material_id: Some(material_id.to_string()),
+                },
+                title,
+            );
+            tab.page_index = page_index;
+            self.tabs.push(tab);
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.page = WorkspacePage::Materials;
+        self.center = super::CenterPane::Material;
+        self.current_material = Some(mat_ix);
+        self.page_index = page_index;
+        // 不清空命中列表：证据跳转常常是从命中列表点进来的，清空会让列表
+        // 在用户眼前消失。active_hit 由调用方决定。
+        self.load_current_page(cx);
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 从偏好恢复标签。对象已删除的标签直接丢弃，不回填一个指向空对象的壳。
+    pub(crate) fn restore_tabs(
+        &mut self,
+        prefs: &super::prefs::UiPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if prefs.tabs.is_empty() {
+            return;
+        }
+        let mut tabs: Vec<super::DocTab> = Vec::new();
+        for p in &prefs.tabs {
+            let kind = p.kind.as_str();
+            let tab = match kind {
+                "overview" => Some(super::DocTab::new(super::TabKind::Overview, "概览")),
+                "knowledge" => match &p.id {
+                    Some(id) => self.rows.iter().find(|r| r.concept.id == *id).map(|r| {
+                        super::DocTab::new(
+                            super::TabKind::Knowledge {
+                                concept_id: Some(id.clone()),
+                            },
+                            r.concept.title.clone(),
+                        )
+                    }),
+                    None => Some(super::DocTab::new(
+                        super::TabKind::Knowledge { concept_id: None },
+                        "知识空间",
+                    )),
+                },
+                "material" => match &p.id {
+                    Some(id) => self
+                        .materials
+                        .iter()
+                        .find(|m| m.material.id == *id)
+                        .map(|m| {
+                            let mut tab = super::DocTab::new(
+                                super::TabKind::Material {
+                                    material_id: Some(id.clone()),
+                                },
+                                m.material.title.clone(),
+                            );
+                            tab.page_index = p.page.unwrap_or(0);
+                            tab
+                        }),
+                    None => Some(super::DocTab::new(
+                        super::TabKind::Material { material_id: None },
+                        "材料",
+                    )),
+                },
+                "learning" => match &p.id {
+                    Some(id) => self.plans.iter().find(|pl| pl.plan.id == *id).map(|pl| {
+                        super::DocTab::new(
+                            super::TabKind::Learning {
+                                plan_id: Some(id.clone()),
+                            },
+                            pl.plan.title.clone(),
+                        )
+                    }),
+                    None => Some(super::DocTab::new(
+                        super::TabKind::Learning { plan_id: None },
+                        "学习计划",
+                    )),
+                },
+                "learner" => Some(super::DocTab::new(super::TabKind::Learner, "学习者空间")),
+                "agent" => Some(super::DocTab::new(super::TabKind::Agent, "Agent 工作区")),
+                "proposals" => Some(super::DocTab::new(super::TabKind::Proposals, "提案审核")),
+                "settings" => Some(super::DocTab::new(super::TabKind::Settings, "设置")),
+                _ => None,
+            };
+            let Some(mut tab) = tab else {
+                continue;
+            };
+            if tab.kind.page() == WorkspacePage::Knowledge {
+                tab.sub = match p.sub.as_deref() {
+                    Some("candidates") => super::CenterPane::Candidates,
+                    Some("relations") => super::CenterPane::Relations,
+                    _ => super::CenterPane::Wiki,
+                };
+            }
+            if tabs.iter().any(|t| t.kind == tab.kind) {
+                continue;
+            }
+            tabs.push(tab);
+        }
+        if tabs.is_empty() {
+            return;
+        }
+        if !tabs.iter().any(|t| t.kind.pinned()) {
+            tabs.insert(0, super::DocTab::new(super::TabKind::Overview, "概览"));
+        }
+        self.tabs = tabs;
+        self.active_tab = prefs.active_tab.min(self.tabs.len() - 1);
+        let active = self.active_tab;
+        self.apply_tab(active, window, cx);
+    }
+
+    /// 打开或聚焦一个标签。
+    fn open_kind(
+        &mut self,
+        kind: super::TabKind,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(super::DocTab::new(kind, title), window, cx);
+    }
+
+    /// 打开概念。如果当前是个空的知识标签，就地替换，避免留下一个空壳。
+    pub(crate) fn open_concept(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        let id = row.concept.id.clone();
+        let title = row.concept.title.clone();
+        if let Some(pos) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.kind, super::TabKind::Knowledge { concept_id: None }))
+        {
+            self.sync_active_tab(cx);
+            self.active_tab = pos;
+            let tab = &mut self.tabs[pos];
+            tab.kind = super::TabKind::Knowledge {
+                concept_id: Some(id),
+            };
+            tab.title = title;
+            tab.sub = super::CenterPane::Wiki;
+            tab.draft = None;
+            tab.dirty = false;
+            self.apply_tab(pos, window, cx);
+            self.persist_ui(cx);
+            return;
+        }
+        self.open_tab(
+            super::DocTab::new(
+                super::TabKind::Knowledge {
+                    concept_id: Some(id),
+                },
+                title,
+            ),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_material(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        let id = row.material.id.clone();
+        let title = row.material.title.clone();
+        if let Some(pos) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.kind, super::TabKind::Material { material_id: None }))
+        {
+            self.sync_active_tab(cx);
+            self.active_tab = pos;
+            let tab = &mut self.tabs[pos];
+            tab.kind = super::TabKind::Material {
+                material_id: Some(id),
+            };
+            tab.title = title;
+            tab.page_index = 0;
+            self.apply_tab(pos, window, cx);
+            self.persist_ui(cx);
+            return;
+        }
+        self.open_tab(
+            super::DocTab::new(
+                super::TabKind::Material {
+                    material_id: Some(id),
+                },
+                title,
+            ),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_plan(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.plans.get(ix) else {
+            return;
+        };
+        let id = row.plan.id.clone();
+        let title = row.plan.title.clone();
+        if let Some(pos) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.kind, super::TabKind::Learning { plan_id: None }))
+        {
+            self.sync_active_tab(cx);
+            self.active_tab = pos;
+            let tab = &mut self.tabs[pos];
+            tab.kind = super::TabKind::Learning { plan_id: Some(id) };
+            tab.title = title;
+            self.apply_tab(pos, window, cx);
+            self.persist_ui(cx);
+            return;
+        }
+        self.open_tab(
+            super::DocTab::new(super::TabKind::Learning { plan_id: Some(id) }, title),
+            window,
+            cx,
+        );
+    }
+
+    /// 打开标签；同一个对象只保留一个标签。
+    pub(crate) fn open_tab(
+        &mut self,
+        tab: super::DocTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.kind == tab.kind) {
+            self.activate_tab(ix, window, cx);
+            return;
+        }
+        self.sync_active_tab(cx);
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        let active = self.active_tab;
+        self.apply_tab(active, window, cx);
+        self.persist_ui(cx);
+    }
+
+    /// 切到第 `ix` 个标签，先把当前标签的状态收好。
+    pub(crate) fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        if ix != self.active_tab {
+            self.sync_active_tab(cx);
+            self.active_tab = ix;
+            self.apply_tab(ix, window, cx);
+        }
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
+    pub(crate) fn sync_active_tab(&mut self, cx: &Context<Self>) {
+        let center = self.center;
+        let page_index = self.page_index;
+        let dirty = self.dirty;
+        let draft = dirty.then(|| self.editor.read(cx).value().to_string());
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        match &tab.kind {
+            super::TabKind::Knowledge { .. } => {
+                tab.sub = match center {
+                    super::CenterPane::Wiki
+                    | super::CenterPane::Candidates
+                    | super::CenterPane::Relations => center,
+                    _ => super::CenterPane::Wiki,
+                };
+                if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) && dirty {
+                    tab.draft = draft;
+                    tab.dirty = true;
+                }
+            }
+            super::TabKind::Material { .. } => tab.page_index = page_index,
+            _ => {}
         }
     }
 
-    /// 关闭一个工作区标签。概览是固定的，关不掉。
-    pub(super) fn close_tab(&mut self, page: WorkspacePage, cx: &mut Context<Self>) {
-        if page.pinned() {
-            return;
-        }
-        let Some(ix) = self.tabs.iter().position(|p| *p == page) else {
+    /// 载入标签对应的文档状态。不负责保存当前标签。
+    fn apply_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else {
             return;
         };
-        self.tabs.remove(ix);
-        if self.page == page {
-            let next = ix.saturating_sub(1).min(self.tabs.len().saturating_sub(1));
-            if let Some(next) = self.tabs.get(next).copied() {
-                self.go_to(next, cx);
+        let kind = tab.kind.clone();
+        let sub = tab.sub;
+        let page_index = tab.page_index;
+        let draft = tab.draft.clone();
+        let dirty = tab.dirty;
+        self.page = kind.page();
+
+        match kind {
+            super::TabKind::Overview | super::TabKind::Settings => {}
+            super::TabKind::Knowledge { concept_id } => {
+                self.center = match sub {
+                    super::CenterPane::Candidates | super::CenterPane::Relations => sub,
+                    _ => super::CenterPane::Wiki,
+                };
+                if let Some(id) = concept_id {
+                    if let Some(row_ix) = self.rows.iter().position(|r| r.concept.id == id) {
+                        self.select(row_ix, window, cx);
+                        if dirty {
+                            if let Some(text) = draft {
+                                self.editor
+                                    .update(cx, |state, cx| state.set_value(&text, window, cx));
+                                self.page_render = None;
+                                self.dirty = true;
+                            }
+                        }
+                    } else {
+                        self.status = "这个标签指向的概念已不存在".into();
+                    }
+                }
             }
+            super::TabKind::Material { material_id } => {
+                self.center = super::CenterPane::Material;
+                match material_id {
+                    Some(id) => {
+                        if let Some(mat_ix) =
+                            self.materials.iter().position(|m| m.material.id == id)
+                        {
+                            self.current_material = Some(mat_ix);
+                            let pages = self.materials[mat_ix].pages;
+                            self.page_index = page_index.min(pages.saturating_sub(1));
+                            self.hits.clear();
+                            self.active_hit = None;
+                            self.load_current_page(cx);
+                        } else {
+                            self.current_material = None;
+                            self.reader_pages.clear();
+                            self.status = "这个标签指向的材料已不存在".into();
+                        }
+                    }
+                    None => {
+                        self.current_material = None;
+                        self.reader_pages.clear();
+                    }
+                }
+            }
+            super::TabKind::Learning { plan_id } => {
+                self.center = super::CenterPane::Learning;
+                match plan_id {
+                    Some(id) => {
+                        if let Some(plan_ix) = self.plans.iter().position(|p| p.plan.id == id) {
+                            self.open_plan = Some(plan_ix);
+                            self.reload_plan_detail(plan_ix, cx);
+                        } else {
+                            self.open_plan = None;
+                            self.status = "这个标签指向的学习计划已不存在".into();
+                        }
+                    }
+                    None => self.open_plan = None,
+                }
+            }
+            super::TabKind::Learner => {
+                self.center = super::CenterPane::Learner;
+                self.reload_learner(cx);
+            }
+            super::TabKind::Agent => {
+                self.center = super::CenterPane::Chat;
+                self.reload_chat(cx);
+            }
+            super::TabKind::Proposals => self.center = super::CenterPane::Proposals,
         }
+    }
+
+    /// `CenterPane` 的内部跳转也要落到正确的标签上。
+    pub(crate) fn show_center(
+        &mut self,
+        center: super::CenterPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match center {
+            super::CenterPane::Wiki => self.go_to(WorkspacePage::Knowledge, window, cx),
+            super::CenterPane::Candidates | super::CenterPane::Relations => {
+                let on_knowledge = matches!(
+                    self.tabs.get(self.active_tab).map(|t| &t.kind),
+                    Some(super::TabKind::Knowledge { .. })
+                );
+                if on_knowledge {
+                    self.center = center;
+                    if center == super::CenterPane::Candidates {
+                        self.reload_candidates(cx);
+                    } else {
+                        self.reload_pending_relations(cx);
+                    }
+                    let active = self.active_tab;
+                    if let Some(tab) = self.tabs.get_mut(active) {
+                        tab.sub = center;
+                    }
+                    self.persist_ui(cx);
+                    cx.notify();
+                } else {
+                    self.open_kind(
+                        super::TabKind::Knowledge { concept_id: None },
+                        "知识空间",
+                        window,
+                        cx,
+                    );
+                    self.center = center;
+                    if center == super::CenterPane::Candidates {
+                        self.reload_candidates(cx);
+                    } else {
+                        self.reload_pending_relations(cx);
+                    }
+                    let active = self.active_tab;
+                    if let Some(tab) = self.tabs.get_mut(active) {
+                        tab.sub = center;
+                    }
+                    self.persist_ui(cx);
+                    cx.notify();
+                }
+            }
+            super::CenterPane::Material => self.go_to(WorkspacePage::Materials, window, cx),
+            super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),
+            super::CenterPane::Learner => self.go_to(WorkspacePage::Learner, window, cx),
+            super::CenterPane::Proposals => self.go_to(WorkspacePage::Proposals, window, cx),
+            super::CenterPane::Chat => self.go_to(WorkspacePage::Agent, window, cx),
+        }
+    }
+
+    /// 关闭一个标签。概览固定，关不掉。
+    pub(crate) fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else {
+            return;
+        };
+        if tab.kind.pinned() {
+            return;
+        }
+        // 未保存的草稿不能因为点错关闭按钮就消失。先保存，或明确放弃。
+        if tab.dirty || (ix == self.active_tab && self.dirty) {
+            self.status = "该标签有未保存的修改，保存后再关闭".into();
+            cx.notify();
+            return;
+        }
+        self.sync_active_tab(cx);
+        let was_active = ix == self.active_tab;
+        self.tabs.remove(ix);
+        if self.tabs.is_empty() {
+            self.tabs
+                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            self.active_tab = 0;
+        } else if was_active {
+            self.active_tab = ix.min(self.tabs.len() - 1);
+        } else if self.active_tab > ix {
+            self.active_tab -= 1;
+        }
+        if was_active {
+            let active = self.active_tab;
+            self.apply_tab(active, window, cx);
+        }
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 拖拽重排。激活标签跟着它自己走，而不是跟着索引。
+    pub(crate) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        // 概览固定在最左；不允许把别的标签拖到它前面。
+        let to = if to == 0 { 1 } else { to };
+        if to == from || to >= self.tabs.len() {
+            return;
+        }
+        self.sync_active_tab(cx);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active_tab == from {
+            self.active_tab = to;
+        } else if from < self.active_tab && to >= self.active_tab {
+            self.active_tab -= 1;
+        } else if from > self.active_tab && to <= self.active_tab {
+            self.active_tab += 1;
+        }
+        self.persist_ui(cx);
         cx.notify();
     }
 

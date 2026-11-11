@@ -243,8 +243,8 @@ fn analysis(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
                         .small()
                         .outline()
                         .label("候选知识")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_center(super::super::CenterPane::Candidates);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_center(super::super::CenterPane::Candidates, window, cx);
                             cx.notify();
                         })),
                 )
@@ -253,8 +253,8 @@ fn analysis(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
                         .small()
                         .outline()
                         .label("关系审核")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_center(super::super::CenterPane::Relations);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_center(super::super::CenterPane::Relations, window, cx);
                             cx.notify();
                         })),
                 ),
@@ -330,8 +330,8 @@ fn proposals(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElemen
                         ),
                 )
                 .child(div().text_xs().text_color(theme.text_muted()).child("›"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.go_to(WorkspacePage::Proposals, cx);
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_to(WorkspacePage::Proposals, window, cx);
                 }))
         }))
         .into_any_element()

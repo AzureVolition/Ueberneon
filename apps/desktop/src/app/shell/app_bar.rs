@@ -156,9 +156,9 @@ pub(super) fn app_bar(
                 .child(
                     shell_icon_button("app-settings", "⚙")
                         .tooltip("设置")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.go_to(WorkspacePage::Settings, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.go_to(WorkspacePage::Settings, window, cx)
+                        })),
                 ),
         )
 }

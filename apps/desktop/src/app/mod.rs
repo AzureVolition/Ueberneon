@@ -55,6 +55,22 @@ pub mod theme;
 
 use shell::{AgentPanelTab, WorkspacePage};
 
+impl CenterPane {
+    /// 持久化用的稳定字符串。
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Wiki => "wiki",
+            Self::Candidates => "candidates",
+            Self::Relations => "relations",
+            Self::Material => "material",
+            Self::Chat => "chat",
+            Self::Learner => "learner",
+            Self::Proposals => "proposals",
+            Self::Learning => "learning",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CenterPane {
     Wiki,
@@ -72,6 +88,85 @@ pub enum CenterPane {
 /// The Wiki body is Markdown and lives in the filesystem, so *reading* it should
 /// not mean reading its source. `Read` renders it; `Edit` keeps the raw editor
 /// because that is the only way to write Markdown by hand.
+/// 一个标签指向的具体对象。标签粒度是「文档」：概念、材料、学习计划各自
+/// 独立；概览/学习者/Agent/提案/设置是工作区级页面，各只有一个。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TabKind {
+    Overview,
+    Knowledge { concept_id: Option<String> },
+    Material { material_id: Option<String> },
+    Learning { plan_id: Option<String> },
+    Learner,
+    Agent,
+    Proposals,
+    Settings,
+}
+
+impl TabKind {
+    pub fn pinned(&self) -> bool {
+        matches!(self, Self::Overview)
+    }
+
+    pub fn page(&self) -> WorkspacePage {
+        match self {
+            Self::Overview => WorkspacePage::Overview,
+            Self::Knowledge { .. } => WorkspacePage::Knowledge,
+            Self::Material { .. } => WorkspacePage::Materials,
+            Self::Learning { .. } => WorkspacePage::Learning,
+            Self::Learner => WorkspacePage::Learner,
+            Self::Agent => WorkspacePage::Agent,
+            Self::Proposals => WorkspacePage::Proposals,
+            Self::Settings => WorkspacePage::Settings,
+        }
+    }
+}
+
+/// 一个打开的标签，连同它自己的文档状态。
+///
+/// `sub` / `page_index` / `draft` 是「切回来还在」的部分：知识标签记住正在看
+/// 候选还是关系，材料标签记住页码，概念标签记住未保存的编辑。
+#[derive(Debug)]
+pub struct DocTab {
+    pub kind: TabKind,
+    pub title: String,
+    pub sub: CenterPane,
+    pub page_index: u32,
+    pub draft: Option<String>,
+    pub dirty: bool,
+}
+
+impl DocTab {
+    pub fn new(kind: TabKind, title: impl Into<String>) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            sub: CenterPane::Wiki,
+            page_index: 0,
+            draft: None,
+            dirty: false,
+        }
+    }
+
+    pub fn pref(&self) -> prefs::TabPref {
+        let (kind, id) = match &self.kind {
+            TabKind::Overview => ("overview", None),
+            TabKind::Knowledge { concept_id } => ("knowledge", concept_id.clone()),
+            TabKind::Material { material_id } => ("material", material_id.clone()),
+            TabKind::Learning { plan_id } => ("learning", plan_id.clone()),
+            TabKind::Learner => ("learner", None),
+            TabKind::Agent => ("agent", None),
+            TabKind::Proposals => ("proposals", None),
+            TabKind::Settings => ("settings", None),
+        };
+        prefs::TabPref {
+            kind: kind.into(),
+            id,
+            page: (self.kind.page() == WorkspacePage::Materials).then_some(self.page_index),
+            sub: matches!(self.kind, TabKind::Knowledge { .. }).then(|| self.sub.id().to_string()),
+        }
+    }
+}
+
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MaterialPanel {
@@ -522,8 +617,9 @@ pub struct WorkspaceView {
     // ── Shell ──
     /// Top-level workspace shown in the main column.
     page: WorkspacePage,
-    /// Open workspace tabs, in order. Overview is always first.
-    tabs: Vec<WorkspacePage>,
+    /// 打开的标签，按显示顺序。概览固定存在。
+    tabs: Vec<DocTab>,
+    active_tab: usize,
     nav_visible: bool,
     agent_visible: bool,
     focus_mode: bool,
@@ -674,7 +770,8 @@ impl WorkspaceView {
                 prefs::ReadingMode::Edit => PageMode::Edit,
             },
             page: WorkspacePage::Overview,
-            tabs: vec![WorkspacePage::Overview],
+            tabs: vec![DocTab::new(TabKind::Overview, "概览")],
+            active_tab: 0,
             nav_visible: ui_prefs.nav_visible,
             agent_visible: ui_prefs.agent_visible,
             focus_mode: false,
@@ -785,7 +882,7 @@ impl WorkspaceView {
                     this.search
                         .update(cx, |s, cx| s.set_value(&query, window, cx));
                     this.reload(window, cx);
-                    this.go_to(WorkspacePage::Knowledge, cx);
+                    this.go_to(WorkspacePage::Knowledge, window, cx);
                     this.status = format!("全局搜索：{query}");
                     cx.notify();
                 }
@@ -850,6 +947,7 @@ impl WorkspaceView {
         view.reload_materials(cx);
         view.reload_pending_relations(cx);
         view.reload_plans(cx);
+        view.restore_tabs(&ui_prefs, window, cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
@@ -1112,7 +1210,7 @@ impl WorkspaceView {
                             this.page_index = 0;
                             this.hits.clear();
                             this.active_hit = None;
-                            this.show_center(CenterPane::Material);
+                            this.attach_material_tab(cx);
                         }
                         this.load_current_page(cx);
                     }
@@ -1294,7 +1392,7 @@ impl WorkspaceView {
         if self.scanning {
             return;
         }
-        self.show_center(CenterPane::Candidates);
+        self.attach_knowledge_sub(CenterPane::Candidates, cx);
         let Some(ix) = self.current_material else {
             self.status = "请先选择一份材料".into();
             cx.notify();
@@ -1576,12 +1674,6 @@ impl WorkspaceView {
                 }
             })
             .collect();
-        cx.notify();
-    }
-
-    fn open_plan(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.open_plan = Some(index);
-        self.reload_plan_detail(index, cx);
         cx.notify();
     }
 
@@ -2460,18 +2552,9 @@ impl WorkspaceView {
 
     /// Jump to the material page backing a proposed relation.
     fn open_evidence(&mut self, material_id: &str, page: u32, cx: &mut Context<Self>) {
-        if let Some(ix) = self
-            .materials
-            .iter()
-            .position(|m| m.material.id == material_id)
-        {
-            self.current_material = Some(ix);
-            self.page_index = page.saturating_sub(1);
-            self.show_center(CenterPane::Material);
-            self.load_current_page(cx);
+        self.open_material_at(material_id, page, cx);
+        if self.current_material.is_some() {
             self.status = format!("跳转到第 {page} 页");
-        } else {
-            self.status = "该证据所属材料不在材料库中".into();
         }
         cx.notify();
     }
@@ -2901,7 +2984,7 @@ impl WorkspaceView {
         self.search
             .update(cx, |state, cx| state.set_value(&query, window, cx));
         self.reload(window, cx);
-        self.go_to(WorkspacePage::Knowledge, cx);
+        self.go_to(WorkspacePage::Knowledge, window, cx);
         self.status = if self.rows.is_empty() {
             format!("没有找到与「{query}」相关的概念")
         } else {
@@ -3012,8 +3095,7 @@ impl WorkspaceView {
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(ix, window, cx);
-                                cx.notify();
+                                this.open_concept(ix, window, cx);
                             }))
                     }))
                     .when(self.rows.is_empty(), |this| {
@@ -3098,13 +3180,8 @@ impl WorkspaceView {
                                             .child(format!("{} 页 · {} 块", row.pages, row.blocks)),
                                     ),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.current_material = Some(ix);
-                                this.page_index = 0;
-                                this.hits.clear();
-                                this.active_hit = None;
-                                this.show_center(CenterPane::Material);
-                                this.load_current_page(cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_material(ix, window, cx);
                             }))
                     }))
                     .when(self.materials.is_empty(), |this| {
@@ -3294,7 +3371,8 @@ impl WorkspaceView {
     }
 
     /// 界面偏好落盘。只在用户真的改了布局时调用，渲染路径不写文件。
-    fn persist_ui(&self, cx: &Context<Self>) {
+    fn persist_ui(&mut self, cx: &Context<Self>) {
+        self.sync_active_tab(cx);
         let prefs = prefs::UiPrefs {
             dark: cx.theme().mode.is_dark(),
             nav_visible: self.nav_visible,
@@ -3305,6 +3383,8 @@ impl WorkspaceView {
             },
             nav_width: self.nav_width,
             agent_width: self.agent_width,
+            tabs: self.tabs.iter().map(DocTab::pref).collect(),
+            active_tab: self.active_tab,
         };
         prefs::save(&self.workspace_root, &prefs);
     }
@@ -3989,7 +4069,7 @@ impl WorkspaceView {
                                     .child(format!("{}%", p.percent())),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_plan(ix, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_plan(ix, window, cx)))
             }))
             .into_any_element()
     }
@@ -4710,8 +4790,12 @@ impl WorkspaceView {
                                             Button::new("learner-open-knowledge")
                                                 .xsmall()
                                                 .label("打开知识概念 →")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.go_to(WorkspacePage::Knowledge, cx);
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.go_to(
+                                                        WorkspacePage::Knowledge,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 })),
                                         )
                                         .child(
@@ -5052,8 +5136,7 @@ impl WorkspaceView {
                                                         .iter()
                                                         .position(|r| r.concept.id == concept.id)
                                                     {
-                                                        this.center = CenterPane::Wiki;
-                                                        this.select(ix, window, cx);
+                                                        this.open_concept(ix, window, cx);
                                                     }
                                                     cx.notify();
                                                 }
@@ -6336,9 +6419,14 @@ mod ui_tests {
         let (mut cx, handle, dir) = ui("prefs");
 
         handle
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 view.set_nav_visible(false, cx);
                 view.set_page_mode(PageMode::Edit, cx);
+                view.new_concept.update(cx, |state, cx| {
+                    state.set_value("向量空间", window, cx);
+                });
+                view.create_concept(window, cx);
+                view.open_concept(0, window, cx);
             })
             .unwrap();
 
@@ -6346,15 +6434,32 @@ mod ui_tests {
         assert!(!prefs.nav_visible);
         assert_eq!(prefs.reading, prefs::ReadingMode::Edit);
         assert!(prefs.agent_visible, "untouched panels keep their default");
+        assert_eq!(prefs.tabs.len(), 2, "overview + the open concept");
+        assert_eq!(prefs.active_tab, 1);
+        assert_eq!(prefs.tabs[1].kind, "knowledge");
 
         let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
         let services = Services::at(ws, None).unwrap();
         let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
         reopened
-            .update(&mut cx, |view, _window, _cx| {
+            .update(&mut cx, |view, _window, cx| {
                 assert!(!view.nav_visible, "collapsed nav must survive a restart");
                 assert_eq!(view.page_mode, PageMode::Edit);
                 assert!(view.agent_visible);
+                assert_eq!(view.tabs.len(), 2, "tabs are restored, not just layout");
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+                assert_eq!(view.tabs[1].title, "向量空间");
+                assert!(matches!(
+                    view.tabs[view.active_tab].kind,
+                    TabKind::Knowledge {
+                        concept_id: Some(_)
+                    }
+                ));
+                assert_eq!(view.page, WorkspacePage::Knowledge);
+                assert!(
+                    view.editor.read(cx).value().contains("向量空间"),
+                    "the restored tab loads its concept body"
+                );
             })
             .unwrap();
 
@@ -6367,30 +6472,40 @@ mod ui_tests {
         let (mut cx, handle, dir) = ui("shell");
 
         handle
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 assert_eq!(view.page, WorkspacePage::Overview);
-                assert_eq!(view.tabs, vec![WorkspacePage::Overview]);
+                assert_eq!(view.tabs.len(), 1);
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
 
-                view.go_to(WorkspacePage::Knowledge, cx);
+                view.go_to(WorkspacePage::Knowledge, window, cx);
                 assert_eq!(view.page, WorkspacePage::Knowledge);
                 assert_eq!(view.center, CenterPane::Wiki);
-                assert!(view.tabs.contains(&WorkspacePage::Knowledge));
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Knowledge { .. }))
+                );
 
-                view.go_to(WorkspacePage::Materials, cx);
+                view.go_to(WorkspacePage::Materials, window, cx);
                 assert_eq!(view.center, CenterPane::Material);
-                assert!(view.tabs.contains(&WorkspacePage::Materials));
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Material { .. }))
+                );
 
                 // 关闭当前标签回落到相邻标签，而不是留在空白页。
-                view.close_tab(WorkspacePage::Materials, cx);
-                assert!(!view.tabs.contains(&WorkspacePage::Materials));
+                let active = view.active_tab;
+                let before = view.tabs.len();
+                view.close_tab_at(active, window, cx);
+                assert_eq!(view.tabs.len(), before - 1);
                 assert_eq!(view.page, WorkspacePage::Knowledge);
 
                 // 概览是常驻标签，关不掉。
-                view.close_tab(WorkspacePage::Overview, cx);
-                assert!(view.tabs.contains(&WorkspacePage::Overview));
+                view.close_tab_at(0, window, cx);
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
 
-                // 内部跳转必须同步顶层导航，否则高亮和内容会对不上。
-                view.show_center(CenterPane::Proposals);
+                view.show_center(CenterPane::Proposals, window, cx);
                 assert_eq!(view.page, WorkspacePage::Proposals);
 
                 view.nav_visible = false;
@@ -6402,7 +6517,7 @@ mod ui_tests {
 
         // 每种页面布局都要能画出来，不能因为折叠或空数据 panic。
         handle
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 for page in [
                     WorkspacePage::Overview,
                     WorkspacePage::Knowledge,
@@ -6413,11 +6528,11 @@ mod ui_tests {
                     WorkspacePage::Proposals,
                     WorkspacePage::Settings,
                 ] {
-                    view.go_to(page, cx);
+                    view.go_to(page, window, cx);
                 }
 
                 // 空工作区下，大纲 / 详情 / 上下文 / 导入对话框也要能绘制。
-                view.go_to(WorkspacePage::Materials, cx);
+                view.go_to(WorkspacePage::Materials, window, cx);
                 view.material_panel = MaterialPanel::Detail;
                 view.reader_outline = false;
                 cx.notify();
@@ -6434,6 +6549,140 @@ mod ui_tests {
             })
             .unwrap();
         paint(handle, &mut cx);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文档级标签：两个概念各自记住自己的未保存草稿，切回来不能串。
+    #[test]
+    fn document_tabs_keep_their_own_draft() {
+        let (mut cx, handle, dir) = ui("doctab-draft");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                for title in ["向量空间", "基"] {
+                    view.new_concept.update(cx, |state, cx| {
+                        state.set_value(title, window, cx);
+                    });
+                    view.create_concept(window, cx);
+                }
+                assert_eq!(view.rows.len(), 2);
+
+                view.open_concept(0, window, cx);
+                let a_tab = view.active_tab;
+                let draft = "# 向量空间\n\n这是尚未保存的草稿。\n".to_string();
+                view.editor.update(cx, |state, cx| {
+                    state.set_value(&draft, window, cx);
+                });
+                view.dirty = true;
+
+                view.open_concept(1, window, cx);
+                let b_tab = view.active_tab;
+                assert_ne!(a_tab, b_tab, "different concepts are different tabs");
+                assert_eq!(view.tabs.len(), 3, "overview + two concepts");
+                assert!(!view.dirty, "the second concept is clean");
+                assert_ne!(
+                    view.editor.read(cx).value().to_string(),
+                    draft,
+                    "the draft must not leak into the other concept"
+                );
+
+                view.activate_tab(a_tab, window, cx);
+                assert_eq!(view.editor.read(cx).value().to_string(), draft);
+                assert!(view.dirty, "an unsaved draft still reads as unsaved");
+
+                // 有未保存修改时关闭标签会被拒绝，草稿不会静默消失。
+                let before = view.tabs.len();
+                view.close_tab_at(a_tab, window, cx);
+                assert_eq!(view.tabs.len(), before);
+                assert!(view.status.contains("未保存"));
+
+                view.activate_tab(b_tab, window, cx);
+                assert_ne!(view.editor.read(cx).value().to_string(), draft);
+                assert!(!view.dirty);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 材料标签记住自己的页码；切到概念再切回来仍在同一页。
+    #[test]
+    fn material_tab_keeps_its_page_across_documents() {
+        let (mut cx, handle, dir) = ui("doctab-page");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept.update(cx, |state, cx| {
+                    state.set_value("向量空间", window, cx);
+                });
+                view.create_concept(window, cx);
+                view.import_file(pdf, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let mat_tab = view
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t.kind, TabKind::Material { .. }))
+                    .expect("import opens a material tab");
+                view.activate_tab(mat_tab, window, cx);
+                let pages = view.materials[view.current_material.unwrap()].pages;
+                let target = pages.saturating_sub(1);
+                view.page_index = target;
+
+                view.open_concept(0, window, cx);
+                let concept_tab = view.active_tab;
+                assert!(matches!(
+                    view.tabs[concept_tab].kind,
+                    TabKind::Knowledge { .. }
+                ));
+
+                view.activate_tab(mat_tab, window, cx);
+                assert_eq!(view.page_index, target);
+                assert_eq!(view.page, WorkspacePage::Materials);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 拖拽重排只改顺序，激活标签跟着自己走。
+    #[test]
+    fn tabs_can_be_reordered_without_losing_selection() {
+        let (mut cx, handle, dir) = ui("doctab-move");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                for title in ["A", "B"] {
+                    view.new_concept.update(cx, |state, cx| {
+                        state.set_value(title, window, cx);
+                    });
+                    view.create_concept(window, cx);
+                }
+                view.open_concept(0, window, cx);
+                view.open_concept(1, window, cx);
+                assert_eq!(view.tabs.len(), 3);
+
+                let active_kind = view.tabs[view.active_tab].kind.clone();
+                // 把最后一个标签拖到第 1 位（概览固定在 0）。
+                view.move_tab(2, 1, cx);
+                assert_eq!(view.tabs.len(), 3);
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+                assert_eq!(
+                    view.tabs[view.active_tab].kind, active_kind,
+                    "active tab follows the moved tab, not its old index"
+                );
+
+                // 拖到概览左边会被夹到 1，概览仍然第一个。
+                view.move_tab(1, 0, cx);
+                assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+            })
+            .unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

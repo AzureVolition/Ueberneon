@@ -198,7 +198,7 @@ fn nav_item(
                     .child(count.to_string()),
             )
         })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.go_to(page, cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.go_to(page, window, cx);
         }))
 }

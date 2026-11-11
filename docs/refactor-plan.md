@@ -528,7 +528,6 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 
 ### 14.2 明确未做
 
-- **文档级标签与拖拽重排**：当前标签粒度是工作区；一个概念一个标签、PDF 与 Wiki 并排、标签拖动排序，都要到阅读器重做时再落。
 - **命令面板的键盘上下选择 / Esc 关闭**：目前是输入过滤 + 回车执行第一项 + 点击执行；Esc 未绑定，⌘K 可关闭。
 - **栏宽持久化**：折叠状态与主题已经落盘，但拖拽后的具体像素宽度还没有读回。
 - **全局跨类型搜索**：全局搜索目前把关键词交给概念搜索并跳转知识空间，材料 / 计划 / 学习证据尚未合并进结果。
@@ -628,3 +627,58 @@ apps/desktop/src/app/mod.rs
 ```
 
 `cargo test -p ueberneon-desktop`：43 + 2 + 7 + 3 通过；实际启动窗口正常。
+
+
+---
+
+## 17. 文档级标签与拖拽重排（收尾）
+
+### 17.1 标签的粒度
+
+标签从「工作区」改成「文档」：
+
+| 标签 | 独立状态 |
+|---|---|
+| 概览 / 学习者 / Agent / 提案 / 设置 | 工作区级，各只有一个 |
+| 概念 | 概念 id、子页（页面 / 候选 / 关系）、未保存草稿 |
+| 材料 | 材料 id、页码、缩放由阅读器共享 |
+| 学习计划 | 计划 id、阶段与任务由计划详情重载 |
+
+- 打开同一个概念 / 材料 / 计划会聚焦已有标签，不再开第二个。
+- 当前是空的知识 / 材料 / 计划标签时，选中对象会就地替换，不留下空壳。
+- 关闭激活标签回落到相邻标签；概览固定在最左，不能关闭。
+- **有未保存草稿的标签拒绝关闭**，先保存再关，草稿不会静默消失。
+
+### 17.2 拖拽重排
+
+- 标签支持拖动互换顺序；概览始终在索引 0，拖到它左边会被夹到 1。
+- 激活标签跟着自己走，而不是跟着旧索引。
+- 顺序、激活项、每个标签的页码与子页写入 `<workspace>/.app/ui.json`，重启恢复；
+  对象已删除的标签直接丢弃。
+
+### 17.3 证据
+
+```
+apps/desktop/src/app/shell/tabs.rs         标签渲染 / 拖拽 payload / drop
+apps/desktop/src/app/shell/mod.rs          open_concept / open_material / open_plan
+                                           activate_tab / sync_active_tab / apply_tab
+                                           close_tab_at / move_tab / restore_tabs
+apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
+```
+
+测试：
+
+```
+✓ document_tabs_keep_their_own_draft
+✓ material_tab_keeps_its_page_across_documents
+✓ tabs_can_be_reordered_without_losing_selection
+✓ ui_prefs_survive_a_new_window（标签与激活项恢复）
+✓ shell_navigation_tabs_and_layout_toggles
+```
+
+### 17.4 明确未做
+
+- 标签内的滚动位置、PDF 选区、搜索命中列表不随标签保存（页码会保存）。
+- 标签不能拖出成新窗口，也不支持「全部关闭」「关闭其他」。
+- 概念改名后，已打开标签的标题不会自动刷新（重新打开即可）。
+- 学习计划的子页签状态未持久化（计划详情当前是单页滚动）。

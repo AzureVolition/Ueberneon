@@ -24,6 +24,16 @@ impl Default for ReadingMode {
     }
 }
 
+/// 一个标签的持久化描述。只存稳定 id，不存标题（改名后不该显示旧名字）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabPref {
+    pub kind: String,
+    pub id: Option<String>,
+    pub page: Option<u32>,
+    /// 知识标签正在看哪个子页（wiki / candidates / relations）。
+    pub sub: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -39,6 +49,9 @@ pub struct UiPrefs {
     pub nav_width: f32,
     /// Agent 面板宽度（像素）。
     pub agent_width: f32,
+    /// 打开的标签与当前激活项。空表示首次运行。
+    pub tabs: Vec<TabPref>,
+    pub active_tab: usize,
 }
 
 impl Default for UiPrefs {
@@ -50,6 +63,8 @@ impl Default for UiPrefs {
             reading: ReadingMode::Read,
             nav_width: 232.0,
             agent_width: 340.0,
+            tabs: Vec::new(),
+            active_tab: 0,
         }
     }
 }
@@ -134,6 +149,13 @@ mod tests {
             reading: ReadingMode::Edit,
             nav_width: 260.0,
             agent_width: 380.0,
+            tabs: vec![TabPref {
+                kind: "knowledge".into(),
+                id: Some("c1".into()),
+                page: None,
+                sub: Some("wiki".into()),
+            }],
+            active_tab: 1,
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

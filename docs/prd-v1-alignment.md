@@ -400,8 +400,11 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 命令面板 | ✅ | `app/shell/command_palette.rs`；`cmd_k_opens_and_closes_the_command_palette` |
 | 栏宽持久化 | ✅ | `ResizableState` + `ui.json`；`panel_widths_follow_visible_columns` |
 
-**未做**：文档级标签（含拖拽重排）、跨类型全局搜索、命令面板的上下键/Esc。
-详见 `docs/refactor-plan.md` §14.2。
+| 文档级标签 + 拖拽重排 | ✅ | `shell/mod.rs`：`open_concept` / `activate_tab` / `move_tab`；`document_tabs_keep_their_own_draft` |
+| 标签持久化 | ✅ | `prefs::TabPref`；`ui_prefs_survive_a_new_window` |
+
+**未做**：跨类型全局搜索、命令面板的上下键/Esc、标签拖出成新窗口。
+详见 `docs/refactor-plan.md` §17.4。
 
 ### UI-2-A 知识与学习者详情（Phase 2）✅ 已完成
 
@@ -429,6 +432,20 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 **未做**：拖拽导入、EPUB/Markdown 解析、标注与笔记、缩放持久化。
 详见 `docs/refactor-plan.md` §16.2。
+
+### UI-4-A 文档级标签 ✅ 已完成
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 概念 / 材料 / 计划各自成标签 | ✅ | `TabKind`、`open_concept` / `open_material` / `open_plan` |
+| 每标签保留页码与子页 | ✅ | `DocTab.page_index` / `sub`；`material_tab_keeps_its_page_across_documents` |
+| 每标签保留未保存草稿 | ✅ | `sync_active_tab` / `apply_tab`；`document_tabs_keep_their_own_draft` |
+| 拖拽重排 | ✅ | `tabs.rs` 的 `on_drag` / `on_drop`；`tabs_can_be_reordered_without_losing_selection` |
+| 标签持久化 | ✅ | `prefs::TabPref`；`ui_prefs_survive_a_new_window` |
+| 脏标签拒绝关闭 | ✅ | `close_tab_at` 的状态与测试 |
+
+**未做**：滚动位置 / 选区 / 命中列表随标签保存、拖出成新窗口、概念改名刷新标签标题。
+详见 `docs/refactor-plan.md` §17.4。
 
 ---
 
