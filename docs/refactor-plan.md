@@ -749,6 +749,12 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
   Agent 能读到并引用。只写 `content` 为空的页块，文字层绝不被覆盖；
   `document_blocks_fts_au` 触发器负责重建索引，Agent 侧零改动。
 - **长目录默认折叠**：超过 12 项的目录首次打开只展开包含当前页的一级分支。
+- **字符几何归渲染侧**（见 `docs/changes/2026-11-11-page-chars-cache.md`）：
+  上一轮把字符盒塞进 `material::PageText`，于是它只在 OCR 分支有值；页块一旦被回填，
+  `page_text` 走文字层分支返回空 chars，**扫描页重新打开就丢字符盒**（且
+  `pNNNN.chars.json` 会被写入空数组并长期命中，所以是每次打开都发生）。
+  修法是删而不是加：`PageText` 只描述「文本 + 行几何」，字符级几何回到页面缓存，
+  由 `reader::ocr_page_chars`（缓存优先）提供给选区。一个数据一个拥有者。
 - **OCR 加固**（三个独立小步，见 `docs/changes/2026-11-11-ocr-hardening.md`）：
   ① `chars_are_plausible` —— 字符框先自证合理（数量/单调/覆盖度/在行框内），
   不通过就丢弃、下游退回均分，把「映射错了」从静默变成可见；
@@ -808,6 +814,8 @@ crates/material/src/tests.rs
   ✓ page_text_falls_back_to_ocr_and_backfills_the_block
 crates/page_ocr/src/lib.rs
   ✓ implausible_char_boxes_are_rejected
+apps/desktop/src/reader.rs
+  ✓ cached_ocr_geometry_comes_back_without_a_model（回归：回填后字符盒仍在）
 crates/storage/src/store.rs
   ✓ replace_block_content_honours_the_only_if_empty_flag
 apps/desktop/src/reader.rs

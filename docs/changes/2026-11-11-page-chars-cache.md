@@ -4,7 +4,7 @@
 - 分支：`agent/page-chars-cache`
 - worktree：`.worktrees/page-chars-cache`
 - 日期：2026-11-11
-- 状态：**计划阶段，待 plan-review**
+- 状态：已实现（4 commit，测试全绿）
 
 ---
 
@@ -155,4 +155,47 @@ cargo check -p ueberneon
 
 ## 9. 执行记录
 
-（实现后填写）
+### commit
+
+| commit | 内容 |
+|---|---|
+| `b663fc5` | `docs(scope)` 第一版计划（两个机制，被评审否掉） |
+| `be30da6` | `docs(scope)` 按评审结论修订（改为删抽象） |
+| `68f18aa` | `refactor(material)` `PageText` 删 `chars` / `PageChar` |
+| `a28de2f` | `fix(desktop)` 字符盒回到渲染侧 + `ocr_page_chars` 可测落点 + 回归测试 |
+| 本提交 | docs：refactor-plan §18、prd §六、§执行记录 |
+
+评审报告：`docs/reviews/2026-11-11-page-chars-cache-plan.md`（2 blocker / 7 concern / 2 suggestion）。
+
+### 与计划的偏差
+
+1. **评审前两个目标（`page_chars` + `text_source`）全部取消**，改为删 `PageText.chars`。
+   评审给的两条 blocker 站得住：两个机制解同一个问题、`text_source` 没有生产读者。
+2. 评审的 #10 让我发现另一件事：`page_chars` 走 `load_ocr_page` → 经 `prepare()`，
+   会 `remove_dir_all` + 抢全局锁，「只读缓存」是错的说法。这也是我放弃它的原因之一。
+3. **多加了一步计划里没有的**：`reader::ocr_page_chars`。理由是要修的行为
+   （「回填后字符盒还在吗」）原先内联在 UI 加载闭包里，任何测试都够不着；
+   评审 #7 说的正是这一点。把它抽成函数后，回归测试不依赖模型即可断言。
+4. 失败语义按 §4 落地：字符路径拿不到 → 空（页面照常渲染）；文本路径 → `Err` 逐层上报，
+   UI 记日志。没有新增静默吞错点。
+
+### 测试
+
+```
+cargo test -p ueberneon-material                        20 passed
+cargo test -p ueberneon-desktop --bin ueberneon-desktop 73 passed
+cargo test -p ueberneon-desktop --test page_ocr_smoke        3 passed
+cargo test -p ueberneon-desktop --test page_ocr_citation     1 passed
+cargo check -p ueberneon-desktop / -p ueberneon               通过
+```
+
+回归测试 `cached_ocr_geometry_comes_back_without_a_model` 断言：缓存里有第 3 页的
+字符几何（1-based 写入）时，`ocr_page` 与 `ocr_page_chars` 都能取到，且坐标按显示宽度
+缩放；换成没有缓存的第 4 页返回空——同时锁住 1-based/0-based 换算。
+
+### 未做
+
+- **来源标记**（`text_source`）按评审意见删除，等有真实读者（例如回答里标注
+  「本页文字来自 OCR」）再单独做，且届时让构造器强制传来源，而不是给默认值。
+- 没有 UI 手动验证（需要 GPUI 窗口）。修复点已由上述单测覆盖；
+  按 `AGENTS.md` 的口径，这条能力标 `✅` 的依据是单测而不是手工点一遍。

@@ -471,6 +471,7 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | OCR 字符级位置（CTC 时序） | ✅ | `ctc_decode_spans` / `DetBox::crop_span_to_page`；`char_boxes_are_ink_aware_not_an_even_split` |
 | 扫描页可检索/可引用（OCR 回填页块） | ✅ | `Store::replace_block_content` / `MaterialService::fill_page_text_from_ocr`；`ocr_of_a_scanned_page_becomes_searchable_and_citable` |
 | 页文本统一入口（文字层 → OCR） | ✅ | `MaterialService::page_text` + `OcrPageProvider`；`page_text_falls_back_to_ocr_and_backfills_the_block` |
+| 扫描页字符盒在回填后仍可用 | ✅ | `reader::ocr_page_chars`（缓存优先，不经 `page_text`）；`cached_ocr_geometry_comes_back_without_a_model` |
 | 字符框自证不合理时退回均分 | ✅ | `chars_are_plausible`；`implausible_char_boxes_are_rejected` |
 | 长目录默认折叠 | ✅ | `default_collapsed`；`long_outlines_only_expand_the_current_branch_by_default` |
 
