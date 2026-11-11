@@ -24,3 +24,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 ueberneon-ocr = { path = "../../crates/ocr" }
 ueberneon-verify = { path = "../../crates/verify" }
 rfd = "0.17"
+
+[dev-dependencies]
+# `TestAppContext` / `#[gpui::test]` live behind this feature. Cargo unifies
+# features per build, so a plain `cargo build` of the app does not get it; only
+# `cargo test` does.
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

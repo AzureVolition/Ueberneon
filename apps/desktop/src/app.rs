@@ -38,7 +38,7 @@ use ueberneon_verify::{SympyVerifier, Verifier};
 
 use crate::reader::{self, Pos, Selection};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CenterPane {
     Wiki,
     Material,
@@ -162,7 +162,20 @@ pub struct Services {
 
 impl Services {
     pub fn local(pending_import: Option<PathBuf>) -> anyhow::Result<Self> {
-        let workspace = ueberneon_storage::filesystem::Workspace::default_local()?;
+        Self::at(
+            ueberneon_storage::filesystem::Workspace::default_local()?,
+            pending_import,
+        )
+    }
+
+    /// Services over an explicit workspace.
+    ///
+    /// Exists so tests (and a future "open another profile" path) do not have to
+    /// touch `~/.ueberneon/knowledge-os`.
+    pub fn at(
+        workspace: ueberneon_storage::filesystem::Workspace,
+        pending_import: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
         // Reconcile any orphan page file left by a crash between the atomic
@@ -323,23 +336,22 @@ pub struct WorkspaceView {
 }
 
 impl WorkspaceView {
-    pub fn new(
-        services: Services,
-        editor: Entity<TextareaState>,
-        search: Entity<InputState>,
-        new_concept: Entity<InputState>,
-        new_prereq: Entity<InputState>,
-        import_path: Entity<InputState>,
-        material_search: Entity<InputState>,
-        chat_input: Entity<InputState>,
-        evidence_input: Entity<InputState>,
-        plan_goal_input: Entity<InputState>,
-        plan_material_query: Entity<InputState>,
-        note_title_input: Entity<InputState>,
-        note_content_input: Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Input states need a `Window`, so they are created here rather than by
+        // the caller — one construction path for the app and for tests.
+        let editor = cx.new(|cx| TextareaState::new(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let new_concept = cx.new(|cx| InputState::new(window, cx));
+        let new_prereq = cx.new(|cx| InputState::new(window, cx));
+        let import_path = cx.new(|cx| InputState::new(window, cx));
+        let material_search = cx.new(|cx| InputState::new(window, cx));
+        let chat_input = cx.new(|cx| InputState::new(window, cx));
+        let evidence_input = cx.new(|cx| InputState::new(window, cx));
+        let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
+        let plan_material_query = cx.new(|cx| InputState::new(window, cx));
+        let note_title_input = cx.new(|cx| InputState::new(window, cx));
+        let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
+
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
         let mut view = Self {
@@ -5356,42 +5368,300 @@ fn shellexpand_home(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Build the input states (they need a `Window`) and then the view.
+/// Build the view entity for a window.
+///
+/// The input states are created by `WorkspaceView::new` (they need a `Window`),
+/// so a test can build the same view with one call instead of replicating the
+/// twelve `cx.new(...)` lines.
 pub fn build(
     services: Services,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::Entity<WorkspaceView> {
-    let editor = cx.new(|cx| TextareaState::new(window, cx));
-    let search = cx.new(|cx| InputState::new(window, cx));
-    let new_concept = cx.new(|cx| InputState::new(window, cx));
-    let new_prereq = cx.new(|cx| InputState::new(window, cx));
-    let import_path = cx.new(|cx| InputState::new(window, cx));
-    let material_search = cx.new(|cx| InputState::new(window, cx));
-    let chat_input = cx.new(|cx| InputState::new(window, cx));
-    let evidence_input = cx.new(|cx| InputState::new(window, cx));
-    let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
-    let plan_material_query = cx.new(|cx| InputState::new(window, cx));
-    let note_title_input = cx.new(|cx| InputState::new(window, cx));
-    let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
+    cx.new(|cx| WorkspaceView::new(services, window, cx))
+}
 
-    cx.new(|cx| {
-        WorkspaceView::new(
-            services,
-            editor,
-            search,
-            new_concept,
-            new_prereq,
-            import_path,
-            material_search,
-            chat_input,
-            evidence_input,
-            plan_goal_input,
-            plan_material_query,
-            note_title_input,
-            note_content_input,
-            window,
-            cx,
-        )
-    })
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    // `app.rs` does `use gpui_kit::*;`, which brings gpui's own `test` proc macro
+    // into scope and shadows the built-in `#[test]` — writing `#[test]` then
+    // expands gpui's macro, which emits `#[test]`, which expands again. An
+    // explicit import outranks a glob, so `#[test]` means the real one again.
+    use std::prelude::v1::test;
+
+    const SAMPLE_PDF: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/sample-cjk.pdf"
+    );
+
+    type Ui = (
+        gpui::TestAppContext,
+        gpui::WindowHandle<WorkspaceView>,
+        PathBuf,
+    );
+
+    /// A real `WorkspaceView` over a throwaway workspace, in a test window.
+    ///
+    /// GPUI's `TestAppContext` supplies a mock platform, so no display is needed.
+    fn ui(label: &str) -> Ui {
+        let mut cx = gpui::TestAppContext::single();
+        let dir = std::env::temp_dir().join(format!(
+            "ueberneon-ui-{label}-{}",
+            ueberneon_storage::Store::next_id("t")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        cx.update(gpui_kit::init);
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let services = Services::at(ws, None).unwrap();
+        let handle = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+        (cx, handle, dir)
+    }
+
+    fn index_of(view: &WorkspaceView, material_id: &str) -> usize {
+        view.materials
+            .iter()
+            .position(|m| m.material.id == material_id)
+            .unwrap_or_else(|| panic!("material {material_id} not in the list"))
+    }
+
+    /// Import runs on a background thread and reports back through the entity.
+    /// The `importing` guard is what stops a second click from starting a second
+    /// parse of the same file.
+    #[test]
+    fn importing_is_guarded_and_completes_into_the_material_list() {
+        let (mut cx, handle, dir) = ui("import");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                assert!(!view.importing, "idle to begin with");
+
+                view.import_file(pdf.clone(), cx);
+                assert!(view.importing, "import must raise the guard immediately");
+
+                // A second click while the first is in flight is refused rather
+                // than starting a second parse.
+                view.import_file(pdf.clone(), cx);
+                assert!(
+                    view.status.contains("还在导入"),
+                    "second import should be refused, got {:?}",
+                    view.status
+                );
+            })
+            .unwrap();
+
+        // Drives the background import and the completion callback.
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(!view.importing, "guard must be cleared on completion");
+                assert_eq!(view.materials.len(), 1, "material list was not reloaded");
+                assert_eq!(
+                    view.center,
+                    CenterPane::Material,
+                    "a fresh import should open the reader"
+                );
+                assert!(view.page_index == 0);
+                assert!(
+                    view.materials[0].pages > 0,
+                    "parsed pages should be reported to the UI"
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression for "search in book A, click a hit from book B, land on page N
+    /// of book A": the jump must follow the hit's material, not the open one.
+    #[test]
+    fn jumping_to_a_hit_switches_to_the_materials_book() {
+        let (mut cx, handle, dir) = ui("jump");
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let store = view.material.store();
+                let (a, _) = store
+                    .create_material(
+                        "mat-a",
+                        "第一本",
+                        "pdf",
+                        ueberneon_storage::store::MaterialVersionInput {
+                            original_path: "materials/originals/mat-a/original.pdf",
+                            file_name: "a.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "aaa",
+                        },
+                    )
+                    .unwrap();
+                let (b, b_version) = store
+                    .create_material(
+                        "mat-b",
+                        "第二本",
+                        "pdf",
+                        ueberneon_storage::store::MaterialVersionInput {
+                            original_path: "materials/originals/mat-b/original.pdf",
+                            file_name: "b.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "bbb",
+                        },
+                    )
+                    .unwrap();
+                // Page 7 holds the only searchable text.
+                let run = store
+                    .start_processing_run(&b_version.id, "test", None)
+                    .unwrap();
+                store
+                    .add_block(
+                        &run,
+                        "page",
+                        Some("第二章 特征值：Av = λv 是本页的核心。"),
+                        r#"{"type":"pdf","page":7}"#,
+                        0,
+                    )
+                    .unwrap();
+
+                view.reload_materials(cx);
+                let a_ix = index_of(view, &a.id);
+                let b_ix = index_of(view, &b.id);
+
+                // Reading book A, where the search box is.
+                view.current_material = Some(a_ix);
+                view.page_index = 0;
+
+                // The hit belongs to book B.
+                view.hits = view.material.search_hits_in(&b.id, "特征值", 10).unwrap();
+                assert_eq!(view.hits.len(), 1);
+                assert_eq!(view.hits[0].page, Some(7));
+
+                view.jump_to_hit(0, cx);
+
+                assert_eq!(
+                    view.current_material,
+                    Some(b_ix),
+                    "the jump must switch to the hit's material"
+                );
+                assert_eq!(view.page_index, 6, "1-based page 7 is index 6");
+                assert_eq!(view.active_hit, Some(0));
+                assert_eq!(
+                    view.materials[b_ix].material.id, b.id,
+                    "sanity: we are on book B"
+                );
+            })
+            .unwrap();
+
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reader's search box is a *material* search. A hit only carries a page
+    /// number, so a global search would offer pages from other books.
+    #[test]
+    fn material_search_only_returns_hits_from_the_open_material() {
+        let (mut cx, handle, dir) = ui("scoped-search");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let store = view.material.store();
+                for (id, title, sha) in [("mat-a", "第一本", "aaa"), ("mat-b", "第二本", "bbb")]
+                {
+                    let (_, version) = store
+                        .create_material(
+                            id,
+                            title,
+                            "pdf",
+                            ueberneon_storage::store::MaterialVersionInput {
+                                original_path: "materials/originals/x/original.pdf",
+                                file_name: "x.pdf",
+                                mime_type: Some("application/pdf"),
+                                file_size: 1,
+                                sha256: sha,
+                            },
+                        )
+                        .unwrap();
+                    let run = store
+                        .start_processing_run(&version.id, "test", None)
+                        .unwrap();
+                    store
+                        .add_block(
+                            &run,
+                            "page",
+                            Some(&format!("{title} 里提到了特征值。")),
+                            r#"{"type":"pdf","page":1}"#,
+                            0,
+                        )
+                        .unwrap();
+                }
+
+                view.reload_materials(cx);
+                let a_ix = index_of(view, "mat-a");
+                view.current_material = Some(a_ix);
+
+                view.material_search
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.run_material_search(cx);
+
+                assert_eq!(
+                    view.hits.len(),
+                    1,
+                    "only the open material's block may match"
+                );
+                assert_eq!(view.hits[0].material_id, "mat-a");
+
+                // Opening the other book finds its own block instead.
+                view.current_material = Some(index_of(view, "mat-b"));
+                view.run_material_search(cx);
+                assert_eq!(view.hits.len(), 1);
+                assert_eq!(view.hits[0].material_id, "mat-b");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `save_page` writes the body through the service and bumps the version the
+    /// row shows — the two must not drift.
+    #[test]
+    fn saving_the_editor_bumps_the_page_version() {
+        let (mut cx, handle, dir) = ui("save");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.create_concept(window, cx);
+                assert_eq!(view.rows.len(), 1, "concept should be created");
+                assert_eq!(view.rows[0].page.as_ref().map(|p| p.version), Some(1));
+
+                view.editor.update(cx, |state, cx| {
+                    state.set_value("# 特征值\n\n新内容", window, cx)
+                });
+                view.dirty = true;
+                view.save_page(cx);
+
+                assert!(!view.dirty, "a successful save clears the dirty flag");
+                assert_eq!(
+                    view.rows[0].page.as_ref().map(|p| p.version),
+                    Some(2),
+                    "the row must show the version the store produced"
+                );
+                let page = view.rows[0].page.clone().unwrap();
+                assert!(
+                    view.knowledge
+                        .get_page_content(&page.id)
+                        .unwrap()
+                        .contains("新内容")
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

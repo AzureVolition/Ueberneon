@@ -1,4 +1,5 @@
 //! UeberNeon — desktop entry point.
+
 //!
 //! Phase 1: a working local knowledge workbench.
 //!
