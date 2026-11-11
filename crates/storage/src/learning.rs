@@ -36,12 +36,10 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Integer percentage. A plan with no tasks reads as 0% rather than
+    /// dividing by zero.
     pub fn percent(self) -> u32 {
-        if self.total == 0 {
-            0
-        } else {
-            (self.done * 100 / self.total) as u32
-        }
+        (self.done * 100).checked_div(self.total).unwrap_or(0) as u32
     }
 
     pub fn is_complete(self) -> bool {

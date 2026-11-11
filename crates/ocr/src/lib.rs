@@ -100,13 +100,13 @@ pub fn backend_arc() -> Result<std::sync::Arc<dyn FormulaRecognizer>, FormulaOcr
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if let Some(slot) = state.as_ref() {
-        if slot.key == key {
-            return match &slot.backend {
-                Ok(b) => Ok(b.clone()),
-                Err(e) => Err(e.clone()),
-            };
-        }
+    if let Some(slot) = state.as_ref()
+        && slot.key == key
+    {
+        return match &slot.backend {
+            Ok(b) => Ok(b.clone()),
+            Err(e) => Err(e.clone()),
+        };
     }
     // Explicit configuration wins; otherwise fall back to the model found in the
     // default locations. The legacy implementation only looked at the app's
@@ -221,22 +221,22 @@ pub fn discover_models() -> Vec<DiscoveredModel> {
         }
     }
     // UEBERNEON_FORMULA_DIR 可能直接指向模型目录本身(而非父目录)。
-    if let Some(dir) = configured_model_dir() {
-        if dir.join("manifest.json").is_file() {
-            let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-            if seen.insert(canonical) {
-                let name = fs::read_to_string(dir.join("manifest.json"))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
-                    .unwrap_or_else(|| {
-                        dir.file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("unnamed")
-                            .to_string()
-                    });
-                out.push(DiscoveredModel { name, dir });
-            }
+    if let Some(dir) = configured_model_dir()
+        && dir.join("manifest.json").is_file()
+    {
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if seen.insert(canonical) {
+            let name = fs::read_to_string(dir.join("manifest.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .unwrap_or_else(|| {
+                    dir.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("unnamed")
+                        .to_string()
+                });
+            out.push(DiscoveredModel { name, dir });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -430,11 +430,11 @@ fn decode_bpe_ids(ids: &[i64], tokens: &[String], special: &HashSet<String>) -> 
         if tok == "Ġ" {
             continue;
         }
-        if let Some(hex) = tok.strip_prefix("<0x").and_then(|s| s.strip_suffix('>')) {
-            if let Ok(b) = u8::from_str_radix(hex, 16) {
-                out.push(b as char);
-                continue;
-            }
+        if let Some(hex) = tok.strip_prefix("<0x").and_then(|s| s.strip_suffix('>'))
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b as char);
+            continue;
         }
         for c in tok.chars() {
             match c {
@@ -730,10 +730,7 @@ pub fn cleanup_latex(raw: &str) -> String {
             prev_space = false;
         }
     }
-    let trimmed = squeezed
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c == '，' || c == ',')
-        .trim();
+    let trimmed = squeezed.trim().trim_end_matches(['.', '，', ',']).trim();
     trimmed.to_string()
 }
 

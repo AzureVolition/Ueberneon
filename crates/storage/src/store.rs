@@ -1941,18 +1941,17 @@ impl Store {
         Ok(rows)
     }
 
+    /// Hybrid search over every material's blocks (used by the Agent context).
+    pub fn search_block_hits(&self, query: &str, limit: usize) -> Result<Vec<BlockHit>> {
+        self.search_block_hits_in(None, query, limit)
+    }
+
     /// Hybrid full-text search over material blocks.
     ///
     /// * query length >= [`FTS_MIN_CHARS`] → FTS5 trigram, BM25 ranked, snippet
     ///   with `[highlight]`.
     /// * shorter → `LIKE`. This is not an optimisation fallback: trigram
     ///   **cannot** match a 2-character CJK term at all.
-    /// Hybrid search over every material's blocks (used by the Agent context).
-    pub fn search_block_hits(&self, query: &str, limit: usize) -> Result<Vec<BlockHit>> {
-        self.search_block_hits_in(None, query, limit)
-    }
-
-    /// Same search, optionally restricted to one material.
     ///
     /// `Some(material_id)` is what the reader's search bar wants: a hit carries
     /// only a page number, which is meaningless without knowing which book it

@@ -255,7 +255,7 @@ fn search_returns_page_and_snippet_for_navigation() {
         assert!(!hit.snippet.is_empty(), "hit without snippet is useless");
         assert!(hit.block.id == hit.block.id, "block id must be present");
     }
-    assert_eq!(report.reused, false);
+    assert!(!report.reused);
 
     // A 2-char CJK query must not error even when trigram cannot match it.
     assert!(service.search_hits("线性", 10).is_ok());

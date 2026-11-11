@@ -1590,6 +1590,12 @@ impl WorkspaceView {
     ///
     /// Deliberately does *not* write the Wiki — the output is a proposal the
     /// user reviews. A model-written derivation must never appear as fact.
+    ///
+    /// `clippy::await_holding_lock` is allowed on purpose: the verifier guard is
+    /// held across the curation `.await` so that no second run can grab the
+    /// SymPy sidecar midway. It is the only handle this task takes, so it cannot
+    /// deadlock against itself.
+    #[allow(clippy::await_holding_lock)]
     fn deep_curate(&mut self, cx: &mut Context<Self>) {
         if self.deepening {
             return;
@@ -1629,6 +1635,12 @@ impl WorkspaceView {
                         // Verification runs inside the same blocking task: SymPy
                         // checks are fast, and serialising them avoids two
                         // concurrent simplify() calls fighting over one sidecar.
+                        //
+                        // The guard is deliberately held across the `.await`
+                        // below (clippy::await_holding_lock): the whole point is
+                        // that no second curation can grab the verifier midway.
+                        // Nothing else on this task can deadlock on it, and the
+                        // task owns the only handle it takes.
                         let mut guard = verifier
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1843,12 +1855,11 @@ impl WorkspaceView {
                             &ContextOptions::default(),
                         )
                         .await
-                        .map(|reply| {
+                        .inspect(|reply| {
                             // Persist the turn only after a successful answer.
                             if let Some(session) = &session {
-                                let _ = chat::save_turn(&store, session, &question, &reply);
+                                let _ = chat::save_turn(&store, session, &question, reply);
                             }
-                            reply
                         })
                     })
                 })
@@ -1950,14 +1961,11 @@ impl WorkspaceView {
             return;
         };
         let candidate = row.candidate.clone();
-        let pages = match self
+        let pages = self
             .material
             .store()
             .candidate_evidence_pages(&candidate.id)
-        {
-            Ok(pages) => pages,
-            Err(_) => Vec::new(),
-        };
+            .unwrap_or_default();
         match self.knowledge.promote_candidate(&candidate, &pages) {
             Ok((concept, page)) => {
                 self.status = format!("已沉淀「{}」→ Wiki v{}", concept.title, page.version);
@@ -2955,7 +2963,7 @@ impl WorkspaceView {
                                             .child(if stale {
                                                 "页面已变更".to_string()
                                             } else {
-                                                format!("{}", row.proposal_type)
+                                                row.proposal_type.to_string()
                                             }),
                                     )
                                     .child(
@@ -4320,24 +4328,23 @@ impl WorkspaceView {
                                                     (&material_id, page)
                                                 {
                                                     this.open_evidence(mid, page, cx);
-                                                } else if let Some(cid) = &concept_id {
-                                                    if let Ok(Some(concept)) =
+                                                } else if let Some(cid) = &concept_id
+                                                    && let Ok(Some(concept)) =
                                                         this.knowledge.get_concept(cid)
+                                                {
+                                                    this.status = format!(
+                                                        "回答引用了 Wiki 概念「{}」",
+                                                        concept.title
+                                                    );
+                                                    if let Some(ix) = this
+                                                        .rows
+                                                        .iter()
+                                                        .position(|r| r.concept.id == concept.id)
                                                     {
-                                                        this.status = format!(
-                                                            "回答引用了 Wiki 概念「{}」",
-                                                            concept.title
-                                                        );
-                                                        if let Some(ix) =
-                                                            this.rows.iter().position(|r| {
-                                                                r.concept.id == concept.id
-                                                            })
-                                                        {
-                                                            this.center = CenterPane::Wiki;
-                                                            this.select(ix, window, cx);
-                                                        }
-                                                        cx.notify();
+                                                        this.center = CenterPane::Wiki;
+                                                        this.select(ix, window, cx);
                                                     }
+                                                    cx.notify();
                                                 }
                                             }))
                                     }),

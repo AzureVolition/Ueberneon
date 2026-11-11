@@ -184,7 +184,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_stops_at_the_size_limit() {
-        let url = serve_once(body_response(&vec![b'x'; 100]));
+        let url = serve_once(body_response(&[b'x'; 100]));
         let client = http_client();
         let err = download_bytes_limited(&client, &url, 10).await.unwrap_err();
         assert!(

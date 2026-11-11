@@ -119,36 +119,36 @@ pub fn build_context(
     }
 
     // 1. The page the user is reading (or the selection, which is more precise).
-    if let (Some(material_id), Some(page)) = (&focus.material_id, focus.page) {
-        if sources.len() < options.max_sources {
-            // Only this page's blocks: loading the whole book to pick one page
-            // out of it was the most expensive thing the chat path did.
-            let text = store
-                .blocks_in_page(material_id, page)?
-                .into_iter()
-                .filter_map(|b| b.content)
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let snippet = focus
-                .selection
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(text);
-            if !snippet.trim().is_empty() {
-                sources.push(ContextSource {
-                    index: sources.len() + 1,
-                    kind: SourceKind::MaterialPage,
-                    title: format!(
-                        "{} 第 {} 页（当前阅读）",
-                        focus.material_title.as_deref().unwrap_or("材料"),
-                        page
-                    ),
-                    snippet: truncate_chars(&snippet, options.max_snippet_chars),
-                    material_id: Some(material_id.clone()),
-                    page: Some(page),
-                    concept_id: None,
-                });
-            }
+    if let (Some(material_id), Some(page)) = (&focus.material_id, focus.page)
+        && sources.len() < options.max_sources
+    {
+        // Only this page's blocks: loading the whole book to pick one page
+        // out of it was the most expensive thing the chat path did.
+        let text = store
+            .blocks_in_page(material_id, page)?
+            .into_iter()
+            .filter_map(|b| b.content)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let snippet = focus
+            .selection
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(text);
+        if !snippet.trim().is_empty() {
+            sources.push(ContextSource {
+                index: sources.len() + 1,
+                kind: SourceKind::MaterialPage,
+                title: format!(
+                    "{} 第 {} 页（当前阅读）",
+                    focus.material_title.as_deref().unwrap_or("材料"),
+                    page
+                ),
+                snippet: truncate_chars(&snippet, options.max_snippet_chars),
+                material_id: Some(material_id.clone()),
+                page: Some(page),
+                concept_id: None,
+            });
         }
     }
 
@@ -420,10 +420,11 @@ pub fn parse_citations(answer: &str) -> Vec<usize> {
             }
             if valid && j < chars.len() && chars[j] == ']' && !body.trim().is_empty() {
                 for part in body.split(',') {
-                    if let Ok(n) = part.trim().parse::<usize>() {
-                        if n >= 1 && !out.contains(&n) {
-                            out.push(n);
-                        }
+                    if let Ok(n) = part.trim().parse::<usize>()
+                        && n >= 1
+                        && !out.contains(&n)
+                    {
+                        out.push(n);
                     }
                 }
                 i = j + 1;
@@ -585,7 +586,7 @@ pub fn keywords(text: &str) -> Vec<String> {
         for token in piece.split_whitespace() {
             let token = token.trim();
             let chars = token.chars().count();
-            if chars >= 2 && chars <= 12 && !out.iter().any(|e| e == token) {
+            if (2..=12).contains(&chars) && !out.iter().any(|e| e == token) {
                 out.push(token.to_string());
             }
         }

@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn rects_merge_per_line() {
-        let pages = vec![page(0, grid())];
+        let pages = [page(0, grid())];
         let sel = Selection {
             start: Pos { page: 0, ch: 0 },
             end: Pos { page: 0, ch: 9 },
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn rects_only_cover_the_selected_part() {
-        let pages = vec![page(0, grid())];
+        let pages = [page(0, grid())];
         let sel = Selection {
             start: Pos { page: 0, ch: 1 },
             end: Pos { page: 0, ch: 2 },
@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn rects_are_clipped_to_their_own_page() {
-        let pages = vec![page(0, grid()), page(1, grid())];
+        let pages = [page(0, grid()), page(1, grid())];
         let sel = Selection::new(Pos { page: 0, ch: 0 }, Pos { page: 1, ch: 3 });
         assert!(!selection_rects(&pages[0], &sel).is_empty());
         assert!(!selection_rects(&pages[1], &sel).is_empty());

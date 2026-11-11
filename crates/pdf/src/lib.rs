@@ -413,7 +413,9 @@ impl Pdfium {
         };
         let len = (written as usize).min(buf.len());
         let units: Vec<u16> = buf[..len]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
@@ -441,6 +443,9 @@ impl Pdfium {
         page_index: u32,
         scale: f32,
     ) -> Result<Vec<u8>, PdfiumError> {
+        // `max(…).min(…)` rather than `clamp`: `f32::clamp` returns NaN for a
+        // NaN input, and a NaN scale would propagate into the bitmap dimensions.
+        #[allow(clippy::manual_clamp)]
         let scale = scale.max(0.25).min(8.0);
         let (width_pt, height_pt) = self.page_size(doc, page_index)?;
         let width = ((width_pt as f64 * scale as f64).round().max(1.0)) as c_int;
@@ -479,7 +484,7 @@ impl Pdfium {
 
             // BGRx → RGB(去掉未用的 X 通道,PNG 更小、编码更快)
             let mut rgb = Vec::with_capacity(buffer.len() / 4 * 3);
-            for px in buffer.chunks_exact(4) {
+            for px in buffer.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&[px[2], px[1], px[0]]);
             }
             encode_png(width as u32, height as u32, rgb)

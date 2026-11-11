@@ -401,9 +401,9 @@ async fn complete(provider: &dyn llm::Provider, request: &llm::Request) -> Resul
         .map_err(|e| anyhow::anyhow!("模型请求失败: {e}"))?;
     let mut out = String::new();
     while let Some(chunk) = stream.next().await {
-        match chunk.map_err(|e| anyhow::anyhow!("模型返回错误: {e}"))? {
-            llm::Chunk::Text(text) => out.push_str(&text),
-            _ => {}
+        if let llm::Chunk::Text(text) = chunk.map_err(|e| anyhow::anyhow!("模型返回错误: {e}"))?
+        {
+            out.push_str(&text)
         }
     }
     if out.trim().is_empty() {
