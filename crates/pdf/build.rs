@@ -6,7 +6,10 @@
 //   pdfium-mac-arm64.tgz,校验 SHA-256 后解压缓存到
 //   $CARGO_HOME/ueberneon-pdfium/7961/,并复制到 OUT_DIR 供 include_bytes 嵌入。
 //
-// v1 仅支持 macOS arm64;其它 target 构建时直接报错。
+// 只有 macOS arm64 会自动下载并内嵌。其它 target 不内嵌、也不报错:
+// 编译继续,运行时通过 PDFIUM_LIB_PATH 指定动态库;没指定就给出明确错误。
+// 这样 Linux/CI 至少能 `cargo check`(此前 build.rs 直接 panic,整个 workspace
+// 在非 macOS 上根本无法编译)。
 
 use std::env;
 use std::fs;
@@ -23,14 +26,13 @@ const MIN_BYTES: u64 = 1_000_000;
 fn main() {
     println!("cargo:rerun-if-env-changed=PDFIUM_BUNDLE_LIB");
     println!("cargo:rerun-if-env-changed=PDFIUM_BUILD_CACHE_DIR");
+    println!("cargo:rerun-if-env-changed=TARGET");
+
+    // 让 `#[cfg(ueberneon_pdfium_embedded)]` 不被当作 unknown cfg 警告。
+    println!("cargo:rustc-check-cfg=cfg(ueberneon_pdfium_embedded)");
 
     let target = env::var("TARGET").unwrap_or_default();
-    if target != "aarch64-apple-darwin" {
-        panic!(
-            "ueberneon-pdf 的 PDFium 支持目前仅限 macOS arm64 \
-             (TARGET=aarch64-apple-darwin),当前 TARGET={target}"
-        );
-    }
+    let auto_embed = target == "aarch64-apple-darwin";
 
     let source = if let Ok(bundle) = env::var("PDFIUM_BUNDLE_LIB") {
         let path = PathBuf::from(&bundle);
@@ -41,7 +43,7 @@ fn main() {
         );
         println!("cargo:rerun-if-changed={}", path.display());
         path
-    } else {
+    } else if auto_embed {
         let cache_root = env::var_os("PDFIUM_BUILD_CACHE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -55,12 +57,19 @@ fn main() {
                 cargo_home.join("ueberneon-pdfium").join(PDFIUM_VERSION)
             });
         ensure_pdfium_dylib(&cache_root)
+    } else {
+        println!(
+            "cargo:warning=ueberneon-pdf: 当前 target {target} 不内嵌 PDFium；\
+             运行时需用 PDFIUM_LIB_PATH 指定动态库路径"
+        );
+        return;
     };
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR 未设置"));
     fs::create_dir_all(&out_dir).expect("创建 OUT_DIR 失败");
     fs::copy(&source, out_dir.join("libpdfium.dylib"))
         .expect("复制 libpdfium.dylib 到 OUT_DIR 失败");
+    println!("cargo:rustc-cfg=ueberneon_pdfium_embedded");
 }
 
 /// 确保缓存里有可用的 dylib,返回其路径。

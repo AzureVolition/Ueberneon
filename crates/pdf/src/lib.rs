@@ -26,9 +26,14 @@ use libloading::{Library, Symbol};
 mod paths;
 
 const PDFIUM_VERSION: &str = "7961";
+#[cfg_attr(not(ueberneon_pdfium_embedded), allow(dead_code))]
 const MIN_LIB_BYTES: u64 = 1_000_000;
 
 /// 构建期由 build.rs 放到 OUT_DIR 的 PDFium 动态库字节。
+///
+/// 只有 build.rs 真的内嵌了才有(`ueberneon_pdfium_embedded`)。其它 target
+/// 上编译照常通过,运行时必须用 `PDFIUM_LIB_PATH` 指定动态库。
+#[cfg(ueberneon_pdfium_embedded)]
 const EMBEDDED_PDFIUM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libpdfium.dylib"));
 
 // ── 不透明句柄 ──
@@ -625,29 +630,42 @@ fn resolve_library_path() -> Result<PathBuf, PdfiumError> {
         )));
     }
 
-    let cache_dir = library_cache_dir();
-    let dest = cache_dir.join("libpdfium.dylib");
-    if is_plausible(&dest) {
-        return Ok(dest);
+    #[cfg(ueberneon_pdfium_embedded)]
+    {
+        let cache_dir = library_cache_dir();
+        let dest = cache_dir.join("libpdfium.dylib");
+        if is_plausible(&dest) {
+            return Ok(dest);
+        }
+
+        fs::create_dir_all(&cache_dir).map_err(PdfiumError::Io)?;
+        let tmp = cache_dir.join(format!(
+            ".libpdfium.{}.{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::write(&tmp, EMBEDDED_PDFIUM).map_err(PdfiumError::Io)?;
+        fs::rename(&tmp, &dest).map_err(PdfiumError::Io)?;
+
+        if is_plausible(&dest) {
+            Ok(dest)
+        } else {
+            Err(PdfiumError::Init("嵌入的 PDFium 动态库解压后异常".into()))
+        }
     }
 
-    fs::create_dir_all(&cache_dir).map_err(PdfiumError::Io)?;
-    let tmp = cache_dir.join(format!(
-        ".libpdfium.{}.{:?}.tmp",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::write(&tmp, EMBEDDED_PDFIUM).map_err(PdfiumError::Io)?;
-    fs::rename(&tmp, &dest).map_err(PdfiumError::Io)?;
-
-    if is_plausible(&dest) {
-        Ok(dest)
-    } else {
-        Err(PdfiumError::Init("嵌入的 PDFium 动态库解压后异常".into()))
+    #[cfg(not(ueberneon_pdfium_embedded))]
+    {
+        Err(PdfiumError::Init(
+            "这次构建没有内嵌 PDFium(仅 macOS arm64 自动内嵌)。\
+             请用 PDFIUM_LIB_PATH 指向 libpdfium 动态库后重启。"
+                .to_string(),
+        ))
     }
 }
 
 /// 动态库缓存目录：测试构建用系统临时目录，避免依赖 ~/Library/Caches。
+#[cfg_attr(not(ueberneon_pdfium_embedded), allow(dead_code))]
 fn library_cache_dir() -> PathBuf {
     if cfg!(test) {
         std::env::temp_dir().join(format!(
@@ -661,6 +679,7 @@ fn library_cache_dir() -> PathBuf {
     }
 }
 
+#[cfg_attr(not(ueberneon_pdfium_embedded), allow(dead_code))]
 fn is_plausible(path: &Path) -> bool {
     path.is_file()
         && path
