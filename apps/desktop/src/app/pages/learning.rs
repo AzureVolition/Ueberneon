@@ -300,7 +300,7 @@ fn plan_head(
     };
     let plan = &row.plan;
     let (label, color) = plan_status_badge(plan.status, cx);
-    let is_draft = plan.status == ueberneon_domain::PlanStatus::Draft;
+    let status = plan.status;
     let progress = row.progress;
 
     h_flex()
@@ -320,14 +320,7 @@ fn plan_head(
                 .text_color(theme.background)
                 .child(label),
         )
-        .when(is_draft, |this| {
-            this.child(
-                Button::new("plan-activate")
-                    .small()
-                    .label("启动计划")
-                    .on_click(cx.listener(|this, _, _, cx| this.activate_plan(cx))),
-            )
-        })
+        .child(status_actions(view, status, cx))
         .child(
             div()
                 .ml_auto()
@@ -354,6 +347,76 @@ fn plan_head(
                 })),
         )
         .into_any_element()
+}
+
+/// 计划的生老病死：启动 → 暂停 / 继续 → 归档 → 删除（两次点击）。
+///
+/// 全部挂在页头一行里，因为「这个计划现在是什么状态」和「我能把它怎么样」
+/// 是同一个问题。
+fn status_actions(
+    view: &WorkspaceView,
+    status: ueberneon_domain::PlanStatus,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    use ueberneon_domain::PlanStatus as P;
+
+    let mut actions = h_flex().gap_1();
+
+    if matches!(status, P::Draft | P::Planning | P::Ready) {
+        actions = actions.child(
+            Button::new("plan-activate")
+                .small()
+                .label("启动")
+                .on_click(cx.listener(|this, _, _, cx| this.activate_plan(cx))),
+        );
+    }
+    if status == P::Active {
+        actions = actions.child(
+            Button::new("plan-pause")
+                .small()
+                .label("暂停")
+                .on_click(cx.listener(|this, _, _, cx| this.set_plan_status(P::Paused, cx))),
+        );
+    }
+    if status == P::Paused {
+        actions = actions.child(
+            Button::new("plan-resume")
+                .small()
+                .label("继续")
+                .on_click(cx.listener(|this, _, _, cx| this.set_plan_status(P::Active, cx))),
+        );
+    }
+    if status != P::Archived {
+        actions = actions.child(
+            Button::new("plan-archive")
+                .small()
+                .label("归档")
+                .on_click(cx.listener(|this, _, _, cx| this.set_plan_status(P::Archived, cx))),
+        );
+    }
+    actions = if view.plan_delete_armed {
+        actions
+            .child(
+                Button::new("plan-delete-confirm")
+                    .small()
+                    .label("确认删除")
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_plan_delete(cx))),
+            )
+            .child(
+                Button::new("plan-delete-cancel")
+                    .small()
+                    .label("取消")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_plan_delete(cx))),
+            )
+    } else {
+        actions.child(
+            Button::new("plan-delete")
+                .small()
+                .label("删除")
+                .on_click(cx.listener(|this, _, _, cx| this.request_plan_delete(cx))),
+        )
+    };
+    actions.into_any_element()
 }
 
 fn empty_center(theme: &gpui_kit::component::Theme) -> AnyElement {

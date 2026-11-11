@@ -659,6 +659,8 @@ pub struct WorkspaceView {
     plan_context: bool,
     /// 右侧上下文栏当前子页。
     plan_sub: PlanSub,
+    /// 删除计划需要两次点击：第一次只上膛，第二次才动数据库。
+    plan_delete_armed: bool,
     plan_goal_input: Entity<InputState>,
     /// True while the Agent is generating a plan.
     planning: bool,
@@ -866,6 +868,7 @@ impl WorkspaceView {
             plan_next: Vec::new(),
             plan_context: false,
             plan_sub: PlanSub::default(),
+            plan_delete_armed: false,
             plan_goal_input,
             planning: false,
             plan_material_query,
@@ -1938,6 +1941,72 @@ impl WorkspaceView {
                 self.reload_plans(cx);
             }
             Err(e) => self.status = format!("启动失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// 暂停 / 继续 / 归档都走这里。
+    ///
+    /// 归档会让计划从列表里消失（`list_plans` 过滤 archived），所以顺手收起
+    /// 详情，而不是留一个指向不存在计划的页面。
+    fn set_plan_status(&mut self, status: ueberneon_domain::PlanStatus, cx: &mut Context<Self>) {
+        use ueberneon_domain::PlanStatus;
+        let Some(ix) = self.open_plan else { return };
+        let Some(id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        match self.material.store().set_plan_status(&id, status) {
+            Ok(()) => {
+                self.status = format!("计划状态改为「{}」", plan_status_badge(status, cx).0);
+                self.plan_delete_armed = false;
+                if status == PlanStatus::Archived {
+                    self.open_plan = None;
+                    self.plan_stages.clear();
+                    self.plan_next.clear();
+                }
+                self.reload_plans(cx);
+            }
+            Err(e) => self.status = format!("更新计划状态失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// 删除计划的第一次点击：只上膛，不动数据库。
+    fn request_plan_delete(&mut self, cx: &mut Context<Self>) {
+        self.plan_delete_armed = true;
+        self.status = "再点一次确认删除。已策展的知识与材料不会受影响".into();
+        cx.notify();
+    }
+
+    fn cancel_plan_delete(&mut self, cx: &mut Context<Self>) {
+        self.plan_delete_armed = false;
+        cx.notify();
+    }
+
+    /// 第二次点击才真的删。计划引用概念，不拥有概念——删计划不删知识。
+    fn confirm_plan_delete(&mut self, cx: &mut Context<Self>) {
+        if !self.plan_delete_armed {
+            return;
+        }
+        let Some(ix) = self.open_plan else { return };
+        let Some(id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        match self.material.store().delete_plan(&id) {
+            Ok(()) => {
+                self.status = "计划已删除（已策展的知识保留）".into();
+                self.plan_delete_armed = false;
+                self.open_plan = None;
+                self.plan_stages.clear();
+                self.plan_next.clear();
+                self.plan_resources.clear();
+                self.plan_knowledge.clear();
+                self.working_notes.clear();
+                self.sessions.clear();
+                self.active_session = None;
+                self.reload_plans(cx);
+            }
+            Err(e) => self.status = format!("删除计划失败: {e}"),
         }
         cx.notify();
     }
@@ -6278,6 +6347,56 @@ mod ui_tests {
                     Some(tasks[0].as_str()),
                     "历史保留任务绑定"
                 );
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 计划状态与删除：归档会把计划从列表收起，删除必须两次点击。
+    #[test]
+    fn plan_can_be_paused_archived_and_deleted() {
+        use ueberneon_domain::PlanStatus;
+
+        let (mut cx, handle, dir) = ui("learning-status");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                seed_plan(view);
+                view.reload_plans(cx);
+                view.open_plan(0, window, cx);
+                assert_eq!(view.plans[0].plan.status, PlanStatus::Active);
+
+                view.set_plan_status(PlanStatus::Paused, cx);
+                assert_eq!(view.plans[0].plan.status, PlanStatus::Paused);
+                view.set_plan_status(PlanStatus::Active, cx);
+                assert_eq!(view.plans[0].plan.status, PlanStatus::Active);
+
+                // 归档：`list_plans` 过滤 archived，所以它从列表消失，详情收起。
+                view.set_plan_status(PlanStatus::Archived, cx);
+                assert!(view.plans.is_empty(), "归档的计划不再出现在列表里");
+                assert!(view.open_plan.is_none(), "归档后详情收起");
+
+                seed_plan(view);
+                view.reload_plans(cx);
+                view.open_plan(0, window, cx);
+                assert_eq!(view.plans.len(), 1);
+
+                // 没上膛时点第二次点击没有副作用，避免误删。
+                view.confirm_plan_delete(cx);
+                assert_eq!(view.plans.len(), 1, "未上膛的删除是空操作");
+
+                view.request_plan_delete(cx);
+                assert!(view.plan_delete_armed);
+                view.cancel_plan_delete(cx);
+                assert!(!view.plan_delete_armed, "取消会解除上膛");
+
+                view.request_plan_delete(cx);
+                view.confirm_plan_delete(cx);
+                assert!(view.plans.is_empty(), "第二次点击才真删");
+                assert!(view.open_plan.is_none());
+                assert!(view.material.store().list_plans().unwrap().is_empty());
             })
             .unwrap();
 
