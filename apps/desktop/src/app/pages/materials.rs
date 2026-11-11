@@ -226,21 +226,19 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                 .overflow_y_scroll()
                 .px_2()
                 .pb_2()
-                .when(view.sections.is_empty(), |this| {
+                .when(view.outline.is_empty(), |this| {
                     this.child(
                         div()
                             .p_2()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("这份材料没有解析出章节。"),
+                            .child("这份材料没有解析出章节，也没有 PDF 书签。"),
                     )
                 })
-                .children(view.sections.iter().enumerate().map(|(ix, section)| {
-                    let label = section
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| format!("第 {} 节", section.order + 1));
-                    let page = section.start_page;
+                .children(view.outline.iter().enumerate().map(|(ix, entry)| {
+                    let label = entry.title.clone();
+                    let indent = (entry.level.min(4) as f32) * 8.0;
+                    let page = entry.page;
                     let active = page == Some(current_page);
                     h_flex()
                         .id(("outline-item", ix))
@@ -256,7 +254,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                         .when(!active, |this| {
                             this.hover(|style| style.bg(theme.surface_hover()))
                         })
-                        .child(div().flex_1().min_w(px(0.)).child(label))
+                        .child(div().flex_1().min_w(px(0.)).pl(px(indent)).child(label))
                         .when_some(page, |this, page| {
                             this.child(div().text_color(theme.text_muted()).child(page.to_string()))
                         })
@@ -334,9 +332,9 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 ))
                 .child(status_line(
                     "章节结构",
-                    !view.sections.is_empty(),
-                    if view.sections.is_empty() {
-                        "无章节"
+                    !view.outline.is_empty(),
+                    if view.outline.is_empty() {
+                        "无目录"
                     } else {
                         "已解析"
                     },
@@ -355,56 +353,44 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
         )
         .child(side_section("目录", &theme));
 
-    if view.sections.is_empty() {
+    if view.outline.is_empty() {
         body = body.child(
             div()
                 .px_3()
                 .text_xs()
                 .text_color(theme.text_muted())
-                .child("没有章节"),
+                .child("没有目录"),
         );
     } else {
         body = body.child(
             v_flex()
                 .px_2()
-                .children(
-                    view.sections
-                        .iter()
-                        .take(20)
-                        .enumerate()
-                        .map(|(ix, section)| {
-                            let label = section
-                                .title
-                                .clone()
-                                .unwrap_or_else(|| format!("第 {} 节", section.order + 1));
-                            let page = section.start_page;
-                            h_flex()
-                                .id(("detail-section", ix))
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .gap_2()
-                                .justify_between()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_xs()
-                                .hover(|style| style.bg(theme.surface_hover()))
-                                .child(div().flex_1().min_w(px(0.)).child(label))
-                                .when_some(page, |this, page| {
-                                    this.child(
-                                        div()
-                                            .text_color(theme.text_muted())
-                                            .child(page.to_string()),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(page) = page {
-                                        this.page_index = page.saturating_sub(1);
-                                        this.load_current_page(cx);
-                                    }
-                                }))
-                        }),
-                ),
+                .children(view.outline.iter().take(30).enumerate().map(|(ix, entry)| {
+                    let label = entry.title.clone();
+                    let indent = (entry.level.min(4) as f32) * 8.0;
+                    let page = entry.page;
+                    h_flex()
+                        .id(("detail-section", ix))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .justify_between()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_xs()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child(div().flex_1().min_w(px(0.)).pl(px(indent)).child(label))
+                        .when_some(page, |this, page| {
+                            this.child(div().text_color(theme.text_muted()).child(page.to_string()))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(page) = page {
+                                this.page_index = page.saturating_sub(1);
+                                this.load_current_page(cx);
+                            }
+                        }))
+                })),
         );
     }
 

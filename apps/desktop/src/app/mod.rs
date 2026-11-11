@@ -167,6 +167,14 @@ impl DocTab {
     }
 }
 
+/// 阅读器目录的一项。优先用导入器的章节；没有章节时退回 PDF 书签。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineEntry {
+    pub title: String,
+    pub page: Option<u32>,
+    pub level: u32,
+}
+
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MaterialPanel {
@@ -490,6 +498,8 @@ pub struct WorkspaceView {
     reader_pages: Vec<reader::RenderedPage>,
     /// 这组页面属于哪份材料。翻到另一份材料时不能复用页码相同的旧页。
     reader_pages_material: Option<String>,
+    /// 当前材料的目录（章节或 PDF 书签）。
+    outline: Vec<OutlineEntry>,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
     /// 同一份材料的 PDF 只打开一次。
@@ -709,6 +719,7 @@ impl WorkspaceView {
             page_task: None,
             reader_pages: Vec::new(),
             reader_pages_material: None,
+            outline: Vec::new(),
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
             selection: None,
@@ -2760,17 +2771,52 @@ impl WorkspaceView {
                     let file = match service.original_file(&load_material_id) {
                         Ok(Some(path)) => path,
                         Ok(None) => {
-                            return (sections, Vec::new(), Some("找不到原始文件".to_string()));
+                            return (
+                                sections,
+                                Vec::new(),
+                                Vec::new(),
+                                Some("找不到原始文件".to_string()),
+                            );
                         }
                         Err(e) => {
-                            return (sections, Vec::new(), Some(format!("读取原件路径失败: {e}")));
+                            return (
+                                sections,
+                                Vec::new(),
+                                Vec::new(),
+                                Some(format!("读取原件路径失败: {e}")),
+                            );
                         }
                     };
                     let doc = match pdf_cache.get_or_open(&load_material_id, &file) {
                         Ok(doc) => doc,
                         Err(e) => {
-                            return (sections, Vec::new(), Some(e));
+                            return (sections, Vec::new(), Vec::new(), Some(e));
                         }
+                    };
+
+                    // 目录：优先用导入器解析出的章节；没有章节时用 PDF 书签。
+                    let outline: Vec<OutlineEntry> = if sections.is_empty() {
+                        doc.bookmarks()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|b| OutlineEntry {
+                                title: b.title,
+                                page: b.page_index.map(|index| index + 1),
+                                level: b.level,
+                            })
+                            .collect()
+                    } else {
+                        sections
+                            .iter()
+                            .map(|section| OutlineEntry {
+                                title: section
+                                    .title
+                                    .clone()
+                                    .unwrap_or_else(|| format!("第 {} 节", section.order + 1)),
+                                page: section.start_page,
+                                level: 0,
+                            })
+                            .collect()
                     };
 
                     let mut pages = Vec::new();
@@ -2783,29 +2829,15 @@ impl WorkspaceView {
                             pages.push(loaded.clone());
                             continue;
                         }
-                        let page_no = index + 1;
-                        let cached = reader::page_cache::load(
+                        match reader::load_page(
+                            &doc,
+                            index,
+                            zoom,
                             &workspace_root,
                             &load_material_id,
                             &file,
-                            page_no,
-                            zoom,
-                        );
-                        let from_cache = cached.is_some();
-                        match reader::render_page_with_png(&doc, index, zoom, cached) {
-                            Ok(page) => {
-                                if !from_cache {
-                                    reader::page_cache::save(
-                                        &workspace_root,
-                                        &load_material_id,
-                                        &file,
-                                        page_no,
-                                        zoom,
-                                        &page.png,
-                                    );
-                                }
-                                pages.push(page);
-                            }
+                        ) {
+                            Ok((page, _fully_cached)) => pages.push(page),
                             Err(e) => {
                                 if first_error.is_none() {
                                     first_error = Some(e);
@@ -2813,7 +2845,7 @@ impl WorkspaceView {
                             }
                         }
                     }
-                    (sections, pages, first_error)
+                    (sections, outline, pages, first_error)
                 })
                 .await;
 
@@ -2824,8 +2856,9 @@ impl WorkspaceView {
                     return;
                 }
                 this.page_loading = false;
-                let (sections, pages, error) = rendered;
+                let (sections, outline, pages, error) = rendered;
                 this.sections = sections;
+                this.outline = outline;
                 this.reader_pages = pages;
                 this.reader_pages_material = Some(material_id);
                 this.pdf_error = match error {

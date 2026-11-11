@@ -457,9 +457,12 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 同一材料只打开一次 PDF | ✅ | `reader::PdfCache`；`document_is_opened_once_per_material` |
 | 翻页复用已渲染相邻页 | ✅ | `load_current_page` 的 existing 复用 |
 | 每材料记忆阅读页码 | ✅ | `ui.json` 的 `positions` |
+| 渲染/显示比例拆分 | ✅ | `render_scale_for`；`wide_pages_are_downsampled_but_never_below_1x` |
+| 文字层几何缓存 | ✅ | `page_cache::load_chars`；`chars_roundtrip` |
+| PDF 书签回退目录 | ✅ | `OutlineEntry` + `doc.bookmarks()` |
 
-**参考旧 Dioxus 但未做**：连续滚动 + 滚动锚点、渲染/显示比例拆分、
-PDF 书签 TOC、文字层几何缓存。详见 `docs/refactor-plan.md` §18.4。
+**参考旧 Dioxus 但未做**：连续滚动 + 滚动锚点、目录折叠、页面 OCR 兜底、
+图片解码结果缓存。详见 `docs/refactor-plan.md` §18.4。
 
 ---
 

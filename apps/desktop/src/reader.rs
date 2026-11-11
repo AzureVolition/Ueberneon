@@ -78,64 +78,137 @@ pub struct RenderedPage {
     pub scale: f32,
 }
 
-/// Render one page and extract its glyph boxes.
-///
-/// `scale` is the display scale (1.0 = 72 dpi points).
-#[allow(dead_code)] // 测试与外部调用用的便捷包装；应用走 render_page_with_png。
+/// 页面位图的最大渲染宽度。超过这个宽度没有显示收益，只吃内存。
+const MAX_RENDER_WIDTH_PX: f32 = 2400.0;
+
+/// 按页宽压渲染比例：显示比例仍是用户选的 zoom，位图可以更小。
+pub fn render_scale_for(page_width_pt: f32, display_scale: f32) -> f32 {
+    let cap = MAX_RENDER_WIDTH_PX / page_width_pt.max(1.0);
+    cap.clamp(1.0, display_scale.max(1.0))
+}
+
+/// 渲染一页（不走缓存）。测试与需要直接控制缩放时使用。
+#[allow(dead_code)]
 pub fn render_page(
     doc: &ueberneon_pdf::PdfDocument,
     index: u32,
     scale: f32,
 ) -> Result<RenderedPage, String> {
-    render_page_with_png(doc, index, scale, None)
-}
-
-/// 同 [`render_page`]，但允许传入已经渲染好的 PNG（磁盘缓存命中）。
-pub fn render_page_with_png(
-    doc: &ueberneon_pdf::PdfDocument,
-    index: u32,
-    scale: f32,
-    cached_png: Option<Vec<u8>>,
-) -> Result<RenderedPage, String> {
-    let png = match cached_png {
-        Some(png) => png,
-        None => doc
-            .render_page_png(index, scale)
-            .map_err(|e| format!("渲染第 {} 页失败: {e}", index + 1))?,
-    };
     let (width_pt, height_pt) = doc
         .page_size(index)
         .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
+    let render_scale = render_scale_for(width_pt, scale);
+    let png = doc
+        .render_page_png(index, render_scale)
+        .map_err(|e| format!("渲染第 {} 页失败: {e}", index + 1))?;
     let raw_chars = doc
         .page_text_chars(index)
         .map_err(|e| format!("读取文字层失败: {e}"))?;
+    Ok(build_page(
+        index, scale, width_pt, height_pt, png, raw_chars,
+    ))
+}
 
+/// 带磁盘缓存的页面加载。
+///
+/// 显示比例 `display_scale` 决定页面尺寸与字形坐标；位图按页宽自适应降采样。
+/// PNG 与文字层分别缓存，任一命中都会省掉对应的 PDFium 调用。
+pub fn load_page(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    display_scale: f32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+) -> Result<(RenderedPage, bool), String> {
+    let (width_pt, height_pt) = doc
+        .page_size(index)
+        .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
+    let render_scale = render_scale_for(width_pt, display_scale);
+    let page_no = index + 1;
+
+    let cached_png = page_cache::load(workspace_root, material_id, source, page_no, render_scale);
+    let png_cached = cached_png.is_some();
+    let png = match cached_png {
+        Some(png) => png,
+        None => {
+            let png = doc
+                .render_page_png(index, render_scale)
+                .map_err(|e| format!("渲染第 {} 页失败: {e}", page_no))?;
+            page_cache::save(
+                workspace_root,
+                material_id,
+                source,
+                page_no,
+                render_scale,
+                &png,
+            );
+            png
+        }
+    };
+
+    let cached_chars = page_cache::load_chars(workspace_root, material_id, source, page_no);
+    let chars_cached = cached_chars.is_some();
+    let raw_chars = match cached_chars {
+        Some(records) => records.into_iter().map(|r| r.into_text_char()).collect(),
+        None => {
+            let chars = doc
+                .page_text_chars(index)
+                .map_err(|e| format!("读取文字层失败: {e}"))?;
+            page_cache::save_chars(
+                workspace_root,
+                material_id,
+                source,
+                page_no,
+                &chars
+                    .iter()
+                    .map(page_cache::CachedChar::from_text_char)
+                    .collect::<Vec<_>>(),
+            );
+            chars
+        }
+    };
+
+    Ok((
+        build_page(index, display_scale, width_pt, height_pt, png, raw_chars),
+        png_cached && chars_cached,
+    ))
+}
+
+fn build_page(
+    index: u32,
+    display_scale: f32,
+    width_pt: f32,
+    height_pt: f32,
+    png: Vec<u8>,
+    raw_chars: Vec<ueberneon_pdf::TextChar>,
+) -> RenderedPage {
     // PDFium reports boxes in PDF space: points, origin bottom-left. Flip to
     // CSS space (pixels, origin top-left) once, here, so hit-testing and
-    // painting share one coordinate system.
+    // painting share one coordinate system. Geometry follows the *display*
+    // scale; only the bitmap is downsampled.
     let chars = raw_chars
         .into_iter()
         .filter(|c| !c.ch.is_control())
         .map(|c| CharBox {
             ch: c.ch,
-            x: (c.left as f32) * scale,
-            y: (height_pt - c.top as f32) * scale,
-            w: ((c.right - c.left) as f32 * scale).max(1.0),
-            h: ((c.top - c.bottom) as f32 * scale).max(1.0),
+            x: (c.left as f32) * display_scale,
+            y: (height_pt - c.top as f32) * display_scale,
+            w: ((c.right - c.left) as f32 * display_scale).max(1.0),
+            h: ((c.top - c.bottom) as f32 * display_scale).max(1.0),
         })
         .collect::<Vec<_>>();
-    // Reorder into human reading order so multi-column pages select correctly.
-    let chars = in_reading_order(chars, width_pt * scale);
+    let chars = in_reading_order(chars, width_pt * display_scale);
 
-    Ok(RenderedPage {
+    RenderedPage {
         index,
         image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())),
         png: Arc::new(png),
-        width: width_pt * scale,
-        height: height_pt * scale,
+        width: width_pt * display_scale,
+        height: height_pt * display_scale,
         chars: Arc::new(chars),
-        scale,
-    })
+        scale: display_scale,
+    }
 }
 
 /// Detect vertical gutters between text columns.
@@ -884,6 +957,41 @@ pub mod page_cache {
         mtime_ms: u64,
     }
 
+    /// 文字层的可序列化形态。缓存的是 PDF 点坐标，与缩放无关。
+    #[derive(Serialize, Deserialize, Clone)]
+    pub struct CachedChar {
+        pub ch: char,
+        pub left: f64,
+        pub bottom: f64,
+        pub right: f64,
+        pub top: f64,
+        pub font_size: f64,
+    }
+
+    impl CachedChar {
+        pub fn from_text_char(c: &ueberneon_pdf::TextChar) -> Self {
+            Self {
+                ch: c.ch,
+                left: c.left,
+                bottom: c.bottom,
+                right: c.right,
+                top: c.top,
+                font_size: c.font_size,
+            }
+        }
+
+        pub fn into_text_char(self) -> ueberneon_pdf::TextChar {
+            ueberneon_pdf::TextChar {
+                ch: self.ch,
+                left: self.left,
+                bottom: self.bottom,
+                right: self.right,
+                top: self.top,
+                font_size: self.font_size,
+            }
+        }
+    }
+
     fn safe_id(id: &str) -> String {
         id.chars()
             .map(|c| {
@@ -941,6 +1049,44 @@ pub mod page_cache {
     fn file_name(page: u32, scale: f32) -> String {
         let tenths = (scale * 10.0).round().max(1.0) as u32;
         format!("p{page:04}@s{}.png", tenths)
+    }
+
+    fn chars_file_name(page: u32) -> String {
+        format!("p{page:04}.chars.json")
+    }
+
+    pub fn load_chars(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+    ) -> Option<Vec<CachedChar>> {
+        let dir = prepare(workspace_root, material_id, source)?;
+        let raw = std::fs::read_to_string(dir.join(chars_file_name(page))).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_chars(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+        chars: &[CachedChar],
+    ) {
+        let Some(dir) = prepare(workspace_root, material_id, source) else {
+            return;
+        };
+        let path = dir.join(chars_file_name(page));
+        let tmp = dir.join(format!(
+            "{}.tmp-{}",
+            chars_file_name(page),
+            std::process::id()
+        ));
+        if let Ok(body) = serde_json::to_string(chars) {
+            if std::fs::write(&tmp, body).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 
     pub fn load(
@@ -1033,6 +1179,27 @@ pub mod page_cache {
         }
 
         #[test]
+        fn chars_roundtrip() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            let chars = vec![CachedChar {
+                ch: 'λ',
+                left: 1.0,
+                bottom: 2.0,
+                right: 3.0,
+                top: 4.0,
+                font_size: 12.0,
+            }];
+            save_chars(root, "mat-1", &src, 9, &chars);
+            let loaded = load_chars(root, "mat-1", &src, 9).unwrap();
+            assert_eq!(loaded.len(), 1);
+            let c = loaded.into_iter().next().unwrap().into_text_char();
+            assert_eq!(c.ch, 'λ');
+            assert_eq!(c.font_size, 12.0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn source_change_invalidates_the_whole_cache() {
             let (dir, src) = temp();
             let root = dir.to_str().unwrap();
@@ -1096,5 +1263,18 @@ mod pdf_cache_tests {
         assert!(std::sync::Arc::ptr_eq(&a, &b));
         let c = cache.get_or_open("mat-b", &path).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&a, &c));
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn wide_pages_are_downsampled_but_never_below_1x() {
+        assert!((render_scale_for(612.0, 2.0) - 2.0).abs() < 0.001);
+        let wide = render_scale_for(2000.0, 2.0);
+        assert!((wide - 1.2).abs() < 0.001, "2400 / 2000 = 1.2");
+        assert!(render_scale_for(5000.0, 1.5) >= 1.0);
     }
 }
