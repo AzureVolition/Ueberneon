@@ -2,7 +2,7 @@
 
 - 分支：`agent/learning-workspace`
 - worktree：`.worktrees/learning-workspace`
-- 状态：**待确认**（用户确认前不写实现代码）
+- 状态：**已确认（2026-11-11）**，按 §8 的决策实现
 
 ---
 
@@ -22,11 +22,11 @@
 |---|---|---|
 | A1 | 学习页由 `apps/desktop/src/app/pages/learning.rs` 渲染，`shell/mod.rs` 不再调用 monolith 的 `learning_view` | `gn` 断言 + 代码路径 |
 | A2 | 布局为三栏：左 264px 计划列表 · 中间阶段/任务主线 · 右侧上下文（知识范围/材料/笔记/会话，可收起） | 渲染测试 + 手动启动 |
-| A3 | 「下一步」区展示 `actionable_tasks`（依赖已满足的未完成任务），置顶且可一键开始 | 渲染测试 |
-| A4 | 任务有依赖未完成时，UI 拒绝标记完成并给出原因（storage 的 `set_task_status` 不做门禁，门禁在 UI） | 单测：`completing_a_blocked_task_is_refused` |
-| A5 | 任务行点击「开始」调用 `start_session(plan_id, Some(task_id))`，会话历史显示任务名 | 单测 + 手动 |
-| A6 | 计划的子页签（任务/知识/材料/笔记/会话）写入 `.app/ui.json` 的 `TabPref.sub`，重启恢复 | 单测：重启后子页签一致 |
-| A7 | 页头提供目标输入 + 生成计划 + 统计（进行中 / 草稿 / 已完成 / 任务总数），空态有明确引导 | 渲染测试 |
+| A3 | 「下一步」区展示 `actionable_tasks`（依赖已满足的未完成任务），置顶在阶段树之上，可一键开始 | 渲染测试 |
+| A4 | 任务行点击「开始」调用 `start_session(plan_id, Some(task_id))`，会话历史显示任务名 | 单测 + 手动 |
+| A5 | 计划的子页签写入 `.app/ui.json` 的 `TabPref.sub`，重启恢复 | 单测：重启后子页签一致 |
+| A6 | 左栏提供目标输入 + 生成计划与统计（进行中 / 草稿 / 已完成 / 任务总数），空态有明确引导 | 渲染测试 |
+| A7 | 计划可启动 / 暂停 / 继续 / 归档 / 删除（删除需二次确认），删除不动已策展知识 | 单测 + 手动 |
 | A8 | 旧代码删除后 `cargo test -p ueberneon-desktop` 全绿，且总测试数不减 | 测试输出 |
 
 ---
@@ -94,22 +94,23 @@ UI 只用了二值勾选（`Completed` ↔ `Available`）。
 1. **新增 `pages/learning.rs`**：页头 + 左计划列表 + 中间任务主线 + 右侧上下栏。
    sections 从 `mod.rs` 迁出成 `pages/learning.rs` 的 `pub(in crate::app) fn`，
    与 `pages/materials.rs` 的 `detail_panel` / `context_panel` 同风格。
-2. **任务主线**：`下一步`（actionable）置顶 + 按阶段分组；依赖显示为任务标题；
-   任务状态 Click-through：`Pending/Available → InProgress → Completed`，`Skipped` 走右键或菜单。
-3. **依赖门禁**：依赖未完成时拒绝 `Completed`，状态栏给出「先完成『XX』」。
-4. **会话绑定任务**：任务行「开始」→ `start_session(plan_id, Some(task_id))`；
-   会话历史显示对应任务标题。
-5. **子页签持久化**：新增 `PlanSub { Tasks, Knowledge, Materials, Notes, Sessions }`，
-   存到 `DocTab.plan_sub` 与 `TabPref.sub`（复用同一字段，值域加 `tasks/knowledge/…`）。
-6. **页头统计与状态操作**：草稿 / 进行中 / 已完成 / 任务总数；计划状态可暂停与归档，
-   删除计划带二次确认（不影响已策展知识，storage 已有测试
-   `deleting_a_plan_leaves_curated_knowledge_alone`）。
-7. **删除 legacy 渲染函数**（2.2 表中的 7 个），handler 保留。
-8. 文档：`docs/refactor-plan.md` 新增 §19 Phase 4 执行记录；§17.4 的
+2. **任务主线**：`下一步`（actionable，最多 3 条）置顶 + 按阶段分组的任务树；
+   任务仍是二值勾选（`Completed ↔ Available`），依赖仍显示为「前置 N 项」。
+3. **会话绑定任务**：任务行「开始」→ `start_session(plan_id, Some(task_id))`；
+   会话历史显示对应任务标题，进行中的会话在任务行上标出。
+4. **子页签持久化**：新增 `PlanSub { Knowledge, Materials, Notes, Sessions }`，
+   存到 `DocTab.plan_sub` 与 `TabPref.sub`（复用同一字段，值域加 `knowledge/materials/…`）。
+   任务不占用子页签——它是中间主线，常驻可见。
+5. **计划状态操作**：启动 / 暂停 / 继续 / 归档 / 删除（二次确认，不影响已策展知识，
+   storage 已有测试 `deleting_a_plan_leaves_curated_knowledge_alone`）。
+6. **删除 legacy 渲染函数**（2.2 表中的 7 个），handler 保留。
+7. 文档：`docs/refactor-plan.md` 新增 §19 Phase 4 执行记录；§17.4 的
    「学习计划子页签未持久化」改为已做。
 
 ### 3.2 非目标（本次不做，明确留在原地）
 
+- 不做**依赖门禁与任务三态**（用户 2026-11-11 未选）：`set_task_status` 仍不做门禁，
+  UI 保持二值勾选，`InProgress / Skipped / Pending` 不在本次暴露。
 - 不做阶段/任务的**手工增删改**（`add_stage` / `add_task` 仍只由 Agent 计划生成调用）。
 - 不做 `learning_events` 时间线（`refactor-plan.md` §13 第 3 项，独立任务）。
 - 不改 schema，不加 migration。
@@ -124,14 +125,11 @@ UI 只用了二值勾选（`Completed` ↔ `Available`）。
 | # | 步骤 | commit |
 |---|---|---|
 | 1 | 建 worktree + 本变更文档 | `docs(scope): 学习计划工作区（Phase 4）变更文档` |
-| 2 | 新增 `pages/learning.rs` 骨架：页头 + 左列表 + 空态，路由切过去，legacy 视图暂留但不再被调用 | `feat(desktop): 学习计划页迁出为独立页面模块` |
-| 3 | 迁入 `plan_knowledge/notes/materials/sessions` 四段为上下文栏子页签 | `feat(desktop): 计划上下文改为右侧子页签` |
-| 4 | 任务主线：`下一步` + 依赖标题 + 三态切换 + 依赖门禁 | `feat(desktop): 计划任务主线与依赖门禁` |
-| 5 | 会话绑定任务 | `feat(desktop): 学习会话绑定具体任务` |
-| 6 | 子页签持久化（`PlanSub` + `TabPref.sub`） | `feat(desktop): 计划子页签跨重启保留` |
-| 7 | 计划状态（暂停/归档/删除确认） | `feat(desktop): 计划状态与删除入口` |
-| 8 | 删除 legacy 渲染函数 | `refactor(desktop): 删除旧学习视图渲染代码` |
-| 9 | 文档收尾（§19 + §17.4 + prd 对照表） | `docs(desktop): 记录学习计划工作区 Phase 4` |
+| 2 | 新增 `pages/learning.rs`（左计划栏 + 中间主线 + 右上下文栏 + `下一步`），路由切过去，删 legacy 渲染函数 | `feat(desktop): 学习计划页迁出为独立页面模块` |
+| 3 | 会话绑定任务 | `feat(desktop): 学习会话绑定具体任务` |
+| 4 | 计划状态（启动/暂停/继续/归档/删除确认） | `feat(desktop): 计划状态与删除入口` |
+| 5 | 子页签持久化（`PlanSub` + `TabPref.sub`） | `feat(desktop): 计划子页签跨重启保留` |
+| 6 | 文档收尾（§19 + §17.4 + prd 对照表） | `docs(desktop): 记录学习计划工作区 Phase 4` |
 
 ---
 
@@ -184,29 +182,27 @@ scripts/dev-desktop.sh                 # 手动验收：建计划 → 看下一�
 ✓ learning_page_renders_three_columns_and_headers
 ✓ plan_sub_tab_switch_keeps_the_open_plan
 ✓ plan_sub_tab_survives_a_new_window
-✓ completing_a_blocked_task_is_refused
 ✓ next_tasks_track_plan_progress
 ✓ session_records_the_task_it_started_from
+✓ plan_can_be_paused_archived_and_deleted
 ```
 
 ---
 
-## 8. 需要用户拍板的决策点
+## 8. 决策（用户 2026-11-11 已确认）
 
-1. **「下一步」是否置顶整页最前**（在阶段树之上），还是只做任务行的高亮？
-   建议：**置顶一个最多 3 条的「下一步」区**，因为这是当前最大的可用性缺口。
-2. **右侧上下文栏默认展开还是收起？** 知识空间的做法是默认收起（`knowledge_inspector = false`）。
-   建议：**默认收起**，与知识空间一致；打开过就写进偏好。
-3. **计划状态要不要做暂停/归档/删除**（步骤 7）？可以砍掉只留「启动」。
-   建议：**保留**，`delete_plan` 与 `set_plan_status` 已存在且没有入口，成本很低。
-4. **子页签切分**：`任务 / 知识 / 材料 / 笔记 / 会话` 五页，还是把「材料 + 笔记」合成「资料」？
-   建议：**五页**，与现有 storage 概念一一对应。
-5. **任务状态**：只做 `未完成 → 进行中 → 完成`（+ 跳过），还是把 `Pending`（依赖未满足）
-   也显式展示为「被阻塞」？建议：**展示为「被阻塞」并附前置任务名**，用户不用猜。
+| # | 决策点 | 结论 |
+|---|---|---|
+| 1 | Phase 4 口径 | **UI 重构 Phase 4**（承接 §14/§15/§16），不是 PRD 的渐进式吸收 |
+| 2 | 「现在该做什么」 | **置顶「下一步」区**（最多 3 条 actionable 任务），阶段树之上 |
+| 3 | 右侧上下文栏 | **默认收起**，与知识空间 `knowledge_inspector` 一致；展开状态写进偏好 |
+| 4 | 增量范围 | 做**会话绑定任务 + 子页签持久化 + 计划状态（暂停/归档/删除确认）**；
+不进依赖门禁、不进任务三态 |
+| 5 | 子页签切分 | 用户未指定，按实现取舍定为 **知识 / 材料 / 笔记 / 会话** 四页；任务常驻中间，不占子页签 |
 
 ---
 
-## 9. 待办：确认后
+## 9. 进度
 
-用户确认本文档后，从步骤 2 开始实现，每步一个 commit，并在本文档末尾追加
+已确认，从步骤 2 开始实现，每步一个 commit。收尾时在末尾追加
 「实际改动 / 测试结果 / 偏差 / 未做项」。
