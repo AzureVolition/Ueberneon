@@ -1025,7 +1025,7 @@ impl WorkspaceView {
             WorkspacePage::Knowledge => super::pages::knowledge::render(self, cx),
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
             WorkspacePage::Learner => super::pages::learner::render(self, cx),
-            WorkspacePage::Learning => self.learning_view(cx),
+            WorkspacePage::Learning => super::pages::learning::render(self, cx),
             WorkspacePage::Proposals => self.proposals_view(cx),
             WorkspacePage::Agent => self.agent_workspace(cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),

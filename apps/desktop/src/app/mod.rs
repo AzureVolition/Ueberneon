@@ -167,6 +167,55 @@ impl DocTab {
     }
 }
 
+/// 学习计划右侧上下文栏的子页。
+///
+/// 任务不在其中：任务主线常驻中间，切走会失去「我现在该做什么」这个唯一
+/// 主体。子页只放参考信息。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlanSub {
+    #[default]
+    Knowledge,
+    Materials,
+    Notes,
+    Sessions,
+}
+
+impl PlanSub {
+    pub const ALL: [PlanSub; 4] = [
+        PlanSub::Knowledge,
+        PlanSub::Materials,
+        PlanSub::Notes,
+        PlanSub::Sessions,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            PlanSub::Knowledge => "knowledge",
+            PlanSub::Materials => "materials",
+            PlanSub::Notes => "notes",
+            PlanSub::Sessions => "sessions",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "materials" => PlanSub::Materials,
+            "notes" => PlanSub::Notes,
+            "sessions" => PlanSub::Sessions,
+            _ => PlanSub::Knowledge,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanSub::Knowledge => "知识",
+            PlanSub::Materials => "材料",
+            PlanSub::Notes => "笔记",
+            PlanSub::Sessions => "会话",
+        }
+    }
+}
+
 /// 阅读器目录的一项。优先用导入器的章节；没有章节时退回 PDF 书签。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutlineEntry {
@@ -604,6 +653,12 @@ pub struct WorkspaceView {
     /// Currently open plan (index into `plans`).
     open_plan: Option<usize>,
     plan_stages: Vec<StageBlock>,
+    /// 下一步：依赖已满足、还没做完的任务（`Store::actionable_tasks`）。
+    plan_next: Vec<ueberneon_domain::LearningTask>,
+    /// 右侧上下文栏是否展开。默认收起，把宽度留给任务主线。
+    plan_context: bool,
+    /// 右侧上下文栏当前子页。
+    plan_sub: PlanSub,
     plan_goal_input: Entity<InputState>,
     /// True while the Agent is generating a plan.
     planning: bool,
@@ -808,6 +863,9 @@ impl WorkspaceView {
             plans: Vec::new(),
             open_plan: None,
             plan_stages: Vec::new(),
+            plan_next: Vec::new(),
+            plan_context: false,
+            plan_sub: PlanSub::default(),
             plan_goal_input,
             planning: false,
             plan_material_query,
@@ -1735,6 +1793,7 @@ impl WorkspaceView {
     fn reload_plan_detail(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.plans.get(index) else {
             self.plan_stages.clear();
+            self.plan_next.clear();
             self.plan_resources.clear();
             self.plan_knowledge.clear();
             self.working_notes.clear();
@@ -1745,6 +1804,7 @@ impl WorkspaceView {
         let store = self.material.store();
         let tasks = store.tasks(&row.plan.id).unwrap_or_default();
         let stages = store.stages(&row.plan.id).unwrap_or_default();
+        self.plan_next = store.actionable_tasks(&row.plan.id).unwrap_or_default();
         self.plan_resources = store.plan_resources(&row.plan.id).unwrap_or_default();
         self.plan_knowledge = store.plan_knowledge(&row.plan.id).unwrap_or_default();
         self.working_notes = store.working_notes(&row.plan.id).unwrap_or_default();
@@ -2201,11 +2261,28 @@ impl WorkspaceView {
 
     /// Start a study session on the open plan.
     fn start_session(&mut self, cx: &mut Context<Self>) {
+        self.start_session_on(None, cx);
+    }
+
+    /// Start a session focused on one task, or on the plan as a whole.
+    ///
+    /// The task id is the difference between「我学了半小时」和「我推进了这一步」：
+    /// 历史里能看出时间是花在哪个任务上的。
+    fn start_session_on(&mut self, task_id: Option<String>, cx: &mut Context<Self>) {
         let Some(ix) = self.open_plan else { return };
         let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
             return;
         };
-        match self.material.store().start_session(&plan_id, None) {
+        if self.active_session.is_some() {
+            self.status = "已经有一个进行中的会话，先结束它".into();
+            cx.notify();
+            return;
+        }
+        match self
+            .material
+            .store()
+            .start_session(&plan_id, task_id.as_deref())
+        {
             Ok(session) => {
                 self.status = format!("学习会话已开始（{}）", session.id);
                 self.reload_plan_detail(ix, cx);
@@ -4201,814 +4278,6 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// Learning Space: goal → plan → stages/tasks → material references.
-    ///
-    /// The plan is a *draft* until the user activates it, and tasks are the
-    /// only thing that drive progress here — curated knowledge lives elsewhere.
-    fn learning_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let open = self.open_plan;
-
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .when_some(open, |this, _| {
-                        this.child(
-                            Button::new("back-to-plans")
-                                .small()
-                                .label("← 计划列表")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_plan = None;
-                                    this.reload_plans(cx);
-                                })),
-                        )
-                    })
-                    .when(open.is_none(), |this| {
-                        this.child(
-                            div()
-                                .w(px(320.))
-                                .child(Input::new(&self.plan_goal_input).small()),
-                        )
-                        .child(
-                            Button::new("generate-plan")
-                                .small()
-                                .label(if self.planning {
-                                    "规划中…"
-                                } else {
-                                    "生成计划"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.generate_plan(cx))),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child("输入一句学习目标，Agent 研究主题并给出可执行计划"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} 个计划", self.plans.len())),
-                    ),
-            )
-            .child(match open {
-                Some(ix) => self.learning_detail(ix, cx),
-                None => self.learning_list(cx),
-            })
-            .into_any_element()
-    }
-
-    /// Plan list: the entry point. No plan is auto-activated.
-    fn learning_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-
-        v_flex()
-            .id("plan-list")
-            .flex_1()
-            .overflow_y_scroll()
-            .p_3()
-            .gap_2()
-            .when(self.plans.is_empty(), |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(
-                            "还没有学习计划。输入一个主题，Agent 会研究该领域并生成阶段与任务草案。",
-                        ),
-                )
-            })
-            .children(self.plans.iter().enumerate().map(|(ix, row)| {
-                let (label, color) = plan_status_badge(row.plan.status, cx);
-                let p = row.progress;
-                let topic = row
-                    .plan
-                    .goal
-                    .topic
-                    .clone();
-                h_flex()
-                    .id(("plan", ix))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .justify_between()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .child(row.plan.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(color)
-                                            .text_color(theme.background)
-                                            .child(label),
-                                    ),
-                            )
-                            .when(!topic.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(topic),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} / {} 任务", p.done, p.total)),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(if p.is_complete() {
-                                        theme.green
-                                    } else {
-                                        theme.blue
-                                    })
-                                    .child(format!("{}%", p.percent())),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_plan(ix, window, cx)))
-            }))
-            .into_any_element()
-    }
-
-    /// Materials for the open plan: already-referenced resources, a search box
-    /// over the legal-source providers, and the results with download/import.
-    fn plan_materials_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let searching = self.plan_material_searching;
-
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child("学习材料"))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} 项", self.plan_resources.len())),
-                    ),
-            )
-            // Already referenced resources (recommended or imported).
-            .when(self.plan_resources.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("还没有材料。下面搜索，或让 Agent 在生成计划时推荐。"),
-                )
-            })
-            .children(self.plan_resources.iter().map(|r| {
-                let status = match r.acquisition_status.as_str() {
-                    "imported" => ("已导入", theme.green),
-                    "discovered" => ("待获取", theme.yellow),
-                    "requires_authorization" => ("需授权", theme.yellow),
-                    "unavailable" => ("不可得", theme.muted_foreground),
-                    _ => ("发现", theme.muted_foreground),
-                };
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(div().child(r.title.clone()))
-                    .child(
-                        div()
-                            .px_1p5()
-                            .rounded(px(4.))
-                            .bg(status.1)
-                            .text_color(theme.background)
-                            .child(status.0),
-                    )
-            }))
-            // Search over legal sources.
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.plan_material_query).small()),
-                    )
-                    .child(
-                        Button::new("search-plan-materials")
-                            .small()
-                            .label(if searching {
-                                "搜索中…"
-                            } else {
-                                "搜索开放材料"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.search_plan_materials(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("来源：OpenStax（开放许可）、Project Gutenberg（公版）"),
-            )
-            // Results.
-            .children(self.plan_material_results.iter().map(|c| {
-                let key = format!("{}:{}", c.provider, c.id);
-                let key_dl = key.clone();
-                let key_rec = key.clone();
-                let license = c.license.as_deref().unwrap_or("");
-                let downloading = self.plan_material_downloading.as_deref() == Some(key.as_str());
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(6.))
-                    .bg(theme.muted)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .child(div().font_semibold().child(c.title.clone()))
-                            .child(div().text_color(theme.muted_foreground).child(
-                                if license.is_empty() {
-                                    c.provider.clone()
-                                } else {
-                                    format!("{} · {license}", c.provider)
-                                },
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .when(c.download_url.is_some(), |this| {
-                                this.child(
-                                    Button::new(format!("download-{key_dl}"))
-                                        .xsmall()
-                                        .label(if downloading {
-                                            "下载中…"
-                                        } else {
-                                            "下载并导入"
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.download_plan_candidate(key_dl.clone(), cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new(format!("recommend-{key_rec}"))
-                                    .xsmall()
-                                    .label("加入清单")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.recommend_plan_candidate(key_rec.clone(), cx);
-                                    })),
-                            ),
-                    )
-            }))
-            .into_any_element()
-    }
-
-    /// Knowledge scope of the plan: the concepts it targets and relies on.
-    /// References the global Wiki, never a copy.
-    fn plan_knowledge_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let selected = self
-            .selected_row()
-            .map(|r| r.concept.title.clone())
-            .unwrap_or_else(|| "（未选择）".into());
-
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child("知识范围"))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} 个概念", self.plan_knowledge.len())),
-                    ),
-            )
-            .when(self.plan_knowledge.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("还没有关联概念。把左栏选中的概念加进来，学习时逐条推进状态。"),
-                )
-            })
-            .children(self.plan_knowledge.iter().map(|r| {
-                let (role_label, role_color) = match r.role {
-                    ueberneon_domain::PlanKnowledgeRole::Target => ("目标", theme.blue),
-                    ueberneon_domain::PlanKnowledgeRole::Prerequisite => ("前置", theme.yellow),
-                    ueberneon_domain::PlanKnowledgeRole::Supporting => {
-                        ("支撑", theme.muted_foreground)
-                    }
-                    ueberneon_domain::PlanKnowledgeRole::Optional => {
-                        ("可选", theme.muted_foreground)
-                    }
-                };
-                let (status_label, status_color) = match r.status {
-                    ueberneon_domain::PlanKnowledgeStatus::NotStarted => {
-                        ("未开始", theme.muted_foreground)
-                    }
-                    ueberneon_domain::PlanKnowledgeStatus::Learning => ("学习中", theme.blue),
-                    ueberneon_domain::PlanKnowledgeStatus::Understood => ("已理解", theme.green),
-                    ueberneon_domain::PlanKnowledgeStatus::Verified => ("已验证", theme.green),
-                };
-                let pk_id = r.id.clone();
-                let pk_id2 = r.id.clone();
-                let pk_id3 = r.id.clone();
-                let is_candidate = r.candidate_id.is_some();
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(div().font_semibold().child(r.title.clone()))
-                    .child(
-                        div()
-                            .px_1p5()
-                            .rounded(px(4.))
-                            .bg(role_color)
-                            .text_color(theme.background)
-                            .child(role_label),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .rounded(px(4.))
-                            .bg(status_color)
-                            .text_color(theme.background)
-                            .child(status_label),
-                    )
-                    .child(
-                        Button::new(format!("advance-pknow-{pk_id}"))
-                            .xsmall()
-                            .label(r.status.next().label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.advance_plan_knowledge(pk_id.clone(), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("remove-pknow-{pk_id2}"))
-                            .xsmall()
-                            .label("移除")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_plan_knowledge(pk_id2.clone(), cx);
-                            })),
-                    )
-                    .when(is_candidate, |this| {
-                        this.child(
-                            Button::new(format!("promote-pknow-{pk_id3}"))
-                                .xsmall()
-                                .label("晋升为概念")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.promote_plan_candidate(pk_id3.clone(), cx);
-                                })),
-                        )
-                    })
-            }))
-            .child(
-                h_flex().gap_2().child(
-                    Button::new("add-selected-to-plan")
-                        .small()
-                        .label(format!("把选中概念「{selected}」加入计划"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.add_selected_concept_to_plan(cx);
-                        })),
-                ),
-            )
-            .into_any_element()
-    }
-
-    /// Working notes: free-form text captured during study. Not structured
-    /// knowledge — the Agent can help turn these into candidates later.
-    fn plan_notes_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let editing = self.editing_note_id.is_some();
-
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child("临时笔记"))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} 条", self.working_notes.len())),
-                    ),
-            )
-            .when(self.working_notes.is_empty() && !editing, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("还没有笔记。学习时的疑问、不成熟的理解随手记在这里。"),
-                )
-            })
-            .children(self.working_notes.iter().map(|n| {
-                let note_id = n.id.clone();
-                let note_id_del = n.id.clone();
-                let title = n.title.clone().unwrap_or_else(|| "（无标题）".into());
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(6.))
-                    .bg(theme.muted)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().text_xs().font_semibold().child(title))
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(
-                                        n.updated_at
-                                            .with_timezone(&chrono::Local)
-                                            .format("%m-%d %H:%M")
-                                            .to_string(),
-                                    ),
-                            ),
-                    )
-                    .child(div().text_xs().child(n.content.clone()))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new(format!("edit-note-{note_id}"))
-                                    .xsmall()
-                                    .label("编辑")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_edit_note(note_id.clone(), window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("del-note-{note_id_del}"))
-                                    .xsmall()
-                                    .label("删除")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_working_note(note_id_del.clone(), cx);
-                                    })),
-                            ),
-                    )
-            }))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .child(Input::new(&self.note_title_input).small()),
-                    )
-                    .child(Textarea::new(&self.note_content_input).h(px(72.)))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("save-note")
-                                    .small()
-                                    .label(if editing {
-                                        "更新笔记"
-                                    } else {
-                                        "保存笔记"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_working_note(window, cx);
-                                    })),
-                            )
-                            .when(editing, |this| {
-                                this.child(
-                                    Button::new("cancel-edit-note")
-                                        .small()
-                                        .label("取消")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cancel_edit_note(window, cx);
-                                        })),
-                                )
-                            }),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// Study sessions of the plan: start/stop one and see the history.
-    fn plan_sessions_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let running = self.active_session.is_some();
-
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child("学习会话"))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} 次", self.sessions.len())),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .when(running, |this| {
-                        this.child(
-                            div()
-                                .px_1p5()
-                                .rounded(px(4.))
-                                .bg(theme.green)
-                                .text_xs()
-                                .text_color(theme.background)
-                                .child("进行中"),
-                        )
-                    })
-                    .child(if running {
-                        Button::new("end-session")
-                            .small()
-                            .label("结束会话")
-                            .on_click(cx.listener(|this, _, _, cx| this.end_active_session(cx)))
-                    } else {
-                        Button::new("start-session")
-                            .small()
-                            .label("开始会话")
-                            .on_click(cx.listener(|this, _, _, cx| this.start_session(cx)))
-                    }),
-            )
-            .when(self.sessions.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("还没有学习记录。开始一次会话，学习过程中的活动会记录在这里。"),
-                )
-            })
-            .children(self.sessions.iter().map(|s| {
-                let start = s
-                    .started_at
-                    .with_timezone(&chrono::Local)
-                    .format("%m-%d %H:%M")
-                    .to_string();
-                let end = s
-                    .ended_at
-                    .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%m-%d %H:%M")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| "进行中".into());
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{start} → {end}")),
-                    )
-                    .when_some(s.summary.clone(), |this, summary| {
-                        this.child(div().child(summary))
-                    })
-            }))
-            .into_any_element()
-    }
-
-    /// One plan open: goal, outcomes, and the stage/task tree.
-    fn learning_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(row) = self.plans.get(index) else {
-            return v_flex()
-                .size_full()
-                .child(div().p_3().text_xs().child("计划不存在"))
-                .into_any_element();
-        };
-        let plan = row.plan.clone();
-        let (label, color) = plan_status_badge(plan.status, cx);
-        let is_draft = plan.status == ueberneon_domain::PlanStatus::Draft;
-        let p = row.progress;
-
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().text_base().font_semibold().child(plan.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .px_1p5()
-                            .rounded(px(4.))
-                            .bg(color)
-                            .text_color(theme.background)
-                            .child(label),
-                    )
-                    .when(is_draft, |this| {
-                        this.child(
-                            Button::new("activate-plan")
-                                .small()
-                                .label("启动计划")
-                                .on_click(cx.listener(|this, _, _, cx| this.activate_plan(cx))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} / {} 任务 · {}%", p.done, p.total, p.percent())),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("plan-detail")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_3()
-                    .gap_3()
-                    .when_some(plan.description.clone(), |this, desc| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(desc),
-                        )
-                    })
-                    .when(!plan.goal.outcomes.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1()
-                                .child(div().text_xs().font_semibold().child("学习成果"))
-                                .children(plan.goal.outcomes.iter().map(|o| {
-                                    h_flex()
-                                        .gap_2()
-                                        .text_xs()
-                                        .child(div().child("·"))
-                                        .child(div().child(o.description.clone()))
-                                        .when_some(o.target_ability, |this, a| {
-                                            this.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .rounded(px(4.))
-                                                    .bg(theme.muted)
-                                                    .child(ability_label(a)),
-                                            )
-                                        })
-                                })),
-                        )
-                    })
-                    .child(self.plan_knowledge_section(cx))
-                    .child(self.plan_notes_section(cx))
-                    .child(self.plan_materials_section(cx))
-                    .child(self.plan_sessions_section(cx))
-                    .children(self.plan_stages.iter().map(|block| {
-                        let stage = &block.stage;
-                        let sp = block.progress;
-                        v_flex()
-                            .gap_2()
-                            .p_3()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(div().text_sm().font_semibold().child(format!(
-                                        "{}. {}",
-                                        stage.order + 1,
-                                        stage.title
-                                    )))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(theme.muted)
-                                            .child(stage_status_label(stage.status)),
-                                    )
-                                    .child(
-                                        div()
-                                            .ml_auto()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("{} / {}", sp.done, sp.total)),
-                                    ),
-                            )
-                            .when(!stage.objective.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(stage.objective.clone()),
-                                )
-                            })
-                            .children(block.tasks.iter().map(|task| {
-                                let done = task.status.is_done();
-                                let task_id = task.id.clone();
-                                h_flex()
-                                    .gap_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .child(
-                                        Button::new(format!("task-toggle-{task_id}"))
-                                            .xsmall()
-                                            .label(if done { "✓" } else { "○" })
-                                            .when(done, |b| b.primary())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_task(&task_id, !done, cx);
-                                            })),
-                                    )
-                                    .child(div().child(task.title.clone()))
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(theme.muted)
-                                            .child(task.task_type.label()),
-                                    )
-                                    .when_some(task.estimated_minutes, |this, m| {
-                                        this.child(
-                                            div()
-                                                .text_color(theme.muted_foreground)
-                                                .child(format!("{m} 分钟")),
-                                        )
-                                    })
-                                    .when(!task.depends_on.is_empty(), |this| {
-                                        this.child(
-                                            div().text_color(theme.muted_foreground).child(
-                                                format!("前置 {} 项", task.depends_on.len()),
-                                            ),
-                                        )
-                                    })
-                            }))
-                    }))
-                    .when(self.plan_stages.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("这个计划还没有阶段。生成计划时 Agent 会填充阶段与任务。"),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
     /// Learner Wiki: dashboard counts + self-assessment + evidence entry.
     ///
     /// This half of the product is what makes answers personal, so the panel is
@@ -6863,6 +6132,166 @@ mod ui_tests {
             .unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 在测试工作区里种一个带阶段与任务的计划，返回 (计划 id, 任务 id)。
+    fn seed_plan(view: &WorkspaceView) -> (String, Vec<String>) {
+        use ueberneon_domain::{PlanStatus, TaskType};
+
+        let store = view.material.store();
+        let goal = ueberneon_storage::learning::goal_from_parts(
+            "线性代数",
+            None,
+            vec![(
+                "能解释线性映射".into(),
+                Some(ueberneon_domain::Ability::Explain),
+            )],
+            Default::default(),
+        );
+        let plan = store
+            .create_plan(
+                "线性代数系统学习",
+                Some("从基础到特征值"),
+                &goal,
+                PlanStatus::Active,
+            )
+            .unwrap();
+        let stage = store
+            .add_stage(&plan.id, "基础", "掌握向量空间", None)
+            .unwrap();
+        let read = store
+            .add_task(
+                &plan.id,
+                Some(&stage.id),
+                "读第 1 章",
+                TaskType::Read,
+                None,
+                Some(30),
+            )
+            .unwrap();
+        let exercise = store
+            .add_task(
+                &plan.id,
+                Some(&stage.id),
+                "做练习",
+                TaskType::Exercise,
+                None,
+                Some(45),
+            )
+            .unwrap();
+        (plan.id, vec![read.id, exercise.id])
+    }
+
+    /// 学习计划页：三栏布局、页头统计、下一步区，以及默认收起的上下文栏。
+    #[test]
+    fn learning_page_renders_three_columns_and_headers() {
+        let (mut cx, handle, dir) = ui("learning-page");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                seed_plan(view);
+                view.reload_plans(cx);
+                assert_eq!(view.plans.len(), 1, "计划列表由 reload_plans 填充");
+                assert_eq!(view.page, WorkspacePage::Overview);
+
+                view.open_plan(0, window, cx);
+                assert_eq!(view.page, WorkspacePage::Learning);
+                assert_eq!(view.plan_stages.len(), 1);
+                assert_eq!(view.plan_stages[0].tasks.len(), 2);
+                assert_eq!(view.plan_next.len(), 2, "没有前置的任务都可执行");
+                assert!(!view.plan_context, "上下文栏默认收起，把宽度留给任务主线");
+                assert!(matches!(
+                    view.tabs[view.active_tab].kind,
+                    TabKind::Learning { plan_id: Some(_) }
+                ));
+            })
+            .unwrap();
+
+        // 主区 + 左栏真的能画出来。
+        paint(handle, &mut cx);
+
+        // 打开上下文栏，逐个切子页，每一页都要能画。
+        for sub in PlanSub::ALL {
+            handle
+                .update(&mut cx, |view, _window, cx| {
+                    view.plan_context = true;
+                    view.plan_sub = sub;
+                    cx.notify();
+                })
+                .unwrap();
+            paint(handle, &mut cx);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 下一步只列可执行任务；勾掉一个就少一个，进度跟着走。
+    #[test]
+    fn next_tasks_track_plan_progress() {
+        let (mut cx, handle, dir) = ui("learning-next");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let (_, tasks) = seed_plan(view);
+                view.reload_plans(cx);
+                view.open_plan(0, window, cx);
+                assert_eq!(view.plan_next.len(), 2);
+                assert_eq!(view.plans[0].progress.done, 0);
+
+                view.toggle_task(&tasks[0], true, cx);
+                assert_eq!(view.plan_next.len(), 1, "完成的任务离开下一步");
+                assert_eq!(view.plans[0].progress.done, 1);
+
+                view.toggle_task(&tasks[0], false, cx);
+                assert_eq!(view.plan_next.len(), 2, "取消完成后回到下一步");
+                assert_eq!(view.plans[0].progress.done, 0);
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 会话记住它从哪个任务开始：历史里能看出时间花在什么地方。
+    #[test]
+    fn session_records_the_task_it_started_from() {
+        let (mut cx, handle, dir) = ui("learning-session");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let (_, tasks) = seed_plan(view);
+                view.reload_plans(cx);
+                view.open_plan(0, window, cx);
+
+                view.start_session_on(Some(tasks[0].clone()), cx);
+                p_session_belongs_to(&tasks[0], view);
+
+                // 同时只能有一个会话，第二次开始要被拒绝而不是覆盖。
+                view.start_session_on(Some(tasks[1].clone()), cx);
+                p_session_belongs_to(&tasks[0], view);
+
+                view.end_active_session(cx);
+                assert!(view.active_session.is_none());
+                assert_eq!(view.sessions.len(), 1);
+                assert_eq!(
+                    view.sessions[0].task_id.as_deref(),
+                    Some(tasks[0].as_str()),
+                    "历史保留任务绑定"
+                );
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn p_session_belongs_to(task_id: &str, view: &WorkspaceView) {
+        assert_eq!(
+            view.active_session
+                .as_ref()
+                .and_then(|s| s.task_id.as_deref()),
+            Some(task_id)
+        );
     }
 
     /// 布局偏好必须跨窗口存活：展开新窗口时读回上次的折叠状态与阅读模式。
