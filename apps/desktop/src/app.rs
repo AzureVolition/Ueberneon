@@ -97,6 +97,19 @@ struct PageRender {
     renderer: String,
 }
 
+/// Where the search hit sits on the page it points at.
+///
+/// The importer stores line geometry per block (see
+/// `ueberneon_material::LineBox`), so a hit resolves to the lines that actually
+/// contain the query instead of the reader re-finding them on rendered glyphs.
+struct HitHighlight {
+    material_id: String,
+    /// 1-based page the rects belong to.
+    page: u32,
+    /// Line bands in **points, origin top-left**; scaled when painted.
+    rects: Vec<ueberneon_material::Rect>,
+}
+
 /// `#rrggbb` for math SVG. MathJax paints with `currentColor`, which most SVG
 /// renderers resolve to black — invisible on a dark theme.
 fn color_hex(color: gpui::Hsla) -> String {
@@ -407,6 +420,8 @@ pub struct WorkspaceView {
     hits: Vec<ueberneon_material::BlockHit>,
     /// Index of the hit we jumped to, highlighted in the result list.
     active_hit: Option<usize>,
+    /// Line bands of that hit on its page, painted under the selection.
+    hit_highlight: Option<HitHighlight>,
     /// 1-based pages of the current material's chapters, for the chapter list.
     sections: Vec<ueberneon_material::DocumentSection>,
 
@@ -535,6 +550,7 @@ impl WorkspaceView {
             material_search,
             hits: Vec::new(),
             active_hit: None,
+            hit_highlight: None,
             sections: Vec::new(),
             candidates: Vec::new(),
             pending_relations: Vec::new(),
@@ -922,6 +938,8 @@ impl WorkspaceView {
     fn run_material_search(&mut self, cx: &mut Context<Self>) {
         let query = self.material_search.read(cx).value().to_string();
         self.active_hit = None;
+        // A new query makes the old bands meaningless.
+        self.hit_highlight = None;
         if query.trim().is_empty() {
             self.hits.clear();
             cx.notify();
@@ -2227,8 +2245,51 @@ impl WorkspaceView {
             .clone()
             .unwrap_or_else(|| "（无章节）".into());
         self.active_hit = Some(index);
+
+        // Resolve the hit to the lines it came from *before* opening the page:
+        // the block knows its own geometry, the reader does not have to guess.
+        let query = self.material_search.read(cx).value().trim().to_string();
+        let locator =
+            serde_json::from_str::<ueberneon_material::SourceLocator>(&hit.block.locator_json).ok();
+        let (highlight, note) = match locator {
+            Some(locator) if !locator.lines().is_empty() => {
+                let lines = locator.lines();
+                let matched = ueberneon_material::matching_lines(lines, &query);
+                let rects: Vec<ueberneon_material::Rect> = matched
+                    .iter()
+                    .filter_map(|ix| lines.get(*ix))
+                    .map(|line| line.rect)
+                    .collect();
+                let note = if rects.is_empty() {
+                    // The index matched a block, but not this page's words:
+                    // typically an alias, or a hit in another block of the page.
+                    Some("本页没有找到原文（可能由别名命中）")
+                } else {
+                    None
+                };
+                (
+                    Some(HitHighlight {
+                        material_id: material_id.clone(),
+                        page,
+                        rects,
+                    }),
+                    note,
+                )
+            }
+            _ => (
+                None,
+                // Materials imported before line geometry existed. We will not
+                // search glyphs at paint time to paper over it — the fix is a
+                // re-scan, and saying so is more useful than a silent jump.
+                Some("该材料没有行级位置信息（重新扫描后可高亮命中）"),
+            ),
+        };
+        self.hit_highlight = highlight;
         self.open_evidence(&material_id, page, cx);
-        self.status = format!("跳转到第 {page} 页 · {chapter}");
+        self.status = match note {
+            Some(note) => format!("跳转到第 {page} 页 · {chapter} · {note}"),
+            None => format!("跳转到第 {page} 页 · {chapter}"),
+        };
         cx.notify();
     }
 
@@ -5443,6 +5504,35 @@ impl WorkspaceView {
         };
         let highlight = theme.selection;
 
+        // Search-hit bands sit *under* the selection: while dragging, the
+        // selection must stay the thing you see.
+        let hit_rects: Vec<(f32, f32, f32, f32)> = match &self.hit_highlight {
+            Some(hit) if hit.page == index + 1 => {
+                let current = self
+                    .current_material
+                    .and_then(|ix| self.materials.get(ix))
+                    .map(|row| row.material.id.as_str());
+                if current == Some(hit.material_id.as_str()) {
+                    let scale = page.scale;
+                    hit.rects
+                        .iter()
+                        .map(|rect| {
+                            (
+                                rect.x * scale,
+                                rect.y * scale,
+                                rect.width * scale,
+                                rect.height * scale,
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+        let hit_color = theme.yellow.opacity(0.35);
+
         // Capture the element's layout bounds during prepaint so mouse handlers
         // can turn window coordinates into page-local ones.
         let bounds_for_layout = self.page_bounds.clone();
@@ -5453,6 +5543,15 @@ impl WorkspaceView {
             },
             move |_, _, window, _| {
                 let (ox, oy) = page_origin(&bounds_for_paint, index);
+                for (x, y, w, h) in &hit_rects {
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds {
+                            origin: gpui::point(gpui::px(*x) + ox, gpui::px(*y) + oy),
+                            size: gpui::size(gpui::px(*w), gpui::px(*h)),
+                        },
+                        hit_color,
+                    ));
+                }
                 for (x, y, w, h) in &rects {
                     window.paint_quad(gpui::fill(
                         gpui::Bounds {
@@ -6217,6 +6316,137 @@ mod ui_tests {
                 view.set_page_mode(PageMode::Edit, cx);
                 assert_eq!(view.editor.read(cx).value().to_string(), before);
                 assert!(view.dirty, "switching modes must not clear the dirty flag");
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A search hit must mark the lines it came from — the geometry is stored at
+    /// import, not searched for at paint time.
+    #[test]
+    fn a_search_hit_highlights_the_lines_it_came_from() {
+        let (mut cx, handle, dir) = ui("hit-highlight");
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                view.import_file(PathBuf::from(SAMPLE_PDF), cx)
+            })
+            .unwrap();
+        // Import runs off the UI thread; drive it to completion.
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let material_id = view.materials[0].material.id.clone();
+                let blocks = view.material.blocks(&material_id).unwrap();
+                let probe: String = blocks[0]
+                    .content
+                    .clone()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace())
+                    .take(2)
+                    .collect();
+                assert_eq!(
+                    probe.chars().count(),
+                    2,
+                    "fixture page 1 must have a text layer"
+                );
+
+                view.material_search
+                    .update(cx, |state, cx| state.set_value(&probe, window, cx));
+                view.run_material_search(cx);
+                assert!(
+                    !view.hits.is_empty(),
+                    "the probe {probe:?} came from the page, so it must be findable"
+                );
+
+                view.jump_to_hit(0, cx);
+                let highlight = view
+                    .hit_highlight
+                    .as_ref()
+                    .expect("a hit on a material with line geometry is highlighted");
+                assert_eq!(highlight.page, 1);
+                assert!(
+                    !highlight.rects.is_empty(),
+                    "the query is on this page, so at least one line band must be marked"
+                );
+                assert!(
+                    !view.status.contains("没有"),
+                    "no degradation note expected: {}",
+                    view.status
+                );
+            })
+            .unwrap();
+
+        paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Materials imported before line geometry existed cannot be highlighted, and
+    /// the reader says why instead of jumping silently.
+    #[test]
+    fn a_hit_without_line_geometry_says_so_instead_of_pretending() {
+        let (mut cx, handle, dir) = ui("hit-no-geometry");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let store = view.material.store_arc();
+                let (material, version) = store
+                    .create_material(
+                        "mat-old",
+                        "旧材料",
+                        "pdf",
+                        ueberneon_storage::store::MaterialVersionInput {
+                            original_path: "materials/originals/mat-old/original.pdf",
+                            file_name: "old.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "old",
+                        },
+                    )
+                    .unwrap();
+                let run_id = store
+                    .start_processing_run(&version.id, "test", None)
+                    .unwrap();
+                // A page-level locator with no lines: exactly what the old
+                // importer wrote.
+                store
+                    .add_block(
+                        &run_id,
+                        "page",
+                        Some("特征值 是线性代数里的概念"),
+                        &serde_json::to_string(&ueberneon_material::SourceLocator::pdf_page(1))
+                            .unwrap(),
+                        0,
+                    )
+                    .unwrap();
+                store
+                    .finish_processing_run(
+                        &run_id,
+                        ueberneon_domain::ProcessingStatus::Completed,
+                        None,
+                    )
+                    .unwrap();
+                view.reload_materials(cx);
+                view.current_material = Some(index_of(view, &material.id));
+
+                view.material_search
+                    .update(cx, |state, cx| state.set_value("特征值", window, cx));
+                view.run_material_search(cx);
+                assert!(!view.hits.is_empty());
+
+                view.jump_to_hit(0, cx);
+                assert!(
+                    view.hit_highlight.is_none(),
+                    "no geometry, no bands — do not invent them"
+                );
+                assert!(
+                    view.status.contains("行级位置"),
+                    "the reader must explain the missing highlight: {}",
+                    view.status
+                );
             })
             .unwrap();
 

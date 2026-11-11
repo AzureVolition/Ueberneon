@@ -72,6 +72,9 @@ pub struct RenderedPage {
     pub height: f32,
     /// Glyph boxes in the same coordinate space as `width`/`height`.
     pub chars: Arc<Vec<CharBox>>,
+    /// CSS pixels per PDF point. Line geometry from the importer is stored in
+    /// points, so painting it needs this factor.
+    pub scale: f32,
 }
 
 /// Render one page and extract its glyph boxes.
@@ -116,6 +119,7 @@ pub fn render_page(
         width: width_pt * scale,
         height: height_pt * scale,
         chars: Arc::new(chars),
+        scale,
     })
 }
 
@@ -587,6 +591,7 @@ mod tests {
             index,
             image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
             png: Arc::new(Vec::new()),
+            scale: 1.0,
             width: 100.0,
             height: 200.0,
             chars: Arc::new(chars),
@@ -822,6 +827,7 @@ mod column_tests {
             index: 0,
             image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
             png: Arc::new(Vec::new()),
+            scale: 1.0,
             width: 560.0,
             height: 700.0,
             chars: Arc::new(ordered),
