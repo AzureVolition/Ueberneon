@@ -1,0 +1,13 @@
+[package]
+name = "ueberneon-page-ocr"
+version = "0.1.0"
+edition = "2024"
+description = "Local ONNX page OCR (PaddleOCR det/cls/rec) for scanned PDF pages"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+ndarray = "0.17"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "ndarray"] }

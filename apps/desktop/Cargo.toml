@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ueberneon-ocr = { path = "../../crates/ocr" }
+ueberneon-page-ocr = { path = "../../crates/page_ocr" }
 ueberneon-verify = { path = "../../crates/verify" }
 ueberneon-math = { path = "../../crates/math" }
 

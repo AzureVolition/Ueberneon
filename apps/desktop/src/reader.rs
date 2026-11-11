@@ -1118,6 +1118,44 @@ pub mod page_cache {
         serde_json::from_str(&raw).ok()
     }
 
+    fn ocr_file_name(page: u32) -> String {
+        format!("p{page:04}.ocr.json")
+    }
+
+    pub fn load_ocr_chars(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+    ) -> Option<Vec<ueberneon_page_ocr::NormalizedChar>> {
+        let dir = prepare(workspace_root, material_id, source)?;
+        let raw = std::fs::read_to_string(dir.join(ocr_file_name(page))).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_ocr_chars(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+        chars: &[ueberneon_page_ocr::NormalizedChar],
+    ) {
+        let Some(dir) = prepare(workspace_root, material_id, source) else {
+            return;
+        };
+        let path = dir.join(ocr_file_name(page));
+        let tmp = dir.join(format!(
+            "{}.tmp-{}",
+            ocr_file_name(page),
+            std::process::id()
+        ));
+        if let Ok(body) = serde_json::to_string(chars) {
+            if std::fs::write(&tmp, body).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
     pub fn save_chars(
         workspace_root: &str,
         material_id: &str,
@@ -1274,6 +1312,66 @@ pub mod page_cache {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// 页面 OCR 后端只初始化一次（模型加载有成本）。
+static PAGE_OCR_BACKEND: std::sync::OnceLock<
+    Option<std::sync::Arc<dyn ueberneon_page_ocr::PageOcrBackend>>,
+> = std::sync::OnceLock::new();
+
+fn page_ocr_backend() -> Option<std::sync::Arc<dyn ueberneon_page_ocr::PageOcrBackend>> {
+    PAGE_OCR_BACKEND
+        .get_or_init(|| ueberneon_page_ocr::backend_arc().ok())
+        .clone()
+}
+
+/// 对扫描页跑一次 OCR，返回可选中/可引用的字符盒。
+///
+/// 结果按「材料 + 页码」缓存成归一化坐标，与缩放无关。未配置模型时返回
+/// `None`，调用方据此保留「扫描页无文字层」的状态。
+pub fn ocr_chars(
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    page_no: u32,
+    png: &[u8],
+    width: f32,
+    height: f32,
+) -> Option<Vec<CharBox>> {
+    if let Some(cached) = page_cache::load_ocr_chars(workspace_root, material_id, source, page_no) {
+        return Some(scale_normalized(&cached, width, height));
+    }
+    let backend = page_ocr_backend()?;
+    let image = image::load_from_memory(png).ok()?.to_rgba8();
+    if image.width() == 0 || image.height() == 0 {
+        return None;
+    }
+    let lines = backend
+        .recognize_page_rgba(image.as_raw(), image.width(), image.height())
+        .ok()?;
+    let normalized = ueberneon_page_ocr::normalized_chars(&lines);
+    if normalized.is_empty() {
+        return None;
+    }
+    page_cache::save_ocr_chars(workspace_root, material_id, source, page_no, &normalized);
+    Some(scale_normalized(&normalized, width, height))
+}
+
+fn scale_normalized(
+    chars: &[ueberneon_page_ocr::NormalizedChar],
+    width: f32,
+    height: f32,
+) -> Vec<CharBox> {
+    chars
+        .iter()
+        .map(|c| CharBox {
+            ch: c.ch,
+            x: (c.x as f32) * width,
+            y: (c.y as f32) * height,
+            w: ((c.w as f32) * width).max(1.0),
+            h: ((c.h as f32) * height).max(1.0),
+        })
+        .collect()
 }
 
 /// 已解码图片的小缓存。磁盘缓存命中时仍会走一次 PNG 解码，滚动来回时

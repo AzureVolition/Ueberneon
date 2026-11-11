@@ -9810,6 +9810,7 @@ dependencies = [
  "ueberneon-material",
  "ueberneon-math",
  "ueberneon-ocr",
+ "ueberneon-page-ocr",
  "ueberneon-pdf",
  "ueberneon-providers",
  "ueberneon-storage",
@@ -9889,6 +9890,18 @@ name = "ueberneon-ocr"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
+ "ndarray",
+ "ort",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "ueberneon-page-ocr"
+version = "0.1.0"
+dependencies = [
  "image",
  "ndarray",
  "ort",

@@ -180,6 +180,40 @@ pub struct OutlineEntry {
 const READER_PAGE_GAP: f32 = 16.0;
 const READER_PAGE_PAD: f32 = 0.0;
 
+/// 长目录首次打开时：只展开包含当前页的一级分支，其余收起。
+///
+/// 短目录（≤ 12 项）保持全展开；用户之后的手动折叠会覆盖这里的默认值。
+pub(crate) fn default_collapsed(
+    outline: &[OutlineEntry],
+    current_page: Option<u32>,
+) -> std::collections::HashSet<String> {
+    let mut collapsed = std::collections::HashSet::new();
+    let Some(page) = current_page else {
+        return collapsed;
+    };
+    if outline.len() <= 12 {
+        return collapsed;
+    }
+    for (index, entry) in outline.iter().enumerate() {
+        let has_children = outline
+            .get(index + 1)
+            .is_some_and(|next| next.level > entry.level);
+        if !has_children || entry.level != 0 {
+            continue;
+        }
+        let start = entry.page.unwrap_or(0);
+        let end = outline[index + 1..]
+            .iter()
+            .find(|next| next.level <= entry.level)
+            .and_then(|next| next.page)
+            .unwrap_or(u32::MAX);
+        if !(page >= start && page < end) {
+            collapsed.insert(entry.title.clone());
+        }
+    }
+    collapsed
+}
+
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MaterialPanel {
@@ -2813,6 +2847,8 @@ impl WorkspaceView {
         let pdf_cache = self.pdf_cache.clone();
         let image_cache = self.image_cache.clone();
         let load_material_id = material_id.clone();
+        // 只为当前页跑扫描页 OCR；相邻页等成为当前页再处理，避免一次加载卡很久。
+        let focus_page = self.page_index;
         // 只复用同一份材料、同一缩放的页面。
         let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
             self.reader_pages.clone()
@@ -2913,7 +2949,22 @@ impl WorkspaceView {
                             &file,
                             &image_cache,
                         ) {
-                            Ok((page, _fully_cached)) => pages.push(page),
+                            Ok((mut page, _fully_cached)) => {
+                                if page.chars.is_empty() && index == focus_page {
+                                    if let Some(chars) = reader::ocr_chars(
+                                        &workspace_root,
+                                        &load_material_id,
+                                        &file,
+                                        index + 1,
+                                        &page.png,
+                                        page.width,
+                                        page.height,
+                                    ) {
+                                        page.chars = Arc::new(chars);
+                                    }
+                                }
+                                pages.push(page);
+                            }
                             Err(e) => {
                                 if first_error.is_none() {
                                     first_error = Some(e);
@@ -2935,6 +2986,13 @@ impl WorkspaceView {
                 let (sections, outline, metrics, pages, error) = rendered;
                 this.sections = sections;
                 this.outline = outline;
+                // 首次打开长目录：只展开当前页所在的一级分支。
+                if !this.outline_collapsed.contains_key(&material_id) {
+                    let collapsed =
+                        default_collapsed(&this.outline, Some(this.page_index.saturating_add(1)));
+                    this.outline_collapsed
+                        .insert(material_id.clone(), collapsed);
+                }
                 this.reader_metrics = metrics;
                 this.reader_metrics_material = Some(material_id.clone());
                 this.reader_pages = pages;
@@ -5968,11 +6026,9 @@ impl WorkspaceView {
                     }),
             )
             .when(scanned_page, |this| {
-                this.child(
-                    div()
-                        .text_color(theme.warning)
-                        .child("本页没有文字层（扫描页），无法选中或引用；页面 OCR 尚未配置。"),
-                )
+                this.child(div().text_color(theme.warning).child(
+                    "本页没有文字层（扫描页），无法选中或引用；页面 OCR 未配置或未识别出文字。",
+                ))
             })
             .when_some(self.formula_latex.clone(), |this, latex| {
                 this.child(
@@ -6738,6 +6794,34 @@ mod ui_tests {
         assert_eq!(prefs.nav_width, 270.0);
         assert_eq!(prefs.agent_width, 390.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 长目录默认只展开当前页所在的一级分支；短目录保持全展开。
+    #[test]
+    fn long_outlines_only_expand_the_current_branch_by_default() {
+        let mut outline = Vec::new();
+        for chapter in 0..3u32 {
+            let base = chapter * 20 + 1;
+            outline.push(OutlineEntry {
+                title: format!("第 {} 章", chapter + 1),
+                page: Some(base),
+                level: 0,
+            });
+            for section in 1..=4 {
+                outline.push(OutlineEntry {
+                    title: format!("{}.{}", chapter + 1, section),
+                    page: Some(base + section * 4),
+                    level: 1,
+                });
+            }
+        }
+        let collapsed = default_collapsed(&outline, Some(25));
+        assert!(collapsed.contains("第 1 章"));
+        assert!(!collapsed.contains("第 2 章"), "current branch stays open");
+        assert!(collapsed.contains("第 3 章"));
+
+        let short = &outline[..6];
+        assert!(default_collapsed(short, Some(5)).is_empty());
     }
 
     /// 缩放恢复的偏移量要和渲染用的间距、留白一致。
