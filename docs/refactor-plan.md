@@ -721,6 +721,8 @@ apps/desktop/src/app/prefs.rs              TabPref { kind, id, page, sub }
 - **文字层几何缓存**：`p0007.chars.json` 缓存 PDF 点坐标（与缩放无关），命中时不再
   调 `page_text_chars`。
 - **目录回退 PDF 书签**：`sections` 为空时用 `doc.bookmarks()` 生成大纲；层级缩进。
+- **当前页对齐**：加载完成后把滚动对齐到窗口中间的当前页；此前打开第 50 页会从第
+  49 页顶部开始。
 
 ### 18.3 证据
 

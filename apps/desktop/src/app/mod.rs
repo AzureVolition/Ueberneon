@@ -500,6 +500,8 @@ pub struct WorkspaceView {
     reader_pages_material: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
+    /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
+    reader_scroll: ScrollHandle,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
     /// 同一份材料的 PDF 只打开一次。
@@ -720,6 +722,7 @@ impl WorkspaceView {
             reader_pages: Vec::new(),
             reader_pages_material: None,
             outline: Vec::new(),
+            reader_scroll: ScrollHandle::new(),
             reading_positions: ui_prefs.positions.clone(),
             pdf_cache: reader::PdfCache::default(),
             selection: None,
@@ -2857,6 +2860,13 @@ impl WorkspaceView {
                 }
                 this.page_loading = false;
                 let (sections, outline, pages, error) = rendered;
+                // 窗口是 [上一页, 当前页, 下一页]；当前页在索引 1。不主动对齐的话，
+                // 打开第 50 页会从第 49 页顶部开始，用户以为跳错了。
+                if pages.len() > 1 {
+                    this.reader_scroll.scroll_to_item(1);
+                } else {
+                    this.reader_scroll.scroll_to_item(0);
+                }
                 this.sections = sections;
                 this.outline = outline;
                 this.reader_pages = pages;
@@ -5692,6 +5702,7 @@ impl WorkspaceView {
                     .id("reader-scroll")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.reader_scroll)
                     .items_center()
                     .py_3()
                     .gap_4()
