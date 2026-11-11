@@ -6,6 +6,7 @@
 //! 文件位置：`<workspace>/.app/ui.json`。损坏或缺失都退回默认值——一个配置
 //! 文件坏掉不该让应用打不开。写入走临时文件 + rename，避免半截 JSON。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ pub struct UiPrefs {
     /// 打开的标签与当前激活项。空表示首次运行。
     pub tabs: Vec<TabPref>,
     pub active_tab: usize,
+    /// 每份材料上次读到的页码（0-based）。
+    pub positions: HashMap<String, u32>,
 }
 
 impl Default for UiPrefs {
@@ -65,6 +68,7 @@ impl Default for UiPrefs {
             agent_width: 340.0,
             tabs: Vec::new(),
             active_tab: 0,
+            positions: HashMap::new(),
         }
     }
 }
@@ -156,6 +160,7 @@ mod tests {
                 sub: Some("wiki".into()),
             }],
             active_tab: 1,
+            positions: HashMap::from([("m1".to_string(), 12)]),
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

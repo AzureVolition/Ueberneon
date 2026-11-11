@@ -556,6 +556,7 @@ impl WorkspaceView {
         };
         let id = row.material.id.clone();
         let title = row.material.title.clone();
+        let saved_page = self.reading_positions.get(&id).copied().unwrap_or(0);
         if let Some(pos) = self
             .tabs
             .iter()
@@ -568,18 +569,22 @@ impl WorkspaceView {
                 material_id: Some(id),
             };
             tab.title = title;
-            tab.page_index = 0;
+            tab.page_index = saved_page;
             self.apply_tab(pos, window, cx);
             self.persist_ui(cx);
             return;
         }
         self.open_tab(
-            super::DocTab::new(
-                super::TabKind::Material {
-                    material_id: Some(id),
-                },
-                title,
-            ),
+            {
+                let mut tab = super::DocTab::new(
+                    super::TabKind::Material {
+                        material_id: Some(id),
+                    },
+                    title,
+                );
+                tab.page_index = saved_page;
+                tab
+            },
             window,
             cx,
         );
@@ -654,6 +659,12 @@ impl WorkspaceView {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
+        if let super::TabKind::Material {
+            material_id: Some(id),
+        } = &tab.kind
+        {
+            self.reading_positions.insert(id.clone(), page_index);
+        }
         match &tab.kind {
             super::TabKind::Knowledge { .. } => {
                 tab.sub = match center {

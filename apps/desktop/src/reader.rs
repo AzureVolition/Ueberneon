@@ -62,6 +62,7 @@ impl Selection {
 }
 
 /// A rendered page plus everything needed to select text on it.
+#[derive(Clone)]
 pub struct RenderedPage {
     pub index: u32,
     pub image: Arc<Image>,
@@ -80,14 +81,28 @@ pub struct RenderedPage {
 /// Render one page and extract its glyph boxes.
 ///
 /// `scale` is the display scale (1.0 = 72 dpi points).
+#[allow(dead_code)] // 测试与外部调用用的便捷包装；应用走 render_page_with_png。
 pub fn render_page(
     doc: &ueberneon_pdf::PdfDocument,
     index: u32,
     scale: f32,
 ) -> Result<RenderedPage, String> {
-    let png = doc
-        .render_page_png(index, scale)
-        .map_err(|e| format!("渲染第 {} 页失败: {e}", index + 1))?;
+    render_page_with_png(doc, index, scale, None)
+}
+
+/// 同 [`render_page`]，但允许传入已经渲染好的 PNG（磁盘缓存命中）。
+pub fn render_page_with_png(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    scale: f32,
+    cached_png: Option<Vec<u8>>,
+) -> Result<RenderedPage, String> {
+    let png = match cached_png {
+        Some(png) => png,
+        None => doc
+            .render_page_png(index, scale)
+            .map_err(|e| format!("渲染第 {} 页失败: {e}", index + 1))?,
+    };
     let (width_pt, height_pt) = doc
         .page_size(index)
         .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
@@ -843,5 +858,243 @@ mod column_tests {
             !text.contains('R'),
             "must not bleed into column 2: {text:?}"
         );
+    }
+}
+
+/// 页面位图的磁盘缓存。
+///
+/// 参考旧 Dioxus 阅读器：缓存按「材料 + 页码 + 缩放」分文件，源文件大小或
+/// mtime 变化时整份作废；写入走临时文件 + rename；超过上限按最久未使用清理。
+/// 缓存只存 PNG，文字层每次从 PDFium 重新取（便宜，且随版本更新不会错位）。
+pub mod page_cache {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::UNIX_EPOCH;
+
+    use serde::{Deserialize, Serialize};
+
+    /// 每份材料保留的页面数。800 页的书也不会把磁盘吃满。
+    const MAX_PAGES: usize = 120;
+
+    static CACHE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Serialize, Deserialize, PartialEq, Eq)]
+    struct SourceStamp {
+        size: u64,
+        mtime_ms: u64,
+    }
+
+    fn safe_id(id: &str) -> String {
+        id.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    fn cache_dir(workspace_root: &str, material_id: &str) -> PathBuf {
+        Path::new(workspace_root)
+            .join(".app")
+            .join("page-cache")
+            .join(safe_id(material_id))
+    }
+
+    fn stamp(path: &Path) -> Option<SourceStamp> {
+        let meta = std::fs::metadata(path).ok()?;
+        let mtime_ms = meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis() as u64;
+        Some(SourceStamp {
+            size: meta.len(),
+            mtime_ms,
+        })
+    }
+
+    /// 确保缓存目录与当前源文件一致；不一致就清空重建。
+    fn prepare(workspace_root: &str, material_id: &str, source: &Path) -> Option<PathBuf> {
+        let stamp = stamp(source)?;
+        let _guard = CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = cache_dir(workspace_root, material_id);
+        let manifest_path = dir.join("source.json");
+        let valid = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SourceStamp>(&raw).ok())
+            .is_some_and(|old| old == stamp);
+        if !valid {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let tmp = dir.join("source.json.tmp");
+            if std::fs::write(&tmp, serde_json::to_string(&stamp).ok()?).is_ok() {
+                let _ = std::fs::rename(&tmp, &manifest_path);
+            }
+        }
+        Some(dir)
+    }
+
+    fn file_name(page: u32, scale: f32) -> String {
+        let tenths = (scale * 10.0).round().max(1.0) as u32;
+        format!("p{page:04}@s{}.png", tenths)
+    }
+
+    pub fn load(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+        scale: f32,
+    ) -> Option<Vec<u8>> {
+        let dir = prepare(workspace_root, material_id, source)?;
+        std::fs::read(dir.join(file_name(page, scale))).ok()
+    }
+
+    pub fn save(
+        workspace_root: &str,
+        material_id: &str,
+        source: &Path,
+        page: u32,
+        scale: f32,
+        png: &[u8],
+    ) {
+        let Some(dir) = prepare(workspace_root, material_id, source) else {
+            return;
+        };
+        let path = dir.join(file_name(page, scale));
+        let tmp = dir.join(format!(
+            "{}.tmp-{}",
+            file_name(page, scale),
+            std::process::id()
+        ));
+        if std::fs::write(&tmp, png).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+        prune(&dir);
+    }
+
+    /// 超出上限时按修改时间删除最旧的页面，保留最近读过的。
+    fn prune(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut pages: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('p') && name.ends_with(".png") {
+                    let mtime = e.metadata().ok()?.modified().ok()?;
+                    Some((mtime, e.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if pages.len() <= MAX_PAGES {
+            return;
+        }
+        pages.sort_by_key(|(mtime, _)| *mtime);
+        let overflow = pages.len() - MAX_PAGES;
+        for (_, path) in pages.into_iter().take(overflow) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::prelude::v1::test;
+
+        fn temp() -> (PathBuf, PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "pkos-pdf-cache-{}",
+                ueberneon_storage::Store::next_id("t")
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let src = dir.join("source.pdf");
+            std::fs::write(&src, b"version-one").unwrap();
+            (dir, src)
+        }
+
+        #[test]
+        fn png_roundtrips_and_scales_do_not_collide() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            save(root, "mat-1", &src, 7, 1.5, b"png-a");
+            save(root, "mat-1", &src, 7, 2.0, b"png-b");
+            assert_eq!(load(root, "mat-1", &src, 7, 1.5).unwrap(), b"png-a");
+            assert_eq!(load(root, "mat-1", &src, 7, 2.0).unwrap(), b"png-b");
+            assert!(load(root, "mat-1", &src, 8, 1.5).is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn source_change_invalidates_the_whole_cache() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            save(root, "mat-1", &src, 1, 1.5, b"old");
+            std::fs::write(&src, b"version-two-is-longer").unwrap();
+            assert!(
+                load(root, "mat-1", &src, 1, 1.5).is_none(),
+                "a different source file must not serve stale pages"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// 单文档缓存：同一份材料翻页时不再重复打开 PDF。
+///
+/// PDFium 打开一部 800 页的书并不便宜；旧 Dioxus 阅读器一个会话只开一次。
+#[derive(Clone, Default)]
+pub struct PdfCache(
+    std::sync::Arc<std::sync::Mutex<Option<(String, std::sync::Arc<ueberneon_pdf::PdfDocument>)>>>,
+);
+
+impl PdfCache {
+    pub fn get_or_open(
+        &self,
+        material_id: &str,
+        source: &std::path::Path,
+    ) -> Result<std::sync::Arc<ueberneon_pdf::PdfDocument>, String> {
+        let mut guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((id, doc)) = guard.as_ref() {
+            if id == material_id {
+                return Ok(doc.clone());
+            }
+        }
+        let doc = std::sync::Arc::new(
+            ueberneon_pdf::open(source).map_err(|e| format!("打开 PDF 失败: {e}"))?,
+        );
+        *guard = Some((material_id.to_string(), doc.clone()));
+        Ok(doc)
+    }
+}
+
+#[cfg(test)]
+mod pdf_cache_tests {
+    use super::*;
+
+    fn sample_pdf() -> std::path::PathBuf {
+        std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-cjk.pdf"
+        ))
+    }
+
+    /// 同一份材料翻页不应反复打开 PDF；换材料才重新打开。
+    #[test]
+    fn document_is_opened_once_per_material() {
+        let cache = PdfCache::default();
+        let path = sample_pdf();
+        let a = cache.get_or_open("mat-a", &path).unwrap();
+        let b = cache.get_or_open("mat-a", &path).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        let c = cache.get_or_open("mat-b", &path).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
     }
 }

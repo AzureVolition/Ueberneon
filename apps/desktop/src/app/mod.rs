@@ -488,6 +488,12 @@ pub struct WorkspaceView {
 
     /// Pages currently loaded in the reader (previous / current / next).
     reader_pages: Vec<reader::RenderedPage>,
+    /// 这组页面属于哪份材料。翻到另一份材料时不能复用页码相同的旧页。
+    reader_pages_material: Option<String>,
+    /// 每份材料上次读到的页，跨重启保留。
+    reading_positions: std::collections::HashMap<String, u32>,
+    /// 同一份材料的 PDF 只打开一次。
+    pdf_cache: reader::PdfCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
     /// Drag anchor, set on mouse-down.
@@ -702,6 +708,9 @@ impl WorkspaceView {
             page_load_gen: 0,
             page_task: None,
             reader_pages: Vec::new(),
+            reader_pages_material: None,
+            reading_positions: ui_prefs.positions.clone(),
+            pdf_cache: reader::PdfCache::default(),
             selection: None,
             sel_anchor: None,
             page_bounds: Default::default(),
@@ -2735,11 +2744,20 @@ impl WorkspaceView {
 
         let service = self.material.clone();
         let zoom = self.reader_zoom;
+        let workspace_root = self.workspace_root.clone();
+        let pdf_cache = self.pdf_cache.clone();
+        let load_material_id = material_id.clone();
+        // 只复用同一份材料、同一缩放的页面；翻页时保留相邻页，避免重复渲染。
+        let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
+            self.reader_pages.clone()
+        } else {
+            Vec::new()
+        };
         self.page_task = Some(cx.spawn(async move |this, cx| {
             let rendered = cx
                 .background_spawn(async move {
-                    let sections = service.sections(&material_id).unwrap_or_default();
-                    let file = match service.original_file(&material_id) {
+                    let sections = service.sections(&load_material_id).unwrap_or_default();
+                    let file = match service.original_file(&load_material_id) {
                         Ok(Some(path)) => path,
                         Ok(None) => {
                             return (sections, Vec::new(), Some("找不到原始文件".to_string()));
@@ -2748,18 +2766,46 @@ impl WorkspaceView {
                             return (sections, Vec::new(), Some(format!("读取原件路径失败: {e}")));
                         }
                     };
-                    let doc = match ueberneon_pdf::open(&file) {
+                    let doc = match pdf_cache.get_or_open(&load_material_id, &file) {
                         Ok(doc) => doc,
                         Err(e) => {
-                            return (sections, Vec::new(), Some(format!("打开 PDF 失败: {e}")));
+                            return (sections, Vec::new(), Some(e));
                         }
                     };
 
                     let mut pages = Vec::new();
                     let mut first_error = None;
                     for index in lo..=hi {
-                        match reader::render_page(&doc, index, zoom) {
-                            Ok(page) => pages.push(page),
+                        if let Some(loaded) = existing
+                            .iter()
+                            .find(|p| p.index == index && (p.scale - zoom).abs() < 0.001)
+                        {
+                            pages.push(loaded.clone());
+                            continue;
+                        }
+                        let page_no = index + 1;
+                        let cached = reader::page_cache::load(
+                            &workspace_root,
+                            &load_material_id,
+                            &file,
+                            page_no,
+                            zoom,
+                        );
+                        let from_cache = cached.is_some();
+                        match reader::render_page_with_png(&doc, index, zoom, cached) {
+                            Ok(page) => {
+                                if !from_cache {
+                                    reader::page_cache::save(
+                                        &workspace_root,
+                                        &load_material_id,
+                                        &file,
+                                        page_no,
+                                        zoom,
+                                        &page.png,
+                                    );
+                                }
+                                pages.push(page);
+                            }
                             Err(e) => {
                                 if first_error.is_none() {
                                     first_error = Some(e);
@@ -2781,6 +2827,7 @@ impl WorkspaceView {
                 let (sections, pages, error) = rendered;
                 this.sections = sections;
                 this.reader_pages = pages;
+                this.reader_pages_material = Some(material_id);
                 this.pdf_error = match error {
                     Some(error) => {
                         this.record_failure("页面渲染", &error);
@@ -3021,6 +3068,7 @@ impl WorkspaceView {
         let next = self.page_index as i64 + delta;
         self.page_index = next.clamp(0, pages as i64 - 1) as u32;
         self.load_current_page(cx);
+        self.persist_ui(cx);
     }
 }
 
@@ -3406,6 +3454,7 @@ impl WorkspaceView {
             agent_width: self.agent_width,
             tabs: self.tabs.iter().map(DocTab::pref).collect(),
             active_tab: self.active_tab,
+            positions: self.reading_positions.clone(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }
