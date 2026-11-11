@@ -6,3 +6,6 @@ src/llm/target/
 
 # Personal Knowledge OS local workspace (created at runtime)
 .knowledge-os/
+
+# Archify skill run artifacts (not project sources)
+.archify/
