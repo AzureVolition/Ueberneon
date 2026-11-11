@@ -3133,52 +3133,60 @@ pub struct LearnerOverview {
 
 impl Store {
     /// Snapshot of every concept's learner state.
+    ///
+    /// One query, not one-per-concept: the dashboard reloads this on every
+    /// visit, and the previous shape acquired the connection lock once per
+    /// concept (N+1 round trips plus N re-locks). Abilities come back as
+    /// extra rows for the same concept and are folded here — the LEFT JOIN
+    /// keeps concepts that have no abilities at all.
     pub fn learner_overview(&self) -> Result<LearnerOverview> {
-        let mut rows: Vec<LearnerRow> = {
+        let mut rows: Vec<LearnerRow> = Vec::new();
+        {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT c.id, c.title, COALESCE(s.status,'unknown'), s.confidence,
                         s.last_reviewed_at, s.next_review_at, s.updated_at,
-                        (SELECT COUNT(*) FROM learning_evidence e WHERE e.concept_id = c.id)
+                        (SELECT COUNT(*) FROM learning_evidence e WHERE e.concept_id = c.id),
+                        a.ability, a.score
                  FROM concepts c
                  LEFT JOIN learner_states s ON s.concept_id = c.id
+                 LEFT JOIN learner_abilities a ON a.learner_state_id = s.id
                  WHERE c.status <> 'deprecated'
                  ORDER BY (s.last_reviewed_at IS NULL), s.last_reviewed_at DESC,
-                          c.title COLLATE NOCASE",
+                          c.title COLLATE NOCASE, a.ability",
             )?;
-            stmt.query_map([], |row| {
-                Ok(LearnerRow {
-                    concept_id: row.get(0)?,
+            let mut cursor = stmt.query([])?;
+            while let Some(row) = cursor.next()? {
+                let concept_id: String = row.get(0)?;
+                let ability = row
+                    .get::<_, Option<String>>(8)?
+                    .and_then(|name| ability_from_str(&name));
+                let score: Option<f64> = row.get(9)?;
+
+                // Rows for one concept are adjacent thanks to the ORDER BY.
+                if let Some(last) = rows.last_mut()
+                    && last.concept_id == concept_id
+                {
+                    if let Some(ability) = ability {
+                        last.abilities.push(AbilityScore { ability, score });
+                    }
+                    continue;
+                }
+
+                rows.push(LearnerRow {
+                    concept_id,
                     title: row.get(1)?,
                     status: status_from_str(&row.get::<_, String>(2)?),
                     confidence: row.get(3)?,
-                    abilities: Vec::new(),
+                    abilities: ability
+                        .map(|ability| vec![AbilityScore { ability, score }])
+                        .unwrap_or_default(),
                     evidence_count: row.get(7)?,
                     last_reviewed_at: row.get::<_, Option<String>>(4)?.map(|s| parse_ts(&s)),
                     next_review_at: row.get::<_, Option<String>>(5)?.map(|s| parse_ts(&s)),
                     updated_at: row.get::<_, Option<String>>(6)?.map(|s| parse_ts(&s)),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        for row in &mut rows {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT a.ability, a.score
-                 FROM learner_abilities a
-                 JOIN learner_states s ON s.id = a.learner_state_id
-                 WHERE s.concept_id = ?1 ORDER BY a.ability",
-            )?;
-            row.abilities = stmt
-                .query_map(params![row.concept_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))
-                })?
-                .filter_map(|res| res.ok())
-                .filter_map(|(name, score)| {
-                    ability_from_str(&name).map(|ability| AbilityScore { ability, score })
-                })
-                .collect();
+                });
+            }
         }
 
         let now = chrono::Utc::now();
