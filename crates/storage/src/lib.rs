@@ -49,6 +49,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0007_learning_space",
         include_str!("../../../migrations/0007_learning_space.sql"),
     ),
+    (
+        "0008_lookup_indexes",
+        include_str!("../../../migrations/0008_lookup_indexes.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -135,6 +139,52 @@ mod tests {
                 "missing table: {expected}"
             );
         }
+    }
+
+    /// Lookup indexes exist so these paths do not scan the whole table.
+    #[test]
+    fn lookup_indexes_are_created_and_used() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        apply_migrations(&conn).unwrap();
+
+        let indexes: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        for expected in [
+            "idx_concepts_title",
+            "idx_material_versions_sha256",
+            "idx_blocks_page",
+        ] {
+            assert!(
+                indexes.iter().any(|i| i == expected),
+                "missing index {expected}: {indexes:?}"
+            );
+        }
+
+        // The page index is on an expression, not a column: it only helps if the
+        // query spells the expression identically. Guard that.
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT 1 FROM document_blocks
+                 WHERE json_extract(locator_json, '$.page') = ?1",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([1i64], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            plan.iter().any(|p| p.contains("idx_blocks_page")),
+            "json page lookup must use the expression index: {plan:?}"
+        );
     }
 
     /// `score IS NULL` means "no evidence"; 0.0 means "evidence of weakness".
