@@ -465,9 +465,12 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 缩放页内锚点 | ✅ | `pending_zoom_anchor` / `reader_offset_for`；`zoom_offset_accounts_for_gaps_and_page_fraction` |
 | 目录折叠 | ✅ | `outline_rows` / `outline_collapsed` |
 | 页面虚拟列表 | ✅ | `v_virtual_list` + `reader_page_slot` |
+| 解码图片缓存 | ✅ | `reader::ImageCache`（16 页上限） |
+| 目录折叠持久化 | ✅ | `ui.json` 的 `outline_collapsed` |
+| 扫描页提示 | ✅ | `selection_bar` 的「本页没有文字层」 |
 
-**参考旧 Dioxus 但未做**：目录折叠持久化、页面 OCR 兜底、图片解码结果缓存、
-宽度变化时的页内锚点。详见 `docs/refactor-plan.md` §18.4。
+**参考旧 Dioxus 但未做**：页面 OCR 兜底（旧 `src/page_ocr.rs` 未移植）、
+宽度变化时的页内锚点、目录默认折叠策略。详见 `docs/refactor-plan.md` §18.4。
 
 ---
 
