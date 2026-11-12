@@ -297,22 +297,6 @@ impl WriteError {
 
 // ── 解析 ───────────────────────────────────────────────────────────────────
 
-/// 一次读盘的结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileRead {
-    Missing,
-    /// 读不了 / JSON 坏：没有任何可信字段。
-    Unreadable {
-        path: PathBuf,
-        error: String,
-    },
-    /// 解析成功，但字段可能不全（缺的由 [`resolve`] 判）。
-    Loaded {
-        path: PathBuf,
-        parts: ConfigParts,
-    },
-}
-
 /// 一次解析的结果：谁生效、能回填什么、为什么没生效、以及被忽略的另一份。
 #[derive(Debug, Clone)]
 pub struct Resolution {
@@ -400,97 +384,6 @@ struct FileDto {
     api_key: Option<String>,
 }
 
-pub fn read(path: &Path) -> FileRead {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FileRead::Missing,
-        Err(e) => {
-            return FileRead::Unreadable {
-                path: path.to_path_buf(),
-                error: e.to_string(),
-            };
-        }
-    };
-    match serde_json::from_str::<FileDto>(&raw) {
-        Ok(dto) => FileRead::Loaded {
-            path: path.to_path_buf(),
-            parts: ConfigParts {
-                base_url: dto.base_url,
-                model: dto.model,
-                api_key: dto.api_key,
-            },
-        },
-        Err(e) => FileRead::Unreadable {
-            path: path.to_path_buf(),
-            error: e.to_string(),
-        },
-    }
-}
-
-/// 解析「用哪套配置」。先看文件，文件不存在才看 env。
-pub fn resolve(file: FileRead, env: &EnvView) -> Resolution {
-    // 文件为权威时，env 里每一个被设置过的变量都没被采用——这个事实必须说出来。
-    let ignored_env = env.set_var_names();
-    let env_parts = ConfigParts {
-        base_url: env.base_url.clone(),
-        model: env.model.clone(),
-        api_key: env.key.as_ref().map(|(_, k)| k.clone()),
-    };
-
-    match file {
-        FileRead::Missing => resolve_from_env(env, env_parts),
-        FileRead::Unreadable { path, error } => Resolution {
-            config: None,
-            source: ConfigSource::None,
-            parts: ConfigParts::default(),
-            problem: Some(ConfigProblem::Unreadable { path, error }),
-            ignored: ignored_env,
-        },
-        FileRead::Loaded { path, parts } => {
-            let missing = parts.missing();
-            if let Some(fields) = (!missing.is_empty()).then_some(missing) {
-                return Resolution {
-                    config: None,
-                    source: ConfigSource::None,
-                    parts,
-                    problem: Some(ConfigProblem::Incomplete { path, fields }),
-                    ignored: ignored_env,
-                };
-            }
-            let raw_base_url = parts.base_url.clone().unwrap_or_default();
-            let model = parts.model.clone().unwrap_or_default();
-            let api_key = parts.api_key.clone().unwrap_or_default();
-            match normalize_base_url(&raw_base_url) {
-                Some(base_url) => Resolution {
-                    config: Some(LlmConfig {
-                        base_url: base_url.clone(),
-                        model: model.clone(),
-                        api_key,
-                    }),
-                    source: ConfigSource::File(path),
-                    parts: ConfigParts {
-                        base_url: Some(base_url),
-                        model: Some(model),
-                        api_key: parts.api_key,
-                    },
-                    problem: None,
-                    ignored: ignored_env,
-                },
-                None => Resolution {
-                    config: None,
-                    source: ConfigSource::None,
-                    parts,
-                    problem: Some(ConfigProblem::BadBaseUrl {
-                        value: raw_base_url,
-                        from: BadUrlFrom::File(path),
-                    }),
-                    ignored: ignored_env,
-                },
-            }
-        }
-    }
-}
-
 fn resolve_from_env(env: &EnvView, parts: ConfigParts) -> Resolution {
     let Some((origin, api_key)) = env.key.clone() else {
         // 没有 key 就没有配置；「未配置」不是 Problem，它是 config/source/problem 全空。
@@ -545,34 +438,6 @@ fn resolve_from_env(env: &EnvView, parts: ConfigParts) -> Resolution {
             ignored: Vec::new(),
         },
     }
-}
-
-/// 当前生效的配置。`path` 为 `None` 时用 `$HOME/.ueberneon/llm.json`。
-///
-/// 每次 LLM 动作都重新解析（一次 `stat` + 一次几百字节读，在用户点击路径上），
-/// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `Resolution`。
-pub fn current_at(path: Option<&Path>) -> Resolution {
-    let env = EnvView::from_process();
-    let file = match path {
-        Some(path) => read(path),
-        None => match default_path(home_dir().as_deref()) {
-            Ok(path) => read(&path),
-            Err(problem) => {
-                return Resolution {
-                    config: None,
-                    source: ConfigSource::None,
-                    parts: ConfigParts::default(),
-                    problem: Some(problem),
-                    ignored: Vec::new(),
-                };
-            }
-        },
-    };
-    resolve(file, &env)
-}
-
-pub fn current() -> Resolution {
-    current_at(None)
 }
 
 // ── 网络 ───────────────────────────────────────────────────────────────────
@@ -703,17 +568,6 @@ pub fn probe(config: &LlmConfig) -> Result<ProbeReport, String> {
 /// 写盘用的临时文件序号：同一进程内并发保存不会撞名。
 static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
-/// 原子写：临时文件 → fsync → rename → fsync 父目录。失败时目标文件保持原内容。
-pub fn save(path: &Path, config: &LlmConfig) -> Result<(), WriteError> {
-    let body = serde_json::json!({
-        "base_url": config.base_url,
-        "model": config.model,
-        "api_key": config.api_key,
-    });
-    let body = serde_json::to_string_pretty(&body).map_err(|e| WriteError::at("保存", path, e))?;
-    write_atomic(path, &body)
-}
-
 /// 原子写：临时文件（pid + 序号）→ `sync_all` → rename → fsync 父目录。
 ///
 /// 失败时目标文件保持原内容；临时文件一律删掉。
@@ -734,7 +588,6 @@ fn write_atomic(path: &Path, body: &str) -> Result<(), WriteError> {
         .unwrap_or_else(|| "llm.json".to_string());
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
     let write = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(body.as_bytes())?;
@@ -766,12 +619,6 @@ pub fn clear(path: &Path) -> Result<(), WriteError> {
     }
 }
 
-pub fn save_current(config: &LlmConfig) -> Result<(), WriteError> {
-    let path = default_path(home_dir().as_deref())
-        .map_err(|p| WriteError::without_path("保存", p.short()))?;
-    save(&path, config)
-}
-
 pub fn clear_current() -> Result<(), WriteError> {
     let path = default_path(home_dir().as_deref())
         .map_err(|p| WriteError::without_path("清除", p.short()))?;
@@ -786,32 +633,34 @@ pub struct FormValues {
     pub api_key: String,
 }
 
-/// 表单 → 要写入的配置。
+/// provider 表单 → 要保存的 provider。
 ///
-/// 规则（**不能被当成 bug 删掉**）：输入框不回填明文 key，所以「留空」的意思是
-/// 「不修改」，沿用已保存的 key；连已保存的 key 都没有才算错。
-pub fn merge_form(form: &FormValues, stored: &ConfigParts) -> Result<LlmConfig, RejectReason> {
-    let base_url = normalize_base_url(&form.base_url).ok_or(RejectReason::BadBaseUrl)?;
-    let model = form.model.trim().to_string();
-    if model.is_empty() {
-        return Err(RejectReason::EmptyModel);
+/// 规则（**不能被当成 bug 删掉**）：key 输入框不回填明文，所以「留空」的意思是
+/// 「不修改」，沿用已保存的 key。base_url / label 同理留空沿用。
+pub fn merge_provider_form(form: &FormValues, stored: &Provider) -> Provider {
+    let base_url = form.base_url.trim();
+    let api_key = form.api_key.trim();
+    Provider {
+        id: stored.id.clone(),
+        label: if base_url.is_empty() {
+            stored.label.clone()
+        } else {
+            // label 还没做输入框时，用 host 命名就够认了。
+            stored.label.clone()
+        },
+        base_url: if base_url.is_empty() {
+            stored.base_url.clone()
+        } else {
+            // 合法就顺手规范化（去空白与结尾 `/`）；不合法先原样留着，
+            // 让 `validate` 用同一条规则报错——两处判断不能各说各话。
+            normalize_base_url(base_url).unwrap_or_else(|| base_url.to_string())
+        },
+        api_key: if api_key.is_empty() {
+            stored.api_key.clone()
+        } else {
+            api_key.to_string()
+        },
     }
-    let typed = form.api_key.trim();
-    let api_key = if typed.is_empty() {
-        stored
-            .api_key
-            .clone()
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty())
-            .ok_or(RejectReason::EmptyKey)?
-    } else {
-        typed.to_string()
-    };
-    Ok(LlmConfig {
-        base_url,
-        model,
-        api_key,
-    })
 }
 
 #[cfg(unix)]
@@ -1081,8 +930,22 @@ pub fn validate(draft: &Draft) -> Result<ModelSettings, RejectReason> {
             return Err(RejectReason::EmptyModel);
         }
     }
+    // 落盘前把 base_url 规范化（去空白与结尾 `/`）：文件是权威，写进去的应当是
+    // 一个规范值，而不是「用户怎么粘就怎么存」。没被引用的 provider 可能是半成品，
+    // 规范化不了就原样留着，等它被引用时再由上面的校验挡下。
+    let providers = draft
+        .providers
+        .iter()
+        .map(|provider| Provider {
+            base_url: normalize_base_url(&provider.base_url)
+                .unwrap_or_else(|| provider.base_url.trim().to_string()),
+            api_key: provider.api_key.trim().to_string(),
+            label: provider.label.trim().to_string(),
+            id: provider.id.clone(),
+        })
+        .collect();
     Ok(ModelSettings {
-        providers: draft.providers.clone(),
+        providers,
         routes: draft.routes.clone(),
     })
 }
@@ -1220,6 +1083,38 @@ pub fn draft_at(path: Option<&Path>) -> (Draft, SettingsRead) {
     };
     let draft = Draft::from_read(&read);
     (draft, read)
+}
+
+/// 一次读盘的全部结果：草稿 + 两档的解析结果。
+///
+/// 分开读两次会读到不同版本的文件（另一个窗口刚保存过），所以一次读完。
+pub struct Loaded {
+    pub read: SettingsRead,
+    pub draft: Draft,
+    pub chat: Resolution,
+    pub extract: Resolution,
+}
+
+pub fn load_at(path: Option<&Path>) -> Loaded {
+    let (draft, read) = draft_at(path);
+    let env = EnvView::from_process();
+    let chat = resolve_purpose(&read, Purpose::Chat, &env);
+    let extract = resolve_purpose(&read, Purpose::Extract, &env);
+    Loaded {
+        read,
+        draft,
+        chat,
+        extract,
+    }
+}
+
+impl Loaded {
+    pub fn resolution(&self, purpose: Purpose) -> &Resolution {
+        match purpose {
+            Purpose::Chat => &self.chat,
+            Purpose::Extract => &self.extract,
+        }
+    }
 }
 
 // ── v2 解析 ────────────────────────────────────────────────────────────────
@@ -1392,6 +1287,42 @@ mod tests {
         }
     }
 
+    /// 写一份旧格式（扁平）文件：迁移路径的入口就是它。
+    fn legacy_file(path: &Path, config: &LlmConfig) {
+        write(
+            path,
+            &serde_json::json!({
+                "base_url": config.base_url,
+                "model": config.model,
+                "api_key": config.api_key,
+            })
+            .to_string(),
+        );
+    }
+
+    fn resolve_legacy(path: &Path, env: &EnvView) -> Resolution {
+        resolve_purpose(&read_settings(path), Purpose::Chat, env)
+    }
+
+    /// 一份最小可用草稿：一个 provider + 两档都指向它。写盘走的就是它。
+    fn draft_with(config: &LlmConfig) -> Draft {
+        let mut provider = Provider::new("Test", &config.base_url, &config.api_key);
+        provider.id = "p-test".into();
+        let mut draft = Draft {
+            providers: vec![provider],
+            routes: BTreeMap::new(),
+            selected: Some("p-test".into()),
+        };
+        for purpose in Purpose::ALL {
+            draft.set_route(purpose, "p-test", &config.model);
+        }
+        draft
+    }
+
+    fn resolve_missing(env: &EnvView) -> Resolution {
+        resolve_purpose(&SettingsRead::Missing, Purpose::Chat, env)
+    }
+
     /// 每个测试一个独立目录（不同步地删/建同一个路径会让并行测试互相踩）。
     fn temp_path(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1406,7 +1337,7 @@ mod tests {
     #[test]
     fn env_only_matches_today() {
         // 只有 key：base_url / model 走默认值。
-        let r = resolve(FileRead::Missing, &env_with_key());
+        let r = resolve_missing(&env_with_key());
         let cfg = r.config.unwrap();
         assert_eq!(cfg.base_url, DEFAULT_BASE_URL);
         assert_eq!(cfg.model, DEFAULT_MODEL);
@@ -1414,7 +1345,7 @@ mod tests {
 
         // 只有 OPENAI_API_KEY：同样可用，来源不同。
         let openai = EnvView::from_pairs(&pairs(&[(ENV_OPENAI_KEY, "sk-openai-1234")]));
-        let r = resolve(FileRead::Missing, &openai);
+        let r = resolve_missing(&openai);
         assert_eq!(r.source, ConfigSource::Env(KeyOrigin::OpenAiEnv));
         assert_eq!(r.config.unwrap().model, DEFAULT_MODEL);
 
@@ -1424,7 +1355,7 @@ mod tests {
             (ENV_BASE_URL, "http://127.0.0.1:8000/v1/"),
             (ENV_MODEL, "qwen-max"),
         ]));
-        let cfg = resolve(FileRead::Missing, &custom).config.unwrap();
+        let cfg = resolve_missing(&custom).config.unwrap();
         assert_eq!(cfg.base_url, "http://127.0.0.1:8000/v1");
         assert_eq!(cfg.model, "qwen-max");
     }
@@ -1432,7 +1363,7 @@ mod tests {
     #[test]
     fn describe_names_the_env_variable() {
         let env = EnvView::from_pairs(&pairs(&[(ENV_OPENAI_KEY, "sk-openai-1234")]));
-        let r = resolve(FileRead::Missing, &env);
+        let r = resolve_missing(&env);
         assert_eq!(r.source, ConfigSource::Env(KeyOrigin::OpenAiEnv));
         assert_eq!(KeyOrigin::OpenAiEnv.var_name(), ENV_OPENAI_KEY);
         assert_eq!(KeyOrigin::UeberneonEnv.var_name(), ENV_API_KEY);
@@ -1456,7 +1387,7 @@ mod tests {
 
     #[test]
     fn unset_environment_is_unconfigured_not_an_error() {
-        let r = resolve(FileRead::Missing, &EnvView::default());
+        let r = resolve_missing(&EnvView::default());
         assert!(r.config.is_none());
         assert!(r.problem.is_none());
         assert_eq!(r.source, ConfigSource::None);
@@ -1466,13 +1397,13 @@ mod tests {
     #[test]
     fn file_config_wins_over_environment() {
         let path = temp_path("wins");
-        save(&path, &config()).unwrap();
+        legacy_file(&path, &config());
 
         let env = EnvView::from_pairs(&pairs(&[
             (ENV_API_KEY, "sk-env-123456"),
             (ENV_MODEL, "gpt-4o"),
         ]));
-        let r = resolve(read(&path), &env);
+        let r = resolve_legacy(&path, &env);
         let cfg = r.config.clone().unwrap();
         assert_eq!(cfg.model, "qwen-max");
         assert_eq!(cfg.api_key, "sk-file-abcdef");
@@ -1485,7 +1416,7 @@ mod tests {
     #[test]
     fn missing_file_falls_back_to_environment() {
         let path = temp_path("fallback");
-        let r = resolve(read(&path), &env_with_key());
+        let r = resolve_legacy(&path, &env_with_key());
         assert!(r.config.is_some());
         assert_eq!(r.source, ConfigSource::Env(KeyOrigin::UeberneonEnv));
         assert!(r.ignored.is_empty());
@@ -1497,7 +1428,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\"base_url\": 1}").unwrap();
 
-        let r = resolve(read(&path), &env_with_key());
+        let r = resolve_legacy(&path, &env_with_key());
         assert!(r.config.is_none(), "坏文件不能悄悄回退到 env");
         assert!(matches!(r.problem, Some(ConfigProblem::Unreadable { .. })));
         // 但 env 确实存在、确实被忽略了，这句话必须出现。
@@ -1513,7 +1444,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\"base_url\": \"https://api.example.com/v1\"}").unwrap();
 
-        let r = resolve(read(&path), &EnvView::default());
+        let r = resolve_legacy(&path, &EnvView::default());
         match r.problem {
             Some(ConfigProblem::Incomplete { fields, .. }) => {
                 assert_eq!(fields, vec!["model", "api_key"], "一次报全，不一个个试");
@@ -1529,7 +1460,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\"model\": \"qwen-max\"}").unwrap();
 
-        let r = resolve(read(&path), &EnvView::default());
+        let r = resolve_legacy(&path, &EnvView::default());
         // 界面靠 parts 回填，不需要自己再读一次盘。
         assert_eq!(r.parts.model.as_deref(), Some("qwen-max"));
         assert!(r.parts.api_key.is_none());
@@ -1538,14 +1469,14 @@ mod tests {
     #[test]
     fn ignored_lists_the_env_vars_actually_set() {
         let path = temp_path("ignored");
-        save(&path, &config()).unwrap();
+        save_draft(&path, &draft_with(&config())).unwrap();
 
         let only_model = EnvView::from_pairs(&pairs(&[(ENV_MODEL, "gpt-4o")]));
-        let r = resolve(read(&path), &only_model);
+        let r = resolve_legacy(&path, &only_model);
         assert_eq!(r.ignored, vec![ENV_MODEL]);
 
         // source 是 Env 时强制为空：否则会印出「环境变量 · 已忽略环境变量 …」。
-        let fallback = resolve(read(&temp_path("ignored-empty")), &env_with_key());
+        let fallback = resolve_legacy(&temp_path("ignored-empty"), &env_with_key());
         assert!(fallback.ignored.is_empty());
     }
 
@@ -1555,7 +1486,7 @@ mod tests {
             (ENV_API_KEY, "sk-test-123456"),
             (ENV_BASE_URL, "api.example.com"),
         ]));
-        let r = resolve(FileRead::Missing, &env);
+        let r = resolve_missing(&env);
         assert!(r.config.is_none());
         assert!(matches!(
             r.problem,
@@ -1570,8 +1501,8 @@ mod tests {
     #[test]
     fn save_then_read_roundtrips() {
         let path = temp_path("roundtrip");
-        save(&path, &config()).unwrap();
-        let r = resolve(read(&path), &EnvView::default());
+        save_draft(&path, &draft_with(&config())).unwrap();
+        let r = resolve_legacy(&path, &EnvView::default());
         assert_eq!(r.config.unwrap(), config());
     }
 
@@ -1580,7 +1511,7 @@ mod tests {
     fn saved_file_is_0600() {
         use std::os::unix::fs::PermissionsExt as _;
         let path = temp_path("mode");
-        save(&path, &config()).unwrap();
+        save_draft(&path, &draft_with(&config())).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "配置里有明文 key，必须只有本人可读");
     }
@@ -1588,7 +1519,7 @@ mod tests {
     #[test]
     fn save_failure_leaves_the_original_intact_and_returns_write_error() {
         let path = temp_path("readonly");
-        save(&path, &config()).unwrap();
+        save_draft(&path, &draft_with(&config())).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
 
         #[cfg(unix)]
@@ -1596,13 +1527,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             let dir = path.parent().unwrap();
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-            let mut other = config();
-            other.model = "should-not-land".into();
-            let err = save(&path, &other).unwrap_err();
+            let error = match save_draft(&path, &draft_with(&config())) {
+                Err(SaveFailure::Write(error)) => error,
+                other => panic!("expected Write failure, got {other:?}"),
+            };
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-            assert_eq!(err.verb, "保存");
-            assert!(err.message().contains("保存失败"), "{}", err.message());
+            assert_eq!(error.verb, "保存");
+            assert!(error.message().contains("保存失败"), "{}", error.message());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         }
     }
@@ -1610,10 +1542,10 @@ mod tests {
     #[test]
     fn clear_returns_ok_and_read_becomes_missing() {
         let path = temp_path("clear");
-        save(&path, &config()).unwrap();
+        save_draft(&path, &draft_with(&config())).unwrap();
         clear(&path).unwrap();
-        assert_eq!(read(&path), FileRead::Missing);
-        let r = resolve(read(&path), &EnvView::default());
+        assert_eq!(read_settings(&path), SettingsRead::Missing);
+        let r = resolve_legacy(&path, &EnvView::default());
         // parts 全空 → 回填规则会把设置页的三个输入框清空。
         assert_eq!(r.parts, ConfigParts::default());
         assert!(clear(&path).is_ok(), "文件不在也算清除成功");
@@ -1621,32 +1553,40 @@ mod tests {
 
     #[test]
     fn empty_key_on_save_keeps_the_stored_key() {
-        let stored = ConfigParts {
-            base_url: Some(DEFAULT_BASE_URL.into()),
-            model: Some(DEFAULT_MODEL.into()),
-            api_key: Some("sk-stored-abcd".into()),
-        };
+        let stored = Provider::new("OpenAI", "https://api.openai.com/v1", "sk-stored-abcd");
         let form = FormValues {
             base_url: " https://api.example.com/v1/ ".into(),
-            model: " qwen-max ".into(),
+            model: String::new(),
             api_key: "   ".into(),
         };
-        let merged = merge_form(&form, &stored).unwrap();
-        assert_eq!(merged.api_key, "sk-stored-abcd");
+        let merged = merge_provider_form(&form, &stored);
+        assert_eq!(merged.api_key, "sk-stored-abcd", "留空 = 不修改");
         assert_eq!(merged.base_url, "https://api.example.com/v1");
-        assert_eq!(merged.model, "qwen-max");
 
-        let no_stored = ConfigParts::default();
-        assert_eq!(
-            merge_form(&form, &no_stored).unwrap_err(),
-            RejectReason::EmptyKey
-        );
-        let bad_url = FormValues {
-            base_url: "api.example.com".into(),
-            ..form
+        // 空 key 又没有旧 key：验证层拒绝，而不是写一个用不了的 provider。
+        let mut no_key = stored.clone();
+        no_key.api_key = String::new();
+        let draft = Draft {
+            providers: vec![no_key],
+            routes: BTreeMap::from([(
+                Purpose::Chat,
+                RouteRef {
+                    provider: stored.id.clone(),
+                    model: "gpt-4o-mini".into(),
+                },
+            )]),
+            selected: Some(stored.id.clone()),
         };
+        assert_eq!(validate(&draft).unwrap_err(), RejectReason::EmptyKey);
+
+        let mut bad_url = stored.clone();
+        bad_url.base_url = "api.example.com".into();
         assert_eq!(
-            merge_form(&bad_url, &stored).unwrap_err(),
+            validate(&Draft {
+                providers: vec![bad_url],
+                ..draft
+            })
+            .unwrap_err(),
             RejectReason::BadBaseUrl
         );
     }

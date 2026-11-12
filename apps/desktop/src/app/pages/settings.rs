@@ -329,6 +329,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
     let theme = cx.theme().clone();
     let t = theme.clone();
     let busy = view.llm_busy;
+    let purpose = view.llm_purpose;
 
     let result = match view.llm_result.clone() {
         None => div().into_any_element(),
@@ -350,7 +351,11 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         .border_color(theme.border)
         .child(row(
             "来源",
-            view.llm.describe(),
+            format!(
+                "对话 {} / 后台抽取 {}",
+                view.llm_chat.describe(),
+                view.llm_extract.describe()
+            ),
             div().into_any_element(),
             &t,
         ))
@@ -390,7 +395,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                         .outline()
                         .label(if busy { "测试中…" } else { "测试连接" })
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.probe_model(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.probe_model(cx, purpose))),
                 )
                 .child(
                     Button::new("model-save")

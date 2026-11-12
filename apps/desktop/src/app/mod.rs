@@ -810,7 +810,13 @@ pub struct WorkspaceView {
     ///
     /// 缓存只为渲染：动作点每次都重新 `llm::current()`，所以改配置不用重启；
     /// 渲染路径不读盘（见 `llm.rs` 模块注释）。
-    llm: model::Resolution,
+    /// 两档用途各自的解析结果（对话 / 后台抽取）。状态栏与面板头各读自己那一档。
+    llm_chat: model::Resolution,
+    llm_extract: model::Resolution,
+    /// 设置页的草稿：provider 列表 + 两档映射 + 当前选中的 provider。
+    llm_draft: model::Draft,
+    /// 当前正在编辑的用途（「用途模型」框与「设为某用途」按钮的目标）。
+    llm_purpose: model::Purpose,
     /// 配置文件路径注入：`None` = `$HOME/.ueberneon/llm.json`。UI 测试注入临时路径，
     /// 否则会读到开发机上真实存在的配置。
     llm_path: Option<PathBuf>,
@@ -892,22 +898,34 @@ impl WorkspaceView {
         let note_title_input = cx.new(|cx| InputState::new(window, cx));
         let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
 
-        let llm = model::current();
+        let loaded = model::load_at(None);
+        let llm_chat = loaded.chat.clone();
+        let llm_extract = loaded.extract.clone();
+        let llm_draft = loaded.draft.clone();
+        let selected = llm_draft.selected_provider();
         let llm_base_url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(model::DEFAULT_BASE_URL)
-                .default_value(llm.parts.base_url.clone().unwrap_or_default())
+                .default_value(selected.map(|p| p.base_url.clone()).unwrap_or_default())
         });
         let llm_model = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(model::DEFAULT_MODEL)
-                .default_value(llm.parts.model.clone().unwrap_or_default())
+                .default_value(
+                    llm_draft
+                        .routes
+                        .get(&model::Purpose::Chat)
+                        .map(|r| r.model.clone())
+                        .unwrap_or_default(),
+                )
         });
         let llm_api_key = cx.new(|cx| {
             InputState::new(window, cx)
                 // 遮罩必须在 state 上开：`content_type(Password)` 只改语义，不改渲染。
                 .masked(true)
-                .placeholder(model::api_key_placeholder(llm.parts.api_key.as_deref()))
+                .placeholder(model::api_key_placeholder(
+                    selected.map(|p| p.api_key.as_str()),
+                ))
         });
 
         let ui_prefs = prefs::load(&services.workspace_root);
@@ -1015,7 +1033,10 @@ impl WorkspaceView {
             importing: false,
             import_task: None,
             import_progress_task: None,
-            llm,
+            llm_chat,
+            llm_extract,
+            llm_draft,
+            llm_purpose: model::Purpose::Chat,
             llm_path: None,
             llm_base_url,
             llm_model,
@@ -1666,7 +1687,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let config = match self.llm_config(cx) {
+        let config = match self.llm_config(model::Purpose::Extract, cx) {
             Some(c) => c,
             None => return,
         };
@@ -1735,7 +1756,7 @@ impl WorkspaceView {
         let Some(section) = self.sections.get(section_index).cloned() else {
             return;
         };
-        let config = match self.llm_config(cx) {
+        let config = match self.llm_config(model::Purpose::Extract, cx) {
             Some(c) => c,
             None => return,
         };
@@ -1965,7 +1986,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let config = match self.llm_config(cx) {
+        let config = match self.llm_config(model::Purpose::Extract, cx) {
             Some(c) => c,
             None => return,
         };
@@ -2581,7 +2602,7 @@ impl WorkspaceView {
         let concept_id = self.rows[ix].concept.id.clone();
         let concept_title = self.rows[ix].concept.title.clone();
 
-        let config = match self.llm_config(cx) {
+        let config = match self.llm_config(model::Purpose::Extract, cx) {
             Some(c) => c,
             None => return,
         };
@@ -2747,7 +2768,7 @@ impl WorkspaceView {
         if question.is_empty() {
             return;
         }
-        let config = match self.llm_config(cx) {
+        let config = match self.llm_config(model::Purpose::Chat, cx) {
             Some(c) => c,
             None => return,
         };
@@ -3911,13 +3932,19 @@ impl WorkspaceView {
         });
     }
 
-    /// 解析当前生效的模型配置；没有就说明原因并返回 `None`。
+    /// 解析某用途当前生效的模型配置；没有就说明原因并返回 `None`。
     ///
-    /// 每次动作都重新解析（一次 `stat` + 一次几百字节读，发生在用户点击时），
-    /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `self.llm`。
-    fn llm_config(&mut self, cx: &mut Context<Self>) -> Option<model::LlmConfig> {
-        let resolution = model::current_at(self.llm_path.as_deref());
-        self.llm = resolution.clone();
+    /// 每次动作都重新读盘（一次 `stat` + 一次几百字节读，发生在用户点击时），
+    /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `llm_chat` / `llm_extract`。
+    fn llm_config(
+        &mut self,
+        purpose: model::Purpose,
+        cx: &mut Context<Self>,
+    ) -> Option<model::LlmConfig> {
+        let loaded = model::load_at(self.llm_path.as_deref());
+        self.llm_chat = loaded.chat;
+        self.llm_extract = loaded.extract;
+        let resolution = self.resolution(purpose).clone();
         match resolution.config {
             Some(config) => Some(config),
             None => {
@@ -3930,8 +3957,8 @@ impl WorkspaceView {
 
     /// 设置页三个输入框的当前文本。
     ///
-    /// 校验与合并都在 `model::merge_form` 里，这里只负责把字符串取出来——界面不该
-    /// 自己判断「key 留空算不算错」。
+    /// 校验与合并都在 `model` 里，这里只负责把字符串取出来——界面不该自己判断
+    /// 「key 留空算不算错」。
     pub(crate) fn model_form(&self, cx: &App) -> model::FormValues {
         model::FormValues {
             base_url: self.llm_base_url.read(cx).value().to_string(),
@@ -3940,38 +3967,73 @@ impl WorkspaceView {
         }
     }
 
-    /// 回填三个输入框。规则只有一条：`parts` 里有的字段回填，缺的保留用户当前输入。
+    /// 按 `llm_draft` + 三个输入框拼出一份待保存的草稿。
     ///
-    /// 于是「清除配置」= `parts` 全空 = 三个框清空；而「文件里没有可信字段」时
-    /// 用户刚敲的内容不会被抹掉。**key 框永远不填明文**，只把末四位写进占位符。
+    /// 「留空 = 不修改」只作用于 key（provider 表单）；用途模型框就是它的字面值，
+    /// 空就是空，保存时由 `validate` 拒绝。
+    fn draft_from_form(&self, cx: &App) -> model::Draft {
+        let mut draft = self.llm_draft.clone();
+        if let Some(id) = draft.selected.clone()
+            && let Some(stored) = draft.provider(&id).cloned()
+        {
+            let form = self.model_form(cx);
+            let merged = model::merge_provider_form(&form, &stored);
+            if let Some(slot) = draft.provider_mut(&id) {
+                *slot = merged;
+            }
+        }
+        let model = self.llm_model.read(cx).value().trim().to_string();
+        if let Some(provider) = draft.selected.clone() {
+            draft.set_route(self.llm_purpose, &provider, &model);
+        }
+        draft
+    }
+
+    /// 回填三个输入框。
+    ///
+    /// 规则只有一条：**草稿里有就回填，没有就留空**；key 框永远不填明文，
+    /// 只把末四位写进占位符。`selected` 为空（首次启动 / 只靠 env）时三框清空。
     fn apply_model_parts(
         &mut self,
-        resolution: &model::Resolution,
+        draft: &model::Draft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parts = resolution.parts.clone();
-        let base_url = parts.base_url.unwrap_or_default();
-        let model = parts.model.unwrap_or_default();
+        let selected = draft.selected_provider();
+        let base_url = selected.map(|p| p.base_url.clone()).unwrap_or_default();
+        let api_key_tail = selected.map(|p| p.api_key.clone());
+        let model = draft
+            .routes
+            .get(&self.llm_purpose)
+            .map(|route| route.model.clone())
+            .unwrap_or_default();
+
         self.llm_base_url
             .update(cx, |state, cx| state.set_value(base_url, window, cx));
         self.llm_model
             .update(cx, |state, cx| state.set_value(model, window, cx));
-        let placeholder = model::api_key_placeholder(parts.api_key.as_deref());
+        let placeholder = model::api_key_placeholder(api_key_tail.as_deref());
         self.llm_api_key.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.set_placeholder(placeholder, window, cx);
         });
     }
 
-    /// 进入设置页：重新解析来源，并按 `parts` 回填输入框。
+    /// 重新读盘：两档解析结果 + 草稿 + 输入框。调用它需要 `&mut Window`。
+    fn reload_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let loaded = model::load_at(self.llm_path.as_deref());
+        self.llm_chat = loaded.chat;
+        self.llm_extract = loaded.extract;
+        self.llm_draft = loaded.draft;
+        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+    }
+
+    /// 进入设置页：重新读配置并回填。
     ///
     /// 这是「手改过 llm.json / 另一个窗口保存过」之后唯一的刷新入口——回填 `InputState`
     /// 需要 `&mut Window`，而五个 LLM 动作点只有 `Context`，它们只更新来源行。
     pub(crate) fn refresh_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let resolution = model::current_at(self.llm_path.as_deref());
-        self.apply_model_parts(&resolution, window, cx);
-        self.llm = resolution;
+        self.reload_model(window, cx);
         cx.notify();
     }
 
@@ -3980,27 +4042,32 @@ impl WorkspaceView {
         if self.llm_busy {
             return;
         }
-        let form = self.model_form(cx);
-        let stored = self.llm.parts.clone();
-        let outcome = match model::merge_form(&form, &stored) {
-            Err(reason) => Err(reason.message().to_string()),
-            Ok(config) => match self.llm_path.clone() {
-                Some(path) => model::save(&path, &config),
-                None => model::save_current(&config),
-            }
-            .map(|()| "模型配置已保存".to_string())
-            .map_err(|e| e.message()),
+        let draft = self.draft_from_form(cx);
+        let outcome = match self.llm_path.clone() {
+            Some(path) => model::save_draft(&path, &draft),
+            None => model::save_draft_current(&draft),
         };
-        match &outcome {
-            Ok(message) => {
-                let resolution = model::current_at(self.llm_path.as_deref());
-                self.apply_model_parts(&resolution, window, cx);
-                self.llm = resolution;
-                self.status = message.clone();
+        let message = match outcome {
+            Ok(settings) => {
+                self.reload_model(window, cx);
+                // 文件存在即权威：某档没配就等于它原来那份 env 兜底没了，必须说出来。
+                let env = model::EnvView::from_process();
+                match model::saved_notice(&settings, &env) {
+                    Some(notice) => notice,
+                    None => "模型配置已保存".to_string(),
+                }
             }
-            Err(message) => self.status = message.clone(),
-        }
-        self.llm_result = Some(outcome);
+            Err(failure) => failure.message(),
+        };
+        self.status = message.clone();
+        self.llm_result = Some(
+            if message.contains("失败") || message.contains("不能") || message.contains("先给")
+            {
+                Err(message)
+            } else {
+                Ok(message)
+            },
+        );
         cx.notify();
     }
 
@@ -4016,9 +4083,7 @@ impl WorkspaceView {
         .map_err(|e| e.message());
         match &outcome {
             Ok(message) => {
-                let resolution = model::current_at(self.llm_path.as_deref());
-                self.apply_model_parts(&resolution, window, cx);
-                self.llm = resolution;
+                self.reload_model(window, cx);
                 self.status = message.clone();
             }
             Err(message) => self.status = message.clone(),
@@ -4027,20 +4092,17 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 测试连接：用**表单里的值**（不是已保存的值）发一次最小请求，所以还没保存也能验。
-    pub(crate) fn probe_model(&mut self, cx: &mut Context<Self>) {
+    /// 测试连接：用当前用途**解析出来的**配置发一次最小请求。
+    pub(crate) fn probe_model(&mut self, cx: &mut Context<Self>, purpose: model::Purpose) {
         if self.llm_busy {
             return;
         }
-        let form = self.model_form(cx);
-        let stored = self.llm.parts.clone();
-        let config = match model::merge_form(&form, &stored) {
-            Ok(config) => config,
-            Err(reason) => {
-                self.llm_result = Some(Err(reason.message().to_string()));
-                cx.notify();
-                return;
-            }
+        let Some(config) = self.resolution(purpose).config.clone() else {
+            let reason = self.resolution(purpose).describe();
+            self.llm_result = Some(Err(reason.clone()));
+            self.status = reason;
+            cx.notify();
+            return;
         };
         self.llm_busy = true;
         self.llm_result = None;
@@ -4076,6 +4138,13 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    fn resolution(&self, purpose: model::Purpose) -> &model::Resolution {
+        match purpose {
+            model::Purpose::Chat => &self.llm_chat,
+            model::Purpose::Extract => &self.llm_extract,
+        }
     }
 
     /// 记录一次后台失败：状态栏给一句话，活动页签留下完整记录。
@@ -4593,7 +4662,7 @@ impl WorkspaceView {
                         div()
                             .ml_auto()
                             .text_color(theme.muted_foreground)
-                            .child(self.llm.describe()),
+                            .child(self.llm_chat.describe()),
                     ),
             )
             .child(
@@ -4918,7 +4987,7 @@ impl WorkspaceView {
                         div()
                             .ml_auto()
                             .text_color(theme.muted_foreground)
-                            .child(self.llm.describe()),
+                            .child(self.llm_chat.describe()),
                     )
                     .child(
                         Button::new("scan")
@@ -5955,18 +6024,20 @@ mod ui_tests {
     ///
     /// 注入临时路径，避免读到开发机上真实存在的 `~/.ueberneon/llm.json`。
     #[test]
-    fn entering_settings_refills_the_model_form() {
+    fn entering_settings_refills_both_purposes() {
         let (mut cx, handle, root) = ui("model-form");
         let path = root.join("llm.json");
-        model::save(
-            &path,
-            &model::LlmConfig {
-                base_url: "https://api.example.com/v1".into(),
-                model: "qwen-max".into(),
-                api_key: "sk-file-abcdef".into(),
-            },
-        )
-        .unwrap();
+        let mut provider =
+            model::Provider::new("OpenAI", "https://api.example.com/v1", "sk-file-abcdef");
+        provider.id = "p-file".into();
+        let mut draft = model::Draft {
+            providers: vec![provider],
+            routes: Default::default(),
+            selected: Some("p-file".into()),
+        };
+        draft.set_route(model::Purpose::Chat, "p-file", "gpt-4o-mini");
+        draft.set_route(model::Purpose::Extract, "p-file", "qwen-max");
+        model::save_draft(&path, &draft).unwrap();
 
         handle
             .update(&mut cx, |view, window, cx| {
@@ -5979,20 +6050,24 @@ mod ui_tests {
             .update(&mut cx, |view, _, cx| {
                 let form = view.model_form(cx);
                 assert_eq!(form.base_url, "https://api.example.com/v1");
-                assert_eq!(form.model, "qwen-max");
+                assert_eq!(form.model, "gpt-4o-mini", "默认编辑对话那一档");
                 assert_eq!(form.api_key, "", "key 框不能回填明文");
+
+                // 两档各自解析出各自的模型。
+                assert_eq!(view.llm_chat.config.as_ref().unwrap().model, "gpt-4o-mini");
+                assert_eq!(view.llm_extract.config.as_ref().unwrap().model, "qwen-max");
                 assert!(
-                    view.llm.describe().contains("文件"),
+                    view.llm_chat.describe().contains("文件"),
                     "{}",
-                    view.llm.describe()
+                    view.llm_chat.describe()
                 );
             })
             .unwrap();
     }
 
-    /// 保存走注入的路径；保存后 key 框被清空、来源行切到「文件」。
+    /// 保存走注入的路径，写出的是 v2 结构；保存后 key 框被清空、来源切到「文件」。
     #[test]
-    fn saving_the_form_writes_the_injected_file() {
+    fn saving_persists_the_draft_as_v2() {
         let (mut cx, handle, root) = ui("model-save");
         let path = root.join("llm.json");
 
@@ -6010,17 +6085,26 @@ mod ui_tests {
             })
             .unwrap();
 
-        let saved = model::current_at(Some(&path)).config.expect("配置应已写入");
+        let saved = model::resolve_purpose(
+            &model::read_settings(&path),
+            model::Purpose::Chat,
+            &model::EnvView::default(),
+        )
+        .config
+        .expect("配置应已写入");
         assert_eq!(saved.model, "qwen-max");
         assert_eq!(saved.api_key, "sk-new-123456");
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"providers\""), "写出的应是 v2 结构：{raw}");
 
         handle
             .update(&mut cx, |view, _, cx| {
                 assert_eq!(view.model_form(cx).api_key, "", "保存后 key 框应清空");
                 assert!(
-                    view.llm.describe().contains("文件"),
+                    view.llm_chat.describe().contains("文件"),
                     "{}",
-                    view.llm.describe()
+                    view.llm_chat.describe()
                 );
             })
             .unwrap();
