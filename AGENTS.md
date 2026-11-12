@@ -90,6 +90,23 @@
 - 它审的是计划，不是 diff。想要 diff 级审查时用 `/skill:code-review`，两者不重叠，
   也不要在同一轮上混用
 
+### 让用户手动验证时：给出 worktree 的一行启动命令
+
+只要你要用户「跑一下看看」（`✅` 门槛的 UI 验证、M 项手动清单、让你自己判断
+diff 之外的东西），**必须同时给出可直接粘贴的一行命令**，并且指向**本次任务的
+worktree**：未合并的改动只在分支上，主 checkout 里没有。
+
+```bash
+# 模板（可带材料：末尾加 -- ~/book.pdf）
+cd <repo>/.worktrees/<task-slug> && scripts/dev-desktop.sh
+```
+
+- `<repo>` / `<task-slug>` 填成实际值，例：
+  `cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-learning-tabs && scripts/dev-desktop.sh`
+- **不要把 `cd` 和启动拆成两段**让用户自己拼，也不要只说「跑一下 dev-desktop.sh」。
+- 纯后端 / CLI 的验证给对应的一行：`cargo test -p <crate> --test <name>`，同样带 `cd` 前缀。
+- 只读调研、纯问答不需要这条。
+
 ### 提交前必须过的检查
 
 ```bash
