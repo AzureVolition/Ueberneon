@@ -4,7 +4,7 @@
 - 分支：`agent/llm-settings`
 - worktree：`.worktrees/llm-settings`
 - 日期：2026-11-12
-- 状态：**待用户确认**（确认后才开始写代码）
+- 状态：**已实现**（6 个 commit；`cargo test` 全绿；M0–M11 手动验证待跑，见 §13）
 - 计划评审：`docs/reviews/2026-11-12-llm-settings-plan.md`（五轮增量；每轮 blocker 与处理见 §12）
 
 ---
@@ -619,3 +619,49 @@ cargo check -p ueberneon          # 旧代码回归（本任务不动 src/）
 | 3 | concern | `ConfigProblem::BadBaseUrl { value, from: BadUrlFrom }`（`File(path)` / `Env(变量名)`）：否则用户不知道去改 `llm.json` 还是 `.zshrc` |
 | 4 | suggestion | 把一个 `OpError` 拆成 `WriteError`（只给 save/clear）与 `RejectReason`（只给 `merge_form`），消掉永不可达的分支 |
 | 5 | suggestion | `current_at(path: Option<&Path>)` 统一签名；`current()` 退化成它的 `None` 包装，`default_path()` 依旧只有一处调用 |
+
+---
+
+## 13. 收尾记录（实现完成后的实际结果）
+
+| # | commit | 内容 |
+|---|---|---|
+| — | `d48d536` | `docs(scope)`：本文件定稿 |
+| 2 | `5a56af6` | `refactor(desktop)`：`LlmConfig` 搬到 `apps/desktop/src/app/model.rs`；`EnvView::from_pairs`；手写 `Debug`；6 读 2 写点改为 `model::current_at()` / `describe()` |
+| 3 | `33c0d1b` | `feat(desktop)`：文件层（`default_path` / `read` / `save` / `clear` / `save_current` / `clear_current`）+ 优先级 + 0600 原子写 + `ConfigProblem` / `WriteError` / `RejectReason` / `merge_form` |
+| 4 | `dddb9d9` | `feat(desktop)`：`provider_for` 抽取 + `probe` / `probe_request` / 10s 超时 |
+| 5 | `d43f397` | `feat(desktop)`：设置页面板 + 三动作 + `apply_tab` 回填 + `probe_task` |
+| 6 | `32e81c3` | `docs`：README / prd-v1-alignment / AGENTS.md / refactor-plan |
+
+### 与计划的偏差（均已在上文对应处标注）
+
+1. **文件名 `model.rs` 而不是 `llm.rs`**：模块 `llm` 会遮蔽同名的外部 crate，`run_with_llm`
+   里的 `llm::Provider` 立刻 E0405。
+2. **步骤 2 的 `resolve()` 只收 `&EnvView`**，`FileRead` 参数在步骤 3 接上：让「搬家」这一步
+   真的不含文件逻辑。
+3. **`FileRead::Loaded` 带 `path`**：`ConfigProblem::{Incomplete,BadBaseUrl}` 要把路径说给用户听。
+4. **`RejectReason` 多一个 `EmptyModel`**：模型名留空的表单不该写出一个「下次打开就变不完整」的文件。
+5. **`apps/desktop` 新增 `futures` 依赖**：`Provider` 只有 `stream()`，排空流要 `StreamExt`；
+   workspace 里本来就有，没有引入新 crate。
+6. **`api_key_placeholder()` 进 `model.rs`**：「末四位」的文案规则和 `four_tail` 放一起，
+   视图不再自己拼字符串。
+7. **保存/清除走注入路径**：`save_model` / `clear_model` 在有 `llm_path` 时调 `model::save(path, ..)`，
+   否则 `save_current()` —— 否则 UI 测试会把真实 `$HOME` 里的配置改掉。
+
+### 验证结果
+
+```
+cargo fmt -p ueberneon-desktop -p ueberneon-agent        # 无 diff
+cargo check -p ueberneon-agent                           # ok
+cargo test  -p ueberneon-agent                           # 81 passed
+cargo check -p ueberneon-desktop                         # 0 warning
+cargo test  -p ueberneon-desktop                         # 94 单元 + 16 集成，全绿（2 ignored 为手动诊断）
+cargo check -p ueberneon                                 # ok（旧代码不回归）
+```
+
+### 仍未做（明确留给用户 / 后续）
+
+- **§8 的 M0–M11 手动验证没有跑**：需要真实 key 与一个可用窗口。因此
+  `docs/prd-v1-alignment.md` 的 5-C 只标 🟡，`✅` 的门槛（能在 UI 里真正验证）没达到。
+- 文件监听 / 跨窗口广播（手改文件后要离开再进入设置页）。
+- Keychain、多 profile、按任务选模型（§3 非目标，未动）。
