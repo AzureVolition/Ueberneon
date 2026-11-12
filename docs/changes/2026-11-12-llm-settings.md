@@ -416,8 +416,10 @@ pub fn clear(path: &Path) -> Result<(), WriteError>;                   // 只给
   「模型与索引配置还没有可写的接口」做完就不成立了）**
 - `apps/desktop/src/app/shell/mod.rs`：`apply_tab` 的 `TabKind::Settings` 分支（699-713）
   新增刷新（来源行 + 三个输入框），这是手改文件后唯一的刷新入口
-- 依赖表：**不新增**（测试用 `std::env::temp_dir()` + `ueberneon_storage::Store::next_id`，
-  与既有 `ui_tests::ui()` 一致）
+- 依赖表：测试**不新增**（用 `std::env::temp_dir()` + `ueberneon_storage::Store::next_id`，
+  与既有 `ui_tests::ui()` 一致）。**实现偏差（步骤 4）**：`apps/desktop` 加了
+  `futures = { workspace = true }`——`Provider` 只有 `stream()`，排空流要 `StreamExt`；
+  workspace 里本来就有这个依赖，不引入新 crate。
 
 数据库：**无 migration、无表结构变化**。
 

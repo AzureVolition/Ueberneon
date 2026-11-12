@@ -482,17 +482,7 @@ where
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let provider = llm::build_openai_compatible_provider(
-            "openai",
-            "ueberneon".into(),
-            config.base_url,
-            config.model,
-            config.api_key,
-            None,
-            false,
-            None,
-        )
-        .map_err(|e| anyhow::anyhow!("创建模型客户端失败: {e}"))?;
+        let provider = model::provider_for(&config).map_err(anyhow::Error::msg)?;
         f(std::sync::Arc::from(provider)).await
     })
 }

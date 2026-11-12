@@ -563,6 +563,81 @@ pub fn current() -> Resolution {
     current_at(None)
 }
 
+// ── 网络 ───────────────────────────────────────────────────────────────────
+
+/// `reqwest` 需要 reactor，GPUI 的 executor 不是 tokio，所以 provider **只能**在
+/// tokio runtime 内构造（`run_with_llm` 与 [`probe`] 各自建一个）。
+pub fn provider_for(config: &LlmConfig) -> Result<Box<dyn llm::Provider>, String> {
+    llm::build_openai_compatible_provider(
+        // `kind` 固定 `openai`：`base_url` 命中 coding-plan 端点时，
+        // `build_openai_compatible_provider` 自己会路由到专用实现（`src/llm/src/lib.rs:32`）。
+        "openai",
+        "ueberneon".into(),
+        config.base_url.clone(),
+        config.model.clone(),
+        config.api_key.clone(),
+        None,
+        false,
+        None,
+    )
+    .map_err(|e| format!("创建模型客户端失败: {e}"))
+}
+
+/// 测试连接的请求：一条 user 消息、`max_tokens` 很小、无工具、温度 0。
+///
+/// 注意 `llm::Request` 里**没有 `model`**——model 是 provider 的构造参数，
+/// 所以「用的是配置里的 model」由 [`provider_for`] 保证，请求结构断言不了。
+pub fn probe_request() -> llm::Request {
+    llm::Request {
+        messages: vec![llm::Message {
+            role: llm::Role::User,
+            content: Some("ping".into()),
+            ..Default::default()
+        }],
+        tools: Vec::new(),
+        temperature: 0.0,
+        max_tokens: 16,
+    }
+}
+
+/// 测试连接最多等这么久。
+///
+/// 重试策略在 provider 内部（`retry::send_with_retry`，最多 10 次、退避上限 15s），
+/// **无法按调用关闭**，所以只能在外面套一层超时——否则填错地址时按钮会一直禁用。
+pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 真的发一次最小请求。成功返回模型回的第一段文本，失败返回可读原因。
+pub fn probe(config: &LlmConfig) -> Result<String, String> {
+    use futures::StreamExt as _;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("无法启动网络运行时：{e}"))?;
+    runtime.block_on(async {
+        let provider = provider_for(config)?;
+        let call = async {
+            let mut stream = provider
+                .stream(&probe_request())
+                .await
+                .map_err(|e| e.to_string())?;
+            while let Some(chunk) = stream.next().await {
+                if let llm::Chunk::Text(text) = chunk.map_err(|e| e.to_string())? {
+                    return Ok(text);
+                }
+            }
+            Err("模型未返回文本".to_string())
+        };
+        match tokio::time::timeout(PROBE_TIMEOUT, call).await {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "测试连接超时（>{} 秒）：服务端可能在限流或重试",
+                PROBE_TIMEOUT.as_secs()
+            )),
+        }
+    })
+}
+
 // ── 写回 ───────────────────────────────────────────────────────────────────
 
 /// 写盘用的临时文件序号：同一进程内并发保存不会撞名。
@@ -980,6 +1055,21 @@ mod tests {
             default_path(Some(home)).unwrap(),
             home.join(".ueberneon").join("llm.json")
         );
+    }
+
+    #[test]
+    fn probe_request_is_small_and_well_formed() {
+        let req = probe_request();
+        assert_eq!(req.messages.len(), 1);
+        assert!(
+            req.messages[0]
+                .content
+                .as_deref()
+                .is_some_and(|c| !c.is_empty())
+        );
+        assert!(req.tools.is_empty());
+        // 「测试连接」不该花掉一分钟的额度。
+        assert!(req.max_tokens <= 32, "max_tokens={}", req.max_tokens);
     }
 
     #[test]
