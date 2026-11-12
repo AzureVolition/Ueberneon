@@ -965,60 +965,67 @@ apps/desktop/src/app/prefs.rs
 
 ---
 
-## 21. 应用内模型配置（2026-11-12）
+## 21. 模型配置（2026-11-12）
 
-模型的配置入口此前只有一条路：启动前在同一 shell 里 `export UEBERNEON_LLM_API_KEY`。
-而 `LlmConfig` 定义在 `crates/agent/src/scan.rs`，那个 crate 却从未用过它——
-**配置是桌面应用的关注点，却住在一个被借用的知识抽取模块里**，于是「谁保存 / 校验 /
-呈现配置」没有位置。设置页因此只能显示一行只读文本。
+最初只有环境变量 `UEBERNEON_LLM_API_KEY`，而 `LlmConfig` 住在 `crates/agent/src/scan.rs`——
+那个 crate 却从未用过它。三轮演化：
 
-第一版做的是「一套 base_url/model/api_key」；实测后很快遇到两个问题：一个模型不够
-（对话要快、后台抽取要稳，将来 PDF 翻译还要第三档），以及连接测试「成功但没内容」。
-第二版因此改成 **多 provider + 按用途选模型 + 从服务拉模型列表**。
+1. **v1**：一套 `base_url/model/api_key` 落到 `~/.ueberneon/llm.json`，设置页可填可测；
+2. **v2**：多 provider + 两档用途（chat/extract）；
+3. **v3（当前）**：**provider → model → 任务路由** 三层。模型成为独立实体并带能力标签，
+   任务路由按档挑主模型与**独立翻译模型**，阅读器选区翻译直接用它。
+   测试连接改成先 `GET /models`（**不生成 token**），只有网关不支持它时才退到 1 token 探测。
 
 ### 21.1 已落地
 
 | 层 | 内容 | 证据 |
 |---|---|---|
-| 配置归属 | `LlmConfig` / `Provider` / `RouteRef` 都在 `apps/desktop/src/app/model.rs`（`crates/agent` 只收 `Arc<dyn Provider>`） | `rg LlmConfig crates/` 零命中 |
-| 多 provider | `providers[]` + `routes{chat,extract}`；`routes` 指向 provider 的 **id**（改名不断引用） | `ModelSettings`、`resolve_purpose`；`purposes_resolve_independently` |
-| 按用途 | 对话用 Chat 档，扫描 / 深挖 / 计划用 Extract 档；缺哪档就报 `Unrouted`，绝不拿另一档顶替 | `WorkspaceView::llm_config(Purpose)`；`missing_route_is_not_filled_from_the_other_purpose` |
-| 迁移 | 旧扁平 `llm.json` 读入即视为「一个 provider + 两档指向它」，读路径不改文件，下次保存才写 v2 | `SettingsRead::Legacy`、`Draft::from_read`；`legacy_flat_file_migrates_to_one_provider_two_routes` |
-| 优先级与失败 | 文件存在即权威；`providers: []` ≡ 文件缺失（回落 env）；坏文件报错且列出被忽略的 env 变量 | `resolve_purpose`；`empty_v2_file_falls_back_to_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
-| 保存校验 | 拒 `NoProviders` / `NoRoutes` / 悬空引用 / 缺 key；允许只配一档，但结果行按缺失的档提醒 | `validate`、`saved_notice`；`validate_rejects_*`、`saved_notice_names_the_purpose_that_lost_its_env` |
-| 模型列表 | `GET {base_url}/models`，协议细节在 `src/llm`（Bearer / 拼法 / 本机 no_proxy），UI 只做超时与展示；列表 ≤50 | `llm::list_models`、`parse_models`、`model::cap_models` |
-| 密钥 | 手写 `Debug` 打码（`LlmConfig` / `Provider`）、文件 0600、只在新建目录时 0700、展示只给末四位、输入框不回填明文 | `debug_redacts_the_key`、`provider_debug_redacts_the_key`、`saved_file_is_0600` |
-| 原子写 | pid + 序号临时名 → `sync_all` → `rename` → fsync 父目录；失败保留原文件 | `write_atomic`；`save_failure_leaves_the_original_intact_and_returns_write_error` |
-| 连接测试 | 读完整个流再判断：有文本才成功；只有空白 / 只有推理 / 一块都没有各有明确文案，并给「N 块 · M 字符」 | `probe_text`；`probe_text_returns_every_chunk` 等三条 |
+| 三层数据模型 | `providers[]` + `models[]`（能力标签）+ `tasks{fast,advanced}` | `model.rs::{Provider,Model,TaskRoute,ModelSettings}` |
+| 迁移 | v1 扁平 / v2 `providers+routes` 读盘时迁成 v3；**读不改文件** | `migrate_v1` / `migrate_v2`；`v1_migrates_*`、`v2_migrates_*` |
+| 形状判别 | 先认 `models`/`tasks`，再认 `providers`/`routes`，最后扁平三键 | `read_settings`；`saved_v3_file_is_not_read_as_v2` |
+| 解析 | 按档解析；主模型要 `chat`、翻译要 `translation`；协议未实现/停用/缺 key 各有具体原因 | `resolve_task`、`resolve_translation`；`capability_mismatch_is_reported`、`disabled_task_is_reported_not_routed` |
+| 动作分流 | `level_for(LlmAction)`：ask→Fast，scan/deepen/plan/deep_curate→Advanced | `level_for_action_maps_each_workflow` |
+| 校验与级联 | 至少一个可用 provider、至少一档 enabled 且有主模型；删 provider 连带模型与任务引用 | `validate`、`Draft::{remove_provider,remove_model}` |
+| 0 token 测试连接 | 先 `GET /models`；404/405/501 才退化到 1 token；401/403 直接报鉴权失败 | `verify` / `verify_step`；三条单测 |
+| 模型列表 | `GET /models`（协议细节在 `src/llm`），最多显示 50 个 | `llm::list_models`、`parse_models`、`cap_models` |
+| 设置页 | 三个页签 + 卡片 + 覆盖层编辑（遮罩 + 居中卡片） | `pages/settings.rs::{providers_tab,models_tab,routing_tab,editor_overlay}` |
+| 选区翻译 | 用任务路由的翻译模型（Fast 优先），结果就地显示；没配就如实报 | `translate_selection`；`translation_without_a_translation_model_reports_it` |
+| 密钥 | 手写 `Debug` 打码、文件 0600、只在新建目录时 0700、输入框不回填明文 | `debug_redacts_the_key`、`saving_draft_writes_v3_and_stays_0600` |
 
 ### 21.2 明确未做
 
-- PDF 翻译用途（`Purpose` 留了扩展位）、provider 级自定义模型列表端点。
-- 模型能力探测（上下文长度 / vision / 价格）——界面不承诺。
-- Keychain 存 key（本轮是 0600 文件；同机其它进程仍可读，这是已知代价）。
-- 文件监听与跨窗口广播：手改文件后要离开再进入设置页才回填。
-- page-OCR / 公式 OCR 的模型目录入口（`prd-v1-alignment.md` UI-5-A 的未做项，不受本次影响）。
+- embedding / reranking 的消费者（标签可标，但没有检索/重排会用到）。
+- 按问题复杂度在 Fast/Advanced 之间自动分流。
+- provider 级自定义模型列表端点；Keychain；文件监听与跨窗口广播。
+- page-OCR / 公式 OCR 的模型目录入口（`prd-v1-alignment.md` UI-5-A 的未做项）。
 
 ### 21.3 验收证据
 
 ```
-apps/desktop/src/app/model.rs
-  ✓ env_only_matches_today / describe_names_the_env_variable / debug_redacts_the_key
-  ✓ legacy_flat_file_migrates_to_one_provider_two_routes / empty_v2_file_falls_back_to_environment
-  ✓ flat_file_missing_fields_keeps_incomplete_semantics / incomplete_file_still_backfills_what_it_can
-  ✓ purposes_resolve_independently / missing_route_is_not_filled_from_the_other_purpose
-  ✓ route_to_unknown_provider_is_reported / provider_without_key_is_unusable
-  ✓ validate_rejects_no_providers_and_no_routes_and_dangling_refs / validate_allows_a_single_purpose
-  ✓ deleting_a_provider_drops_only_its_routes / selected_is_first_provider_by_default_and_none_when_empty
-  ✓ ignored_env_vars_listed_for_every_purpose_when_the_file_wins / saved_notice_names_the_purpose_that_lost_its_env
-  ✓ saving_draft_writes_v2_and_stays_0600 / provider_debug_redacts_the_key / cap_models_keeps_fifty_and_reports_the_rest
-  ✓ probe_text_returns_every_chunk / probe_text_rejects_whitespace_only / probe_text_reports_reasoning_only
-apps/desktop/src/app/mod.rs (ui_tests)
-  ✓ entering_settings_refills_both_purposes / saving_persists_the_draft_as_v2
-  ✓ provider_crud_and_purpose_switch_keep_the_draft_consistent
+apps/desktop/src/app/model.rs（40 条）
+  ✓ env_only_matches_today / unset_environment_is_unconfigured_not_an_error
+  ✓ v1_migrates_to_provider_model_and_both_tasks / v2_migrates_routes_to_models_and_tasks
+  ✓ saved_v3_file_is_not_read_as_v2 / empty_v2_file_falls_back_to_environment
+  ✓ incomplete_v1_file_reports_all_missing_fields_and_keeps_a_draft
+  ✓ corrupt_file_is_reported_and_does_not_fall_back_to_env
+  ✓ tasks_resolve_independently / level_for_action_maps_each_workflow
+  ✓ disabled_task_is_reported_not_routed / missing_primary_is_not_filled_from_the_other_task
+  ✓ unknown_model_or_provider_is_reported / provider_without_key_or_with_unimplemented_protocol_is_unusable
+  ✓ capability_mismatch_is_reported / translation_prefers_fast_then_falls_back_to_advanced
+  ✓ validate_rejects_empty_providers_and_unrouted_tasks / validate_allows_a_single_task_level
+  ✓ deleting_a_provider_cascades_models_and_task_refs / deleting_a_model_clears_task_refs
+  ✓ ignored_env_vars_listed_for_every_task_when_the_file_wins / saved_notice_names_the_task_that_lost_its_env
+  ✓ saving_draft_writes_v3_and_stays_0600 / save_failure_leaves_the_original_intact_*
+  ✓ verify_step_returns_models_count_on_success / verify_step_falls_back_only_for_404_405_501
+  ✓ verify_step_reports_auth_failure_without_fallback / probe_text_*
+apps/desktop/src/app/mod.rs（ui_tests）
+  ✓ provider_editor_round_trips / task_switch_persists_and_survives_reload
+  ✓ entering_settings_refills_both_purposes / saving_persists_the_draft_as_v3
+  ✓ provider_crud_and_task_switch_keep_the_draft_consistent
+  ✓ translation_without_a_translation_model_reports_it
 src/llm/src/openai/mod.rs
   ✓ parse_models_reads_standard_shape / parse_models_accepts_an_empty_list / parse_models_rejects_non_list
 ```
 
-`cargo test -p ueberneon-desktop`：115 单元 + 16 集成通过；`cargo test -p llm`：11 通过。
-真实连通性（401 / 超时 / 拉列表 / 两档分开）仍需按变更文档 §10 的 N1–N9 手动跑一遍。
+`cargo test -p ueberneon-desktop`：120 单元 + 16 集成通过；`cargo test -p llm`：11 通过。
+真实连通性（401 / 超时 / 拉列表 / 两档分开 / 翻译观感）仍需按变更文档 §10 手动跑一遍。

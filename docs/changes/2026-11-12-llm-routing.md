@@ -3,7 +3,7 @@
 - 任务 slug：`llm-routing`（接在 `agent/llm-settings` 同一分支，v2 未合并，直接改成 v3）
 - worktree：`.worktrees/llm-settings`
 - 日期：2026-11-12
-- 状态：**待用户确认**
+- 状态：**已实现**（4 个 commit；`cargo test` 全绿；M1–M6 手动验证待跑，见 §14）
 - 前情：`docs/changes/2026-11-12-llm-settings.md`（v1 单套）、`docs/changes/2026-11-12-llm-providers.md`（v2 多 provider + 两档用途）
 
 ---
@@ -425,3 +425,43 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/llm-settings && scripts/dev-
 | 一 | blocker 5 / concern 6 / suggestion 2 | 缺省值表、`migrate` 单入口、弹窗理由、`verify(&LlmConfig)`、步骤 3 合并、测试改写 |
 | 二 | blocker 3 | `SettingsRead` 四态（删 `LegacyV1/V2`）、迁移下沉 `read_settings`、v2 DTO 与 v3 类型不共用、§5.3 理由改为「测试没有 Root」 |
 | 三 | blocker 1 | **形状判别顺序写死**（先认 `models`/`tasks`）+ 测试 `saved_v3_file_is_not_read_as_v2`；去掉 `Box<Draft>`；清掉 §11 残留的 Dialog 退路 |
+
+---
+
+## 14. 收尾记录（实现完成后的实际结果）
+
+| # | commit | 内容 |
+|---|---|---|
+| — | `0773178` | `docs(scope)`：本文件定稿（四轮评审） |
+| 2 | `76a6984` | `fix(desktop)`：测试连接 0 token（`/models` 优先 + 仅 404/405/501 退化） |
+| 3 | `86fcaaa` | `feat(desktop)`：v3 数据模型 + 迁移 + `resolve_task` / `resolve_translation` / `validate` + 动作分流 |
+| 4–8 | `ca6ee96` | `feat(desktop)`：三页签 + 卡片 + 覆盖层编辑 + 任务路由 + 选区翻译 |
+
+### 与计划的偏差
+
+1. **步骤 4–8 合并成一个 commit**：它们共用同一批输入框与草稿，逐步拆分只会反复重写同一段
+   渲染代码；测试 14/15/16 也在同一步里补齐。
+2. **翻译结果就地显示，不放进覆盖层**：用户刚选完就在看结果，少一次关闭动作；
+   覆盖层只用于 Provider / Model 的增删改。
+3. **「用途模型」空输入不再清空主模型**：任务路由已经能直接选模型，把空框解释成
+   「删掉主模型」会让保存莫名失败（实现时踩到，见 `draft_from_form` 注释）。
+4. **`TaskRoute` 的 `Default` 与 serde 的 `default_true` 对齐**：不一致的后果是草稿里新建的
+   任务处于停用态，保存会被 `validate` 静默拒掉（同样踩到过）。
+5. **`Draft::from_read` 取代了计划里的 `migrate(&SettingsRead)`**：迁移已在 `read_settings`
+   里做完，`SettingsRead` 只剩四态，草稿直接读 `Incomplete` 里的半成品。
+
+### 验证结果
+
+```
+cargo fmt -p ueberneon-desktop -p llm      # 无 diff
+cargo check -p ueberneon-desktop          # 0 warning
+cargo test  -p ueberneon-desktop          # 120 单元 + 16 集成，全绿
+cargo test  -p llm                        # 11 通过
+cargo check -p ueberneon                  # 旧代码不回归
+```
+
+### 仍未做
+
+- **§10 的 M1–M6 手动验证没有跑**（需要真实 key + 窗口），所以 `prd-v1-alignment.md` 的 5-D
+  仍是 🟡。
+- embedding / reranking 的消费者、Fast/Advanced 自动分流、Keychain、文件监听（§2 非目标）。

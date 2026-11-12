@@ -332,25 +332,26 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 | 对话记录 | `agent_sessions`（按材料唯一）/ `agent_messages` + `citations_json` |
 | 诚实性 | 无来源时 prompt 明确写「没有检索到相关来源」；自身知识须标注「补充知识」 |
 
-### 5-D 应用内模型配置（多 provider · 按用途）🟡 代码与测试就绪，UI 手动验证待跑
+### 5-D 模型配置（Provider / Model / 任务路由）🟡 代码与测试就绪，UI 手动验证待跑
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| 多 provider + 每用途选 provider+model | ✅ | `apps/desktop/src/app/model.rs::{ModelSettings, resolve_purpose}`；`purposes_resolve_independently`、`missing_route_is_not_filled_from_the_other_purpose` |
-| 两档用途（对话 / 后台抽取）接进动作点 | ✅ | `WorkspaceView::llm_config(Purpose)`；`ask` 用 Chat，`scan`/`deepen`/`plan`/`deep_cure` 用 Extract |
-| 文件优先、坏文件不回退 env | ✅ | `resolve_purpose` + `ConfigProblem`；`file_config_wins_over_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
-| 环境变量仍可用（搬家不回归） | ✅ | `env_only_matches_today`（三种 env 组合）；`providers: []` 也回落 env（`empty_v2_file_falls_back_to_environment`） |
-| 旧格式自动迁移 | ✅ | `SettingsRead::Legacy` + `Draft::from_read`；`legacy_flat_file_migrates_to_one_provider_two_routes`、`incomplete_file_still_backfills_what_it_can` |
-| 从服务拉模型列表（可手填） | ✅ | `model::list_models` → `llm::list_models`；`parse_models_*`；列表截断 `cap_models` |
-| 保存校验 / 删除级联 / 只配一档的提醒 | ✅ | `validate`、`Draft::remove_provider`、`saved_notice`；`validate_rejects_*`、`deleting_a_provider_drops_only_its_routes`、`saved_notice_names_the_purpose_that_lost_its_env` |
-| key 不上屏、不进 SQLite、0600 | ✅ | 手写 `Debug` 打码（`LlmConfig` / `Provider`）；`saved_file_is_0600`、`provider_debug_redacts_the_key` |
-| 设置页表单 + 测试连接 + 清除 | ✅ | `pages/settings.rs::{model_panel, purpose_rows, provider_row, model_list}`；`saving_persists_the_draft_as_v2`、`provider_crud_and_purpose_switch_keep_the_draft_consistent` |
-| 连接测试说清事实（累加 + 空白/仅推理） | ✅ | `model::probe_text`；`probe_text_returns_every_chunk`、`probe_text_rejects_whitespace_only`、`probe_text_reports_reasoning_only` |
-| 真实连通性（401 / 超时 / 打码观感） | 🟡 | 只能手动验证：`docs/changes/2026-11-12-llm-providers.md` §10 的 N1–N9，**尚未跑** |
+| provider / model / 任务路由三层 | ✅ | `apps/desktop/src/app/model.rs::{Provider,Model,TaskRoute,ModelSettings}`；`tasks_resolve_independently` |
+| 两档任务（Fast=对话 / Advanced=后台抽取）接进动作点 | ✅ | `level_for(LlmAction)`：`ask`→Fast，`scan`/`deepen`/`plan`/`deep_curate`→Advanced；`level_for_action_maps_each_workflow` |
+| 模型能力校验（主模型 chat / 翻译 translation） | ✅ | `resolve_model` 的 `CapabilityMismatch`；`capability_mismatch_is_reported` |
+| 旧配置自动迁移（v1 扁平、v2 providers+routes） | ✅ | `migrate_v1` / `migrate_v2`；`v1_migrates_to_provider_model_and_both_tasks`、`v2_migrates_routes_to_models_and_tasks` |
+| 形状判别顺序（先认 models/tasks） | ✅ | `read_settings`；`saved_v3_file_is_not_read_as_v2` |
+| 保存校验 / 级联删除 / 只配一档的提醒 | ✅ | `validate`、`Draft::{remove_provider,remove_model}`、`saved_notice`；`validate_rejects_empty_providers_and_unrouted_tasks`、`deleting_a_provider_cascades_models_and_task_refs` |
+| 0 token 测试连接 | ✅ | `verify` → 先 `GET /models`，仅 404/405/501 退化到 1 token；`verify_step_falls_back_only_for_404_405_501` |
+| 从服务拉模型列表（可手填） | ✅ | `model::list_models` → `llm::list_models`；`cap_models_keeps_fifty_and_reports_the_rest` |
+| 阅读器选区翻译（用任务路由的翻译模型） | ✅ | `WorkspaceView::translate_selection`；`translation_without_a_translation_model_reports_it` |
+| 设置页三页签 + 覆盖层编辑 | ✅ | `pages/settings.rs::{providers_tab,models_tab,routing_tab,editor_overlay}`；`provider_editor_round_trips`、`task_switch_persists_and_survives_reload` |
+| key 不上屏、不进 SQLite、0600 | ✅ | 手写 `Debug` 打码（`LlmConfig` / `Provider`）；`saving_draft_writes_v3_and_stays_0600`、`debug_redacts_the_key` |
+| 真实连通性（401 / 超时 / 拉列表 / 两档分开） | 🟡 | 只能手动验证：`docs/changes/2026-11-12-llm-routing.md` §10 的 M1–M6，**尚未跑** |
 
-**未做**：PDF 翻译用途（`Purpose` 已留扩展位）、provider 级自定义模型列表端点、
-模型能力探测（上下文长度 / vision / 价格）、Keychain 存 key、按 provider 设默认模型、
-文件监听与跨窗口广播。
+**未做**：embedding / reranking 的消费者（标签可标，但没有检索/重排会用到）、
+按问题复杂度在 Fast/Advanced 之间自动分流、provider 级自定义模型列表端点、
+Keychain 存 key、文件监听与跨窗口广播。
 page-OCR 的模型目录入口仍是**另一笔债**（见 UI-5-A 的未做项），与本条无关。
 
 ### 5-B PDF 跨页选区 ✅ 已完成
