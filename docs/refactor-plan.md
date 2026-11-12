@@ -520,7 +520,7 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 状态栏 | 页面、后台任务、当前上下文 | `app/shell/status_bar.rs` |
 | 页面路由 | 概览 / 知识 / 学习者 / 材料 / 学习 / Agent / 提案 / 设置 | `app/shell/mod.rs`：`page_content` |
 | 概览 | 继续学习、最近活动、需要处理、最近打开；全部来自真实状态 | `app/pages/overview.rs` |
-| 设置 | 主题、布局、默认阅读模式、工作区位置、模型配置（表单 + 测试连接 + 清除） | `app/pages/settings.rs`；模型逻辑在 `app/model.rs` |
+| 设置 | 主题、布局、默认阅读模式、工作区位置、模型配置（多 provider + 按用途 + 拉模型列表 + 测试连接） | `app/pages/settings.rs`；模型逻辑在 `app/model.rs` |
 | 知识 / 材料页 | 左列表 + 正文 / 阅读器；知识页带候选、关系审核子页与可折叠属性检查器 | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
 | Agent 工作区 | 任务状态、能力分组、对话 | `app/pages/agent.rs` |
 | 布局持久化 | 主题 / 导航与 Agent 显示 / 默认阅读模式写入 `<workspace>/.app/ui.json` | `app/prefs.rs`；测试 `prefs_roundtrip_survive_reload`、`ui_prefs_survive_a_new_window` |
@@ -972,41 +972,53 @@ apps/desktop/src/app/prefs.rs
 **配置是桌面应用的关注点，却住在一个被借用的知识抽取模块里**，于是「谁保存 / 校验 /
 呈现配置」没有位置。设置页因此只能显示一行只读文本。
 
+第一版做的是「一套 base_url/model/api_key」；实测后很快遇到两个问题：一个模型不够
+（对话要快、后台抽取要稳，将来 PDF 翻译还要第三档），以及连接测试「成功但没内容」。
+第二版因此改成 **多 provider + 按用途选模型 + 从服务拉模型列表**。
+
 ### 21.1 已落地
 
 | 层 | 内容 | 证据 |
 |---|---|---|
-| 配置归属 | `LlmConfig` 搬到 `apps/desktop/src/app/model.rs`（`crates/agent` 只收 `Arc<dyn Provider>`） | `rg LlmConfig crates/` 零命中 |
-| 来源与优先级 | `~/.ueberneon/llm.json` 存在即为权威；不存在才看 `UEBERNEON_LLM_*`；坏了报错且不回退 | `model::resolve`；`file_config_wins_over_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
-| 失败语义 | `ConfigProblem`（配置状态）/ `WriteError`（写盘）/ `RejectReason`（表单校验）三个类型互不相交，`probe` 只回 `String` | `model.rs` 的 `// ── 失败 ──` 段 |
-| 密钥 | 手写 `Debug` 打码、文件 0600、只在新建目录时 0700、展示只给末四位、输入框永不回填明文 | `debug_redacts_the_key`、`saved_file_is_0600`、`four_tail` |
-| 原子写 | pid + 序号临时名 → `sync_all` → `rename` → fsync 父目录；失败保留原文件 | `save`；`save_failure_leaves_the_original_intact_and_returns_write_error` |
-| 设置页 | 来源行 + 三个输入框 + 测试连接 / 保存 / 清除；进设置页回填（收口在 `apply_tab`） | `pages/settings.rs::model_panel`、`app/shell/mod.rs::apply_tab`；`entering_settings_refills_the_model_form`、`saving_the_form_writes_the_injected_file` |
-| 连接测试 | 用**表单里的值**发一次最小请求，10 秒超时（provider 内部重试无法按调用关闭） | `model::probe` / `probe_request` |
+| 配置归属 | `LlmConfig` / `Provider` / `RouteRef` 都在 `apps/desktop/src/app/model.rs`（`crates/agent` 只收 `Arc<dyn Provider>`） | `rg LlmConfig crates/` 零命中 |
+| 多 provider | `providers[]` + `routes{chat,extract}`；`routes` 指向 provider 的 **id**（改名不断引用） | `ModelSettings`、`resolve_purpose`；`purposes_resolve_independently` |
+| 按用途 | 对话用 Chat 档，扫描 / 深挖 / 计划用 Extract 档；缺哪档就报 `Unrouted`，绝不拿另一档顶替 | `WorkspaceView::llm_config(Purpose)`；`missing_route_is_not_filled_from_the_other_purpose` |
+| 迁移 | 旧扁平 `llm.json` 读入即视为「一个 provider + 两档指向它」，读路径不改文件，下次保存才写 v2 | `SettingsRead::Legacy`、`Draft::from_read`；`legacy_flat_file_migrates_to_one_provider_two_routes` |
+| 优先级与失败 | 文件存在即权威；`providers: []` ≡ 文件缺失（回落 env）；坏文件报错且列出被忽略的 env 变量 | `resolve_purpose`；`empty_v2_file_falls_back_to_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
+| 保存校验 | 拒 `NoProviders` / `NoRoutes` / 悬空引用 / 缺 key；允许只配一档，但结果行按缺失的档提醒 | `validate`、`saved_notice`；`validate_rejects_*`、`saved_notice_names_the_purpose_that_lost_its_env` |
+| 模型列表 | `GET {base_url}/models`，协议细节在 `src/llm`（Bearer / 拼法 / 本机 no_proxy），UI 只做超时与展示；列表 ≤50 | `llm::list_models`、`parse_models`、`model::cap_models` |
+| 密钥 | 手写 `Debug` 打码（`LlmConfig` / `Provider`）、文件 0600、只在新建目录时 0700、展示只给末四位、输入框不回填明文 | `debug_redacts_the_key`、`provider_debug_redacts_the_key`、`saved_file_is_0600` |
+| 原子写 | pid + 序号临时名 → `sync_all` → `rename` → fsync 父目录；失败保留原文件 | `write_atomic`；`save_failure_leaves_the_original_intact_and_returns_write_error` |
+| 连接测试 | 读完整个流再判断：有文本才成功；只有空白 / 只有推理 / 一块都没有各有明确文案，并给「N 块 · M 字符」 | `probe_text`；`probe_text_returns_every_chunk` 等三条 |
 
 ### 21.2 明确未做
 
-- 多 profile / 供应商预设下拉 / 按任务选不同模型。
+- PDF 翻译用途（`Purpose` 留了扩展位）、provider 级自定义模型列表端点。
+- 模型能力探测（上下文长度 / vision / 价格）——界面不承诺。
 - Keychain 存 key（本轮是 0600 文件；同机其它进程仍可读，这是已知代价）。
-- page-OCR / 公式 OCR 的模型目录入口（`prd-v1-alignment.md` UI-5-A 的未做项，不受本次影响）。
 - 文件监听与跨窗口广播：手改文件后要离开再进入设置页才回填。
+- page-OCR / 公式 OCR 的模型目录入口（`prd-v1-alignment.md` UI-5-A 的未做项，不受本次影响）。
 
 ### 21.3 验收证据
 
 ```
 apps/desktop/src/app/model.rs
   ✓ env_only_matches_today / describe_names_the_env_variable / debug_redacts_the_key
-  ✓ file_config_wins_over_environment / missing_file_falls_back_to_environment
-  ✓ corrupt_file_is_reported_and_does_not_fall_back_to_env
-  ✓ incomplete_file_reports_all_missing_fields / incomplete_file_still_backfills_from_parts
-  ✓ ignored_lists_the_env_vars_actually_set / bad_base_url_is_a_problem_from_the_env
-  ✓ save_then_read_roundtrips / saved_file_is_0600 / save_failure_leaves_the_original_intact_and_returns_write_error
-  ✓ clear_returns_ok_and_read_becomes_missing / empty_key_on_save_keeps_the_stored_key
-  ✓ default_path_refuses_without_home / base_url_is_trimmed_and_must_be_http
-  ✓ probe_request_is_small_and_well_formed
+  ✓ legacy_flat_file_migrates_to_one_provider_two_routes / empty_v2_file_falls_back_to_environment
+  ✓ flat_file_missing_fields_keeps_incomplete_semantics / incomplete_file_still_backfills_what_it_can
+  ✓ purposes_resolve_independently / missing_route_is_not_filled_from_the_other_purpose
+  ✓ route_to_unknown_provider_is_reported / provider_without_key_is_unusable
+  ✓ validate_rejects_no_providers_and_no_routes_and_dangling_refs / validate_allows_a_single_purpose
+  ✓ deleting_a_provider_drops_only_its_routes / selected_is_first_provider_by_default_and_none_when_empty
+  ✓ ignored_env_vars_listed_for_every_purpose_when_the_file_wins / saved_notice_names_the_purpose_that_lost_its_env
+  ✓ saving_draft_writes_v2_and_stays_0600 / provider_debug_redacts_the_key / cap_models_keeps_fifty_and_reports_the_rest
+  ✓ probe_text_returns_every_chunk / probe_text_rejects_whitespace_only / probe_text_reports_reasoning_only
 apps/desktop/src/app/mod.rs (ui_tests)
-  ✓ entering_settings_refills_the_model_form / saving_the_form_writes_the_injected_file
+  ✓ entering_settings_refills_both_purposes / saving_persists_the_draft_as_v2
+  ✓ provider_crud_and_purpose_switch_keep_the_draft_consistent
+src/llm/src/openai/mod.rs
+  ✓ parse_models_reads_standard_shape / parse_models_accepts_an_empty_list / parse_models_rejects_non_list
 ```
 
-`cargo test -p ueberneon-desktop`：94 单元 + 16 集成通过（2 个 ignored 是手动诊断用例）。
-真实连通性（HTTP 401 / 超时 / 打码的实际观感）仍需按变更文档 §8 的 M0–M11 手动跑一遍。
+`cargo test -p ueberneon-desktop`：115 单元 + 16 集成通过；`cargo test -p llm`：11 通过。
+真实连通性（401 / 超时 / 拉列表 / 两档分开）仍需按变更文档 §10 的 N1–N9 手动跑一遍。

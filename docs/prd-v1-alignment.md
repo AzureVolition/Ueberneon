@@ -325,29 +325,33 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 
 | 能力 | 实现 |
 |---|---|
-| Model Provider | 复用遗留 `src/llm`（provider/streaming/retry）；配置见下方「5-C 应用内模型配置」 |
+| Model Provider | 复用遗留 `src/llm`（provider/streaming/retry）；配置见下方「5-D 应用内模型配置」 |
 | Context Builder | 当前页/选区 → Wiki 概念正文 → 材料检索 → 学习者档案，带预算 |
 | 引用 | prompt 要求 `[n]`；解析后**重新编号**，UI `[1]` = 第一个 chip |
 | 跳转 | 材料引用跳页、Wiki 引用跳概念 |
 | 对话记录 | `agent_sessions`（按材料唯一）/ `agent_messages` + `citations_json` |
 | 诚实性 | 无来源时 prompt 明确写「没有检索到相关来源」；自身知识须标注「补充知识」 |
 
-### 5-C 应用内模型配置 🟡 代码与测试就绪，UI 手动验证待跑
+### 5-D 应用内模型配置（多 provider · 按用途）🟡 代码与测试就绪，UI 手动验证待跑
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| 配置来源与优先级 | ✅ | `apps/desktop/src/app/model.rs::resolve`；`file_config_wins_over_environment`、`missing_file_falls_back_to_environment` |
-| 文件坏 / 不完整要说清原因且不回退 env | ✅ | `ConfigProblem::{Unreadable,Incomplete}`、`Resolution::describe`；`corrupt_file_is_reported_and_does_not_fall_back_to_env`、`incomplete_file_reports_all_missing_fields` |
-| 环境变量仍可用（搬家不回归） | ✅ | `env_only_matches_today`（三种 env 组合） |
-| key 不上屏、不进 SQLite、0600 | ✅ | 手写 `Debug` 打码；`saved_file_is_0600`、`debug_redacts_the_key` |
-| 设置页表单 + 保存 / 清除 | ✅ | `pages/settings.rs::model_panel`；`saving_the_form_writes_the_injected_file` |
-| 进设置页回填（手改文件后可见） | ✅ | `app/shell/mod.rs::apply_tab` 的 `Settings` 分支；`entering_settings_refills_the_model_form` |
-| 测试连接（表单值、10s 超时） | 🟡 | `model::probe` / `probe_request`；只有请求构造有单测，真实连通性靠 §变更文档 §8 的 M2/M3 手动项，**尚未跑** |
+| 多 provider + 每用途选 provider+model | ✅ | `apps/desktop/src/app/model.rs::{ModelSettings, resolve_purpose}`；`purposes_resolve_independently`、`missing_route_is_not_filled_from_the_other_purpose` |
+| 两档用途（对话 / 后台抽取）接进动作点 | ✅ | `WorkspaceView::llm_config(Purpose)`；`ask` 用 Chat，`scan`/`deepen`/`plan`/`deep_cure` 用 Extract |
+| 文件优先、坏文件不回退 env | ✅ | `resolve_purpose` + `ConfigProblem`；`file_config_wins_over_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
+| 环境变量仍可用（搬家不回归） | ✅ | `env_only_matches_today`（三种 env 组合）；`providers: []` 也回落 env（`empty_v2_file_falls_back_to_environment`） |
+| 旧格式自动迁移 | ✅ | `SettingsRead::Legacy` + `Draft::from_read`；`legacy_flat_file_migrates_to_one_provider_two_routes`、`incomplete_file_still_backfills_what_it_can` |
+| 从服务拉模型列表（可手填） | ✅ | `model::list_models` → `llm::list_models`；`parse_models_*`；列表截断 `cap_models` |
+| 保存校验 / 删除级联 / 只配一档的提醒 | ✅ | `validate`、`Draft::remove_provider`、`saved_notice`；`validate_rejects_*`、`deleting_a_provider_drops_only_its_routes`、`saved_notice_names_the_purpose_that_lost_its_env` |
+| key 不上屏、不进 SQLite、0600 | ✅ | 手写 `Debug` 打码（`LlmConfig` / `Provider`）；`saved_file_is_0600`、`provider_debug_redacts_the_key` |
+| 设置页表单 + 测试连接 + 清除 | ✅ | `pages/settings.rs::{model_panel, purpose_rows, provider_row, model_list}`；`saving_persists_the_draft_as_v2`、`provider_crud_and_purpose_switch_keep_the_draft_consistent` |
+| 连接测试说清事实（累加 + 空白/仅推理） | ✅ | `model::probe_text`；`probe_text_returns_every_chunk`、`probe_text_rejects_whitespace_only`、`probe_text_reports_reasoning_only` |
+| 真实连通性（401 / 超时 / 打码观感） | 🟡 | 只能手动验证：`docs/changes/2026-11-12-llm-providers.md` §10 的 N1–N9，**尚未跑** |
 
-**未做**：多 profile / 供应商预设、Keychain 存 key、按任务选不同模型、
-page-OCR 模型目录入口（见 UI-5-A）。手动验证清单见
-`docs/changes/2026-11-12-llm-settings.md` §8（M0–M11）——跑完 M2/M3/M9 才能把上面的
-🟡 改成 ✅。
+**未做**：PDF 翻译用途（`Purpose` 已留扩展位）、provider 级自定义模型列表端点、
+模型能力探测（上下文长度 / vision / 价格）、Keychain 存 key、按 provider 设默认模型、
+文件监听与跨窗口广播。
+page-OCR 的模型目录入口仍是**另一笔债**（见 UI-5-A 的未做项），与本条无关。
 
 ### 5-B PDF 跨页选区 ✅ 已完成
 

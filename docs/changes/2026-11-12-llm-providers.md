@@ -4,7 +4,7 @@
 - 分支：`agent/llm-settings`（未合并，继续在此分支）
 - worktree：`.worktrees/llm-settings`
 - 日期：2026-11-12
-- 状态：**待用户确认**
+- 状态：**已实现**（6 个 commit；`cargo test` 全绿；N1–N9 手动验证待跑，见 §14）
 - 前情：`docs/changes/2026-11-12-llm-settings.md`（单套 `base_url/model/api_key` 已实现并全绿）
 - 评审：`docs/reviews/2026-11-12-llm-providers-plan.md`（第一轮 blocker 5 / concern 5 / suggestion 4，已按 §12 逐条消化）
 
@@ -442,3 +442,52 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/llm-settings && scripts/dev-
 |---|---|---|
 | 1 | concern | `ignored` 的空值情形补全：`resolve_from_env` 与 `NoHome` 早退各一处，其余（含 `Unreadable` / `Incomplete`）都带 `ignored` |
 | 2 | concern | 步骤 5 删除旧 `resolve` 时，把 `ignored_lists_the_env_vars_actually_set` 与 `corrupt_file_is_reported_and_does_not_fall_back_to_env` 迁到 `resolve_purpose`，写进 §9 |
+
+---
+
+## 14. 收尾记录（实现完成后的实际结果）
+
+| # | commit | 内容 |
+|---|---|---|
+| — | `cb89f8f` | `docs(scope)`：本文件定稿 |
+| 2 | `8760fb6` | `fix(desktop)`：`probe_text` 累加 + 空白/仅推理两类错误 + `max_tokens` 64 + 「N 块 · M 字符」 |
+| 3 | `296ba42` | `feat(llm)`：`list_models` / `parse_models`，client 构造收成一处 |
+| 4 | `29889b9` | `feat(desktop)`：v2 类型 + 迁移 + `resolve_purpose` + `validate` + `saved_notice`（旧 API 保留） |
+| 5 | `559700e` | `refactor(desktop)`：五个动作点按 `Purpose` 分流，删掉单套配置的旧 API |
+| 6+7 | `2dc913c` | `feat(desktop)`：provider 行 + 用途行 + 表单回填 |
+| 8 | `8a11d4c` | `feat(desktop)`：获取模型 + 列表点选（≤50）+ 失败态 |
+| 9 | 本 commit | `docs`：README / prd 5-D / refactor-plan §21 / 本文件收尾 |
+
+### 与计划的偏差
+
+1. **步骤 6/7 合并成一个 commit**（原计划 5a / 5b 分开）：只做 5a 会让 `select_purpose`
+   没有调用方（多一个 dead-code 警告），而两者共用同一组输入框，拆开要写两遍回填逻辑。
+2. **`Resolution` 去掉 `parts` 字段**：设置页回填改用 `Draft`，`parts` 成了只写不读的字段。
+   `ConfigParts` 只留在 `SettingsRead::Legacy` 里，仍承担「旧格式缺哪些字段」的判据。
+3. **旧格式半成品也会生成草稿**：`Draft::from_read(Legacy{parts})` 只要填过任意一项就带出
+   一个待补全的 provider（解析侧仍报 `Incomplete`）。这是 v1 时代「缺字段也能回填」那条
+   性质的延续，否则用户手改坏一个字段就得整份重打。
+4. **`FormValues` 增加 `label`**：provider 需要一个可读名字，名称留空也沿用旧值。
+5. **`validate` 会把 `base_url` 规范化后再落盘**：文件是权威，写进去的应当是规范值。
+6. **`Purpose` 的 `Unrouted` 也带 `ignored`**：文件权威但这一档没配，正是用户最需要知道
+   「`.zshrc` 里那个变量为什么没用了」的时刻。
+7. **`5-C` 编号改为 `5-D`**：`prd-v1-alignment.md` 里的 5-C 已被「多栏 / 复制 / 公式识别」占用，
+   第一版计划误用了这个编号，本次一并纠正。
+
+### 验证结果
+
+```
+cargo fmt -p ueberneon-desktop -p llm                    # 无 diff
+cargo check -p ueberneon-desktop                          # 0 warning
+cargo test  -p ueberneon-desktop                          # 115 单元 + 16 集成，全绿（2 ignored 为手动诊断）
+cargo test  -p llm                                        # 11 通过
+cargo check -p ueberneon                                  # 旧代码不回归
+cargo check -p ueberneon-agent && cargo test -p ueberneon-agent   # 81 通过（接口未动）
+```
+
+### 仍未做
+
+- **§10 的 N1–N9 手动验证没有跑**（需要真实 key + 窗口），所以 `prd-v1-alignment.md` 的 5-D
+  仍是 🟡：`✅` 的门槛（能在 UI 里真正验证）没达到。
+- PDF 翻译用途、provider 级自定义模型端点、模型能力探测、Keychain、
+  文件监听与跨窗口广播（§2 非目标）。
