@@ -7,7 +7,7 @@ pub mod tool;
 pub mod openai;
 
 #[cfg(feature = "openai")]
-pub use openai::{OpenAiProvider, QwenCodingPlanProvider};
+pub use openai::{OpenAiProvider, QwenCodingPlanProvider, list_models};
 pub use provider::{
     Chunk, Message, Provider, ProviderError, Request, Role, ToolCall, ToolSchema, Usage,
 };

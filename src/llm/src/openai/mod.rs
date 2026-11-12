@@ -56,16 +56,7 @@ impl OpenAiProvider {
             return Err(ProviderError::Config("model is required".into()));
         }
 
-        // 本地回环地址(如 Ollama localhost)强制直连,避免环境代理转发后返回 502。
-        let client = if is_local_url(&base_url) {
-            Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(300))
-                .build()
-        } else {
-            Client::builder().timeout(Duration::from_secs(300)).build()
-        }
-        .map_err(|e| ProviderError::Config(format!("http client: {e}")))?;
+        let client = build_client(&base_url)?;
 
         // 检测 endpoint 类型
         let deepseek = base_url.contains("api.deepseek.com");
@@ -95,8 +86,69 @@ impl OpenAiProvider {
     }
 }
 
+/// 建 HTTP 客户端。
+///
+/// 本机回环地址(如 Ollama localhost)强制直连，避免环境代理转发后返回 502。
+/// `list_models` 复用同一份规则——两份规则迟早会漂移，而漂移的后果是本机网关 502。
+pub(crate) fn build_client(base_url: &str) -> Result<Client, ProviderError> {
+    let builder = Client::builder().timeout(Duration::from_secs(300));
+    let builder = if is_local_url(base_url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder
+        .build()
+        .map_err(|e| ProviderError::Config(format!("http client: {e}")))
+}
+
+/// 列出该端点提供的模型 id（OpenAI 兼容的 `GET {base_url}/models`）。
+///
+/// 放在协议层而不是 UI 层：`Bearer` 头、URL 拼法、本机 no_proxy 都是协议知识，
+/// UI 侧再抄一份就是第二份真相。
+pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ProviderError> {
+    if base_url.trim().is_empty() {
+        return Err(ProviderError::Config("base_url is required".into()));
+    }
+    let client = build_client(base_url)?;
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(ProviderError::Network)?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.map_err(ProviderError::Network)?;
+    if !(200..300).contains(&status) {
+        return Err(ProviderError::HttpStatus {
+            status,
+            body: body.chars().take(500).collect(),
+        });
+    }
+    parse_models(&body)
+}
+
+/// `{"object":"list","data":[{"id":"gpt-4o-mini"},…]}` → `["gpt-4o-mini", …]`。
+///
+/// 字段缺失或不是数组一律 `Json` 错误：宁可让用户手填，也不要展示一份猜出来的列表。
+pub(crate) fn parse_models(body: &str) -> Result<Vec<String>, ProviderError> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        data: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        id: String,
+    }
+
+    let envelope: Envelope = serde_json::from_str(body).map_err(ProviderError::Json)?;
+    Ok(envelope.data.into_iter().map(|item| item.id).collect())
+}
+
 /// URL 是否指向本机回环地址(直连,不经过系统/环境代理)。
-fn is_local_url(url: &str) -> bool {
+pub(crate) fn is_local_url(url: &str) -> bool {
     url.starts_with("http://localhost")
         || url.starts_with("http://127.0.0.1")
         || url.starts_with("http://[::1]")
@@ -363,4 +415,33 @@ struct SsePromptTokenDetails {
 struct SseCompletionTokenDetails {
     #[serde(default)]
     reasoning_tokens: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_models;
+
+    #[test]
+    fn parse_models_reads_standard_shape() {
+        let body = r#"{"object":"list","data":[{"id":"gpt-4o-mini"},{"id":"qwen-max"}]}"#;
+        assert_eq!(parse_models(body).unwrap(), vec!["gpt-4o-mini", "qwen-max"]);
+    }
+
+    #[test]
+    fn parse_models_accepts_an_empty_list() {
+        assert!(
+            parse_models(r#"{"object":"list","data":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// 不是数组（有些网关在 200 里回错误信封）→ 报错，让用户手填，
+    /// 而不是展示一份猜出来的列表。
+    #[test]
+    fn parse_models_rejects_non_list() {
+        assert!(parse_models(r#"{"data":"gpt-4o-mini"}"#).is_err());
+        assert!(parse_models(r#"{"error":{"message":"nope"}}"#).is_err());
+        assert!(parse_models("not json").is_err());
+    }
 }

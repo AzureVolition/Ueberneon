@@ -22,7 +22,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -655,7 +655,12 @@ mod tests {
     #[test]
     fn assembles_incremental_arguments_with_id() {
         let mut a = ToolCallAssembler::new();
-        let ev = a.push(Some(0), Some("call_1"), Some("read_book"), Some("{\"book\":"));
+        let ev = a.push(
+            Some(0),
+            Some("call_1"),
+            Some("read_book"),
+            Some("{\"book\":"),
+        );
         assert!(ev.started, "首个带 id 的片应发 ToolCallStart");
         a.push(Some(0), None, None, Some("\"高等数学\"}"));
         let calls = a.finish();
@@ -684,7 +689,12 @@ mod tests {
     #[test]
     fn routes_idless_continuation_to_last_open_slot_when_index_changes() {
         let mut a = ToolCallAssembler::new();
-        a.push(Some(0), Some("call_1"), Some("search_book"), Some("{\"book\":\"x\","));
+        a.push(
+            Some(0),
+            Some("call_1"),
+            Some("search_book"),
+            Some("{\"book\":\"x\","),
+        );
         a.push(Some(1), None, None, Some("\"query\":\"group\","));
         a.push(Some(2), None, None, Some("\"max_results\":5}"));
         let calls = a.finish();
@@ -701,7 +711,12 @@ mod tests {
     fn keeps_parallel_calls_separate_by_index() {
         let mut a = ToolCallAssembler::new();
         a.push(Some(0), Some("c0"), Some("read_book"), Some("{\"page\":1"));
-        a.push(Some(1), Some("c1"), Some("search_book"), Some("{\"query\":\"g\""));
+        a.push(
+            Some(1),
+            Some("c1"),
+            Some("search_book"),
+            Some("{\"query\":\"g\""),
+        );
         a.push(Some(0), None, None, Some("}"));
         a.push(Some(1), None, None, Some("}"));
         let calls = a.finish();
@@ -769,9 +784,15 @@ mod tests {
         };
         let body = p.build_request_body(&req);
         assert_eq!(body["model"], "qwen3-coder-plus");
-        assert!(body.get("stream_options").is_none(), "不应发送 stream_options");
+        assert!(
+            body.get("stream_options").is_none(),
+            "不应发送 stream_options"
+        );
         assert!(body.get("thinking").is_none(), "不应发送 thinking");
-        assert!(body.get("reasoning_effort").is_none(), "不应发送 reasoning_effort");
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "不应发送 reasoning_effort"
+        );
         assert!(body.get("tools").is_none(), "空 tools 不发送");
     }
 }
