@@ -28,7 +28,7 @@ use ueberneon_agent::chat::{
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
-use ueberneon_agent::scan::{self, LlmConfig, ScanOptions};
+use ueberneon_agent::scan::{self, ScanOptions};
 use ueberneon_domain::{Concept, LearnerStatus, ProposalStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
@@ -48,6 +48,7 @@ actions!(
     ]
 );
 
+pub mod model;
 pub mod pages;
 pub mod prefs;
 pub mod shell;
@@ -472,7 +473,7 @@ pub struct MaterialRow {
 /// `reqwest` needs a reactor and GPUI's executor is not tokio, so the runtime is
 /// created inside the background task. Kept in one place so the two scan levels
 /// cannot drift apart.
-fn run_with_llm<T, F, Fut>(config: LlmConfig, f: F) -> anyhow::Result<T>
+fn run_with_llm<T, F, Fut>(config: model::LlmConfig, f: F) -> anyhow::Result<T>
 where
     F: FnOnce(std::sync::Arc<dyn llm::Provider>) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
@@ -815,7 +816,11 @@ pub struct WorkspaceView {
     import_task: Option<gpui::Task<()>>,
     /// Pumps page-progress messages into the status bar during an import.
     import_progress_task: Option<gpui::Task<()>>,
-    llm_label: Option<String>,
+    /// 当前生效的模型配置，以及它为什么生效 / 不生效。
+    ///
+    /// 缓存只为渲染：动作点每次都重新 `llm::current()`，所以改配置不用重启；
+    /// 渲染路径不读盘（见 `llm.rs` 模块注释）。
+    llm: model::Resolution,
 
     // ── Shell ──
     /// Top-level workspace shown in the main column.
@@ -992,7 +997,7 @@ impl WorkspaceView {
             importing: false,
             import_task: None,
             import_progress_task: None,
-            llm_label: LlmConfig::from_env().ok().map(|c| c.label()),
+            llm: model::current(),
             center: CenterPane::Wiki,
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
@@ -1636,19 +1641,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        let config = match self.llm_config(cx) {
+            Some(c) => c,
+            None => return,
+        };
         let Some(row) = self.materials.get(ix) else {
             return;
         };
-
-        let config = match LlmConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = format!("{e}");
-                cx.notify();
-                return;
-            }
-        };
-        self.llm_label = Some(config.label());
         self.scanning = true;
         self.status = format!("正在扫描「{}」…", row.material.title);
         cx.notify();
@@ -1711,19 +1710,13 @@ impl WorkspaceView {
         let Some(section) = self.sections.get(section_index).cloned() else {
             return;
         };
+        let config = match self.llm_config(cx) {
+            Some(c) => c,
+            None => return,
+        };
         let Some(row) = self.materials.get(ix) else {
             return;
         };
-
-        let config = match LlmConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = format!("{e}");
-                cx.notify();
-                return;
-            }
-        };
-        self.llm_label = Some(config.label());
         self.scanning = true;
 
         let chapter = section
@@ -1947,15 +1940,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let config = match LlmConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = format!("{e}");
-                cx.notify();
-                return;
-            }
+        let config = match self.llm_config(cx) {
+            Some(c) => c,
+            None => return,
         };
-        self.llm_label = Some(config.label());
         self.planning = true;
         self.status = format!("正在为「{goal_text}」规划学习路径…");
         cx.notify();
@@ -2568,15 +2556,10 @@ impl WorkspaceView {
         let concept_id = self.rows[ix].concept.id.clone();
         let concept_title = self.rows[ix].concept.title.clone();
 
-        let config = match LlmConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = format!("{e}");
-                cx.notify();
-                return;
-            }
+        let config = match self.llm_config(cx) {
+            Some(c) => c,
+            None => return,
         };
-        self.llm_label = Some(config.label());
         self.deepening = true;
         self.status = format!(
             "正在深度整理「{concept_title}」…（验证器：{}）",
@@ -2739,15 +2722,10 @@ impl WorkspaceView {
         if question.is_empty() {
             return;
         }
-        let config = match LlmConfig::from_env() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = format!("{e}");
-                cx.notify();
-                return;
-            }
+        let config = match self.llm_config(cx) {
+            Some(c) => c,
+            None => return,
         };
-        self.llm_label = Some(config.label());
 
         let focus = Focus {
             material_id: self
@@ -3908,6 +3886,23 @@ impl WorkspaceView {
         });
     }
 
+    /// 解析当前生效的模型配置；没有就说明原因并返回 `None`。
+    ///
+    /// 每次动作都重新解析（一次 `stat` + 一次几百字节读，发生在用户点击时），
+    /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `self.llm`。
+    fn llm_config(&mut self, cx: &mut Context<Self>) -> Option<model::LlmConfig> {
+        let resolution = model::current();
+        self.llm = resolution.clone();
+        match resolution.config {
+            Some(config) => Some(config),
+            None => {
+                self.status = resolution.describe();
+                cx.notify();
+                None
+            }
+        }
+    }
+
     /// 记录一次后台失败：状态栏给一句话，活动页签留下完整记录。
     pub(crate) fn record_failure(&mut self, scope: &'static str, message: impl Into<String>) {
         let message = message.into();
@@ -4420,11 +4415,10 @@ impl WorkspaceView {
                             .child(format!("对话 · {material_name}")),
                     )
                     .child(
-                        div().ml_auto().text_color(theme.muted_foreground).child(
-                            self.llm_label
-                                .clone()
-                                .unwrap_or_else(|| "未配置模型".into()),
-                        ),
+                        div()
+                            .ml_auto()
+                            .text_color(theme.muted_foreground)
+                            .child(self.llm.describe()),
                     ),
             )
             .child(
@@ -4746,11 +4740,10 @@ impl WorkspaceView {
                         open
                     )))
                     .child(
-                        div().ml_auto().text_color(theme.muted_foreground).child(
-                            self.llm_label.clone().unwrap_or_else(|| {
-                                "未配置模型（设置 UEBERNEON_LLM_API_KEY）".into()
-                            }),
-                        ),
+                        div()
+                            .ml_auto()
+                            .text_color(theme.muted_foreground)
+                            .child(self.llm.describe()),
                     )
                     .child(
                         Button::new("scan")

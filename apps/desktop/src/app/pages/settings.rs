@@ -168,14 +168,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
     ];
 
     let ai = vec![
-        row(
-            "模型",
-            view.llm_label
-                .clone()
-                .unwrap_or_else(|| "未配置（可继续阅读与手动整理）".to_string()),
-            div().into_any_element(),
-            &t,
-        ),
+        row("模型", view.llm.describe(), div().into_any_element(), &t),
         row(
             "提案",
             format!(

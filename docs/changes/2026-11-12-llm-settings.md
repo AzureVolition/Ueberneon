@@ -158,7 +158,11 @@ UI 侧必然长出第二套文案。所以**用类型把三个值域分开**，�
 ### 4.3 数据结构与代码落点
 
 **搬家**：删掉 `crates/agent/src/scan.rs:28-68` 的 `LlmConfig` / `from_env` / `host_of`
-（无 crate 内消费者、无再导出），新增 `apps/desktop/src/app/llm.rs`。
+（无 crate 内消费者、无再导出），新增 `apps/desktop/src/app/model.rs`。
+
+> **实现偏差（步骤 2，已核实）**：文件叫 `model.rs` 而不是 `llm.rs`——模块 `llm` 会遮蔽同名的
+> 外部 crate `llm`（`app/mod.rs` 里 `llm::Provider` / `llm::build_openai_compatible_provider`
+> 会立刻报 E0405/E0425）。模块内类型名仍是 `LlmConfig`。
 
 ```rust
 pub struct LlmConfig { base_url: String, model: String, api_key: String }  // 手写 Debug：key 打码
@@ -232,7 +236,7 @@ impl Resolution { pub fn describe(&self) -> String; pub fn four_tail(&self) -> O
 
 | 层 | 内容 | 碰网络/磁盘 |
 |---|---|---|
-| 纯 | `resolve(FileRead, EnvView) -> Resolution`、`ConfigProblem::short`、`WriteError::message`、`RejectReason::message`、`describe`、`default_path(home)`、`normalize_base_url`、`merge_form(&FormValues, &ConfigParts) -> Result<LlmConfig, RejectReason>`、`probe_request()` | 否 |
+| 纯 | `resolve(FileRead, EnvView) -> Resolution`（步骤 2 先只有 `resolve(&EnvView)`，`FileRead` 在步骤 3 接上）、`ConfigProblem::short`、`WriteError::message`、`RejectReason::message`、`describe`、`default_path(home)`、`normalize_base_url`、`merge_form(&FormValues, &ConfigParts) -> Result<LlmConfig, RejectReason>`、`probe_request()` | 否 |
 | 文件 IO | `current_at(path: Option<&Path>) -> Resolution`（`None` → `default_path()`；**唯一入口**，`current()` 是它的 `None` 包装）、`read(path)`、`save_current(&LlmConfig)` / `clear_current()`（UI 用）、`save(&Path, &LlmConfig)` / `clear(&Path)`（测试用） | 本地文件 |
 | 网络 | `provider_for(&LlmConfig) -> Result<Box<dyn llm::Provider>>`、`probe(&LlmConfig) -> Result<String, String>` | 是 |
 
@@ -243,7 +247,7 @@ impl Resolution { pub fn describe(&self) -> String; pub fn four_tail(&self) -> O
 UI 测试注入临时路径后调 `current_at`——否则 `apply_tab` 进设置页时读的是真实 `$HOME`，
 开发机上有 `llm.json` 就会渗进 UI 测试（评审四轮 suggestion）。
 
-**六个调用点只调 `llm::current()`**；`resolve()` 只给测试用。
+**六个调用点只调 `model::current()`**（`WorkspaceView::llm_config(cx)` 一处包装）；`resolve()` 只给测试用。
 
 **表单合并规则是纯逻辑，不在 UI 里**（评审三轮 #4：写成 UI 层就没有测试落点）：
 
@@ -379,7 +383,7 @@ pub fn clear(path: &Path) -> Result<(), WriteError>;                   // 只给
 | # | 步骤 | 可核对的产物 |
 |---|---|---|
 | 1 | `docs(scope)`: 本文件 + 评审报告 | 本文件、`docs/reviews/2026-11-12-llm-settings-plan.md` |
-| 2 | `refactor(desktop)`: `LlmConfig` 搬到 `apps/desktop/src/app/llm.rs`；`current()` 只读 env（含 §4.2 的默认值与空值语义），`FileRead::Missing` 恒等；手写 `Debug` 打码；6 读 5 写点改为 `llm::current()` / `describe()` | 测试 1-3（§7）；`rg LlmConfig crates/` 零命中；**M0(a)(b)** 手动验 env 的三个变量与两种 key 来源仍生效 |
+| 2 | `refactor(desktop)`: `LlmConfig` 搬到 `apps/desktop/src/app/model.rs`（见 §4.3 偏差注）；`current()` 只读 env（含 §4.2 的默认值与空值语义）；手写 `Debug` 打码；6 读 5 写点改为 `model::current()` / `describe()` | 测试 1-3（§7）；`rg LlmConfig crates/` 零命中；**M0(a)(b)** 手动验 env 的三个变量与两种 key 来源仍生效 |
 | 3 | `feat(desktop)`: 文件配置（`default_path` / `read` / `save_current` / `clear_current`）+ 优先级 + 0600 + 原子写 + `ConfigProblem` / `WriteError` / `RejectReason` | 测试 4-13 |
 | 4 | `feat(desktop)`: `provider_for` 抽取 + `probe`（`probe_request()` + 10s 超时） | 测试 14 |
 | 5 | `feat(desktop)`: 设置页表单（`masked(true)`）+ 三动作 + `probe_task` + 来源展示 + 进页刷新 | §8 手动清单 |
@@ -394,7 +398,7 @@ pub fn clear(path: &Path) -> Result<(), WriteError>;                   // 只给
 
 新增：
 
-- `apps/desktop/src/app/llm.rs`
+- `apps/desktop/src/app/model.rs`
 - `docs/reviews/2026-11-12-llm-settings-plan.md`
 
 修改：
@@ -417,7 +421,7 @@ pub fn clear(path: &Path) -> Result<(), WriteError>;                   // 只给
 
 数据库：**无 migration、无表结构变化**。
 
-## 7. 测试（全部在 `apps/desktop/src/app/llm.rs` 的 `mod tests`；路径由调用方传入，不读 `std::env`）
+## 7. 测试（全部在 `apps/desktop/src/app/model.rs` 的 `mod tests`；路径由调用方传入，不读 `std::env`）
 
 不引入 `tempfile`（`apps/desktop` 的 `[dev-dependencies]` 只有 `gpui`）；**不写进程级 env**
 （edition 2024 下 `std::env::set_var` 是 `unsafe`，且 `cargo test` 并行会互相污染）。
@@ -538,7 +542,7 @@ cargo check -p ueberneon          # 旧代码回归（本任务不动 src/）
 | b3 覆盖项缺失败语义 | **删掉 `UEBERNEON_LLM_CONFIG`**（D6）；`HOME` 缺失改为拒绝 |
 | b4 测试落不到 desktop | §7 全部传路径、不读 `std::env`、不引入 `tempfile`；View 级断言移出 |
 | b5 认错欠账 | §1 与 §10 改为 `:478` 保持未做 |
-| c6 唯一入口 | `llm::current()`；`resolve()` 仅测试 |
+| c6 唯一入口 | `model::current()`；`resolve()` 仅测试 |
 | c7 runtime 约束 | §4.3 写明 `provider_for` 只能在 runtime 内调用 |
 | c8 probe 无超时 | `tokio::time::timeout(10s)`；M10 |
 | c9 任务句柄 | `probe_task`；§4.5 说明丢 Task 会取消 |

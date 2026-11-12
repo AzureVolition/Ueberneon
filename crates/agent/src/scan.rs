@@ -24,52 +24,6 @@ use ueberneon_domain::CandidateStatus;
 use ueberneon_storage::Store;
 use ueberneon_storage::store::ApplyOutcome;
 
-// ── Config ─────────────────────────────────────────────────────────────────
-
-/// LLM settings, read from the environment.
-///
-/// Deliberately **not** stored in SQLite: an API key in a database file that
-/// gets copied around during backup is a leak waiting to happen.
-#[derive(Debug, Clone)]
-pub struct LlmConfig {
-    pub base_url: String,
-    pub model: String,
-    pub api_key: String,
-}
-
-impl LlmConfig {
-    pub fn from_env() -> Result<Self> {
-        let api_key = std::env::var("UEBERNEON_LLM_API_KEY")
-            .or_else(|_| std::env::var("OPENAI_API_KEY"))
-            .ok()
-            .filter(|k| !k.trim().is_empty())
-            .context(
-                "未配置模型：请设置 UEBERNEON_LLM_API_KEY（或 OPENAI_API_KEY）。\
-                 可选 UEBERNEON_LLM_BASE_URL / UEBERNEON_LLM_MODEL。",
-            )?;
-        Ok(Self {
-            base_url: std::env::var("UEBERNEON_LLM_BASE_URL")
-                .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
-            model: std::env::var("UEBERNEON_LLM_MODEL")
-                .unwrap_or_else(|_| "gpt-4o-mini".to_string()),
-            api_key,
-        })
-    }
-
-    /// A short label for the status bar (never includes the key).
-    pub fn label(&self) -> String {
-        format!("{} · {}", self.model, host_of(&self.base_url))
-    }
-}
-
-fn host_of(url: &str) -> String {
-    url.split("//")
-        .nth(1)
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or(url)
-        .to_string()
-}
-
 // ── Data ───────────────────────────────────────────────────────────────────
 
 /// One concept the model claims to have found.
