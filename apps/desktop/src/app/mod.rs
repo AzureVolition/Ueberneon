@@ -820,7 +820,9 @@ pub struct WorkspaceView {
     /// 配置文件路径注入：`None` = `$HOME/.ueberneon/llm.json`。UI 测试注入临时路径，
     /// 否则会读到开发机上真实存在的配置。
     llm_path: Option<PathBuf>,
-    /// 设置页的三个输入框。key 框永远是空的（不回填明文），靠占位符给末四位。
+    /// 设置页 provider 表单的四个输入框。key 框永远是空的（不回填明文），靠占位符给末四位；
+    /// `llm_model` 属于**用途**，不属于 provider。
+    llm_label_input: Entity<InputState>,
     llm_base_url: Entity<InputState>,
     llm_model: Entity<InputState>,
     llm_api_key: Entity<InputState>,
@@ -903,6 +905,11 @@ impl WorkspaceView {
         let llm_extract = loaded.extract.clone();
         let llm_draft = loaded.draft.clone();
         let selected = llm_draft.selected_provider();
+        let llm_label_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("给这个服务起个名字（如 OpenAI / 百炼）")
+                .default_value(selected.map(|p| p.label.clone()).unwrap_or_default())
+        });
         let llm_base_url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(model::DEFAULT_BASE_URL)
@@ -1038,6 +1045,7 @@ impl WorkspaceView {
             llm_draft,
             llm_purpose: model::Purpose::Chat,
             llm_path: None,
+            llm_label_input,
             llm_base_url,
             llm_model,
             llm_api_key,
@@ -3961,6 +3969,7 @@ impl WorkspaceView {
     /// 「key 留空算不算错」。
     pub(crate) fn model_form(&self, cx: &App) -> model::FormValues {
         model::FormValues {
+            label: self.llm_label_input.read(cx).value().to_string(),
             base_url: self.llm_base_url.read(cx).value().to_string(),
             model: self.llm_model.read(cx).value().to_string(),
             api_key: self.llm_api_key.read(cx).value().to_string(),
@@ -3982,7 +3991,7 @@ impl WorkspaceView {
                 *slot = merged;
             }
         }
-        let model = self.llm_model.read(cx).value().trim().to_string();
+        let model = self.model_form(cx).model.trim().to_string();
         if let Some(provider) = draft.selected.clone() {
             draft.set_route(self.llm_purpose, &provider, &model);
         }
@@ -4000,6 +4009,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let selected = draft.selected_provider();
+        let label = selected.map(|p| p.label.clone()).unwrap_or_default();
         let base_url = selected.map(|p| p.base_url.clone()).unwrap_or_default();
         let api_key_tail = selected.map(|p| p.api_key.clone());
         let model = draft
@@ -4008,6 +4018,8 @@ impl WorkspaceView {
             .map(|route| route.model.clone())
             .unwrap_or_default();
 
+        self.llm_label_input
+            .update(cx, |state, cx| state.set_value(label, window, cx));
         self.llm_base_url
             .update(cx, |state, cx| state.set_value(base_url, window, cx));
         self.llm_model
@@ -4034,6 +4046,63 @@ impl WorkspaceView {
     /// 需要 `&mut Window`，而五个 LLM 动作点只有 `Context`，它们只更新来源行。
     pub(crate) fn refresh_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_model(window, cx);
+        cx.notify();
+    }
+
+    /// 切换正在编辑的 provider。
+    pub(crate) fn select_provider(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm_draft.provider(&id).is_none() {
+            return;
+        }
+        // 先把当前表单写回草稿，否则切换后刚才的输入就丢了。
+        self.llm_draft = self.draft_from_form(cx);
+        self.llm_draft.selected = Some(id);
+        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+        cx.notify();
+    }
+
+    /// 新增一个 provider 并选中它（先写回表单，再追加，避免丢掉正在编辑的值）。
+    pub(crate) fn add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.llm_draft = self.draft_from_form(cx);
+        self.llm_draft.add_provider();
+        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+        self.status = "已新增一个服务，填好接口地址与 Key 后点保存".into();
+        cx.notify();
+    }
+
+    /// 删掉当前 provider（指向它的用途一并清除）。
+    ///
+    /// 删到最后一个时**等同于「清除全部配置」**：留一个 `providers: []` 的空壳文件
+    /// 会把 env 一起废掉，那不是用户点「删除」的意思。
+    pub(crate) fn delete_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.llm_draft.selected.clone() else {
+            return;
+        };
+        self.llm_draft = self.draft_from_form(cx);
+        self.llm_draft.remove_provider(&id);
+        if self.llm_draft.providers.is_empty() {
+            self.clear_model(window, cx);
+            return;
+        }
+        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+        self.status = "已删除该服务（指向它的用途也一并清除，记得保存）".into();
+        cx.notify();
+    }
+
+    /// 切换正在编辑的用途（用途模型框随之回填）。
+    pub(crate) fn select_purpose(
+        &mut self,
+        purpose: model::Purpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.llm_purpose = purpose;
+        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
         cx.notify();
     }
 
@@ -6108,6 +6177,66 @@ mod ui_tests {
                 );
             })
             .unwrap();
+    }
+
+    /// 新增 / 删除 provider 与切换用途后，草稿与输入框要一致；删掉最后一个等于清除配置。
+    #[test]
+    fn provider_crud_and_purpose_switch_keep_the_draft_consistent() {
+        let (mut cx, handle, root) = ui("provider-crud");
+        let path = root.join("llm.json");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.llm_path = Some(path.clone());
+                // 进设置页会重新读盘；注入的空路径下没有 provider，三个框是空的。
+                view.refresh_model_form(window, cx);
+                assert!(view.llm_draft.providers.is_empty());
+
+                view.add_provider(window, cx);
+                assert_eq!(view.llm_draft.providers.len(), 1);
+                assert!(view.llm_draft.selected.is_some(), "新增后自动选中");
+
+                view.llm_base_url.update(cx, |state, cx| {
+                    state.set_value("https://api.example.com/v1", window, cx)
+                });
+                view.llm_api_key.update(cx, |state, cx| {
+                    state.set_value("sk-crud-123456", window, cx)
+                });
+                // 对话用 gpt-4o-mini
+                view.llm_model
+                    .update(cx, |state, cx| state.set_value("gpt-4o-mini", window, cx));
+                view.save_model(window, cx);
+
+                // 切到后台抽取，给它另一个模型
+                view.select_purpose(model::Purpose::Extract, window, cx);
+                assert_eq!(view.model_form(cx).model, "", "未配置的档没有模型可回填");
+                view.llm_model
+                    .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
+                view.save_model(window, cx);
+
+                assert!(view.model_form(cx).api_key.is_empty(), "保存后 key 框清空");
+                assert_eq!(
+                    view.model_form(cx).base_url,
+                    "https://api.example.com/v1",
+                    "切用途不该把 provider 表单清掉"
+                );
+            })
+            .unwrap();
+
+        let read = model::read_settings(&path);
+        let chat = model::resolve_purpose(&read, model::Purpose::Chat, &model::EnvView::default());
+        let extract =
+            model::resolve_purpose(&read, model::Purpose::Extract, &model::EnvView::default());
+        assert_eq!(chat.config.unwrap().model, "gpt-4o-mini");
+        assert_eq!(extract.config.unwrap().model, "qwen-max");
+
+        // 删掉唯一的 provider = 清除全部配置（删文件），而不是留一个空壳。
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.delete_provider(window, cx);
+            })
+            .unwrap();
+        assert_eq!(model::read_settings(&path), model::SettingsRead::Missing);
     }
 
     /// 快捷键必须真的能打开面板：绑定、动作分发、视图处理三段都通。

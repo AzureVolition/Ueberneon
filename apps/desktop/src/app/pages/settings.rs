@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::super::shell::WorkspacePage;
 use super::super::{PageMode, WorkspaceView};
+use crate::app::model;
 use crate::app::theme::{self, DesignTokens as _};
 
 pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -359,8 +360,11 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
             div().into_any_element(),
             &t,
         ))
+        .child(purpose_rows(view, cx))
+        .child(input_row("用途模型（当前用途）", &view.llm_model, &t))
+        .child(provider_row(view, cx))
+        .child(input_row("名称", &view.llm_label_input, &t))
         .child(input_row("接口地址", &view.llm_base_url, &t))
-        .child(input_row("模型", &view.llm_model, &t))
         .child(
             h_flex()
                 .w_full()
@@ -416,6 +420,121 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                 .child(result),
         )
         .into_any_element()
+}
+
+/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。
+///
+/// 用途行**只驱动用途模型框**，不碰 provider 的三个输入框：否则「刚粘完 key
+/// （框里为空 = 不修改）就点了用途」会把粘好的 key 静默抹掉。
+fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let mut block = v_flex().w_full();
+
+    for purpose in model::Purpose::ALL {
+        let current = match view.llm_draft.routes.get(&purpose) {
+            Some(route) => match view.llm_draft.provider(&route.provider) {
+                Some(provider) => format!("{} · {}", provider.label, route.model),
+                None => format!("{}（provider 已不存在）", route.provider),
+            },
+            None => "未配置".to_string(),
+        };
+        let active = view.llm_purpose == purpose;
+        block = block.child(
+            h_flex()
+                .w_full()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().w(px(120.)).text_sm().child(purpose.label()))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(current),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "purpose-{}",
+                        if active { "chat" } else { "extract" }
+                    )))
+                    .small()
+                    .outline()
+                    .label(if active {
+                        "正在编辑"
+                    } else {
+                        "改这一档"
+                    })
+                    .toggled(active)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_purpose(purpose, window, cx)
+                    })),
+                ),
+        );
+    }
+
+    block.into_any_element()
+}
+
+/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。
+///
+/// 不用下拉组件：provider 是个位数，按钮行同时表达「有哪几个」与「当前在编辑哪个」，
+/// 也省掉一套 popup 状态机。
+fn provider_row(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let mut row = h_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_2()
+        .items_center()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().w(px(120.)).text_sm().child("Provider"));
+
+    if view.llm_draft.providers.is_empty() {
+        row = row.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("还没有服务，点「+ 新增」开始"),
+        );
+    }
+
+    for provider in &view.llm_draft.providers {
+        let id = provider.id.clone();
+        let selected = view.llm_draft.selected.as_deref() == Some(provider.id.as_str());
+        row = row.child(
+            Button::new(SharedString::from(format!("provider-{}", provider.id)))
+                .small()
+                .outline()
+                .label(provider.label.clone())
+                .toggled(selected)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_provider(id.clone(), window, cx)
+                })),
+        );
+    }
+
+    row.child(
+        Button::new("provider-add")
+            .small()
+            .outline()
+            .label("+ 新增")
+            .on_click(cx.listener(|this, _, window, cx| this.add_provider(window, cx))),
+    )
+    .child(
+        Button::new("provider-delete")
+            .small()
+            .outline()
+            .label("删除")
+            .disabled(view.llm_draft.selected.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.delete_provider(window, cx))),
+    )
+    .into_any_element()
 }
 
 fn input_row(label: &'static str, input: &Entity<InputState>, theme: &Theme) -> AnyElement {

@@ -302,8 +302,6 @@ impl WriteError {
 pub struct Resolution {
     pub config: Option<LlmConfig>,
     pub source: ConfigSource,
-    /// 回填表单用的可信字段（缺的就是 `None`）。界面不再自己读盘。
-    pub parts: ConfigParts,
     /// `config` 为 `None` 时的唯一解释；「未配置」不是变体，而是两者都空。
     pub problem: Option<ConfigProblem>,
     /// 文件为权威时被忽略的环境变量名（可为空）。
@@ -374,23 +372,12 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// 文件里的三个字段。`serde(default)` + 忽略未知字段：手写多余键不该让配置报废，
-/// 将来加字段也一律用默认值补（否则存量文件会集体变成「坏配置」）。
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
-struct FileDto {
-    base_url: Option<String>,
-    model: Option<String>,
-    api_key: Option<String>,
-}
-
-fn resolve_from_env(env: &EnvView, parts: ConfigParts) -> Resolution {
+fn resolve_from_env(env: &EnvView) -> Resolution {
     let Some((origin, api_key)) = env.key.clone() else {
         // 没有 key 就没有配置；「未配置」不是 Problem，它是 config/source/problem 全空。
         return Resolution {
             config: None,
             source: ConfigSource::None,
-            parts,
             problem: None,
             ignored: Vec::new(),
         };
@@ -415,22 +402,12 @@ fn resolve_from_env(env: &EnvView, parts: ConfigParts) -> Resolution {
                 api_key: api_key.clone(),
             }),
             source: ConfigSource::Env(origin),
-            parts: ConfigParts {
-                base_url: Some(base_url),
-                model: Some(model),
-                api_key: Some(api_key),
-            },
             problem: None,
             ignored: Vec::new(),
         },
         None => Resolution {
             config: None,
             source: ConfigSource::None,
-            parts: ConfigParts {
-                base_url: Some(raw_base_url.clone()),
-                model: Some(model),
-                api_key: Some(api_key),
-            },
             problem: Some(ConfigProblem::BadBaseUrl {
                 value: raw_base_url,
                 from: BadUrlFrom::Env(ENV_BASE_URL),
@@ -625,9 +602,10 @@ pub fn clear_current() -> Result<(), WriteError> {
     clear(&path)
 }
 
-/// 设置页三个输入框的原始文本。
+/// 设置页 provider 表单的原始文本（`model` 属于用途，不属于 provider）。
 #[derive(Debug, Default, Clone)]
 pub struct FormValues {
+    pub label: String,
     pub base_url: String,
     pub model: String,
     pub api_key: String,
@@ -638,15 +616,15 @@ pub struct FormValues {
 /// 规则（**不能被当成 bug 删掉**）：key 输入框不回填明文，所以「留空」的意思是
 /// 「不修改」，沿用已保存的 key。base_url / label 同理留空沿用。
 pub fn merge_provider_form(form: &FormValues, stored: &Provider) -> Provider {
+    let label = form.label.trim();
     let base_url = form.base_url.trim();
     let api_key = form.api_key.trim();
     Provider {
         id: stored.id.clone(),
-        label: if base_url.is_empty() {
+        label: if label.is_empty() {
             stored.label.clone()
         } else {
-            // label 还没做输入框时，用 host 命名就够认了。
-            stored.label.clone()
+            label.to_string()
         },
         base_url: if base_url.is_empty() {
             stored.base_url.clone()
@@ -764,13 +742,6 @@ impl ModelSettings {
     pub fn provider(&self, id: &str) -> Option<&Provider> {
         self.providers.iter().find(|p| p.id == id)
     }
-
-    /// 某用途解析出的 provider + model（还没做可用性校验）。
-    pub fn route_target(&self, purpose: Purpose) -> Option<(&Provider, &RouteRef)> {
-        let route = self.routes.get(&purpose)?;
-        self.provider(&route.provider)
-            .map(|provider| (provider, route))
-    }
 }
 
 /// 一次读盘的结果。
@@ -818,24 +789,27 @@ impl Draft {
             SettingsRead::Missing | SettingsRead::Unreadable { .. } => Self::default(),
             SettingsRead::Loaded { settings, .. } => Self::from_settings(settings),
             SettingsRead::Legacy { parts, .. } => {
-                let mut draft = Self::default();
-                if parts.missing().is_empty()
-                    && let Some(base_url) = parts.base_url.clone()
-                    && let Some(api_key) = parts.api_key.clone()
-                {
-                    let model = parts.model.clone().unwrap_or_default();
-                    let provider = Provider::new(&host_of(&base_url), &base_url, &api_key);
-                    draft.selected = Some(provider.id.clone());
+                // 旧格式：只要填过任意一项就带出一个半成品 provider，用户补完即可保存。
+                // （解析侧仍会报 `Incomplete`，这里的草稿只负责让表单有东西可改。）
+                if parts.base_url.is_none() && parts.model.is_none() && parts.api_key.is_none() {
+                    return Self::default();
+                }
+                let base_url = parts.base_url.clone().unwrap_or_default();
+                let label = host_of(&base_url);
+                let provider = Provider::new(
+                    if label.is_empty() { "默认" } else { &label },
+                    &base_url,
+                    parts.api_key.as_deref().unwrap_or_default(),
+                );
+                let mut draft = Self {
+                    providers: vec![provider.clone()],
+                    routes: BTreeMap::new(),
+                    selected: Some(provider.id.clone()),
+                };
+                if let Some(model) = parts.model.clone() {
                     for purpose in Purpose::ALL {
-                        draft.routes.insert(
-                            purpose,
-                            RouteRef {
-                                provider: provider.id.clone(),
-                                model: model.clone(),
-                            },
-                        );
+                        draft.set_route(purpose, &provider.id, &model);
                     }
-                    draft.providers.push(provider);
                 }
                 draft
             }
@@ -1089,7 +1063,6 @@ pub fn draft_at(path: Option<&Path>) -> (Draft, SettingsRead) {
 ///
 /// 分开读两次会读到不同版本的文件（另一个窗口刚保存过），所以一次读完。
 pub struct Loaded {
-    pub read: SettingsRead,
     pub draft: Draft,
     pub chat: Resolution,
     pub extract: Resolution,
@@ -1101,19 +1074,9 @@ pub fn load_at(path: Option<&Path>) -> Loaded {
     let chat = resolve_purpose(&read, Purpose::Chat, &env);
     let extract = resolve_purpose(&read, Purpose::Extract, &env);
     Loaded {
-        read,
         draft,
         chat,
         extract,
-    }
-}
-
-impl Loaded {
-    pub fn resolution(&self, purpose: Purpose) -> &Resolution {
-        match purpose {
-            Purpose::Chat => &self.chat,
-            Purpose::Extract => &self.extract,
-        }
     }
 }
 
@@ -1128,11 +1091,10 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
     let ignored_env = env.set_var_names();
 
     match read {
-        SettingsRead::Missing => resolve_from_env(env, env_parts(env)),
+        SettingsRead::Missing => resolve_from_env(env),
         SettingsRead::Unreadable { path, error } => Resolution {
             config: None,
             source: ConfigSource::None,
-            parts: ConfigParts::default(),
             problem: Some(ConfigProblem::Unreadable {
                 path: path.clone(),
                 error: error.clone(),
@@ -1144,13 +1106,12 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
             if settings.providers.is_empty() {
                 // 手工改出来的 `providers: []` 等同于「没有配置」：回落 env，
                 // 而不是让一个空壳文件把 env 静默废掉。
-                return resolve_from_env(env, env_parts(env));
+                return resolve_from_env(env);
             }
             let Some(route) = settings.routes.get(&purpose) else {
                 return Resolution {
                     config: None,
                     source: ConfigSource::None,
-                    parts: ConfigParts::default(),
                     problem: Some(ConfigProblem::Unrouted { purpose }),
                     ignored: ignored_env,
                 };
@@ -1159,7 +1120,6 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
                 return Resolution {
                     config: None,
                     source: ConfigSource::None,
-                    parts: ConfigParts::default(),
                     problem: Some(ConfigProblem::UnknownProvider {
                         purpose,
                         id: route.provider.clone(),
@@ -1171,11 +1131,6 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
                 return Resolution {
                     config: None,
                     source: ConfigSource::None,
-                    parts: ConfigParts {
-                        base_url: Some(provider.base_url.clone()),
-                        model: Some(route.model.clone()),
-                        api_key: None,
-                    },
                     problem: Some(ConfigProblem::ProviderUnusable {
                         purpose,
                         label: provider.label.clone(),
@@ -1184,11 +1139,6 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
                     ignored: ignored_env,
                 };
             }
-            let parts = ConfigParts {
-                base_url: Some(provider.base_url.clone()),
-                model: Some(route.model.clone()),
-                api_key: Some(provider.api_key.clone()),
-            };
             match normalize_base_url(&provider.base_url) {
                 Some(base_url) => Resolution {
                     config: Some(LlmConfig {
@@ -1197,14 +1147,12 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
                         api_key: provider.api_key.clone(),
                     }),
                     source: ConfigSource::File(path.clone()),
-                    parts,
                     problem: None,
                     ignored: ignored_env,
                 },
                 None => Resolution {
                     config: None,
                     source: ConfigSource::None,
-                    parts,
                     problem: Some(ConfigProblem::BadBaseUrl {
                         value: provider.base_url.clone(),
                         from: BadUrlFrom::File(path.clone()),
@@ -1216,14 +1164,6 @@ pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> 
     }
 }
 
-fn env_parts(env: &EnvView) -> ConfigParts {
-    ConfigParts {
-        base_url: env.base_url.clone(),
-        model: env.model.clone(),
-        api_key: env.key.as_ref().map(|(_, k)| k.clone()),
-    }
-}
-
 /// 旧扁平格式的解析（搬家前就是这套语义，一字不改）。
 fn resolve_flat(path: &Path, parts: ConfigParts, ignored: Vec<&'static str>) -> Resolution {
     let missing = parts.missing();
@@ -1231,7 +1171,6 @@ fn resolve_flat(path: &Path, parts: ConfigParts, ignored: Vec<&'static str>) -> 
         return Resolution {
             config: None,
             source: ConfigSource::None,
-            parts,
             problem: Some(ConfigProblem::Incomplete {
                 path: path.to_path_buf(),
                 fields,
@@ -1250,14 +1189,12 @@ fn resolve_flat(path: &Path, parts: ConfigParts, ignored: Vec<&'static str>) -> 
                 api_key,
             }),
             source: ConfigSource::File(path.to_path_buf()),
-            parts,
             problem: None,
             ignored,
         },
         None => Resolution {
             config: None,
             source: ConfigSource::None,
-            parts,
             problem: Some(ConfigProblem::BadBaseUrl {
                 value: raw_base_url,
                 from: BadUrlFrom::File(path.to_path_buf()),
@@ -1455,15 +1392,20 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_file_still_backfills_from_parts() {
+    fn incomplete_file_still_backfills_what_it_can() {
         let path = temp_path("backfill");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{\"model\": \"qwen-max\"}").unwrap();
+        std::fs::write(
+            &path,
+            "{\"model\": \"qwen-max\", \"base_url\": \"https://x.example/v1\"}",
+        )
+        .unwrap();
 
-        let r = resolve_legacy(&path, &EnvView::default());
-        // 界面靠 parts 回填，不需要自己再读一次盘。
-        assert_eq!(r.parts.model.as_deref(), Some("qwen-max"));
-        assert!(r.parts.api_key.is_none());
+        // 旧格式缺 key：草稿照样带出已填的字段，用户补一个 key 就能保存。
+        let draft = Draft::from_read(&read_settings(&path));
+        assert_eq!(draft.providers.len(), 1, "缺字段也要能带出半成品");
+        assert_eq!(draft.providers[0].base_url, "https://x.example/v1");
+        assert!(draft.providers[0].api_key.is_empty());
     }
 
     #[test]
@@ -1545,9 +1487,10 @@ mod tests {
         save_draft(&path, &draft_with(&config())).unwrap();
         clear(&path).unwrap();
         assert_eq!(read_settings(&path), SettingsRead::Missing);
-        let r = resolve_legacy(&path, &EnvView::default());
-        // parts 全空 → 回填规则会把设置页的三个输入框清空。
-        assert_eq!(r.parts, ConfigParts::default());
+        // 文件没了 → 草稿为空 → 回填规则会把设置页的三个输入框清空。
+        let draft = Draft::from_read(&read_settings(&path));
+        assert!(draft.providers.is_empty());
+        assert!(draft.selected.is_none());
         assert!(clear(&path).is_ok(), "文件不在也算清除成功");
     }
 
@@ -1555,6 +1498,7 @@ mod tests {
     fn empty_key_on_save_keeps_the_stored_key() {
         let stored = Provider::new("OpenAI", "https://api.openai.com/v1", "sk-stored-abcd");
         let form = FormValues {
+            label: "   ".into(),
             base_url: " https://api.example.com/v1/ ".into(),
             model: String::new(),
             api_key: "   ".into(),
@@ -1562,6 +1506,7 @@ mod tests {
         let merged = merge_provider_form(&form, &stored);
         assert_eq!(merged.api_key, "sk-stored-abcd", "留空 = 不修改");
         assert_eq!(merged.base_url, "https://api.example.com/v1");
+        assert_eq!(merged.label, "OpenAI", "名称留空也沿用旧值");
 
         // 空 key 又没有旧 key：验证层拒绝，而不是写一个用不了的 provider。
         let mut no_key = stored.clone();
