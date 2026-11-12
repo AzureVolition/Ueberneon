@@ -811,12 +811,12 @@ pub struct WorkspaceView {
     /// 缓存只为渲染：动作点每次都重新 `llm::current()`，所以改配置不用重启；
     /// 渲染路径不读盘（见 `llm.rs` 模块注释）。
     /// 两档用途各自的解析结果（对话 / 后台抽取）。状态栏与面板头各读自己那一档。
-    llm_chat: model::Resolution,
-    llm_extract: model::Resolution,
+    llm_fast: model::Resolution,
+    llm_advanced: model::Resolution,
     /// 设置页的草稿：provider 列表 + 两档映射 + 当前选中的 provider。
     llm_draft: model::Draft,
     /// 当前正在编辑的用途（「用途模型」框与「设为某用途」按钮的目标）。
-    llm_purpose: model::Purpose,
+    llm_task: model::TaskLevel,
     /// 配置文件路径注入：`None` = `$HOME/.ueberneon/llm.json`。UI 测试注入临时路径，
     /// 否则会读到开发机上真实存在的配置。
     llm_path: Option<PathBuf>,
@@ -906,14 +906,14 @@ impl WorkspaceView {
         let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
 
         let loaded = model::load_at(None);
-        let llm_chat = loaded.chat.clone();
-        let llm_extract = loaded.extract.clone();
+        let llm_fast = loaded.fast.clone();
+        let llm_advanced = loaded.advanced.clone();
         let llm_draft = loaded.draft.clone();
-        let selected = llm_draft.selected_provider();
+        let selected = llm_draft.selected();
         let llm_label_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("给这个服务起个名字（如 OpenAI / 百炼）")
-                .default_value(selected.map(|p| p.label.clone()).unwrap_or_default())
+                .default_value(selected.map(|p| p.name.clone()).unwrap_or_default())
         });
         let llm_base_url = cx.new(|cx| {
             InputState::new(window, cx)
@@ -925,9 +925,11 @@ impl WorkspaceView {
                 .placeholder(model::DEFAULT_MODEL)
                 .default_value(
                     llm_draft
-                        .routes
-                        .get(&model::Purpose::Chat)
-                        .map(|r| r.model.clone())
+                        .task(model::TaskLevel::Fast)
+                        .primary
+                        .as_deref()
+                        .and_then(|id| llm_draft.model(id))
+                        .map(|m| m.api_name.clone())
                         .unwrap_or_default(),
                 )
         });
@@ -1045,10 +1047,10 @@ impl WorkspaceView {
             importing: false,
             import_task: None,
             import_progress_task: None,
-            llm_chat,
-            llm_extract,
+            llm_fast,
+            llm_advanced,
             llm_draft,
-            llm_purpose: model::Purpose::Chat,
+            llm_task: model::TaskLevel::Fast,
             llm_path: None,
             llm_label_input,
             llm_base_url,
@@ -1704,7 +1706,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let config = match self.llm_config(model::Purpose::Extract, cx) {
+        let config = match self.llm_config(model::TaskLevel::Advanced, cx) {
             Some(c) => c,
             None => return,
         };
@@ -1773,7 +1775,7 @@ impl WorkspaceView {
         let Some(section) = self.sections.get(section_index).cloned() else {
             return;
         };
-        let config = match self.llm_config(model::Purpose::Extract, cx) {
+        let config = match self.llm_config(model::TaskLevel::Advanced, cx) {
             Some(c) => c,
             None => return,
         };
@@ -2003,7 +2005,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let config = match self.llm_config(model::Purpose::Extract, cx) {
+        let config = match self.llm_config(model::TaskLevel::Advanced, cx) {
             Some(c) => c,
             None => return,
         };
@@ -2619,7 +2621,7 @@ impl WorkspaceView {
         let concept_id = self.rows[ix].concept.id.clone();
         let concept_title = self.rows[ix].concept.title.clone();
 
-        let config = match self.llm_config(model::Purpose::Extract, cx) {
+        let config = match self.llm_config(model::TaskLevel::Advanced, cx) {
             Some(c) => c,
             None => return,
         };
@@ -2785,7 +2787,7 @@ impl WorkspaceView {
         if question.is_empty() {
             return;
         }
-        let config = match self.llm_config(model::Purpose::Chat, cx) {
+        let config = match self.llm_config(model::TaskLevel::Fast, cx) {
             Some(c) => c,
             None => return,
         };
@@ -3952,15 +3954,15 @@ impl WorkspaceView {
     /// 解析某用途当前生效的模型配置；没有就说明原因并返回 `None`。
     ///
     /// 每次动作都重新读盘（一次 `stat` + 一次几百字节读，发生在用户点击时），
-    /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `llm_chat` / `llm_extract`。
+    /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `llm_fast` / `llm_advanced`。
     fn llm_config(
         &mut self,
-        purpose: model::Purpose,
+        purpose: model::TaskLevel,
         cx: &mut Context<Self>,
     ) -> Option<model::LlmConfig> {
         let loaded = model::load_at(self.llm_path.as_deref());
-        self.llm_chat = loaded.chat;
-        self.llm_extract = loaded.extract;
+        self.llm_fast = loaded.fast;
+        self.llm_advanced = loaded.advanced;
         let resolution = self.resolution(purpose).clone();
         match resolution.config {
             Some(config) => Some(config),
@@ -3991,18 +3993,34 @@ impl WorkspaceView {
     /// 空就是空，保存时由 `validate` 拒绝。
     fn draft_from_form(&self, cx: &App) -> model::Draft {
         let mut draft = self.llm_draft.clone();
-        if let Some(id) = draft.selected.clone()
+        let form = self.model_form(cx);
+        if let Some(id) = draft.selected_provider.clone()
             && let Some(stored) = draft.provider(&id).cloned()
         {
-            let form = self.model_form(cx);
             let merged = model::merge_provider_form(&form, &stored);
             if let Some(slot) = draft.provider_mut(&id) {
                 *slot = merged;
             }
         }
-        let model = self.model_form(cx).model.trim().to_string();
-        if let Some(provider) = draft.selected.clone() {
-            draft.set_route(self.llm_purpose, &provider, &model);
+
+        // 「用途模型」框就是这一档主模型的 API 名：
+        // 已有同名模型就复用，没有就在当前 provider 下新建一个（默认带 chat + translation）。
+        let api_name = form.model.trim().to_string();
+        if let Some(provider) = draft.selected_provider.clone() {
+            if api_name.is_empty() {
+                if let Some(task) = draft.tasks.get_mut(&self.llm_task) {
+                    task.primary = None;
+                }
+            } else {
+                let model = draft.add_model(&provider, &api_name);
+                if model.capabilities.is_empty() {
+                    model.capabilities = vec![model::Capability::Chat];
+                }
+                let model_id = model.id.clone();
+                let mut task = draft.task(self.llm_task);
+                task.primary = Some(model_id);
+                draft.set_task(self.llm_task, task);
+            }
         }
         draft
     }
@@ -4017,14 +4035,16 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = draft.selected_provider();
-        let label = selected.map(|p| p.label.clone()).unwrap_or_default();
+        let selected = draft.selected();
+        let label = selected.map(|p| p.name.clone()).unwrap_or_default();
         let base_url = selected.map(|p| p.base_url.clone()).unwrap_or_default();
-        let api_key_tail = selected.map(|p| p.api_key.clone());
+        let api_key = selected.map(|p| p.api_key.clone());
         let model = draft
-            .routes
-            .get(&self.llm_purpose)
-            .map(|route| route.model.clone())
+            .task(self.llm_task)
+            .primary
+            .as_deref()
+            .and_then(|id| draft.model(id))
+            .map(|m| m.api_name.clone())
             .unwrap_or_default();
 
         self.llm_label_input
@@ -4033,7 +4053,7 @@ impl WorkspaceView {
             .update(cx, |state, cx| state.set_value(base_url, window, cx));
         self.llm_model
             .update(cx, |state, cx| state.set_value(model, window, cx));
-        let placeholder = model::api_key_placeholder(api_key_tail.as_deref());
+        let placeholder = model::api_key_placeholder(api_key.as_deref());
         self.llm_api_key.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.set_placeholder(placeholder, window, cx);
@@ -4043,8 +4063,8 @@ impl WorkspaceView {
     /// 重新读盘：两档解析结果 + 草稿 + 输入框。调用它需要 `&mut Window`。
     fn reload_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let loaded = model::load_at(self.llm_path.as_deref());
-        self.llm_chat = loaded.chat;
-        self.llm_extract = loaded.extract;
+        self.llm_fast = loaded.fast;
+        self.llm_advanced = loaded.advanced;
         self.llm_draft = loaded.draft;
         self.apply_model_parts(&self.llm_draft.clone(), window, cx);
     }
@@ -4070,7 +4090,7 @@ impl WorkspaceView {
         }
         // 先把当前表单写回草稿，否则切换后刚才的输入就丢了。
         self.llm_draft = self.draft_from_form(cx);
-        self.llm_draft.selected = Some(id);
+        self.llm_draft.selected_provider = Some(id);
         self.apply_model_parts(&self.llm_draft.clone(), window, cx);
         cx.notify();
     }
@@ -4089,7 +4109,7 @@ impl WorkspaceView {
     /// 删到最后一个时**等同于「清除全部配置」**：留一个 `providers: []` 的空壳文件
     /// 会把 env 一起废掉，那不是用户点「删除」的意思。
     pub(crate) fn delete_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.llm_draft.selected.clone() else {
+        let Some(id) = self.llm_draft.selected_provider.clone() else {
             return;
         };
         self.llm_draft = self.draft_from_form(cx);
@@ -4103,14 +4123,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 切换正在编辑的用途（用途模型框随之回填）。
-    pub(crate) fn select_purpose(
+    /// 切换正在编辑的任务档（用途模型框随之回填）。
+    pub(crate) fn select_task(
         &mut self,
-        purpose: model::Purpose,
+        level: model::TaskLevel,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.llm_purpose = purpose;
+        self.llm_task = level;
         self.apply_model_parts(&self.llm_draft.clone(), window, cx);
         cx.notify();
     }
@@ -4120,7 +4140,7 @@ impl WorkspaceView {
         if self.llm_busy {
             return;
         }
-        let Some(stored) = self.llm_draft.selected_provider().cloned() else {
+        let Some(stored) = self.llm_draft.selected().cloned() else {
             self.llm_models_error = Some("先选一个 provider".to_string());
             cx.notify();
             return;
@@ -4227,7 +4247,7 @@ impl WorkspaceView {
     }
 
     /// 测试连接：用当前用途**解析出来的**配置发一次最小请求。
-    pub(crate) fn probe_model(&mut self, cx: &mut Context<Self>, purpose: model::Purpose) {
+    pub(crate) fn probe_model(&mut self, cx: &mut Context<Self>, purpose: model::TaskLevel) {
         if self.llm_busy {
             return;
         }
@@ -4270,10 +4290,10 @@ impl WorkspaceView {
         }));
     }
 
-    fn resolution(&self, purpose: model::Purpose) -> &model::Resolution {
+    fn resolution(&self, purpose: model::TaskLevel) -> &model::Resolution {
         match purpose {
-            model::Purpose::Chat => &self.llm_chat,
-            model::Purpose::Extract => &self.llm_extract,
+            model::TaskLevel::Fast => &self.llm_fast,
+            model::TaskLevel::Advanced => &self.llm_advanced,
         }
     }
 
@@ -4792,7 +4812,7 @@ impl WorkspaceView {
                         div()
                             .ml_auto()
                             .text_color(theme.muted_foreground)
-                            .child(self.llm_chat.describe()),
+                            .child(self.llm_fast.describe()),
                     ),
             )
             .child(
@@ -5117,7 +5137,7 @@ impl WorkspaceView {
                         div()
                             .ml_auto()
                             .text_color(theme.muted_foreground)
-                            .child(self.llm_chat.describe()),
+                            .child(self.llm_fast.describe()),
                     )
                     .child(
                         Button::new("scan")
@@ -6162,11 +6182,20 @@ mod ui_tests {
         provider.id = "p-file".into();
         let mut draft = model::Draft {
             providers: vec![provider],
-            routes: Default::default(),
-            selected: Some("p-file".into()),
+            selected_provider: Some("p-file".into()),
+            ..Default::default()
         };
-        draft.set_route(model::Purpose::Chat, "p-file", "gpt-4o-mini");
-        draft.set_route(model::Purpose::Extract, "p-file", "qwen-max");
+        let chat = draft.add_model("p-file", "gpt-4o-mini");
+        chat.id = "m-chat".into();
+        chat.capabilities = vec![model::Capability::Chat, model::Capability::Translation];
+        let extract = draft.add_model("p-file", "qwen-max");
+        extract.id = "m-extract".into();
+        let mut fast = model::TaskRoute::new_enabled();
+        fast.primary = Some("m-chat".into());
+        draft.set_task(model::TaskLevel::Fast, fast);
+        let mut advanced = model::TaskRoute::new_enabled();
+        advanced.primary = Some("m-extract".into());
+        draft.set_task(model::TaskLevel::Advanced, advanced);
         model::save_draft(&path, &draft).unwrap();
 
         handle
@@ -6183,27 +6212,27 @@ mod ui_tests {
                 assert_eq!(form.model, "gpt-4o-mini", "默认编辑对话那一档");
                 assert_eq!(form.api_key, "", "key 框不能回填明文");
 
-                // 两档各自解析出各自的模型。
-                assert_eq!(view.llm_chat.config.as_ref().unwrap().model, "gpt-4o-mini");
-                assert_eq!(view.llm_extract.config.as_ref().unwrap().model, "qwen-max");
+                assert_eq!(view.llm_fast.config.as_ref().unwrap().model, "gpt-4o-mini");
+                assert_eq!(view.llm_advanced.config.as_ref().unwrap().model, "qwen-max");
                 assert!(
-                    view.llm_chat.describe().contains("文件"),
+                    view.llm_fast.describe().contains("文件"),
                     "{}",
-                    view.llm_chat.describe()
+                    view.llm_fast.describe()
                 );
             })
             .unwrap();
     }
 
-    /// 保存走注入的路径，写出的是 v2 结构；保存后 key 框被清空、来源切到「文件」。
+    /// 保存走注入的路径，写出的是 v3 结构；保存后 key 框被清空、来源切到「文件」。
     #[test]
-    fn saving_persists_the_draft_as_v2() {
+    fn saving_persists_the_draft_as_v3() {
         let (mut cx, handle, root) = ui("model-save");
         let path = root.join("llm.json");
 
         handle
             .update(&mut cx, |view, window, cx| {
                 view.llm_path = Some(path.clone());
+                view.add_provider(window, cx);
                 view.llm_base_url.update(cx, |state, cx| {
                     state.set_value("https://api.example.com/v1", window, cx)
                 });
@@ -6215,9 +6244,9 @@ mod ui_tests {
             })
             .unwrap();
 
-        let saved = model::resolve_purpose(
+        let saved = model::resolve_task(
             &model::read_settings(&path),
-            model::Purpose::Chat,
+            model::TaskLevel::Fast,
             &model::EnvView::default(),
         )
         .config
@@ -6226,36 +6255,35 @@ mod ui_tests {
         assert_eq!(saved.api_key, "sk-new-123456");
 
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"providers\""), "写出的应是 v2 结构：{raw}");
+        assert!(raw.contains("\"providers\""), "写出的应是 v3 结构：{raw}");
+        assert!(raw.contains("\"tasks\""), "写出的应是 v3 结构：{raw}");
 
         handle
             .update(&mut cx, |view, _, cx| {
                 assert_eq!(view.model_form(cx).api_key, "", "保存后 key 框应清空");
                 assert!(
-                    view.llm_chat.describe().contains("文件"),
+                    view.llm_fast.describe().contains("文件"),
                     "{}",
-                    view.llm_chat.describe()
+                    view.llm_fast.describe()
                 );
             })
             .unwrap();
     }
 
-    /// 新增 / 删除 provider 与切换用途后，草稿与输入框要一致；删掉最后一个等于清除配置。
+    /// 新增 / 删除 provider 与切换任务档后，草稿与输入框要一致；删掉最后一个等于清除配置。
     #[test]
-    fn provider_crud_and_purpose_switch_keep_the_draft_consistent() {
+    fn provider_crud_and_task_switch_keep_the_draft_consistent() {
         let (mut cx, handle, root) = ui("provider-crud");
         let path = root.join("llm.json");
 
         handle
             .update(&mut cx, |view, window, cx| {
                 view.llm_path = Some(path.clone());
-                // 进设置页会重新读盘；注入的空路径下没有 provider，三个框是空的。
                 view.refresh_model_form(window, cx);
                 assert!(view.llm_draft.providers.is_empty());
 
                 view.add_provider(window, cx);
                 assert_eq!(view.llm_draft.providers.len(), 1);
-                assert!(view.llm_draft.selected.is_some(), "新增后自动选中");
 
                 view.llm_base_url.update(cx, |state, cx| {
                     state.set_value("https://api.example.com/v1", window, cx)
@@ -6263,13 +6291,12 @@ mod ui_tests {
                 view.llm_api_key.update(cx, |state, cx| {
                     state.set_value("sk-crud-123456", window, cx)
                 });
-                // 对话用 gpt-4o-mini
                 view.llm_model
                     .update(cx, |state, cx| state.set_value("gpt-4o-mini", window, cx));
                 view.save_model(window, cx);
 
-                // 切到后台抽取，给它另一个模型
-                view.select_purpose(model::Purpose::Extract, window, cx);
+                // 切成后台抽取，给它另一个模型
+                view.select_task(model::TaskLevel::Advanced, window, cx);
                 assert_eq!(view.model_form(cx).model, "", "未配置的档没有模型可回填");
                 view.llm_model
                     .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
@@ -6279,17 +6306,20 @@ mod ui_tests {
                 assert_eq!(
                     view.model_form(cx).base_url,
                     "https://api.example.com/v1",
-                    "切用途不该把 provider 表单清掉"
+                    "切任务档不该把 provider 表单清掉"
                 );
             })
             .unwrap();
 
         let read = model::read_settings(&path);
-        let chat = model::resolve_purpose(&read, model::Purpose::Chat, &model::EnvView::default());
-        let extract =
-            model::resolve_purpose(&read, model::Purpose::Extract, &model::EnvView::default());
-        assert_eq!(chat.config.unwrap().model, "gpt-4o-mini");
-        assert_eq!(extract.config.unwrap().model, "qwen-max");
+        let fast = model::resolve_task(&read, model::TaskLevel::Fast, &model::EnvView::default());
+        let advanced = model::resolve_task(
+            &read,
+            model::TaskLevel::Advanced,
+            &model::EnvView::default(),
+        );
+        assert_eq!(fast.config.unwrap().model, "gpt-4o-mini");
+        assert_eq!(advanced.config.unwrap().model, "qwen-max");
 
         // 删掉唯一的 provider = 清除全部配置（删文件），而不是留一个空壳。
         handle

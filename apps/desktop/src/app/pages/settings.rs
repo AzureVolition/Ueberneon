@@ -330,7 +330,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
     let theme = cx.theme().clone();
     let t = theme.clone();
     let busy = view.llm_busy;
-    let purpose = view.llm_purpose;
+    let purpose = view.llm_task;
 
     let result = match view.llm_result.clone() {
         None => div().into_any_element(),
@@ -354,8 +354,8 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
             "来源",
             format!(
                 "对话 {} / 后台抽取 {}",
-                view.llm_chat.describe(),
-                view.llm_extract.describe()
+                view.llm_fast.describe(),
+                view.llm_advanced.describe()
             ),
             div().into_any_element(),
             &t,
@@ -514,23 +514,29 @@ fn model_list(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
         .into_any_element()
 }
 
-/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。
+/// 两档任务各自的「当前 provider · 模型」，以及「在编辑哪一档」。
 ///
-/// 用途行**只驱动用途模型框**，不碰 provider 的三个输入框：否则「刚粘完 key
-/// （框里为空 = 不修改）就点了用途」会把粘好的 key 静默抹掉。
+/// 任务行**只驱动用途模型框**，不碰 provider 的三个输入框：否则「刚粘完 key
+/// （框里为空 = 不修改）就点了任务档」会把粘好的 key 静默抹掉。
 fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let mut block = v_flex().w_full();
 
-    for purpose in model::Purpose::ALL {
-        let current = match view.llm_draft.routes.get(&purpose) {
-            Some(route) => match view.llm_draft.provider(&route.provider) {
-                Some(provider) => format!("{} · {}", provider.label, route.model),
-                None => format!("{}（provider 已不存在）", route.provider),
-            },
+    for level in model::TaskLevel::ALL {
+        let task = view.llm_draft.task(level);
+        let current = match task
+            .primary
+            .as_deref()
+            .and_then(|id| view.llm_draft.model(id))
+        {
+            Some(model) => format!(
+                "{} · {}",
+                view.llm_draft.provider_name_of(model),
+                model.api_name
+            ),
             None => "未配置".to_string(),
         };
-        let active = view.llm_purpose == purpose;
+        let active = view.llm_task == level;
         block = block.child(
             h_flex()
                 .w_full()
@@ -540,7 +546,7 @@ fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 .items_center()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().w(px(120.)).text_sm().child(purpose.label()))
+                .child(div().w(px(120.)).text_sm().child(level.label()))
                 .child(
                     div()
                         .flex_1()
@@ -550,8 +556,8 @@ fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 )
                 .child(
                     Button::new(SharedString::from(format!(
-                        "purpose-{}",
-                        if active { "chat" } else { "extract" }
+                        "level-{}",
+                        if active { "fast" } else { "advanced" }
                     )))
                     .small()
                     .outline()
@@ -561,9 +567,9 @@ fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                         "改这一档"
                     })
                     .toggled(active)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_purpose(purpose, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_task(level, window, cx)),
+                    ),
                 ),
         );
     }
@@ -571,7 +577,7 @@ fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
     block.into_any_element()
 }
 
-/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。
+/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。
 ///
 /// 不用下拉组件：provider 是个位数，按钮行同时表达「有哪几个」与「当前在编辑哪个」，
 /// 也省掉一套 popup 状态机。
@@ -598,12 +604,12 @@ fn provider_row(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
 
     for provider in &view.llm_draft.providers {
         let id = provider.id.clone();
-        let selected = view.llm_draft.selected.as_deref() == Some(provider.id.as_str());
+        let selected = view.llm_draft.selected_provider.as_deref() == Some(provider.id.as_str());
         row = row.child(
             Button::new(SharedString::from(format!("provider-{}", provider.id)))
                 .small()
                 .outline()
-                .label(provider.label.clone())
+                .label(provider.name.clone())
                 .toggled(selected)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_provider(id.clone(), window, cx)
@@ -623,7 +629,7 @@ fn provider_row(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
             .small()
             .outline()
             .label("删除")
-            .disabled(view.llm_draft.selected.is_none())
+            .disabled(view.llm_draft.selected_provider.is_none())
             .on_click(cx.listener(|this, _, window, cx| this.delete_provider(window, cx))),
     )
     .into_any_element()
