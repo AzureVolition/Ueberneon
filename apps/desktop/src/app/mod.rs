@@ -829,6 +829,11 @@ pub struct WorkspaceView {
     llm_busy: bool,
     llm_result: Option<Result<String, String>>,
     probe_task: Option<gpui::Task<()>>,
+    /// 「获取模型」拉到的 id（已截断到 `MODEL_LIST_CAP`），以及被丢弃的数量与错误。
+    llm_models: Vec<String>,
+    llm_models_dropped: usize,
+    llm_models_error: Option<String>,
+    models_task: Option<gpui::Task<()>>,
 
     // ── Shell ──
     /// Top-level workspace shown in the main column.
@@ -1052,6 +1057,10 @@ impl WorkspaceView {
             llm_busy: false,
             llm_result: None,
             probe_task: None,
+            llm_models: Vec::new(),
+            llm_models_dropped: 0,
+            llm_models_error: None,
+            models_task: None,
             center: CenterPane::Wiki,
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
@@ -4103,6 +4112,62 @@ impl WorkspaceView {
     ) {
         self.llm_purpose = purpose;
         self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+        cx.notify();
+    }
+
+    /// 「获取模型」：用**表单里的** base_url + key 拉一次 `/models`（还没保存也能拉）。
+    pub(crate) fn fetch_models(&mut self, cx: &mut Context<Self>) {
+        if self.llm_busy {
+            return;
+        }
+        let Some(stored) = self.llm_draft.selected_provider().cloned() else {
+            self.llm_models_error = Some("先选一个 provider".to_string());
+            cx.notify();
+            return;
+        };
+        // 留空 = 不修改：表单里没写 key 时用已保存的那把。
+        let provider = model::merge_provider_form(&self.model_form(cx), &stored);
+        self.llm_busy = true;
+        self.llm_models.clear();
+        self.llm_models_error = None;
+        self.status = "正在获取模型列表…".into();
+        cx.notify();
+
+        self.models_task = Some(cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(async move {
+                    model::list_models(&provider.base_url, &provider.api_key)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.llm_busy = false;
+                match fetched {
+                    Ok(models) => {
+                        let (kept, dropped) = model::cap_models(models);
+                        this.llm_models_dropped = dropped;
+                        this.status = format!("拉到 {} 个模型", kept.len() + dropped);
+                        this.llm_models = kept;
+                    }
+                    Err(error) => {
+                        // 拉不到只影响列表：手填仍然可用，保存与测试连接不受影响。
+                        this.status = format!("获取模型失败：{error}");
+                        this.llm_models_error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// 点列表里的某个 id = 填进「用途模型」框（文本框始终可编辑，手填保留）。
+    pub(crate) fn pick_model(
+        &mut self,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.llm_model
+            .update(cx, |state, cx| state.set_value(model, window, cx));
         cx.notify();
     }
 

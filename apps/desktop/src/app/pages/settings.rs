@@ -386,6 +386,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                     ),
                 ),
         )
+        .child(model_list(view, cx))
         .child(
             h_flex()
                 .w_full()
@@ -422,7 +423,98 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         .into_any_element()
 }
 
-/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。
+/// 模型列表：`获取模型` 拉到的 id 做成可点按钮，点一个就填进「用途模型」。
+///
+/// 不用下拉组件：文本框始终可编辑，所以「优先选列表 / 保留手填 / 随时切换」
+/// 是同一个控件天然满足的，不需要显式模式开关。
+fn model_list(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let busy = view.llm_busy;
+
+    let mut header = h_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_2()
+        .items_center()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().w(px(120.)).text_sm().child("模型列表"))
+        .child(
+            Button::new("models-fetch")
+                .small()
+                .outline()
+                .label(if busy { "获取中…" } else { "获取模型" })
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))),
+        );
+
+    if let Some(error) = &view.llm_models_error {
+        header = header.child(
+            div()
+                .flex_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(format!("{error}（可以手动填写模型名）")),
+        );
+        return v_flex().w_full().child(header).into_any_element();
+    }
+
+    if view.llm_models.is_empty() {
+        return v_flex()
+            .w_full()
+            .child(
+                header.child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("还没拉取；也可以在「用途模型」里直接手填"),
+                ),
+            )
+            .into_any_element();
+    }
+
+    // 每行 8 个：`/models` 可能有几十个，单行会溢出到窗口外。
+    const PER_ROW: usize = 8;
+    let mut grid = v_flex().w_full().px_4().pb_3().gap_1();
+    if view.llm_models_dropped > 0 {
+        grid = grid.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "仅显示前 {} 个，还有 {} 个未显示",
+                    view.llm_models.len(),
+                    view.llm_models_dropped
+                )),
+        );
+    }
+    for chunk in view.llm_models.chunks(PER_ROW) {
+        let mut row = h_flex().w_full().gap_1();
+        for model in chunk {
+            let id = model.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("model-pick-{model}")))
+                    .small()
+                    .outline()
+                    .label(model.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_model(id.clone(), window, cx)
+                    })),
+            );
+        }
+        grid = grid.child(row);
+    }
+
+    v_flex()
+        .w_full()
+        .child(header)
+        .child(grid)
+        .into_any_element()
+}
+
+/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。/// 两档用途各自的「当前 provider · 模型」，以及「在编辑哪一档」。
 ///
 /// 用途行**只驱动用途模型框**，不碰 provider 的三个输入框：否则「刚粘完 key
 /// （框里为空 = 不修改）就点了用途」会把粘好的 key 静默抹掉。

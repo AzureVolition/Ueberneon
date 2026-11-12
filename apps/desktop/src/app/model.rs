@@ -473,6 +473,39 @@ pub struct ProbeReport {
     pub chunks: usize,
 }
 
+/// 模型列表最多显示这么多个。
+///
+/// `/models` 在网关侧可能返回几百个 id，而设置页每帧都重建元素——全量渲染是每帧成本，
+/// 不是一次性成本。超出部分照实说「还有 N 个未显示」，手填仍然可用。
+pub const MODEL_LIST_CAP: usize = 50;
+
+/// 截断到 [`MODEL_LIST_CAP`]，返回（显示的、被丢弃的数量）。
+pub fn cap_models(models: Vec<String>) -> (Vec<String>, usize) {
+    if models.len() <= MODEL_LIST_CAP {
+        return (models, 0);
+    }
+    let dropped = models.len() - MODEL_LIST_CAP;
+    (models.into_iter().take(MODEL_LIST_CAP).collect(), dropped)
+}
+
+/// 拉取模型列表：自建 runtime + 10 秒超时，协议细节在 `src/llm`。
+pub fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("无法启动网络运行时：{e}"))?;
+    runtime.block_on(async {
+        match tokio::time::timeout(PROBE_TIMEOUT, llm::list_models(base_url, api_key)).await {
+            Ok(Ok(models)) => Ok(models),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!(
+                "获取模型列表超时（>{} 秒）",
+                PROBE_TIMEOUT.as_secs()
+            )),
+        }
+    })
+}
+
 /// 把一条回复流读完，返回去空白后的文本。
 ///
 /// 三条判定（都不是「拿到第一块就返回」）：
@@ -1897,6 +1930,19 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn cap_models_keeps_fifty_and_reports_the_rest() {
+        let many: Vec<String> = (0..63).map(|i| format!("m{i}")).collect();
+        let (kept, dropped) = cap_models(many);
+        assert_eq!(kept.len(), MODEL_LIST_CAP);
+        assert_eq!(dropped, 13);
+
+        let few = vec!["a".to_string(), "b".to_string()];
+        let (kept, dropped) = cap_models(few.clone());
+        assert_eq!(kept, few);
+        assert_eq!(dropped, 0);
     }
 
     #[test]
