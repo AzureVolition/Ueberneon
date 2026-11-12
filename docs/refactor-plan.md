@@ -520,7 +520,7 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 | 状态栏 | 页面、后台任务、当前上下文 | `app/shell/status_bar.rs` |
 | 页面路由 | 概览 / 知识 / 学习者 / 材料 / 学习 / Agent / 提案 / 设置 | `app/shell/mod.rs`：`page_content` |
 | 概览 | 继续学习、最近活动、需要处理、最近打开；全部来自真实状态 | `app/pages/overview.rs` |
-| 设置 | 主题、布局、默认阅读模式、工作区位置 | `app/pages/settings.rs` |
+| 设置 | 主题、布局、默认阅读模式、工作区位置、模型配置（表单 + 测试连接 + 清除） | `app/pages/settings.rs`；模型逻辑在 `app/model.rs` |
 | 知识 / 材料页 | 左列表 + 正文 / 阅读器；知识页带候选、关系审核子页与可折叠属性检查器 | `app/pages/knowledge.rs`、`app/pages/materials.rs` |
 | Agent 工作区 | 任务状态、能力分组、对话 | `app/pages/agent.rs` |
 | 布局持久化 | 主题 / 导航与 Agent 显示 / 默认阅读模式写入 `<workspace>/.app/ui.json` | `app/prefs.rs`；测试 `prefs_roundtrip_survive_reload`、`ui_prefs_survive_a_new_window` |
@@ -962,3 +962,51 @@ apps/desktop/src/app/prefs.rs
 ```
 
 `cargo test -p ueberneon-desktop`：72 单元 + 16 集成全通过（另有 2 个 ignored：手动诊断用例）。
+
+---
+
+## 21. 应用内模型配置（2026-11-12）
+
+模型的配置入口此前只有一条路：启动前在同一 shell 里 `export UEBERNEON_LLM_API_KEY`。
+而 `LlmConfig` 定义在 `crates/agent/src/scan.rs`，那个 crate 却从未用过它——
+**配置是桌面应用的关注点，却住在一个被借用的知识抽取模块里**，于是「谁保存 / 校验 /
+呈现配置」没有位置。设置页因此只能显示一行只读文本。
+
+### 21.1 已落地
+
+| 层 | 内容 | 证据 |
+|---|---|---|
+| 配置归属 | `LlmConfig` 搬到 `apps/desktop/src/app/model.rs`（`crates/agent` 只收 `Arc<dyn Provider>`） | `rg LlmConfig crates/` 零命中 |
+| 来源与优先级 | `~/.ueberneon/llm.json` 存在即为权威；不存在才看 `UEBERNEON_LLM_*`；坏了报错且不回退 | `model::resolve`；`file_config_wins_over_environment`、`corrupt_file_is_reported_and_does_not_fall_back_to_env` |
+| 失败语义 | `ConfigProblem`（配置状态）/ `WriteError`（写盘）/ `RejectReason`（表单校验）三个类型互不相交，`probe` 只回 `String` | `model.rs` 的 `// ── 失败 ──` 段 |
+| 密钥 | 手写 `Debug` 打码、文件 0600、只在新建目录时 0700、展示只给末四位、输入框永不回填明文 | `debug_redacts_the_key`、`saved_file_is_0600`、`four_tail` |
+| 原子写 | pid + 序号临时名 → `sync_all` → `rename` → fsync 父目录；失败保留原文件 | `save`；`save_failure_leaves_the_original_intact_and_returns_write_error` |
+| 设置页 | 来源行 + 三个输入框 + 测试连接 / 保存 / 清除；进设置页回填（收口在 `apply_tab`） | `pages/settings.rs::model_panel`、`app/shell/mod.rs::apply_tab`；`entering_settings_refills_the_model_form`、`saving_the_form_writes_the_injected_file` |
+| 连接测试 | 用**表单里的值**发一次最小请求，10 秒超时（provider 内部重试无法按调用关闭） | `model::probe` / `probe_request` |
+
+### 21.2 明确未做
+
+- 多 profile / 供应商预设下拉 / 按任务选不同模型。
+- Keychain 存 key（本轮是 0600 文件；同机其它进程仍可读，这是已知代价）。
+- page-OCR / 公式 OCR 的模型目录入口（`prd-v1-alignment.md` UI-5-A 的未做项，不受本次影响）。
+- 文件监听与跨窗口广播：手改文件后要离开再进入设置页才回填。
+
+### 21.3 验收证据
+
+```
+apps/desktop/src/app/model.rs
+  ✓ env_only_matches_today / describe_names_the_env_variable / debug_redacts_the_key
+  ✓ file_config_wins_over_environment / missing_file_falls_back_to_environment
+  ✓ corrupt_file_is_reported_and_does_not_fall_back_to_env
+  ✓ incomplete_file_reports_all_missing_fields / incomplete_file_still_backfills_from_parts
+  ✓ ignored_lists_the_env_vars_actually_set / bad_base_url_is_a_problem_from_the_env
+  ✓ save_then_read_roundtrips / saved_file_is_0600 / save_failure_leaves_the_original_intact_and_returns_write_error
+  ✓ clear_returns_ok_and_read_becomes_missing / empty_key_on_save_keeps_the_stored_key
+  ✓ default_path_refuses_without_home / base_url_is_trimmed_and_must_be_http
+  ✓ probe_request_is_small_and_well_formed
+apps/desktop/src/app/mod.rs (ui_tests)
+  ✓ entering_settings_refills_the_model_form / saving_the_form_writes_the_injected_file
+```
+
+`cargo test -p ueberneon-desktop`：94 单元 + 16 集成通过（2 个 ignored 是手动诊断用例）。
+真实连通性（HTTP 401 / 超时 / 打码的实际观感）仍需按变更文档 §8 的 M0–M11 手动跑一遍。

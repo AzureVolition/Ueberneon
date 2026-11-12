@@ -281,6 +281,8 @@ cargo check -p ueberneon               # 旧代码回归
 ```
 
 本地数据目录：`~/.ueberneon/knowledge-os/`（与遗留的 `~/.ueberneon/data.db`、`books/` 并列，互不覆盖）。
+模型配置在 `~/.ueberneon/llm.json`（机器级、`0600`、不进仓库）：**文件存在即为权威**，
+不存在才看 `UEBERNEON_LLM_*` 环境变量。
 
 ---
 

@@ -59,7 +59,7 @@ Agent 可以先生成一个分步计划（PlanNode 树），经用户审批后�
 
 导入扫描版 PDF 后，应用会自动检测没有文本层的页，并调用本地 ONNX 模型（默认 PaddleOCR PP-OCRv6 多语言 small，det + cls + rec）进行 OCR：
 
-- 把模型包（含 `manifest.json` / `det_model.onnx` / `rec_model.onnx` / `rec_dict.txt`，可选 `cls_model.onnx` / `libonnxruntime.dylib`）放到 `~/.ueberneon/page-ocr-models/<模型名>/`，或在设置 → page ocr 中选择模型目录；
+- 把模型包（含 `manifest.json` / `det_model.onnx` / `rec_model.onnx` / `rec_dict.txt`，可选 `cls_model.onnx` / `libonnxruntime.dylib`）放到 `~/.ueberneon/page-ocr-models/<模型名>/`（设置页里还没有「选择 OCR 模型目录」的入口，见 `docs/prd-v1-alignment.md` UI-5-A 未做项）；
 - 识别结果写入 `<书目录>/ocr/<页码>.json`（词级坐标，供阅读器透明选区与复制）和 `<书目录>/pages/<页码>.md`（知识库文本）；
 - 扫描页与正常文本页的选中、复制、翻译交互一致；阅读器工具栏的「本页 OCR」可强制重跑当前页。
 - 模型下载脚本见 `scripts/export_paddle_ocr_onnx.py`（`UEBERNEON_PAGE_OCR_SIZE=tiny|small|medium` 可切换档位，默认 small）。
@@ -93,14 +93,28 @@ Agent 可以先生成一个分步计划（PlanNode 树），经用户审批后�
 git clone https://github.com/AzureVolition/ueberneon
 cd ueberneon
 
-# 设置环境变量
-export OPENAI_API_KEY="sk-..."
-
 # 编译运行
 cargo run
 ```
 
 首次运行后，数据将存储在 `~/.ueberneon/` 目录下。
+
+### 配置模型
+
+启动后打开 **设置 → 模型**，填 `接口地址` / `模型` / `API Key`，点「测试连接」
+确认可用后保存即可。配置写到 `~/.ueberneon/llm.json`（权限 `0600`）。
+
+也可以用环境变量（适合 CI / 临时试验），优先级是**文件优先**：
+
+| 变量 | 作用 |
+|---|---|
+| `UEBERNEON_LLM_API_KEY` | key（也可以用 `OPENAI_API_KEY`） |
+| `UEBERNEON_LLM_BASE_URL` | 默认 `https://api.openai.com/v1` |
+| `UEBERNEON_LLM_MODEL` | 默认 `gpt-4o-mini` |
+
+`~/.ueberneon/llm.json` **存在即为权威**：它坏了会直接报错（设置页会说明原因，
+并提示哪几个环境变量因此被忽略），而不是悄悄回退到环境变量——否则你以为在用自己的
+key，实际跑的是另一个账号。
 
 ### 可选运行时
 
