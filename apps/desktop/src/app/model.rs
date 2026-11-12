@@ -199,6 +199,21 @@ pub enum ConfigProblem {
         value: String,
         from: BadUrlFrom,
     },
+    /// 文件里没给这个用途配模型。**不拿另一档顶替**：两档是独立承诺。
+    Unrouted {
+        purpose: Purpose,
+    },
+    /// route 指向的 provider 不在了（手改文件，或删 provider 时没级联）。
+    UnknownProvider {
+        purpose: Purpose,
+        id: String,
+    },
+    /// provider 存在但用不了（缺 key 等）。
+    ProviderUnusable {
+        purpose: Purpose,
+        label: String,
+        why: &'static str,
+    },
 }
 
 impl ConfigProblem {
@@ -215,6 +230,17 @@ impl ConfigProblem {
             Self::BadBaseUrl { value, from } => {
                 format!("接口地址不是 http(s)：{value}（{}）", from.describe())
             }
+            Self::Unrouted { purpose } => {
+                format!("{}未配置模型", purpose.label())
+            }
+            Self::UnknownProvider { purpose, id } => {
+                format!("{}指向的 provider 已不存在（{id}）", purpose.label())
+            }
+            Self::ProviderUnusable {
+                purpose,
+                label,
+                why,
+            } => format!("{}：{}（{why}）", purpose.label(), label),
         }
     }
 }
@@ -265,24 +291,6 @@ impl WriteError {
         match &self.path {
             Some(path) => format!("{}失败（{}）：{}", self.verb, path.display(), self.error),
             None => format!("{}失败：{}", self.verb, self.error),
-        }
-    }
-}
-
-/// 表单校验不通过（还没到写盘）。枚举而不是字符串：测试断言变得可证伪。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RejectReason {
-    EmptyKey,
-    EmptyModel,
-    BadBaseUrl,
-}
-
-impl RejectReason {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::EmptyKey => "API Key 不能为空（要清空请用「清除配置」）",
-            Self::EmptyModel => "模型名不能为空",
-            Self::BadBaseUrl => "接口地址必须以 http:// 或 https:// 开头",
         }
     }
 }
@@ -697,6 +705,19 @@ static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// 原子写：临时文件 → fsync → rename → fsync 父目录。失败时目标文件保持原内容。
 pub fn save(path: &Path, config: &LlmConfig) -> Result<(), WriteError> {
+    let body = serde_json::json!({
+        "base_url": config.base_url,
+        "model": config.model,
+        "api_key": config.api_key,
+    });
+    let body = serde_json::to_string_pretty(&body).map_err(|e| WriteError::at("保存", path, e))?;
+    write_atomic(path, &body)
+}
+
+/// 原子写：临时文件（pid + 序号）→ `sync_all` → rename → fsync 父目录。
+///
+/// 失败时目标文件保持原内容；临时文件一律删掉。
+fn write_atomic(path: &Path, body: &str) -> Result<(), WriteError> {
     let Some(dir) = path.parent() else {
         return Err(WriteError::at("保存", path, "配置路径没有父目录"));
     };
@@ -706,13 +727,6 @@ pub fn save(path: &Path, config: &LlmConfig) -> Result<(), WriteError> {
         // 只在本次新建时收紧权限：这个目录和遗留的 data.db / books/ 共用，不改既有权限。
         restrict_dir(dir);
     }
-
-    let body = serde_json::json!({
-        "base_url": config.base_url,
-        "model": config.model,
-        "api_key": config.api_key,
-    });
-    let body = serde_json::to_string_pretty(&body).map_err(|e| WriteError::at("保存", path, e))?;
 
     let file_name = path
         .file_name()
@@ -819,6 +833,544 @@ fn restrict_dir(path: &Path) {
 
 #[cfg(not(unix))]
 fn restrict_dir(_path: &Path) {}
+
+// ── v2：多 provider + 按用途选模型 ─────────────────────────────────────────
+//
+// 一个模型不够用：对话要快、后台抽取要稳，将来 PDF 翻译还要第三档。所以配置从
+// 「一套 base_url/model/api_key」变成「一组 provider + 每个用途指向其中一个的某个模型」。
+// 磁盘格式与迁移规则见 docs/changes/2026-11-12-llm-providers.md §3。
+
+use std::collections::BTreeMap;
+
+/// 模型用来干什么。不是 `Role`（那是 `llm::Role`：system/user/assistant/tool）。
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// 对话（ask）：要快、便宜。
+    Chat,
+    /// 后台抽取（扫描 / 深挖 / 计划）：要稳、上下文长。
+    Extract,
+}
+
+impl Purpose {
+    pub const ALL: [Purpose; 2] = [Purpose::Chat, Purpose::Extract];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "对话",
+            Self::Extract => "后台抽取",
+        }
+    }
+}
+
+/// 一个可用的服务端点。
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+/// 手写 `Debug` 脱敏：派生版会把 key 打进日志、panic 信息与测试失败输出。
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("base_url", &self.base_url)
+            .field("api_key", &mask(&self.api_key))
+            .finish()
+    }
+}
+
+impl Provider {
+    pub fn new(label: &str, base_url: &str, api_key: &str) -> Self {
+        Self {
+            id: ueberneon_storage::Store::next_id("p"),
+            label: label.to_string(),
+            base_url: base_url.to_string(),
+            api_key: api_key.to_string(),
+        }
+    }
+}
+
+/// 某用途用哪个 provider 的哪个模型。`provider` 是 id，不是 label：改名不该断引用。
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct RouteRef {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize)]
+pub struct ModelSettings {
+    pub providers: Vec<Provider>,
+    pub routes: BTreeMap<Purpose, RouteRef>,
+}
+
+impl ModelSettings {
+    pub fn provider(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// 某用途解析出的 provider + model（还没做可用性校验）。
+    pub fn route_target(&self, purpose: Purpose) -> Option<(&Provider, &RouteRef)> {
+        let route = self.routes.get(&purpose)?;
+        self.provider(&route.provider)
+            .map(|provider| (provider, route))
+    }
+}
+
+/// 一次读盘的结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsRead {
+    Missing,
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+    /// 扁平旧格式（`base_url` / `model` / `api_key`）：还没能转成 [`ModelSettings`]。
+    /// 单独一支是为了让「缺字段」继续报 `Incomplete{fields}`（一次报全），而不是丢掉信息。
+    Legacy {
+        path: PathBuf,
+        parts: ConfigParts,
+    },
+    Loaded {
+        path: PathBuf,
+        settings: ModelSettings,
+    },
+}
+
+/// 设置页草稿：可以处于「还没填完」的状态，只有 [`validate`] 通过才写成 [`ModelSettings`]。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub providers: Vec<Provider>,
+    pub routes: BTreeMap<Purpose, RouteRef>,
+    /// 正在编辑的 provider，用 **id** 而不是下标：删一个不会让选中项错位。
+    /// 从磁盘建草稿时取 providers 里的第一个；`None` = 没有可编辑的 provider。
+    pub selected: Option<String>,
+}
+
+impl Draft {
+    pub fn from_settings(settings: &ModelSettings) -> Self {
+        Self {
+            providers: settings.providers.clone(),
+            routes: settings.routes.clone(),
+            selected: settings.providers.first().map(|p| p.id.clone()),
+        }
+    }
+
+    /// 从一次读盘结果建草稿：旧格式能补全就当作「一个 provider + 两档都指向它」。
+    pub fn from_read(read: &SettingsRead) -> Self {
+        match read {
+            SettingsRead::Missing | SettingsRead::Unreadable { .. } => Self::default(),
+            SettingsRead::Loaded { settings, .. } => Self::from_settings(settings),
+            SettingsRead::Legacy { parts, .. } => {
+                let mut draft = Self::default();
+                if parts.missing().is_empty()
+                    && let Some(base_url) = parts.base_url.clone()
+                    && let Some(api_key) = parts.api_key.clone()
+                {
+                    let model = parts.model.clone().unwrap_or_default();
+                    let provider = Provider::new(&host_of(&base_url), &base_url, &api_key);
+                    draft.selected = Some(provider.id.clone());
+                    for purpose in Purpose::ALL {
+                        draft.routes.insert(
+                            purpose,
+                            RouteRef {
+                                provider: provider.id.clone(),
+                                model: model.clone(),
+                            },
+                        );
+                    }
+                    draft.providers.push(provider);
+                }
+                draft
+            }
+        }
+    }
+
+    pub fn selected_provider(&self) -> Option<&Provider> {
+        self.selected.as_deref().and_then(|id| self.provider(id))
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn provider_mut(&mut self, id: &str) -> Option<&mut Provider> {
+        self.providers.iter_mut().find(|p| p.id == id)
+    }
+
+    /// 新增一个空 provider 并选中它。
+    pub fn add_provider(&mut self) -> &mut Provider {
+        let provider = Provider::new("新服务", DEFAULT_BASE_URL, "");
+        self.selected = Some(provider.id.clone());
+        self.providers.push(provider);
+        self.providers.last_mut().expect("刚推入")
+    }
+
+    /// 删掉一个 provider，并**连带删掉指向它的 route**（否则解析会报悬空引用）。
+    /// 另一个 provider 的 route 原样保留。
+    pub fn remove_provider(&mut self, id: &str) {
+        self.providers.retain(|p| p.id != id);
+        self.routes.retain(|_, route| route.provider != id);
+        if self.selected.as_deref() == Some(id) {
+            self.selected = self.providers.first().map(|p| p.id.clone());
+        }
+    }
+
+    pub fn set_route(&mut self, purpose: Purpose, provider: &str, model: &str) {
+        self.routes.insert(
+            purpose,
+            RouteRef {
+                provider: provider.to_string(),
+                model: model.to_string(),
+            },
+        );
+    }
+}
+
+/// 保存前的校验。拒掉的状态一律不落盘——文件存在即权威，写坏了等于把 env 也一起废掉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    NoProviders,
+    NoRoutes,
+    UnknownProvider,
+    EmptyKey,
+    EmptyModel,
+    BadBaseUrl,
+}
+
+impl RejectReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoProviders => "至少要有一个 provider（要彻底清空请用「清除全部配置」）",
+            Self::NoRoutes => {
+                "先给某一档选好模型（用途行），再保存；要彻底清空请用「清除全部配置」"
+            }
+            Self::UnknownProvider => "某个用途指向的 provider 已不存在，请重新选一次",
+            Self::EmptyKey => "API Key 不能为空（要清空 provider 请用「删除」）",
+            Self::EmptyModel => "模型名不能为空",
+            Self::BadBaseUrl => "接口地址必须以 http:// 或 https:// 开头",
+        }
+    }
+}
+
+pub fn validate(draft: &Draft) -> Result<ModelSettings, RejectReason> {
+    if draft.providers.is_empty() {
+        return Err(RejectReason::NoProviders);
+    }
+    if draft.routes.is_empty() {
+        return Err(RejectReason::NoRoutes);
+    }
+    for route in draft.routes.values() {
+        let provider = draft
+            .provider(&route.provider)
+            .ok_or(RejectReason::UnknownProvider)?;
+        if provider.api_key.trim().is_empty() {
+            return Err(RejectReason::EmptyKey);
+        }
+        if normalize_base_url(&provider.base_url).is_none() {
+            return Err(RejectReason::BadBaseUrl);
+        }
+        if route.model.trim().is_empty() {
+            return Err(RejectReason::EmptyModel);
+        }
+    }
+    Ok(ModelSettings {
+        providers: draft.providers.clone(),
+        routes: draft.routes.clone(),
+    })
+}
+
+/// 保存成功后要提醒什么：文件存在即权威，所以某个用途没配就等于它原来那份 env 兜底没了。
+///
+/// 按**实际缺失的档**生成文案（不是写死「后台抽取」），env 里本来什么都没有时不必提醒。
+pub fn saved_notice(settings: &ModelSettings, env: &EnvView) -> Option<String> {
+    if env.set_var_names().is_empty() {
+        return None;
+    }
+    let missing: Vec<&str> = Purpose::ALL
+        .iter()
+        .filter(|purpose| !settings.routes.contains_key(purpose))
+        .map(|purpose| purpose.label())
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "已保存；{}未配置，之前的环境变量不再生效",
+            missing.join("、")
+        )
+    })
+}
+
+/// 保存结果：要么被校验拒绝（没写盘），要么写盘成功。
+#[derive(Debug)]
+pub enum SaveFailure {
+    Rejected(RejectReason),
+    Write(WriteError),
+}
+
+impl SaveFailure {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Rejected(reason) => reason.message().to_string(),
+            Self::Write(error) => error.message(),
+        }
+    }
+}
+
+/// 校验 + 原子写。写出来的永远是 v2 结构（把旧格式也顺手迁过来）。
+pub fn save_draft(path: &Path, draft: &Draft) -> Result<ModelSettings, SaveFailure> {
+    let settings = validate(draft).map_err(SaveFailure::Rejected)?;
+    let body = serde_json::to_string_pretty(&settings)
+        .map_err(|e| SaveFailure::Write(WriteError::at("保存", path, e)))?;
+    write_atomic(path, &body).map_err(SaveFailure::Write)?;
+    Ok(settings)
+}
+
+pub fn save_draft_current(draft: &Draft) -> Result<ModelSettings, SaveFailure> {
+    let path = default_path(home_dir().as_deref())
+        .map_err(|p| SaveFailure::Write(WriteError::without_path("保存", p.short())))?;
+    save_draft(&path, draft)
+}
+
+// ── v2 读盘 ────────────────────────────────────────────────────────────────
+
+/// 磁盘上的三种形状共用这一个 DTO：
+/// - v2：`providers` / `routes` 是 `Some`（`Some(空)` 也合法，表示「有文件但没配」）；
+/// - 旧格式：两个键都**不存在**（`None`）——`Option` 就是迁移判据本身；
+/// - 手写的多余键：忽略（`serde(default)` + 不 deny unknown fields）。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct SettingsDto {
+    providers: Option<Vec<Provider>>,
+    /// 先按 `String` 收，再筛已知用途：未知 purpose 键不该让整份文件报废。
+    routes: Option<BTreeMap<String, RouteRef>>,
+    // 旧格式的三个字段
+    base_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+}
+
+pub fn read_settings(path: &Path) -> SettingsRead {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SettingsRead::Missing,
+        Err(e) => {
+            return SettingsRead::Unreadable {
+                path: path.to_path_buf(),
+                error: e.to_string(),
+            };
+        }
+    };
+    let dto: SettingsDto = match serde_json::from_str(&raw) {
+        Ok(dto) => dto,
+        Err(e) => {
+            return SettingsRead::Unreadable {
+                path: path.to_path_buf(),
+                error: e.to_string(),
+            };
+        }
+    };
+
+    if dto.providers.is_none() && dto.routes.is_none() {
+        // 旧格式：把三个字段交给 resolve 判完整性，语义与上一轮完全一致。
+        return SettingsRead::Legacy {
+            path: path.to_path_buf(),
+            parts: ConfigParts {
+                base_url: dto.base_url,
+                model: dto.model,
+                api_key: dto.api_key,
+            },
+        };
+    }
+
+    let mut routes = BTreeMap::new();
+    for (key, route) in dto.routes.unwrap_or_default() {
+        match key.as_str() {
+            "chat" => routes.insert(Purpose::Chat, route),
+            "extract" => routes.insert(Purpose::Extract, route),
+            _ => None,
+        };
+    }
+    SettingsRead::Loaded {
+        path: path.to_path_buf(),
+        settings: ModelSettings {
+            providers: dto.providers.unwrap_or_default(),
+            routes,
+        },
+    }
+}
+
+/// 打开设置时读的那份草稿（`path` 为 `None` 时用 `$HOME/.ueberneon/llm.json`）。
+pub fn draft_at(path: Option<&Path>) -> (Draft, SettingsRead) {
+    let read = match path {
+        Some(path) => read_settings(path),
+        None => match default_path(home_dir().as_deref()) {
+            Ok(path) => read_settings(&path),
+            Err(problem) => SettingsRead::Unreadable {
+                path: PathBuf::new(),
+                error: problem.short(),
+            },
+        },
+    };
+    let draft = Draft::from_read(&read);
+    (draft, read)
+}
+
+// ── v2 解析 ────────────────────────────────────────────────────────────────
+
+/// 某用途当前用哪套配置。
+///
+/// 一条判据管 `ignored`：**这次解析有没有回落到 env**？没有回落就说明 env 里
+/// 被设置过的变量都没被采用，必须说出来（README 承诺过「设置页会说明哪几个环境变量
+/// 被忽略」）。只有 `resolve_from_env` 与 `NoHome` 早退返回空。
+pub fn resolve_purpose(read: &SettingsRead, purpose: Purpose, env: &EnvView) -> Resolution {
+    let ignored_env = env.set_var_names();
+
+    match read {
+        SettingsRead::Missing => resolve_from_env(env, env_parts(env)),
+        SettingsRead::Unreadable { path, error } => Resolution {
+            config: None,
+            source: ConfigSource::None,
+            parts: ConfigParts::default(),
+            problem: Some(ConfigProblem::Unreadable {
+                path: path.clone(),
+                error: error.clone(),
+            }),
+            ignored: ignored_env,
+        },
+        SettingsRead::Legacy { path, parts } => resolve_flat(path, parts.clone(), ignored_env),
+        SettingsRead::Loaded { path, settings } => {
+            if settings.providers.is_empty() {
+                // 手工改出来的 `providers: []` 等同于「没有配置」：回落 env，
+                // 而不是让一个空壳文件把 env 静默废掉。
+                return resolve_from_env(env, env_parts(env));
+            }
+            let Some(route) = settings.routes.get(&purpose) else {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    parts: ConfigParts::default(),
+                    problem: Some(ConfigProblem::Unrouted { purpose }),
+                    ignored: ignored_env,
+                };
+            };
+            let Some(provider) = settings.provider(&route.provider) else {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    parts: ConfigParts::default(),
+                    problem: Some(ConfigProblem::UnknownProvider {
+                        purpose,
+                        id: route.provider.clone(),
+                    }),
+                    ignored: ignored_env,
+                };
+            };
+            if provider.api_key.trim().is_empty() {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    parts: ConfigParts {
+                        base_url: Some(provider.base_url.clone()),
+                        model: Some(route.model.clone()),
+                        api_key: None,
+                    },
+                    problem: Some(ConfigProblem::ProviderUnusable {
+                        purpose,
+                        label: provider.label.clone(),
+                        why: "缺少 API Key",
+                    }),
+                    ignored: ignored_env,
+                };
+            }
+            let parts = ConfigParts {
+                base_url: Some(provider.base_url.clone()),
+                model: Some(route.model.clone()),
+                api_key: Some(provider.api_key.clone()),
+            };
+            match normalize_base_url(&provider.base_url) {
+                Some(base_url) => Resolution {
+                    config: Some(LlmConfig {
+                        base_url,
+                        model: route.model.clone(),
+                        api_key: provider.api_key.clone(),
+                    }),
+                    source: ConfigSource::File(path.clone()),
+                    parts,
+                    problem: None,
+                    ignored: ignored_env,
+                },
+                None => Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    parts,
+                    problem: Some(ConfigProblem::BadBaseUrl {
+                        value: provider.base_url.clone(),
+                        from: BadUrlFrom::File(path.clone()),
+                    }),
+                    ignored: ignored_env,
+                },
+            }
+        }
+    }
+}
+
+fn env_parts(env: &EnvView) -> ConfigParts {
+    ConfigParts {
+        base_url: env.base_url.clone(),
+        model: env.model.clone(),
+        api_key: env.key.as_ref().map(|(_, k)| k.clone()),
+    }
+}
+
+/// 旧扁平格式的解析（搬家前就是这套语义，一字不改）。
+fn resolve_flat(path: &Path, parts: ConfigParts, ignored: Vec<&'static str>) -> Resolution {
+    let missing = parts.missing();
+    if let Some(fields) = (!missing.is_empty()).then_some(missing) {
+        return Resolution {
+            config: None,
+            source: ConfigSource::None,
+            parts,
+            problem: Some(ConfigProblem::Incomplete {
+                path: path.to_path_buf(),
+                fields,
+            }),
+            ignored,
+        };
+    }
+    let raw_base_url = parts.base_url.clone().unwrap_or_default();
+    let model = parts.model.clone().unwrap_or_default();
+    let api_key = parts.api_key.clone().unwrap_or_default();
+    match normalize_base_url(&raw_base_url) {
+        Some(base_url) => Resolution {
+            config: Some(LlmConfig {
+                base_url,
+                model,
+                api_key,
+            }),
+            source: ConfigSource::File(path.to_path_buf()),
+            parts,
+            problem: None,
+            ignored,
+        },
+        None => Resolution {
+            config: None,
+            source: ConfigSource::None,
+            parts,
+            problem: Some(ConfigProblem::BadBaseUrl {
+                value: raw_base_url,
+                from: BadUrlFrom::File(path.to_path_buf()),
+            }),
+            ignored,
+        },
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1163,6 +1715,330 @@ mod tests {
         })]);
         let err = futures::executor::block_on(probe_text(stream)).unwrap_err();
         assert!(err.contains("推理"), "{err}");
+    }
+
+    // ── v2：多 provider + 按用途 ──
+
+    fn two_providers() -> Draft {
+        let mut openai = Provider::new("OpenAI", "https://api.openai.com/v1", "sk-openai-123456");
+        openai.id = "p-openai".into();
+        let mut bailian = Provider::new(
+            "百炼",
+            "https://dashscope.example.com/v1",
+            "sk-bailian-1234",
+        );
+        bailian.id = "p-bailian".into();
+        let mut draft = Draft {
+            providers: vec![openai, bailian],
+            routes: BTreeMap::new(),
+            selected: Some("p-openai".into()),
+        };
+        draft.set_route(Purpose::Chat, "p-openai", "gpt-4o-mini");
+        draft.set_route(Purpose::Extract, "p-bailian", "qwen-max");
+        draft
+    }
+
+    fn write(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn legacy_flat_file_migrates_to_one_provider_two_routes() {
+        let path = temp_path("migrate");
+        write(
+            &path,
+            r#"{"base_url":"https://api.openai.com/v1","model":"gpt-4o-mini","api_key":"sk-flat-123456"}"#,
+        );
+
+        let read = read_settings(&path);
+        assert!(matches!(read, SettingsRead::Legacy { .. }));
+        let draft = Draft::from_read(&read);
+        assert_eq!(draft.providers.len(), 1, "旧格式要变成一个 provider");
+        assert_eq!(draft.routes.len(), 2, "两档都指向它");
+        assert_eq!(
+            draft.selected.as_deref(),
+            Some(draft.providers[0].id.as_str())
+        );
+
+        // 迁移后的草稿要能直接解析出配置：不保存也不能「丢配置」。
+        for purpose in Purpose::ALL {
+            let r = resolve_purpose(&read, purpose, &EnvView::default());
+            let cfg = r.config.expect("旧配置应当可用");
+            assert_eq!(cfg.model, "gpt-4o-mini");
+            assert_eq!(r.source, ConfigSource::File(path.clone()));
+        }
+    }
+
+    #[test]
+    fn empty_v2_file_falls_back_to_environment() {
+        let path = temp_path("empty-v2");
+        write(&path, r#"{"providers":[],"routes":{}}"#);
+
+        let read = read_settings(&path);
+        assert!(matches!(read, SettingsRead::Loaded { .. }));
+        let r = resolve_purpose(&read, Purpose::Chat, &env_with_key());
+        assert!(r.config.is_some(), "空壳文件不能把 env 废掉");
+        assert_eq!(r.source, ConfigSource::Env(KeyOrigin::UeberneonEnv));
+        assert!(r.ignored.is_empty());
+    }
+
+    #[test]
+    fn flat_file_missing_fields_keeps_incomplete_semantics() {
+        let path = temp_path("legacy-incomplete");
+        write(&path, r#"{"base_url":"https://api.openai.com/v1"}"#);
+
+        let r = resolve_purpose(&read_settings(&path), Purpose::Chat, &EnvView::default());
+        match r.problem {
+            Some(ConfigProblem::Incomplete { fields, .. }) => {
+                assert_eq!(fields, vec!["model", "api_key"], "一次报全");
+            }
+            other => panic!("expected Incomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn purposes_resolve_independently() {
+        let path = temp_path("purposes");
+        save_draft(&path, &two_providers()).unwrap();
+        let read = read_settings(&path);
+
+        let chat = resolve_purpose(&read, Purpose::Chat, &EnvView::default())
+            .config
+            .unwrap();
+        assert_eq!(chat.model, "gpt-4o-mini");
+        assert_eq!(chat.api_key, "sk-openai-123456");
+
+        let extract = resolve_purpose(&read, Purpose::Extract, &EnvView::default())
+            .config
+            .unwrap();
+        assert_eq!(extract.model, "qwen-max");
+        assert_eq!(extract.api_key, "sk-bailian-1234");
+        assert_ne!(chat.base_url, extract.base_url);
+    }
+
+    #[test]
+    fn missing_route_is_not_filled_from_the_other_purpose() {
+        let path = temp_path("unrouted");
+        let mut draft = two_providers();
+        draft.routes.remove(&Purpose::Chat);
+        save_draft(&path, &draft).unwrap();
+
+        let r = resolve_purpose(&read_settings(&path), Purpose::Chat, &EnvView::default());
+        assert!(r.config.is_none());
+        assert!(matches!(
+            r.problem,
+            Some(ConfigProblem::Unrouted {
+                purpose: Purpose::Chat
+            })
+        ));
+        // 另一档不受影响。
+        assert!(
+            resolve_purpose(&read_settings(&path), Purpose::Extract, &EnvView::default())
+                .config
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn route_to_unknown_provider_is_reported() {
+        let path = temp_path("dangling");
+        let mut draft = two_providers();
+        draft.set_route(Purpose::Chat, "p-missing", "gpt-4o-mini");
+        // 绕过 validate 写盘：模拟手改文件。
+        let body = serde_json::to_string_pretty(&ModelSettings {
+            providers: draft.providers.clone(),
+            routes: draft.routes.clone(),
+        })
+        .unwrap();
+        write(&path, &body);
+
+        let r = resolve_purpose(&read_settings(&path), Purpose::Chat, &EnvView::default());
+        assert!(matches!(
+            r.problem,
+            Some(ConfigProblem::UnknownProvider { id, .. }) if id == "p-missing"
+        ));
+    }
+
+    #[test]
+    fn provider_without_key_is_unusable() {
+        let path = temp_path("no-key");
+        let mut draft = two_providers();
+        draft.provider_mut("p-openai").unwrap().api_key = "  ".into();
+        draft.routes.retain(|_, route| route.provider != "p-openai");
+        let body = serde_json::to_string_pretty(&ModelSettings {
+            providers: draft.providers.clone(),
+            routes: BTreeMap::from([(
+                Purpose::Chat,
+                RouteRef {
+                    provider: "p-openai".into(),
+                    model: "gpt-4o-mini".into(),
+                },
+            )]),
+        })
+        .unwrap();
+        write(&path, &body);
+
+        let r = resolve_purpose(&read_settings(&path), Purpose::Chat, &EnvView::default());
+        assert!(matches!(
+            r.problem,
+            Some(ConfigProblem::ProviderUnusable { .. })
+        ));
+    }
+
+    #[test]
+    fn validate_rejects_no_providers_and_no_routes_and_dangling_refs() {
+        let mut draft = two_providers();
+        let saved = validate(&draft).unwrap();
+        assert_eq!(saved.providers.len(), 2);
+
+        let mut empty = Draft::default();
+        assert_eq!(validate(&empty).unwrap_err(), RejectReason::NoProviders);
+
+        empty.providers = two_providers().providers;
+        assert_eq!(validate(&empty).unwrap_err(), RejectReason::NoRoutes);
+
+        draft.set_route(Purpose::Chat, "p-missing", "gpt-4o-mini");
+        assert_eq!(validate(&draft).unwrap_err(), RejectReason::UnknownProvider);
+
+        let mut no_key = two_providers();
+        no_key.provider_mut("p-openai").unwrap().api_key = String::new();
+        assert_eq!(validate(&no_key).unwrap_err(), RejectReason::EmptyKey);
+
+        let mut empty_model = two_providers();
+        empty_model.set_route(Purpose::Chat, "p-openai", "  ");
+        assert_eq!(
+            validate(&empty_model).unwrap_err(),
+            RejectReason::EmptyModel
+        );
+    }
+
+    #[test]
+    fn validate_allows_a_single_purpose() {
+        let mut draft = two_providers();
+        draft.routes.remove(&Purpose::Extract);
+        assert!(validate(&draft).is_ok(), "只配一档应当允许保存");
+    }
+
+    #[test]
+    fn deleting_a_provider_drops_only_its_routes() {
+        let mut draft = two_providers();
+        draft.remove_provider("p-openai");
+
+        assert!(
+            !draft.routes.contains_key(&Purpose::Chat),
+            "指向它的 route 要级联删掉"
+        );
+        let extract = draft.routes.get(&Purpose::Extract).unwrap();
+        assert_eq!(extract.provider, "p-bailian");
+        assert_eq!(extract.model, "qwen-max", "另一档的模型不能被一起清掉");
+        assert_eq!(
+            draft.selected.as_deref(),
+            Some("p-bailian"),
+            "选中项要落到剩下的那个"
+        );
+    }
+
+    #[test]
+    fn selected_is_first_provider_by_default_and_none_when_empty() {
+        let settings = validate(&two_providers()).unwrap();
+        let draft = Draft::from_settings(&settings);
+        assert_eq!(draft.selected.as_deref(), Some("p-openai"));
+
+        let empty = Draft::from_settings(&ModelSettings::default());
+        assert!(empty.selected.is_none());
+        assert!(
+            empty.selected_provider().is_none(),
+            "空草稿不能解析出某个 provider"
+        );
+    }
+
+    #[test]
+    fn ignored_env_vars_listed_for_every_purpose_when_the_file_wins() {
+        let path = temp_path("ignored-v2");
+        save_draft(&path, &two_providers()).unwrap();
+        let env = EnvView::from_pairs(&pairs(&[
+            (ENV_API_KEY, "sk-env-123456"),
+            (ENV_MODEL, "gpt-4o"),
+        ]));
+
+        for purpose in Purpose::ALL {
+            let r = resolve_purpose(&read_settings(&path), purpose, &env);
+            assert_eq!(r.ignored, vec![ENV_API_KEY, ENV_MODEL], "{purpose:?}");
+            assert!(r.describe().contains("已忽略环境变量"), "{}", r.describe());
+        }
+
+        // 「文件权威但这一档没配」也要说，那正是用户最想知道 env 为什么没用的时刻。
+        let mut draft = two_providers();
+        draft.routes.remove(&Purpose::Extract);
+        let path = temp_path("ignored-unrouted");
+        save_draft(&path, &draft).unwrap();
+        let r = resolve_purpose(&read_settings(&path), Purpose::Extract, &env);
+        assert!(matches!(r.problem, Some(ConfigProblem::Unrouted { .. })));
+        assert_eq!(r.ignored, vec![ENV_API_KEY, ENV_MODEL]);
+    }
+
+    #[test]
+    fn saved_notice_names_the_purpose_that_lost_its_env() {
+        let env = env_with_key();
+        let full = validate(&two_providers()).unwrap();
+        assert!(saved_notice(&full, &env).is_none(), "两档都配了就没有损失");
+
+        let mut single = two_providers();
+        single.routes.remove(&Purpose::Extract);
+        let notice = saved_notice(&validate(&single).unwrap(), &env).unwrap();
+        assert!(notice.contains("后台抽取"), "{notice}");
+        assert!(!notice.contains("对话未配置"), "{notice}");
+
+        // env 里什么都没有：没有兜底可丢，不需要提醒。
+        let draft = two_providers();
+        assert!(saved_notice(&validate(&draft).unwrap(), &EnvView::default()).is_none());
+    }
+
+    #[test]
+    fn saving_draft_writes_v2_and_stays_0600() {
+        let path = temp_path("v2-roundtrip");
+        let saved = save_draft(&path, &two_providers()).unwrap();
+        assert_eq!(saved.providers.len(), 2);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"providers\""), "{raw}");
+        assert!(raw.contains("\"chat\""), "{raw}");
+        assert!(raw.contains("\"extract\""), "{raw}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn provider_debug_redacts_the_key() {
+        let provider = Provider::new("OpenAI", DEFAULT_BASE_URL, "sk-secret-abcd1234");
+        let debug = format!("{provider:?}");
+        assert!(!debug.contains("sk-secret-abcd1234"), "{debug}");
+        assert!(debug.contains("sk-…1234"), "{debug}");
+    }
+
+    #[test]
+    fn unknown_purpose_keys_are_ignored_not_fatal() {
+        let path = temp_path("future-purpose");
+        write(
+            &path,
+            r#"{"providers":[{"id":"p1","label":"X","base_url":"https://x.example/v1","api_key":"k"}],
+                "routes":{"chat":{"provider":"p1","model":"m"},
+                          "translate":{"provider":"p1","model":"m"}}}"#,
+        );
+        let read = read_settings(&path);
+        match read {
+            SettingsRead::Loaded { settings, .. } => {
+                assert_eq!(settings.routes.len(), 1, "未知用途键被忽略，文件仍可用");
+                assert!(settings.routes.contains_key(&Purpose::Chat));
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
     }
 
     #[test]
