@@ -2,7 +2,7 @@
 
 - 分支：`agent/llm-settings`（未合并，继续在此分支）
 - 日期：2026-11-12
-- 状态：**已按用户七条指令实现**
+- 状态：**已实现**（commit `1da2ac7`；121 单元测试全绿）
 - 前情：`docs/changes/2026-11-12-llm-routing.md`（v3）
 
 ## 1. 用户指令 → 动作
@@ -71,3 +71,16 @@
 | 自动保存让「点一下」变成一次写盘 | 文件只有几百字节，走原子写；写失败会明说，不会静默 |
 | 删能力后误把 embedding 模型选去当主模型 | 接受：用户明确说能力没必要；选错了在对话时立即报错 |
 | 下拉弹层的点击穿透 | 复用覆盖层的 `.occlude()` + 卡片吃点击 |
+
+## 6. 实现记录
+
+| 落地 | 说明 |
+|---|---|
+| bug | `draft_from_form` 不再读那三个「只在编辑器里出现」的输入框；编辑器直接改草稿并落盘 |
+| 自动保存 | 新增 `WorkspaceView::persist`；**不受 `llm_busy` 影响**（拉取/测试连接期间也能改配置） |
+| 失败语义 | 不写盘 + `llm_dirty` + 原因上屏；`refresh_model_form` 在 dirty 时不覆盖草稿 |
+| 删能力 | `Capability` 枚举、字段、标签、勾选框、过滤、`CapabilityMismatch` 全删 |
+| 翻译成档 | `TaskLevel::Translate`；`tasks` 用更宽的 `TaskDto` 读盘，旧 `translation*` 字段迁到独立档 |
+| 下拉 | 自绘弹层（`SelectTarget`），与编辑器覆盖层互斥，打开一个就关掉另一个 |
+| 取消拉取 | `cancel_fetch`：丢弃 `models_task` 即取消 |
+| 额外修正 | `validate` 允许「已加 provider、未挑模型」的中间态——改动即保存下这是必经一步（先前会被拒，导致「加完 provider 却什么都没保存」） |

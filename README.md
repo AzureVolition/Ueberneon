@@ -105,12 +105,13 @@ cargo run
 
 1. **Providers** — 一个服务端点（名称 / 接口地址 / API Key），可并存多个；
    徽标显示 `Connected` / `No API Key` / `Disabled`。
-2. **Models** — 模型是独立实体，属于某个 Provider，带**能力标签**
-   （`chat` / `reasoning` / `translation` / `embedding` / `reranking`）。
-   「从服务拉取」会调 `GET {接口地址}/models` 批量加入，也可以手填 ID。
-3. **Task Routing** — 两档任务各自选主模型与**独立翻译模型**：
-   `Level 1 · Fast`（对话）与 `Level 2 · Advanced`（扫描 / 深挖 / 学习计划）。
+2. **Models** — 模型是独立实体，属于某个 Provider（可以改归属）。
+   「从服务拉取」会调 `GET {接口地址}/models` 批量加入（可取消），也可以手填 ID。
+3. **Task Routing** — **三档**任务，各自下拉选一个模型：`Level 1 · Fast`（对话）、
+   `Level 2 · Advanced`（扫描 / 深挖 / 学习计划）、`Level 3 · Translate`（阅读器选区翻译）。
    每档都有「测试连接」，它先调 `/models`（**不生成 token**），只有网关不支持时才用 1 token 探测。
+
+模型设置**没有保存按钮**：填完就生效（每次改动立刻落盘）。
 
 阅读器里选中文字后点「翻译」，用的就是「任务路由」里配的翻译模型（Fast 优先，缺则 Advanced）。
 

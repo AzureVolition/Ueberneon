@@ -338,14 +338,14 @@ Level 3 的每一步可附 `check`（等值 / 恒零 / 解代入），生成提�
 |---|---|---|
 | provider / model / 任务路由三层 | ✅ | `apps/desktop/src/app/model.rs::{Provider,Model,TaskRoute,ModelSettings}`；`tasks_resolve_independently` |
 | 两档任务（Fast=对话 / Advanced=后台抽取）接进动作点 | ✅ | `level_for(LlmAction)`：`ask`→Fast，`scan`/`deepen`/`plan`/`deep_curate`→Advanced；`level_for_action_maps_each_workflow` |
-| 模型能力校验（主模型 chat / 翻译 translation） | ✅ | `resolve_model` 的 `CapabilityMismatch`；`capability_mismatch_is_reported` |
+| 翻译是独立一档任务 | ✅ | `TaskLevel::Translate`；`translation_is_its_own_task`、`legacy_translation_fields_migrate_to_the_translate_task` |
 | 旧配置自动迁移（v1 扁平、v2 providers+routes） | ✅ | `migrate_v1` / `migrate_v2`；`v1_migrates_to_provider_model_and_both_tasks`、`v2_migrates_routes_to_models_and_tasks` |
 | 形状判别顺序（先认 models/tasks） | ✅ | `read_settings`；`saved_v3_file_is_not_read_as_v2` |
 | 保存校验 / 级联删除 / 只配一档的提醒 | ✅ | `validate`、`Draft::{remove_provider,remove_model}`、`saved_notice`；`validate_rejects_empty_providers_and_unrouted_tasks`、`deleting_a_provider_cascades_models_and_task_refs` |
 | 0 token 测试连接 | ✅ | `verify` → 先 `GET /models`，仅 404/405/501 退化到 1 token；`verify_step_falls_back_only_for_404_405_501` |
 | 从服务拉模型列表（可手填） | ✅ | `model::list_models` → `llm::list_models`；`cap_models_keeps_fifty_and_reports_the_rest` |
 | 阅读器选区翻译（用任务路由的翻译模型） | ✅ | `WorkspaceView::translate_selection`；`translation_without_a_translation_model_reports_it` |
-| 设置页三页签 + 覆盖层编辑 | ✅ | `pages/settings.rs::{providers_tab,models_tab,routing_tab,editor_overlay}`；`provider_editor_round_trips`、`task_switch_persists_and_survives_reload` |
+| 设置页三页签 + 覆盖层编辑 + 改动即保存 | ✅ | `pages/settings.rs::{providers_tab,models_tab,routing_tab,editor_overlay,select_overlay}`、`WorkspaceView::persist`；`changes_are_persisted_immediately`、`cancelling_an_editor_does_not_touch_another_provider`、`provider_editor_round_trips` |
 | key 不上屏、不进 SQLite、0600 | ✅ | 手写 `Debug` 打码（`LlmConfig` / `Provider`）；`saving_draft_writes_v3_and_stays_0600`、`debug_redacts_the_key` |
 | 真实连通性（401 / 超时 / 拉列表 / 两档分开） | 🟡 | 只能手动验证：`docs/changes/2026-11-12-llm-routing.md` §10 的 M1–M6，**尚未跑** |
 
