@@ -811,6 +811,16 @@ pub struct WorkspaceView {
     /// 缓存只为渲染：动作点每次都重新 `llm::current()`，所以改配置不用重启；
     /// 渲染路径不读盘（见 `llm.rs` 模块注释）。
     llm: model::Resolution,
+    /// 配置文件路径注入：`None` = `$HOME/.ueberneon/llm.json`。UI 测试注入临时路径，
+    /// 否则会读到开发机上真实存在的配置。
+    llm_path: Option<PathBuf>,
+    /// 设置页的三个输入框。key 框永远是空的（不回填明文），靠占位符给末四位。
+    llm_base_url: Entity<InputState>,
+    llm_model: Entity<InputState>,
+    llm_api_key: Entity<InputState>,
+    llm_busy: bool,
+    llm_result: Option<Result<String, String>>,
+    probe_task: Option<gpui::Task<()>>,
 
     // ── Shell ──
     /// Top-level workspace shown in the main column.
@@ -881,6 +891,24 @@ impl WorkspaceView {
         let plan_material_query = cx.new(|cx| InputState::new(window, cx));
         let note_title_input = cx.new(|cx| InputState::new(window, cx));
         let note_content_input = cx.new(|cx| TextareaState::new(window, cx));
+
+        let llm = model::current();
+        let llm_base_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(model::DEFAULT_BASE_URL)
+                .default_value(llm.parts.base_url.clone().unwrap_or_default())
+        });
+        let llm_model = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(model::DEFAULT_MODEL)
+                .default_value(llm.parts.model.clone().unwrap_or_default())
+        });
+        let llm_api_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                // 遮罩必须在 state 上开：`content_type(Password)` 只改语义，不改渲染。
+                .masked(true)
+                .placeholder(model::api_key_placeholder(llm.parts.api_key.as_deref()))
+        });
 
         let ui_prefs = prefs::load(&services.workspace_root);
         let shell_state = cx.new(|_| gpui_kit::component::ResizableState::default());
@@ -987,7 +1015,14 @@ impl WorkspaceView {
             importing: false,
             import_task: None,
             import_progress_task: None,
-            llm: model::current(),
+            llm,
+            llm_path: None,
+            llm_base_url,
+            llm_model,
+            llm_api_key,
+            llm_busy: false,
+            llm_result: None,
+            probe_task: None,
             center: CenterPane::Wiki,
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
@@ -3881,7 +3916,7 @@ impl WorkspaceView {
     /// 每次动作都重新解析（一次 `stat` + 一次几百字节读，发生在用户点击时），
     /// 所以改完配置不用重启。渲染路径不调用它，只读缓存的 `self.llm`。
     fn llm_config(&mut self, cx: &mut Context<Self>) -> Option<model::LlmConfig> {
-        let resolution = model::current();
+        let resolution = model::current_at(self.llm_path.as_deref());
         self.llm = resolution.clone();
         match resolution.config {
             Some(config) => Some(config),
@@ -3891,6 +3926,142 @@ impl WorkspaceView {
                 None
             }
         }
+    }
+
+    /// 设置页三个输入框的当前文本。
+    ///
+    /// 校验与合并都在 `model::merge_form` 里，这里只负责把字符串取出来——界面不该
+    /// 自己判断「key 留空算不算错」。
+    pub(crate) fn model_form(&self, cx: &App) -> model::FormValues {
+        model::FormValues {
+            base_url: self.llm_base_url.read(cx).value().to_string(),
+            model: self.llm_model.read(cx).value().to_string(),
+            api_key: self.llm_api_key.read(cx).value().to_string(),
+        }
+    }
+
+    /// 回填三个输入框。规则只有一条：`parts` 里有的字段回填，缺的保留用户当前输入。
+    ///
+    /// 于是「清除配置」= `parts` 全空 = 三个框清空；而「文件里没有可信字段」时
+    /// 用户刚敲的内容不会被抹掉。**key 框永远不填明文**，只把末四位写进占位符。
+    fn apply_model_parts(
+        &mut self,
+        resolution: &model::Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parts = resolution.parts.clone();
+        let base_url = parts.base_url.unwrap_or_default();
+        let model = parts.model.unwrap_or_default();
+        self.llm_base_url
+            .update(cx, |state, cx| state.set_value(base_url, window, cx));
+        self.llm_model
+            .update(cx, |state, cx| state.set_value(model, window, cx));
+        let placeholder = model::api_key_placeholder(parts.api_key.as_deref());
+        self.llm_api_key.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.set_placeholder(placeholder, window, cx);
+        });
+    }
+
+    /// 进入设置页：重新解析来源，并按 `parts` 回填输入框。
+    ///
+    /// 这是「手改过 llm.json / 另一个窗口保存过」之后唯一的刷新入口——回填 `InputState`
+    /// 需要 `&mut Window`，而五个 LLM 动作点只有 `Context`，它们只更新来源行。
+    pub(crate) fn refresh_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resolution = model::current_at(self.llm_path.as_deref());
+        self.apply_model_parts(&resolution, window, cx);
+        self.llm = resolution;
+        cx.notify();
+    }
+
+    /// 保存模型配置。校验不过或写盘失败时**不动内存状态**，界面显示的就是磁盘上的事实。
+    pub(crate) fn save_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.llm_busy {
+            return;
+        }
+        let form = self.model_form(cx);
+        let stored = self.llm.parts.clone();
+        let outcome = match model::merge_form(&form, &stored) {
+            Err(reason) => Err(reason.message().to_string()),
+            Ok(config) => match self.llm_path.clone() {
+                Some(path) => model::save(&path, &config),
+                None => model::save_current(&config),
+            }
+            .map(|()| "模型配置已保存".to_string())
+            .map_err(|e| e.message()),
+        };
+        match &outcome {
+            Ok(message) => {
+                let resolution = model::current_at(self.llm_path.as_deref());
+                self.apply_model_parts(&resolution, window, cx);
+                self.llm = resolution;
+                self.status = message.clone();
+            }
+            Err(message) => self.status = message.clone(),
+        }
+        self.llm_result = Some(outcome);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.llm_busy {
+            return;
+        }
+        let outcome = match self.llm_path.clone() {
+            Some(path) => model::clear(&path),
+            None => model::clear_current(),
+        }
+        .map(|()| "已清除模型配置".to_string())
+        .map_err(|e| e.message());
+        match &outcome {
+            Ok(message) => {
+                let resolution = model::current_at(self.llm_path.as_deref());
+                self.apply_model_parts(&resolution, window, cx);
+                self.llm = resolution;
+                self.status = message.clone();
+            }
+            Err(message) => self.status = message.clone(),
+        }
+        self.llm_result = Some(outcome);
+        cx.notify();
+    }
+
+    /// 测试连接：用**表单里的值**（不是已保存的值）发一次最小请求，所以还没保存也能验。
+    pub(crate) fn probe_model(&mut self, cx: &mut Context<Self>) {
+        if self.llm_busy {
+            return;
+        }
+        let form = self.model_form(cx);
+        let stored = self.llm.parts.clone();
+        let config = match model::merge_form(&form, &stored) {
+            Ok(config) => config,
+            Err(reason) => {
+                self.llm_result = Some(Err(reason.message().to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        self.llm_busy = true;
+        self.llm_result = None;
+        self.status = "正在测试模型连接…".into();
+        cx.notify();
+
+        // 句柄必须存下来：丢掉的 `Task` 会被取消，完成回调不跑，`llm_busy` 永远卡住。
+        self.probe_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { model::probe(&config) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.llm_busy = false;
+                this.status = match &result {
+                    Ok(text) => format!("连接可用：{text}"),
+                    Err(e) => format!("连接失败：{e}"),
+                };
+                this.llm_result = Some(result);
+                cx.notify();
+            });
+        }));
     }
 
     /// 记录一次后台失败：状态栏给一句话，活动页签留下完整记录。
@@ -5763,6 +5934,82 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// 进设置页回填：手改过 `llm.json`（或另一个窗口保存过）之后，离开再进来，
+    /// 输入框显示的就是文件里的值；key 框永远不回填明文。
+    ///
+    /// 注入临时路径，避免读到开发机上真实存在的 `~/.ueberneon/llm.json`。
+    #[test]
+    fn entering_settings_refills_the_model_form() {
+        let (mut cx, handle, root) = ui("model-form");
+        let path = root.join("llm.json");
+        model::save(
+            &path,
+            &model::LlmConfig {
+                base_url: "https://api.example.com/v1".into(),
+                model: "qwen-max".into(),
+                api_key: "sk-file-abcdef".into(),
+            },
+        )
+        .unwrap();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.llm_path = Some(path.clone());
+                view.refresh_model_form(window, cx);
+            })
+            .unwrap();
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                let form = view.model_form(cx);
+                assert_eq!(form.base_url, "https://api.example.com/v1");
+                assert_eq!(form.model, "qwen-max");
+                assert_eq!(form.api_key, "", "key 框不能回填明文");
+                assert!(
+                    view.llm.describe().contains("文件"),
+                    "{}",
+                    view.llm.describe()
+                );
+            })
+            .unwrap();
+    }
+
+    /// 保存走注入的路径；保存后 key 框被清空、来源行切到「文件」。
+    #[test]
+    fn saving_the_form_writes_the_injected_file() {
+        let (mut cx, handle, root) = ui("model-save");
+        let path = root.join("llm.json");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.llm_path = Some(path.clone());
+                view.llm_base_url.update(cx, |state, cx| {
+                    state.set_value("https://api.example.com/v1", window, cx)
+                });
+                view.llm_model
+                    .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
+                view.llm_api_key
+                    .update(cx, |state, cx| state.set_value("sk-new-123456", window, cx));
+                view.save_model(window, cx);
+            })
+            .unwrap();
+
+        let saved = model::current_at(Some(&path)).config.expect("配置应已写入");
+        assert_eq!(saved.model, "qwen-max");
+        assert_eq!(saved.api_key, "sk-new-123456");
+
+        handle
+            .update(&mut cx, |view, _, cx| {
+                assert_eq!(view.model_form(cx).api_key, "", "保存后 key 框应清空");
+                assert!(
+                    view.llm.describe().contains("文件"),
+                    "{}",
+                    view.llm.describe()
+                );
+            })
+            .unwrap();
     }
 
     /// 快捷键必须真的能打开面板：绑定、动作分发、视图处理三段都通。

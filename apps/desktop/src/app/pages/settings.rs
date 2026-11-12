@@ -1,10 +1,12 @@
 //! 设置页。
 //!
-//! 只放现在真的能改的东西：主题、布局、默认阅读模式、工作区位置。模型与索引
-//! 配置还没有可写的接口，就把当前状态如实显示出来，不做假开关。
+//! 只放现在真的能改的东西：主题、布局、默认阅读模式、工作区位置、模型配置。
+//! 模型这一块只负责画界面与取文本：校验、合并、写盘都在 [`crate::app::model`]，
+//! 所以「留空表示不修改」这类规则只有一份实现，不会随视图漂移。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, Theme, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, Theme, button::Button,
+    h_flex, input::Input, input::InputContentType, input::InputState, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -168,7 +170,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
     ];
 
     let ai = vec![
-        row("模型", view.llm.describe(), div().into_any_element(), &t),
+        model_panel(view, cx),
         row(
             "提案",
             format!(
@@ -316,6 +318,112 @@ fn row(
                 ),
         )
         .child(action)
+        .into_any_element()
+}
+
+/// 模型配置：来源行 + 三个输入框 + 三个动作。
+///
+/// 三个输入框的初值与刷新由 `WorkspaceView::apply_model_parts` 负责（那需要
+/// `&mut Window`），这里只管摆放。
+fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let t = theme.clone();
+    let busy = view.llm_busy;
+
+    let result = match view.llm_result.clone() {
+        None => div().into_any_element(),
+        Some(Ok(text)) => div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text)
+            .into_any_element(),
+        Some(Err(text)) => div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(text)
+            .into_any_element(),
+    };
+
+    v_flex()
+        .w_full()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(row(
+            "来源",
+            view.llm.describe(),
+            div().into_any_element(),
+            &t,
+        ))
+        .child(input_row("接口地址", &view.llm_base_url, &t))
+        .child(input_row("模型", &view.llm_model, &t))
+        .child(
+            h_flex()
+                .w_full()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().w(px(120.)).text_sm().child("API Key"))
+                .child(
+                    div().flex_1().child(
+                        // 遮罩在 InputState 上开（`.masked(true)`）；这里的 content_type
+                        // 只给无障碍与密码管理器一个语义提示，不改变渲染。
+                        Input::new(&view.llm_api_key)
+                            .small()
+                            .content_type(InputContentType::Password)
+                            .mask_toggle(),
+                    ),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .px_4()
+                .py_3()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("model-probe")
+                        .small()
+                        .outline()
+                        .label(if busy { "测试中…" } else { "测试连接" })
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.probe_model(cx))),
+                )
+                .child(
+                    Button::new("model-save")
+                        .small()
+                        .label("保存")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.save_model(window, cx))),
+                )
+                .child(
+                    Button::new("model-clear")
+                        .small()
+                        .outline()
+                        .label("清除配置")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_model(window, cx))),
+                )
+                .child(div().flex_1())
+                .child(result),
+        )
+        .into_any_element()
+}
+
+fn input_row(label: &'static str, input: &Entity<InputState>, theme: &Theme) -> AnyElement {
+    h_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_4()
+        .items_center()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().w(px(120.)).text_sm().child(label))
+        .child(div().flex_1().child(Input::new(input).small()))
         .into_any_element()
 }
 

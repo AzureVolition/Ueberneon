@@ -13,10 +13,6 @@
 //! 这一层只做「解析出配置」「说清为什么没有」「安全地写回」。真正发请求的是
 //! [`provider_for`]，它必须在 tokio runtime 内调用（`reqwest` 需要 reactor，
 //! GPUI 的 executor 不是 tokio）。
-//!
-//! 还有些形状要到后续 commit 才接上：设置页（步骤 5）用 [`four_tail`] 与
-//! [`KeyOrigin::var_name`]。**步骤 5 收尾时必须删掉下面这行 allow**。
-#![allow(dead_code)]
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,6 +66,14 @@ pub fn mask(key: &str) -> String {
 pub fn four_tail(key: &str) -> Option<String> {
     let n = key.chars().count();
     (n >= 4).then(|| key.chars().skip(n - 4).collect())
+}
+
+/// API Key 输入框的占位符：已保存就只露末四位，「留空 = 不修改」。
+pub fn api_key_placeholder(stored: Option<&str>) -> String {
+    match stored.and_then(four_tail) {
+        Some(tail) => format!("已保存 sk-…{tail}，留空表示不修改"),
+        None => "粘贴 API Key".to_string(),
+    }
 }
 
 /// key 是哪个环境变量给的。界面要说出变量名，所以不能只存一个 `String`。

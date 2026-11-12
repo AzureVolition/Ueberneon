@@ -710,7 +710,10 @@ impl WorkspaceView {
         self.page = kind.page();
 
         match kind {
-            super::TabKind::Overview | super::TabKind::Settings => {}
+            super::TabKind::Overview => {}
+            // 进设置页就重新读一次配置：手改过 llm.json 或多窗口保存过，
+            // 这里是唯一能回填输入框的时机（回填需要 `&mut Window`）。
+            super::TabKind::Settings => self.refresh_model_form(window, cx),
             super::TabKind::Knowledge { concept_id } => {
                 self.center = match sub {
                     super::CenterPane::Candidates | super::CenterPane::Relations => sub,
