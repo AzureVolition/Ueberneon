@@ -118,17 +118,20 @@ fn default_path(home: Option<&Path>) -> Result<PathBuf, ConfigProblem>;  // 纯�
 反过来，坏了就报错而不是偷偷用 env：用户会以为「我保存的值生效了」，实际跑的是另一个账号。
 
 **文案只有两个出口，而且是两个类型**（评审三轮 #1 + 四轮 #1 的最终形态）：
-把「操作失败」塞进 `Resolution` 的穷尽表，会让 `OpError` 的两个变体（`Write` / `Rejected`）永远没有位置，
-UI 侧必然长出第二套文案。所以**用类型把两个值域分开**，而不是靠文档约定：
+把「操作失败」塞进 `Resolution` 的穷尽表，会让写失败/拒绝永远没有位置，
+UI 侧必然长出第二套文案。所以**用类型把三个值域分开**，而不是靠文档约定：
 
 | 类型 | 何时出现 | 文案方法 | 用在 |
 |---|---|---|---|
-| `ConfigProblem`（4 变体） | 只出现在 `Resolution.problem` 里，表示「当前没有可用配置」 | `short()` | 设置页来源行、状态栏、对话头部（`mod.rs:4424`、`4748`） |
-| `OpError`（2 变体） | 只作 `save_current`/`clear_current` 的返回，表示「刚才那个操作失败」 | `message()` | 保存/清除的结果行 |
+| `ConfigProblem`（4 变体） | 只出现在 `Resolution.problem`，表示「当前没有可用配置」 | `short()` | 设置页来源行、状态栏、对话头部（`mod.rs:4424`、`4748`） |
+| `WriteError { path, error }` | 只作 `save_current`/`clear_current` 的 `Err` | `message()` | 保存/清除的结果行 |
+| `RejectReason`（2 变体） | 只作 `merge_form` 的 `Err`（表单校验不通过，根本没到写盘） | `message()` | 保存按钮的结果行 |
 | `String` | `probe` 的错误（网络，不是配置状态） | —— | 测试连接的结果行 |
 
-因为 `ConfigProblem` 里根本没有 `OpError` 的变体，`OpError` 里根本没有 `Incomplete`，
+因为 `ConfigProblem` 里根本没有「写失败/被拒」，三个函数的错误类型也各不相交，
 所以「哪类错误能进 `Resolution`」是**编译器保证的**，不需要注释+测试去守一条容易漂移的不变量。
+（评审五轮 suggestion：早期版把 `WriteError` 与 `RejectReason` 合成一个 `OpError`，
+会让 `save_current` 返回一个永远不可能是 `Rejected` 的 `Result`——多一个永不触发的分支。）
 
 `describe()` 的规则（4 种情形 + 1 条统一后缀，**不许再加行**）：
 
@@ -142,12 +145,15 @@ UI 侧必然长出第二套文案。所以**用类型把两个值域分开**，�
 - `ignored: Vec<&'static str>` 装的是**实际设置过的环境变量名**（`UEBERNEON_LLM_API_KEY` /
   `OPENAI_API_KEY` / `UEBERNEON_LLM_BASE_URL` / `UEBERNEON_LLM_MODEL`），由 `EnvView` 的字段推导。
   用「变量名列表」而不是「key 的来源枚举」是因为：**文件赢的时候，被忽略的不只是 key**——
-  `export UEBERNEON_LLM_MODEL=xxx` 同样被忽略（评审四轮 blocker：`Option<KeyOrigin>` 装不下这种组合，
-  M5 的后缀永远不出现）。
+  `export UEBERNEON_LLM_MODEL=xxx` 同样被忽略（评审四轮 blocker）。
+- **但 `source: Env(_)` 时 `ignored` 强制为空**（评审五轮 concern：谓词是「设置过的」，
+  不置空就会打印「环境变量 · 已忽略环境变量 …」这种自相矛盾的来源行）。
+  **代价写明**：两个 key 变量同时存在时（`UEBERNEON_LLM_API_KEY` 胜、`OPENAI_API_KEY` 被它覆盖），
+  后者不报告——用户改了一个不生效的变量时，只能从 README 的优先级说明里得知。
 - 后缀是**统一规则**：`ignored` 非空就追加，不逐行特判。「文件好 + `.zshrc` 里有 `OPENAI_API_KEY`」
   这种最常见的组合因此有位置（评审三轮 #2）。
-- `ConfigProblem::short()` 只出短句；细节（path / 列表）也在这里一次性给全，
-  `OpError::message()` 出可操作整句。两份都不重复拼。
+- `ConfigProblem::short()` 只出短句；细节（path / 变量名 / 列表）也在这一处一次给全；
+  `WriteError::message()` / `RejectReason::message()` 出可操作整句。三份都不重复拼。
 
 ### 4.3 数据结构与代码落点
 
@@ -195,19 +201,20 @@ pub enum ConfigProblem {
     NoHome,
     Unreadable { path: PathBuf, error: String },
     Incomplete { path: PathBuf, fields: Vec<&'static str> },   // 一次报全
-    BadBaseUrl { value: String },
+    /// 带来源：否则用户不知道去改 llm.json 还是 .zshrc（评审五轮 concern）
+    BadBaseUrl { value: String, from: BadUrlFrom },
 }
 impl ConfigProblem { pub fn short(&self) -> String; }
 
-/// 只描述「刚才那个操作失败」，所以只作 `Result` 的 `Err`（永远不进 `Resolution`）
-pub enum OpError {
-    Write { path: PathBuf, error: String },
-    Rejected(RejectReason),
-}
-impl OpError { pub fn message(&self) -> String; }
+pub enum BadUrlFrom { File(PathBuf), Env(&'static str) }
 
-/// 枚举而不是字符串：测试断言变得可证伪（评审四轮）
+/// 只描述「写盘失败」，所以只作 save/clear 的 `Err`（永远不进 `Resolution`）
+pub struct WriteError { pub path: PathBuf, pub error: String }
+impl WriteError { pub fn message(&self) -> String; }
+
+/// 只描述「表单校验不过」，只作 `merge_form` 的 `Err`（枚举而不是字符串：测试可证伪）
 pub enum RejectReason { EmptyKey, BadBaseUrl }
+impl RejectReason { pub fn message(&self) -> String; }
 
 pub enum ConfigSource { File(PathBuf), Env(KeyOrigin), None }
 
@@ -225,11 +232,11 @@ impl Resolution { pub fn describe(&self) -> String; pub fn four_tail(&self) -> O
 
 | 层 | 内容 | 碰网络/磁盘 |
 |---|---|---|
-| 纯 | `resolve(FileRead, EnvView) -> Resolution`、`ConfigProblem::short`、`OpError::message`、`describe`、`default_path(home)`、`normalize_base_url`、`merge_form(&FormValues, &ConfigParts) -> Result<LlmConfig, OpError>`、`probe_request()` | 否 |
-| 文件 IO | `current() -> Resolution`（`default_path` + `read` + `EnvView::from_process` + `resolve`，**唯一入口**）、`current_at(&Path)`（注入路径，UI 测试用）、`read(path)`、`save_current(&LlmConfig)` / `clear_current()`（UI 用）、`save(&Path, &LlmConfig)` / `clear(&Path)`（测试用） | 本地文件 |
+| 纯 | `resolve(FileRead, EnvView) -> Resolution`、`ConfigProblem::short`、`WriteError::message`、`RejectReason::message`、`describe`、`default_path(home)`、`normalize_base_url`、`merge_form(&FormValues, &ConfigParts) -> Result<LlmConfig, RejectReason>`、`probe_request()` | 否 |
+| 文件 IO | `current_at(path: Option<&Path>) -> Resolution`（`None` → `default_path()`；**唯一入口**，`current()` 是它的 `None` 包装）、`read(path)`、`save_current(&LlmConfig)` / `clear_current()`（UI 用）、`save(&Path, &LlmConfig)` / `clear(&Path)`（测试用） | 本地文件 |
 | 网络 | `provider_for(&LlmConfig) -> Result<Box<dyn llm::Provider>>`、`probe(&LlmConfig) -> Result<String, String>` | 是 |
 
-`probe` 的错误**不经过任何 `ConfigProblem` / `OpError`**：它是 `ProviderError` 的 `Display` 或超时文案，
+`probe` 的错误**不经过任何配置类型**：它是 `ProviderError` 的 `Display` 或超时文案，
 与「配置状态」无关（评审四轮 b2）。
 
 **`WorkspaceView` 持一个 `llm_path: Option<PathBuf>`**（`None` = 用 `default_path()`），
@@ -242,18 +249,18 @@ UI 测试注入临时路径后调 `current_at`——否则 `apply_tab` 进设置
 
 ```rust
 pub struct FormValues { pub base_url: String, pub model: String, pub api_key: String }
-/// 空 key + 已有 key → 沿用 `stored.api_key`；空 key + 无旧 key → `OpError::Rejected(EmptyKey)`；
-/// base_url 非法 → `OpError::Rejected(BadBaseUrl)`。**这条注释不能被当成 bug 删掉。**
-pub fn merge_form(form: &FormValues, stored: &ConfigParts) -> Result<LlmConfig, OpError>;
+/// 空 key + 已有 key → 沿用 `stored.api_key`；空 key + 无旧 key → `RejectReason::EmptyKey`；
+/// base_url 非法 → `RejectReason::BadBaseUrl`。**这条注释不能被当成 bug 删掉。**
+pub fn merge_form(form: &FormValues, stored: &ConfigParts) -> Result<LlmConfig, RejectReason>;
 ```
 
 **写入口分两层**（UI 只碰上层，路径解析只有 `default_path()` 一处）：
 
 ```rust
-pub fn save_current(cfg: &LlmConfig) -> Result<(), OpError>;
-pub fn clear_current() -> Result<(), OpError>;          // 文件本来不存在也算 Ok
-pub fn save(path: &Path, cfg: &LlmConfig) -> Result<(), OpError>;   // 只给测试
-pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测试
+pub fn save_current(cfg: &LlmConfig) -> Result<(), WriteError>;
+pub fn clear_current() -> Result<(), WriteError>;          // 文件本来不存在也算 Ok
+pub fn save(path: &Path, cfg: &LlmConfig) -> Result<(), WriteError>;   // 只给测试
+pub fn clear(path: &Path) -> Result<(), WriteError>;                   // 只给测试
 ```
 
 **`save` 的原子写 6 步写死**（不只是写在 §9 风险表里）：
@@ -263,7 +270,7 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 3. 写入后 `file.sync_all()`；
 4. `rename` 覆盖目标；
 5. `rename` 成功后 fsync 父目录；
-6. 任一步失败：删临时文件、返回 `OpError::Write{path, error}`，**目标文件保持原内容**。
+6. 任一步失败：删临时文件、返回 `WriteError`，**目标文件保持原内容**。
 
 **`provider_for` 只能在 tokio runtime 内调用**（`reqwest` 需要 reactor，GPUI executor 不是 tokio；
 `app/mod.rs:469-474` 的注释已写死）。`run_with_llm` 改成调它，构造点仍唯一；`probe` 照抄
@@ -293,14 +300,14 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 | 文件缺字段 | `ConfigProblem::Incomplete{fields}`（一次报全），不回退 env；已解析字段在 `parts` 里，用于回填 |
 | 坏的 JSON 时表单 | **不回填也不清空**：回填规则统一为「进设置页时，`parts` 里有的字段回填，`None` 的字段保留用户当前输入」（上一版「回填」与「不清空」看起来互斥，现在是一条规则） |
 | env 只配了 key / 只配了某一个变量 | env 生效，缺的字段用默认值（§4.2）。缺这条会让存量用户从「能跑」变「未配置」 |
-| env 里的 `UEBERNEON_LLM_BASE_URL` 非法 | `ConfigProblem::BadBaseUrl`，不发起请求。**诚实地说明这是相对今天的小幅收紧**：今天那个值会被直接丢给 reqwest，在请求时才报错 |
+| env 里的 `UEBERNEON_LLM_BASE_URL` 非法 | `ConfigProblem::BadBaseUrl{from: Env("UEBERNEON_LLM_BASE_URL")}`，不发起请求。**这是相对今天的小幅收紧**：今天那个值会被直接丢给 reqwest，在请求时才报错 |
 | 文件缺 `base_url`/`model` 时为什么不用默认值 | 文件由本任务写入、三字段总是齐；缺字段只可能是手改出错，用默认值会把错掩盖成「跑起来了但模型不对」 |
-| 文件里的 `base_url` 非法 | `ConfigProblem::BadBaseUrl`，不回退 env |
-| 保存时 `base_url` 非法 / key 为空且无旧 key | `OpError::Rejected(BadBaseUrl)` / `Rejected(EmptyKey)` |
-| 保存失败（无权限等） | `OpError::Write`；**不动内存状态、不清空表单、不更新来源行**；原文件内容不变 |
-| 清除失败 | `OpError::Write`；界面仍显示旧来源（不假装已清除） |
+| 文件里的 `base_url` 非法 | `ConfigProblem::BadBaseUrl{from: File(path)}`，不回退 env |
+| 保存时 `base_url` 非法 / key 为空且无旧 key | `RejectReason::BadBaseUrl` / `RejectReason::EmptyKey` |
+| 保存失败（无权限等） | `WriteError`；**不动内存状态、不清空表单、不更新来源行**；原文件内容不变 |
+| 清除失败 | `WriteError`；界面仍显示旧来源（不假装已清除） |
 | 清除成功 | 输入框清空（`parts` 全 `None` → 回填规则清空）、来源行回到未配置/env |
-| 测试连接失败 / 超时 | 结果行显示 `probe` 的 `Err(String)`（`ProviderError` 的 `Display` 或超时文案），**不经 `ConfigProblem`/`OpError`**、不改配置、不写盘；10 秒后超时且按钮恢复可用 |
+| 测试连接失败 / 超时 | 结果行显示 `probe` 的 `Err(String)`（`ProviderError` 的 `Display` 或超时文案），**不经任何配置类型**、不改配置、不写盘；10 秒后超时且按钮恢复可用 |
 | 0600 设置失败（非 unix） | 打日志继续；`cfg(unix)` 之外不假装修好（§9） |
 | 别处改了文件（手改 / 另一个窗口） | 来源行在**下一次动作**时刷新；表单在**下次进入设置页**时回填（§4.5）。本轮不做文件监听与跨窗口广播 |
 
@@ -314,7 +321,7 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
  ├ 接口地址     [ https://api.openai.com/v1            ]
  ├ 模型         [ gpt-4o-mini                          ]
  ├ API Key      [ ••••••••••••  ]  👁   占位符：已保存 sk-…4f2a，留空表示不修改
- └              [测试连接] [保存] [清除配置]      OpError::message / probe 的 Err(String) / 模型回话在右侧
+ └              [测试连接] [保存] [清除配置]      WriteError / RejectReason / probe 的 Err(String) / 模型回话在右侧
 ```
 
 - **回填规则只有一条**（所有入口共用）：`parts` 里 `Some` 的字段 → 写入输入框；
@@ -337,8 +344,8 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 
   | 时机 | 做什么 | 有没有 window |
   |---|---|---|
-  | `WorkspaceView::new` | `self.llm = current_at(self.llm_path)`；按 `parts` 建三个 `InputState` 的初值（`default_value`） | 有（构造参数） |
-  | **进入设置页** | **收口在 `apply_tab` 的 `TabKind::Settings` 分支**（`shell/mod.rs:699-713` 现在是空分支）：`self.llm = current_at(self.llm_path)` + 按回填规则填三个输入框 | **有** —— `apply_tab(&mut self, ix, window, cx)` |
+  | `WorkspaceView::new` | `self.llm = current_at(self.llm_path.as_deref())`；按 `parts` 建三个 `InputState` 的初值（`default_value`） | 有（构造参数） |
+  | **进入设置页** | **收口在 `apply_tab` 的 `TabKind::Settings` 分支**（`shell/mod.rs:699-713` 现在是空分支）：`self.llm = current_at(self.llm_path.as_deref())` + 按回填规则填三个输入框 | **有** —— `apply_tab(&mut self, ix, window, cx)` |
   | 保存 / 清除（点击回调） | `merge_form` → `save_current`/`clear_current` → `self.llm = current_at(..)` → 按回填规则刷 | 有 |
   | 5 个 LLM 动作点 | 只 `self.llm = current_at(..)`（更新来源行），**不碰输入框** | 无（因此不碰） |
   | 渲染 | 只读 `self.llm`，**不读盘** | —— |
@@ -373,7 +380,7 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 |---|---|---|
 | 1 | `docs(scope)`: 本文件 + 评审报告 | 本文件、`docs/reviews/2026-11-12-llm-settings-plan.md` |
 | 2 | `refactor(desktop)`: `LlmConfig` 搬到 `apps/desktop/src/app/llm.rs`；`current()` 只读 env（含 §4.2 的默认值与空值语义），`FileRead::Missing` 恒等；手写 `Debug` 打码；6 读 5 写点改为 `llm::current()` / `describe()` | 测试 1-3（§7）；`rg LlmConfig crates/` 零命中；**M0(a)(b)** 手动验 env 的三个变量与两种 key 来源仍生效 |
-| 3 | `feat(desktop)`: 文件配置（`default_path` / `read` / `save_current` / `clear_current`）+ 优先级 + 0600 + 原子写 + `ConfigProblem` / `OpError` | 测试 4-13 |
+| 3 | `feat(desktop)`: 文件配置（`default_path` / `read` / `save_current` / `clear_current`）+ 优先级 + 0600 + 原子写 + `ConfigProblem` / `WriteError` / `RejectReason` | 测试 4-13 |
 | 4 | `feat(desktop)`: `provider_for` 抽取 + `probe`（`probe_request()` + 10s 超时） | 测试 14 |
 | 5 | `feat(desktop)`: 设置页表单（`masked(true)`）+ 三动作 + `probe_task` + 来源展示 + 进页刷新 | §8 手动清单 |
 | 6 | `docs`: 同步 `README.md` / `docs/prd-v1-alignment.md` / `AGENTS.md` | 见 §10 |
@@ -418,7 +425,9 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 | # | 测试 | 步骤 |
 |---|---|---|
 | 1 | `env_only_matches_today`（走 `EnvView::from_pairs`：只有 key → 默认 base_url/model；只有 `UEBERNEON_LLM_BASE_URL` → 默认 model；只有 `UEBERNEON_LLM_MODEL` → 默认 base_url。三条断言就是 `scan.rs:46-56` 的三种组合） | 2 |
-| 2 | `describe_names_the_env_variable`（断言变量名，不是中文句子） | 2 |
+| 2 | `describe_names_the_env_variable`（断言 `source == ConfigSource::Env(KeyOrigin::UeberneonEnv)`，
+   并断言 `KeyOrigin::var_name()` 返回 `"UEBERNEON_LLM_API_KEY"`；**不靠 `describe()` 的文案**——
+   来源行里 env 情形只有一个「环境变量」字样，文案里本来就没有变量名） | 2 |
 | 3 | `debug_redacts_the_key`（`format!("{cfg:?}")` 不含原 key，含 `sk-…` 形式） | 2 |
 | 4 | `file_config_wins_over_environment` | 3 |
 | 5 | `missing_file_falls_back_to_environment` | 3 |
@@ -426,11 +435,11 @@ pub fn clear(path: &Path) -> Result<(), OpError>;                   // 只给测
 | 7 | `incomplete_file_reports_all_missing_fields`（一次报全，`ConfigProblem::Incomplete.fields`） | 3 |
 | 8 | `incomplete_file_still_backfills_from_parts`（`resolve(Loaded{parts}).parts` 有效） | 3 |
 | 9 | `ignored_lists_the_env_vars_actually_set`（文件生效 + 只设了 `UEBERNEON_LLM_MODEL` → `ignored == ["UEBERNEON_LLM_MODEL"]`，后缀出现；未设置的不出现） | 3 |
-| 9b | `env_bad_base_url_is_reported`（`UEBERNEON_LLM_BASE_URL=foo` → `ConfigProblem::BadBaseUrl`，不发请求） | 3 |
+| 9b | `env_bad_base_url_is_reported`（`UEBERNEON_LLM_BASE_URL=foo` → `ConfigProblem::BadBaseUrl{from: Env(_)}`，不发请求） | 3 |
 | 10 | `save_then_read_roundtrips`；`saved_file_is_0600`（`#[cfg(unix)]`：`mode() & 0o777 == 0o600`） | 3 |
 | 11 | `save_failure_leaves_the_original_intact_and_returns_write_error` | 3 |
 | 12 | `clear_returns_ok_and_read_becomes_missing`（并断言之后的 `parts` 全 `None`：回填规则因此清空输入框） | 3 |
-| 13 | `merge_form` 三条：空 key + 旧 key → 沿用；空 key + 无旧 key → `OpError::Rejected(EmptyKey)`；非法 base_url → `OpError::Rejected(BadBaseUrl)` | 3 |
+| 13 | `merge_form` 三条：空 key + 旧 key → 沿用；空 key + 无旧 key → `RejectReason::EmptyKey`；非法 base_url → `RejectReason::BadBaseUrl` | 3 |
 | 14 | `probe_request_is_small_and_well_formed`（`messages` 非空、`tools` 空、`max_tokens` 有上界；**不断言 model**） | 4 |
 | 15 | `default_path_refuses_without_home`；`base_url_is_trimmed_and_must_be_http` | 3 |
 
@@ -466,7 +475,7 @@ cargo check -p ueberneon          # 旧代码回归（本任务不动 src/）
 - **M8** 「清除配置」→ 来源行回到未配置（env 存在则显示环境变量来源），**三个输入框同时清空**。
 - **M9 打码**：填 key 时输入框显示圆点，点眼睛才显示。
 - **M10 超时**：接口地址填 `https://10.255.255.1/v1` → 约 10 秒后返回超时文案，按钮恢复可用。
-- **M11 保存失败**：`chmod 0444 ~/.ueberneon/llm.json` 后点保存 → 显示 `OpError::Write` 的文案、表单内容与来源行不变；`chmod 0644` 复原后可保存成功。
+- **M11 保存失败**：`chmod 0444 ~/.ueberneon/llm.json` 后点保存 → 显示 `WriteError` 的文案、表单内容与来源行不变；`chmod 0644` 复原后可保存成功。
 
 ## 9. 风险与回滚
 
@@ -591,4 +600,16 @@ cargo check -p ueberneon          # 旧代码回归（本任务不动 src/）
 | 2 | concern | `Problem` 一个枚举同时服务两个值域仍然含混 → **拆成两个类型**：`ConfigProblem`（只进 `Resolution`，`short()`）与 `OpError`（只作 `Result` 的 `Err`，`message()`）。「哪类错误能进 `Resolution`」变成编译器保证，不再靠注释+测试守一条容易漂移的不变量 |
 | 3 | concern | §4.4 补 `UEBERNEON_LLM_BASE_URL` 非法的行为，并**诚实标注这是相对今天的小幅收紧** |
 | 4 | suggestion | 清除成功后表单清空：写进 §4.4，测试 12 断言 `parts` 全 `None` |
-| 5 | suggestion | `llm_path` + `current_at(&Path)` 隔离 UI 测试与真实 `$HOME`（§4.3 + §6） |
+| 5 | suggestion | `llm_path` + `current_at(Option<&Path>)` 隔离 UI 测试与真实 `$HOME`（§4.3 + §6） |
+
+### 第六轮（本轮，收口）
+
+评审结论：**0 blocker**。以下 5 条已落地：
+
+| # | 级别 | 处理 |
+|---|---|---|
+| 1 | concern | `source: Env(_)` 时 `ignored` 强制为空，并写明代价（两个 key 变量同时存在时，被覆盖的那个不报告） |
+| 2 | concern | 测试 2 不再试图从文案里断言变量名，改为断言 `ConfigSource::Env(KeyOrigin::UeberneonEnv)` + `KeyOrigin::var_name()` |
+| 3 | concern | `ConfigProblem::BadBaseUrl { value, from: BadUrlFrom }`（`File(path)` / `Env(变量名)`）：否则用户不知道去改 `llm.json` 还是 `.zshrc` |
+| 4 | suggestion | 把一个 `OpError` 拆成 `WriteError`（只给 save/clear）与 `RejectReason`（只给 `merge_form`），消掉永不可达的分支 |
+| 5 | suggestion | `current_at(path: Option<&Path>)` 统一签名；`current()` 退化成它的 `None` 包装，`default_path()` 依旧只有一处调用 |
