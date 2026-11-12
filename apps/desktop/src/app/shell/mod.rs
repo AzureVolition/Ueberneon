@@ -1016,6 +1016,9 @@ impl WorkspaceView {
             .child(self.status_bar(cx))
             .child(self.command_palette(window, cx))
             .child(self.import_dialog(window, cx))
+            // 模型编辑器用视图内覆盖层（视觉上是 modal）：OS 级 dialog 需要窗口根是
+            // `Root`，而 ui_tests 的窗口没有，见变更文档 §5.3。
+            .child(super::pages::settings::editor_overlay(self, cx))
             .into_any_element()
     }
 

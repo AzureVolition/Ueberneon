@@ -10,12 +10,6 @@
 //! - **文件存在即为权威**：env 优先会让 `.zshrc` 里一个陈年 `OPENAI_API_KEY`
 //!   在用户填完设置页之后静默压过它——「配了不生效」正是这次要修的病。
 //!
-// 设置页的三个页签（Providers / Models / Task Routing）与阅读器翻译动作还在后面两个
-// commit 里接上：`level_name` / `level_for` / `Capability::ALL` / `Protocol::label` /
-// `Model::label` / `Draft::{model_mut,models_of,models_with}` / `Loaded.read` /
-// `resolve_translation` 目前没有读者。**UI 接完必须删掉这行 allow**。
-#![allow(dead_code)]
-
 //! 这一层只做「解析出配置」「说清为什么没有」「安全地写回」。真正发请求的是
 //! [`provider_for`]，它必须在 tokio runtime 内调用（`reqwest` 需要 reactor，
 //! GPUI 的 executor 不是 tokio）。
@@ -1105,10 +1099,6 @@ impl Draft {
 
     pub fn model_mut(&mut self, id: &str) -> Option<&mut Model> {
         self.models.iter_mut().find(|m| m.id == id)
-    }
-
-    pub fn models_of<'a>(&'a self, provider: &'a str) -> impl Iterator<Item = &'a Model> + 'a {
-        self.models.iter().filter(move |m| m.provider == provider)
     }
 
     /// 带某能力的、启用中的模型（界面过滤用）。

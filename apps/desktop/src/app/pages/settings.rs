@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::shell::WorkspacePage;
-use super::super::{PageMode, WorkspaceView};
+use super::super::{ModelEditor, ModelTab, PageMode, WorkspaceView};
 use crate::app::model;
 use crate::app::theme::{self, DesignTokens as _};
 
@@ -322,15 +322,13 @@ fn row(
         .into_any_element()
 }
 
-/// 模型配置：来源行 + 三个输入框 + 三个动作。
+/// 模型配置区：三个页签（Providers / Models / Task Routing）+ 底部保存。
 ///
-/// 三个输入框的初值与刷新由 `WorkspaceView::apply_model_parts` 负责（那需要
-/// `&mut Window`），这里只管摆放。
+/// 只负责画与取字符串：解析、校验、迁移、写盘都在 [`crate::app::model`]。
 fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let t = theme.clone();
     let busy = view.llm_busy;
-    let purpose = view.llm_task;
 
     let result = match view.llm_result.clone() {
         None => div().into_any_element(),
@@ -346,47 +344,26 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
             .into_any_element(),
     };
 
+    let body = match view.llm_tab {
+        ModelTab::Providers => providers_tab(view, cx),
+        ModelTab::Models => models_tab(view, cx),
+        ModelTab::Routing => routing_tab(view, cx),
+    };
+
     v_flex()
         .w_full()
-        .border_b_1()
-        .border_color(theme.border)
         .child(row(
             "来源",
             format!(
-                "对话 {} / 后台抽取 {}",
+                "对话 {} ／ 后台抽取 {}",
                 view.llm_fast.describe(),
                 view.llm_advanced.describe()
             ),
             div().into_any_element(),
             &t,
         ))
-        .child(purpose_rows(view, cx))
-        .child(input_row("用途模型（当前用途）", &view.llm_model, &t))
-        .child(provider_row(view, cx))
-        .child(input_row("名称", &view.llm_label_input, &t))
-        .child(input_row("接口地址", &view.llm_base_url, &t))
-        .child(
-            h_flex()
-                .w_full()
-                .px_4()
-                .py_3()
-                .gap_4()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().w(px(120.)).text_sm().child("API Key"))
-                .child(
-                    div().flex_1().child(
-                        // 遮罩在 InputState 上开（`.masked(true)`）；这里的 content_type
-                        // 只给无障碍与密码管理器一个语义提示，不改变渲染。
-                        Input::new(&view.llm_api_key)
-                            .small()
-                            .content_type(InputContentType::Password)
-                            .mask_toggle(),
-                    ),
-                ),
-        )
-        .child(model_list(view, cx))
+        .child(tab_bar(view, cx))
+        .child(body)
         .child(
             h_flex()
                 .w_full()
@@ -394,14 +371,6 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                 .py_3()
                 .gap_2()
                 .items_center()
-                .child(
-                    Button::new("model-probe")
-                        .small()
-                        .outline()
-                        .label(if busy { "测试中…" } else { "测试连接" })
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.probe_model(cx, purpose))),
-                )
                 .child(
                     Button::new("model-save")
                         .small()
@@ -413,7 +382,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                     Button::new("model-clear")
                         .small()
                         .outline()
-                        .label("清除配置")
+                        .label("清除全部配置")
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| this.clear_model(window, cx))),
                 )
@@ -423,153 +392,125 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         .into_any_element()
 }
 
-/// 模型列表：`获取模型` 拉到的 id 做成可点按钮，点一个就填进「用途模型」。
-///
-/// 不用下拉组件：文本框始终可编辑，所以「优先选列表 / 保留手填 / 随时切换」
-/// 是同一个控件天然满足的，不需要显式模式开关。
-fn model_list(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn tab_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let busy = view.llm_busy;
-
-    let mut header = h_flex()
+    let tabs = [
+        (ModelTab::Providers, "Providers"),
+        (ModelTab::Models, "Models"),
+        (ModelTab::Routing, "Task Routing"),
+    ];
+    let mut bar = h_flex()
         .w_full()
         .px_4()
-        .py_3()
-        .gap_2()
-        .items_center()
+        .gap_1()
         .border_b_1()
-        .border_color(theme.border)
-        .child(div().w(px(120.)).text_sm().child("模型列表"))
-        .child(
-            Button::new("models-fetch")
+        .border_color(theme.border);
+    for (tab, label) in tabs {
+        bar = bar.child(
+            Button::new(SharedString::from(format!("model-tab-{label}")))
                 .small()
                 .outline()
-                .label(if busy { "获取中…" } else { "获取模型" })
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))),
-        );
-
-    if let Some(error) = &view.llm_models_error {
-        header = header.child(
-            div()
-                .flex_1()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(format!("{error}（可以手动填写模型名）")),
-        );
-        return v_flex().w_full().child(header).into_any_element();
-    }
-
-    if view.llm_models.is_empty() {
-        return v_flex()
-            .w_full()
-            .child(
-                header.child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("还没拉取；也可以在「用途模型」里直接手填"),
-                ),
-            )
-            .into_any_element();
-    }
-
-    // 每行 8 个：`/models` 可能有几十个，单行会溢出到窗口外。
-    const PER_ROW: usize = 8;
-    let mut grid = v_flex().w_full().px_4().pb_3().gap_1();
-    if view.llm_models_dropped > 0 {
-        grid = grid.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "仅显示前 {} 个，还有 {} 个未显示",
-                    view.llm_models.len(),
-                    view.llm_models_dropped
-                )),
+                .label(label)
+                .toggled(view.llm_tab == tab)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_model_tab(tab, cx))),
         );
     }
-    for chunk in view.llm_models.chunks(PER_ROW) {
-        let mut row = h_flex().w_full().gap_1();
-        for model in chunk {
-            let id = model.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("model-pick-{model}")))
-                    .small()
-                    .outline()
-                    .label(model.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick_model(id.clone(), window, cx)
-                    })),
-            );
-        }
-        grid = grid.child(row);
-    }
+    bar.into_any_element()
+}
 
-    v_flex()
-        .w_full()
-        .child(header)
-        .child(grid)
+/// 状态徽标：有 key 且启用 = Connected，否则说清缺什么。
+fn provider_status(provider: &model::Provider, theme: &Theme) -> AnyElement {
+    let (text, color) = if !provider.enabled {
+        ("Disabled", theme.muted_foreground)
+    } else if provider.configured() {
+        ("Connected", theme.green)
+    } else {
+        ("No API Key", theme.warning)
+    };
+    div()
+        .text_xs()
+        .text_color(color)
+        .child(format!("[{text}]"))
         .into_any_element()
 }
 
-/// 两档任务各自的「当前 provider · 模型」，以及「在编辑哪一档」。
-///
-/// 任务行**只驱动用途模型框**，不碰 provider 的三个输入框：否则「刚粘完 key
-/// （框里为空 = 不修改）就点了任务档」会把粘好的 key 静默抹掉。
-fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn providers_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let mut block = v_flex().w_full();
-
-    for level in model::TaskLevel::ALL {
-        let task = view.llm_draft.task(level);
-        let current = match task
-            .primary
-            .as_deref()
-            .and_then(|id| view.llm_draft.model(id))
-        {
-            Some(model) => format!(
-                "{} · {}",
-                view.llm_draft.provider_name_of(model),
-                model.api_name
+    let mut block = v_flex().w_full().px_4().py_3().gap_2().child(
+        h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("一个 Provider 可以关联多个模型。"),
+            )
+            .child(
+                Button::new("provider-add")
+                    .small()
+                    .label("＋ 新增 Provider")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_provider_editor(None, window, cx)
+                    })),
             ),
-            None => "未配置".to_string(),
-        };
-        let active = view.llm_task == level;
+    );
+
+    if view.llm_draft.providers.is_empty() {
+        block = block.child(
+            div()
+                .p_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("还没有 Provider，点「＋ 新增 Provider」开始。"),
+        );
+        return block.into_any_element();
+    }
+
+    for provider in &view.llm_draft.providers {
+        let id = provider.id.clone();
+        let edit_id = provider.id.clone();
         block = block.child(
             h_flex()
                 .w_full()
-                .px_4()
-                .py_3()
-                .gap_4()
+                .px_3()
+                .py_2()
+                .gap_3()
                 .items_center()
-                .border_b_1()
+                .rounded(px(8.))
+                .border_1()
                 .border_color(theme.border)
-                .child(div().w(px(120.)).text_sm().child(level.label()))
+                .child(div().text_sm().font_semibold().child(provider.name.clone()))
                 .child(
                     div()
                         .flex_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(current),
+                        .child(format!(
+                            "{} · {}",
+                            provider.protocol.label(),
+                            provider.base_url
+                        )),
+                )
+                .child(provider_status(provider, &theme))
+                .child(
+                    Button::new(SharedString::from(format!("provider-edit-{id}")))
+                        .small()
+                        .outline()
+                        .label("编辑")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_provider_editor(Some(edit_id.clone()), window, cx)
+                        })),
                 )
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "level-{}",
-                        if active { "fast" } else { "advanced" }
-                    )))
-                    .small()
-                    .outline()
-                    .label(if active {
-                        "正在编辑"
-                    } else {
-                        "改这一档"
-                    })
-                    .toggled(active)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_task(level, window, cx)),
-                    ),
+                    Button::new(SharedString::from(format!("provider-del-{id}")))
+                        .small()
+                        .outline()
+                        .label("删除")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_provider_by_id(id.clone(), window, cx)
+                        })),
                 ),
         );
     }
@@ -577,74 +518,526 @@ fn purpose_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
     block.into_any_element()
 }
 
-/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。/// provider 选择：按钮行（当前项高亮）+ 新增 / 删除。
-///
-/// 不用下拉组件：provider 是个位数，按钮行同时表达「有哪几个」与「当前在编辑哪个」，
-/// 也省掉一套 popup 状态机。
-fn provider_row(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let mut row = h_flex()
-        .w_full()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .items_center()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().w(px(120.)).text_sm().child("Provider"));
+    let busy = view.llm_busy;
 
-    if view.llm_draft.providers.is_empty() {
-        row = row.child(
+    let mut block = v_flex().w_full().px_4().py_3().gap_2().child(
+        h_flex()
+            .w_full()
+            .gap_2()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("模型是独立实体：任务路由从这里挑。标签决定它能被用在哪里。"),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("model-add")
+                            .small()
+                            .label("＋ 新增 Model")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_model_editor(None, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("models-fetch")
+                            .small()
+                            .outline()
+                            .label(if busy {
+                                "获取中…"
+                            } else {
+                                "从服务拉取"
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))),
+                    ),
+            ),
+    );
+
+    if let Some(error) = &view.llm_models_error {
+        block = block.child(
+            div()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(format!("拉取失败：{error}（可以直接手填模型 ID）")),
+        );
+    }
+    if !view.llm_models.is_empty() {
+        let mut grid = v_flex().w_full().gap_1();
+        if view.llm_models_dropped > 0 {
+            grid = grid.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "仅显示前 {} 个，还有 {} 个未显示",
+                        view.llm_models.len(),
+                        view.llm_models_dropped
+                    )),
+            );
+        }
+        for chunk in view.llm_models.chunks(6) {
+            let mut row = h_flex().w_full().gap_1();
+            for id in chunk {
+                let model_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("fetched-{id}")))
+                        .small()
+                        .outline()
+                        .label(id.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_fetched_model(model_id.clone(), window, cx)
+                        })),
+                );
+            }
+            grid = grid.child(row);
+        }
+        block = block.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("还没有服务，点「+ 新增」开始"),
+                .child("点一个 id 就把它加到当前 Provider 下（能力默认 chat，可再编辑）"),
         );
+        block = block.child(grid);
     }
 
-    for provider in &view.llm_draft.providers {
-        let id = provider.id.clone();
-        let selected = view.llm_draft.selected_provider.as_deref() == Some(provider.id.as_str());
-        row = row.child(
-            Button::new(SharedString::from(format!("provider-{}", provider.id)))
-                .small()
-                .outline()
-                .label(provider.name.clone())
-                .toggled(selected)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_provider(id.clone(), window, cx)
-                })),
+    if view.llm_draft.models.is_empty() {
+        block = block.child(
+            div()
+                .p_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("还没有模型。"),
         );
+        return block.into_any_element();
     }
 
-    row.child(
-        Button::new("provider-add")
-            .small()
-            .outline()
-            .label("+ 新增")
-            .on_click(cx.listener(|this, _, window, cx| this.add_provider(window, cx))),
-    )
-    .child(
-        Button::new("provider-delete")
-            .small()
-            .outline()
-            .label("删除")
-            .disabled(view.llm_draft.selected_provider.is_none())
-            .on_click(cx.listener(|this, _, window, cx| this.delete_provider(window, cx))),
-    )
-    .into_any_element()
+    for m in &view.llm_draft.models {
+        let id = m.id.clone();
+        let edit_id = m.id.clone();
+        let mut tags = h_flex().gap_1();
+        for cap in &m.capabilities {
+            tags = tags.child(
+                div()
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(theme.surface_secondary())
+                    .text_xs()
+                    .text_color(theme.blue)
+                    .child(cap.label()),
+            );
+        }
+        block =
+            block.child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_0p5()
+                            .child(div().text_sm().child(m.label().to_string()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
+                            )),
+                    )
+                    .child(tags)
+                    .child(
+                        Button::new(SharedString::from(format!("model-edit-{id}")))
+                            .small()
+                            .outline()
+                            .label("编辑")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_model_editor(Some(edit_id.clone()), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("model-del-{id}")))
+                            .small()
+                            .outline()
+                            .label("删除")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.delete_model(id.clone(), cx)
+                                }),
+                            ),
+                    ),
+            );
+    }
+
+    block.into_any_element()
+}
+
+fn model_label(view: &WorkspaceView, id: Option<&String>) -> String {
+    id.and_then(|id| view.llm_draft.model(id))
+        .map(|m| format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name))
+        .unwrap_or_else(|| "未选择".to_string())
+}
+
+fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let busy = view.llm_busy;
+    let mut block = v_flex().w_full().px_4().py_3().gap_3();
+
+    for level in model::TaskLevel::ALL {
+        let task = view.llm_draft.task(level);
+        let mut card =
+            v_flex()
+                .w_full()
+                .p_3()
+                .gap_2()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .child(div().text_sm().font_semibold().child(level.level_name()))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    match level {
+                                        model::TaskLevel::Fast => "对话（ask）：要快、便宜",
+                                        model::TaskLevel::Advanced => {
+                                            "扫描 / 深挖 / 学习计划：要稳、上下文长"
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "task-verify-{}",
+                                        level.label()
+                                    )))
+                                    .small()
+                                    .outline()
+                                    .label("测试连接")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.verify_task(level, cx)
+                                    }))
+                                    .into_any_element(),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "task-toggle-{}",
+                                        level.label()
+                                    )))
+                                    .small()
+                                    .outline()
+                                    .label(if task.enabled {
+                                        "已启用"
+                                    } else {
+                                        "已停用"
+                                    })
+                                    .toggled(task.enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_task_enabled(level, !task.enabled, cx)
+                                    })),
+                                ),
+                        ),
+                );
+
+        // 主模型：只列带 chat 的模型
+        card = card.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "主模型 · 当前 {}",
+                    model_label(view, task.primary.as_ref())
+                )),
+        );
+        let chat_models: Vec<(String, String)> = view
+            .llm_draft
+            .models_with(model::Capability::Chat)
+            .into_iter()
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
+                )
+            })
+            .collect();
+        if chat_models.is_empty() {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child("先在 Models 里加一个带 chat 能力的模型"),
+            );
+        } else {
+            let mut row = h_flex().gap_1();
+            for (id, label) in chat_models {
+                let picked = task.primary.as_deref() == Some(id.as_str());
+                let model_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("task-{}-{id}", level.label())))
+                        .small()
+                        .outline()
+                        .label(label)
+                        .toggled(picked)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_task_primary(level, model_id.clone(), cx)
+                        })),
+                );
+            }
+            card = card.child(row);
+        }
+
+        // 翻译模型：只列带 translation 的模型
+        card = card.child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "翻译模型 · 当前 {}",
+                            model_label(view, task.translation.as_ref())
+                        )),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "translate-toggle-{}",
+                        level.label()
+                    )))
+                    .xsmall()
+                    .outline()
+                    .label(if task.translation_enabled {
+                        "翻译已开"
+                    } else {
+                        "翻译已关"
+                    })
+                    .toggled(task.translation_enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_task_translation_enabled(level, !task.translation_enabled, cx)
+                    })),
+                ),
+        );
+        let translation_models: Vec<(String, String)> = view
+            .llm_draft
+            .models_with(model::Capability::Translation)
+            .into_iter()
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
+                )
+            })
+            .collect();
+        if translation_models.is_empty() {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("没有带 translation 能力的模型（编辑模型勾上 translation 即可）"),
+            );
+        } else {
+            let mut row = h_flex().gap_1();
+            for (id, label) in translation_models {
+                let picked = task.translation.as_deref() == Some(id.as_str());
+                let model_id = id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!(
+                        "task-tr-{}-{id}",
+                        level.label()
+                    )))
+                    .small()
+                    .outline()
+                    .label(label)
+                    .toggled(picked)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_task_translation(level, model_id.clone(), cx)
+                    })),
+                );
+            }
+            card = card.child(row);
+        }
+
+        block = block.child(card);
+    }
+
+    block
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("主模型与翻译模型相互独立；改完记得点底部「保存」写盘。"),
+        )
+        .into_any_element()
+}
+
+/// 覆盖层：新增/编辑 Provider 与 Model。
+///
+/// 视觉上是 modal（遮罩 + 居中卡片），实现上挂在 `render_shell` 的 relative 容器里——
+/// 用 OS 级 dialog 需要窗口根是 `Root`，而 ui_tests 的窗口没有（见变更文档 §5.3）。
+pub(in crate::app) fn editor_overlay(
+    view: &WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(editor) = view.llm_editor else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let t = theme.clone();
+
+    let title = match (editor, &view.llm_edit_id) {
+        (ModelEditor::Provider, None) => "新增 Provider",
+        (ModelEditor::Provider, Some(_)) => "编辑 Provider",
+        (ModelEditor::Model, None) => "新增 Model",
+        (ModelEditor::Model, Some(_)) => "编辑 Model",
+    };
+
+    let fields = match editor {
+        ModelEditor::Provider => v_flex()
+            .w_full()
+            .gap_2()
+            .child(input_row("名称", &view.llm_label_input, &t))
+            .child(input_row("接口地址", &view.llm_base_url, &t))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .child(div().w(px(96.)).text_xs().child("API Key"))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&view.llm_api_key)
+                                .small()
+                                .content_type(InputContentType::Password)
+                                .mask_toggle(),
+                        ),
+                    ),
+            )
+            .into_any_element(),
+        ModelEditor::Model => {
+            let mut body = v_flex().w_full().gap_2();
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .child(div().w(px(96.)).text_xs().child("Provider"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                view.llm_draft
+                                    .selected()
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| "先在 Providers 里选一个".to_string()),
+                            ),
+                    ),
+            );
+            body = body
+                .child(input_row("模型 ID", &view.llm_model_api, &t))
+                .child(input_row("显示名", &view.llm_model_display, &t));
+            let mut caps = h_flex().gap_1();
+            for cap in model::Capability::ALL {
+                let picked = view.llm_model_caps.contains(&cap);
+                caps = caps.child(
+                    Button::new(SharedString::from(format!("cap-{}", cap.label())))
+                        .small()
+                        .outline()
+                        .label(cap.label())
+                        .toggled(picked)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_capability(cap, cx)),
+                        ),
+                );
+            }
+            body.child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .child(div().w(px(96.)).text_xs().child("能力"))
+                    .child(caps),
+            )
+            .into_any_element()
+        }
+    };
+
+    div()
+        .id("model-editor-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .bg(gpui::rgba(0x00000066))
+        .occlude()
+        .on_click(cx.listener(|this, _, _, cx| this.close_model_editor(cx)))
+        .child(
+            div()
+                .id("model-editor-card")
+                .w(px(520.))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .rounded(px(12.))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                // 卡片自己吃掉点击，避免点输入框就把遮罩关掉。
+                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                .child(div().text_base().font_semibold().child(title.to_string()))
+                .child(fields)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("editor-cancel")
+                                .small()
+                                .outline()
+                                .label("取消")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.close_model_editor(cx)),
+                                ),
+                        )
+                        .child(Button::new("editor-commit").small().label("确定").on_click(
+                            cx.listener(|this, _, window, cx| this.commit_editor(window, cx)),
+                        )),
+                ),
+        )
+        .into_any_element()
 }
 
 fn input_row(label: &'static str, input: &Entity<InputState>, theme: &Theme) -> AnyElement {
     h_flex()
         .w_full()
-        .px_4()
-        .py_3()
-        .gap_4()
+        .gap_3()
         .items_center()
         .border_b_1()
         .border_color(theme.border)
-        .child(div().w(px(120.)).text_sm().child(label))
+        .pb_1()
+        .child(div().w(px(96.)).text_xs().child(label))
         .child(div().flex_1().child(Input::new(input).small()))
         .into_any_element()
 }
