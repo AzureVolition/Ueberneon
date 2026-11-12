@@ -223,12 +223,6 @@ pub enum ConfigProblem {
     TaskDisabled {
         level: TaskLevel,
     },
-    /// 模型能力不对（主模型要 chat，翻译要 translation）。
-    CapabilityMismatch {
-        level: TaskLevel,
-        model: String,
-        need: &'static str,
-    },
     /// 翻译模型没配。
     NoTranslationModel,
 }
@@ -257,9 +251,6 @@ impl ConfigProblem {
             }
             Self::ProviderUnusable { level, label, why } => {
                 format!("{}：{}（{why}）", level.label(), label)
-            }
-            Self::CapabilityMismatch { level, model, need } => {
-                format!("{}：{model} 不具备 {need} 能力", level.label())
             }
             Self::NoTranslationModel => {
                 "未配置翻译模型（在「任务路由」里选一个带 translation 的模型）".to_string()
@@ -784,15 +775,21 @@ use std::collections::BTreeMap;
 pub enum TaskLevel {
     Fast,
     Advanced,
+    /// 翻译。**独立一档**：它有自己的模型，不是挂在别的档上的属性。
+    Translate,
 }
 
 impl TaskLevel {
-    pub const ALL: [TaskLevel; 2] = [TaskLevel::Fast, TaskLevel::Advanced];
+    pub const ALL: [TaskLevel; 3] = [TaskLevel::Fast, TaskLevel::Advanced, TaskLevel::Translate];
+
+    /// 真正干活的两档（翻译单独算，不算「漏配就丢 env 兜底」）。
+    pub const WORK: [TaskLevel; 2] = [TaskLevel::Fast, TaskLevel::Advanced];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Fast => "对话",
             Self::Advanced => "后台抽取",
+            Self::Translate => "翻译",
         }
     }
 
@@ -800,6 +797,7 @@ impl TaskLevel {
         match self {
             Self::Fast => "Level 1 · Fast",
             Self::Advanced => "Level 2 · Advanced",
+            Self::Translate => "Level 3 · Translate",
         }
     }
 }
@@ -819,39 +817,6 @@ pub fn level_for(action: LlmAction) -> TaskLevel {
         LlmAction::Ask => TaskLevel::Fast,
         LlmAction::Scan | LlmAction::Deepen | LlmAction::Plan | LlmAction::DeepCurate => {
             TaskLevel::Advanced
-        }
-    }
-}
-
-/// 模型能力。用它来过滤可选模型：主模型必须 `chat`，翻译必须 `translation`。
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Capability {
-    Chat,
-    Reasoning,
-    Translation,
-    Embedding,
-    Reranking,
-}
-
-impl Capability {
-    pub const ALL: [Capability; 5] = [
-        Capability::Chat,
-        Capability::Reasoning,
-        Capability::Translation,
-        Capability::Embedding,
-        Capability::Reranking,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Chat => "chat",
-            Self::Reasoning => "reasoning",
-            Self::Translation => "translation",
-            Self::Embedding => "embedding",
-            Self::Reranking => "reranking",
         }
     }
 }
@@ -882,10 +847,6 @@ impl Protocol {
 
 fn default_true() -> bool {
     true
-}
-
-fn default_capabilities() -> Vec<Capability> {
-    vec![Capability::Chat]
 }
 
 /// 一个服务端点。
@@ -944,26 +905,19 @@ pub struct Model {
     pub api_name: String,
     #[serde(default)]
     pub display_name: String,
-    #[serde(default = "default_capabilities")]
-    pub capabilities: Vec<Capability>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
 impl Model {
-    pub fn new(provider: &str, api_name: &str, capabilities: Vec<Capability>) -> Self {
+    pub fn new(provider: &str, api_name: &str) -> Self {
         Self {
             id: ueberneon_storage::Store::next_id("m"),
             provider: provider.to_string(),
             api_name: api_name.to_string(),
             display_name: api_name.to_string(),
-            capabilities,
             enabled: true,
         }
-    }
-
-    pub fn has(&self, capability: Capability) -> bool {
-        self.capabilities.contains(&capability)
     }
 
     /// 界面上显示的名字：显示名优先，否则就是 API 名。
@@ -983,9 +937,6 @@ pub struct TaskRoute {
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub primary: Option<String>,
-    pub translation: Option<String>,
-    /// 默认 **false**：迁移过来的老配置不该因为有了翻译模型就开始烧 token。
-    pub translation_enabled: bool,
 }
 
 impl Default for TaskRoute {
@@ -1001,8 +952,6 @@ impl TaskRoute {
         Self {
             enabled: true,
             primary: None,
-            translation: None,
-            translation_enabled: false,
         }
     }
 }
@@ -1101,14 +1050,6 @@ impl Draft {
         self.models.iter_mut().find(|m| m.id == id)
     }
 
-    /// 带某能力的、启用中的模型（界面过滤用）。
-    pub fn models_with(&self, capability: Capability) -> Vec<&Model> {
-        self.models
-            .iter()
-            .filter(|m| m.enabled && m.has(capability))
-            .collect()
-    }
-
     /// 某模型所属 provider 的名字（列表里显示 `OpenAI / gpt-4o-mini`）。
     pub fn provider_name_of(&self, model: &Model) -> String {
         self.provider(&model.provider)
@@ -1152,7 +1093,7 @@ impl Draft {
         {
             return &mut self.models[ix];
         }
-        let model = Model::new(provider, api_name, vec![Capability::Chat]);
+        let model = Model::new(provider, api_name);
         self.models.push(model);
         self.models.last_mut().expect("刚推入")
     }
@@ -1163,10 +1104,6 @@ impl Draft {
         for task in self.tasks.values_mut() {
             if task.primary.as_deref() == Some(id) {
                 task.primary = None;
-            }
-            if task.translation.as_deref() == Some(id) {
-                task.translation = None;
-                task.translation_enabled = false;
             }
         }
     }
@@ -1180,10 +1117,8 @@ impl Draft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
     NoProviders,
-    NoEnabledTask,
     UnknownProvider,
     UnknownModel,
-    CapabilityMismatch,
     UnsupportedProtocol,
     EmptyKey,
     EmptyModel,
@@ -1194,12 +1129,8 @@ impl RejectReason {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoProviders => "至少要有一个 provider（要彻底清空请用「清除全部配置」）",
-            Self::NoEnabledTask => "至少给一档任务选好主模型；要彻底清空请用「清除全部配置」",
             Self::UnknownProvider => "某个模型指向的服务已不存在，请重新选一次",
             Self::UnknownModel => "任务指向的模型已不存在，请重新选一次",
-            Self::CapabilityMismatch => {
-                "所选的模型不具备该位置需要的能力（主模型要 chat，翻译要 translation）"
-            }
             Self::UnsupportedProtocol => "该协议尚未实现，只能保存 openai-compatible 的服务",
             Self::EmptyKey => "API Key 不能为空（要停用它请关掉「启用」）",
             Self::EmptyModel => "模型名不能为空",
@@ -1242,36 +1173,20 @@ pub fn validate(draft: &Draft) -> Result<ModelSettings, RejectReason> {
         }
     }
 
-    // task：至少一档启用且配好主模型。
-    let mut any_task = false;
-    for (level, task) in &draft.tasks {
+    // task：启用的档如果指了模型，那个模型必须还在。
+    //
+    // 这里**不再要求「至少一档配好主模型」**：改动即保存之后，「先加 provider、
+    // 再挑模型」是必经的两步，中间态必须可落盘。没配的档在解析时报 `Unrouted`，
+    // 是显式可见的，不是静默失效。
+    for task in draft.tasks.values() {
         if !task.enabled {
             continue;
         }
-        let Some(primary) = task.primary.as_deref() else {
-            continue;
-        };
-        let Some(model) = draft.model(primary) else {
+        if let Some(primary) = task.primary.as_deref()
+            && draft.model(primary).is_none()
+        {
             return Err(RejectReason::UnknownModel);
-        };
-        if !model.has(Capability::Chat) {
-            return Err(RejectReason::CapabilityMismatch);
         }
-        if let Some(translation) = task.translation.as_deref() {
-            let Some(model) = draft.model(translation) else {
-                return Err(RejectReason::UnknownModel);
-            };
-            if task.translation_enabled && !model.has(Capability::Translation) {
-                return Err(RejectReason::CapabilityMismatch);
-            }
-        } else if task.translation_enabled {
-            return Err(RejectReason::CapabilityMismatch);
-        }
-        any_task = true;
-        let _ = level;
-    }
-    if !any_task {
-        return Err(RejectReason::NoEnabledTask);
     }
 
     // 落盘前把 base_url 规范化、去掉多余空白：文件是权威，写进去的应当是规范值。
@@ -1299,7 +1214,7 @@ pub fn saved_notice(settings: &ModelSettings, env: &EnvView) -> Option<String> {
     if env.set_var_names().is_empty() {
         return None;
     }
-    let missing: Vec<&str> = TaskLevel::ALL
+    let missing: Vec<&str> = TaskLevel::WORK
         .iter()
         .filter(|level| !settings.tasks.get(level).is_some_and(|t| t.enabled))
         .map(|level| level.label())
@@ -1358,7 +1273,7 @@ struct V2Route {
 struct SettingsDto {
     // v3
     models: Option<Vec<Model>>,
-    tasks: Option<BTreeMap<String, TaskRoute>>,
+    tasks: Option<BTreeMap<String, TaskDto>>,
     // v2 + v3 共用（v2 的 provider 用 `label`，靠别名兼容）
     providers: Option<Vec<Provider>>,
     routes: Option<BTreeMap<String, V2Route>>,
@@ -1366,6 +1281,56 @@ struct SettingsDto {
     base_url: Option<String>,
     model: Option<String>,
     api_key: Option<String>,
+}
+
+/// 任务档的磁盘形状。**故意比运行时类型宽**：v3.0 把翻译挂在档上
+/// （`translation` / `translation_enabled`），升级后要能读出来并迁到独立的
+/// `translate` 档——直接用新类型反序列化会把这两个字段静默丢掉。
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct TaskDto {
+    enabled: Option<bool>,
+    primary: Option<String>,
+    translation: Option<String>,
+    translation_enabled: Option<bool>,
+}
+
+/// 磁盘任务表 → 运行时任务表，顺便把旧形状的翻译搬到独立档。
+fn tasks_from_dto(map: BTreeMap<String, TaskDto>) -> BTreeMap<TaskLevel, TaskRoute> {
+    let mut tasks: BTreeMap<TaskLevel, TaskRoute> = BTreeMap::new();
+    let mut legacy: Option<TaskRoute> = None;
+
+    for (key, dto) in map {
+        let level = match key.as_str() {
+            "fast" => TaskLevel::Fast,
+            "advanced" => TaskLevel::Advanced,
+            "translate" => TaskLevel::Translate,
+            _ => continue,
+        };
+        // v3.0 遗留：翻译挂在 fast/advanced 上。
+        if level != TaskLevel::Translate
+            && let Some(model) = dto.translation.clone()
+        {
+            let mut task = TaskRoute::new_enabled();
+            task.enabled = dto.translation_enabled.unwrap_or(false);
+            task.primary = Some(model);
+            legacy = Some(task);
+        }
+        tasks.insert(
+            level,
+            TaskRoute {
+                enabled: dto.enabled.unwrap_or(true),
+                primary: dto.primary,
+            },
+        );
+    }
+
+    if !tasks.contains_key(&TaskLevel::Translate)
+        && let Some(task) = legacy
+    {
+        tasks.insert(TaskLevel::Translate, task);
+    }
+    tasks
 }
 
 pub fn read_settings(path: &Path) -> SettingsRead {
@@ -1392,20 +1357,12 @@ pub fn read_settings(path: &Path) -> SettingsRead {
     // 判别顺序不能反：v3 文件里也有 `providers`，先看它会把刚保存的 v3 当成 v2 读，
     // `models`/`tasks` 被静默丢弃，两档变 Unrouted，再保存一次就真写没了。
     if dto.models.is_some() || dto.tasks.is_some() {
-        let mut tasks = BTreeMap::new();
-        for (key, task) in dto.tasks.unwrap_or_default() {
-            match key.as_str() {
-                "fast" => tasks.insert(TaskLevel::Fast, task),
-                "advanced" => tasks.insert(TaskLevel::Advanced, task),
-                _ => None,
-            };
-        }
         return SettingsRead::Loaded {
             path: path.to_path_buf(),
             settings: ModelSettings {
                 providers: dto.providers.unwrap_or_default(),
                 models: dto.models.unwrap_or_default(),
-                tasks,
+                tasks: tasks_from_dto(dto.tasks.unwrap_or_default()),
             },
         };
     }
@@ -1505,15 +1462,11 @@ fn migrate_v1(path: &Path, parts: ConfigParts) -> SettingsRead {
         draft.providers.push(provider.clone());
 
         if let Some(api_name) = parts.model.clone().filter(|m| !m.trim().is_empty()) {
-            let model = draft.add_model(&provider.id, &api_name);
-            // 老配置只有一个模型，聊天与翻译都用它：能力给全一点，翻译动作才开箱可用。
-            model.capabilities = vec![Capability::Chat, Capability::Translation];
-            let model_id = model.id.clone();
+            let model_id = draft.add_model(&provider.id, &api_name).id.clone();
+            // 老配置只有一个模型：三档都指向它（用户升级后翻译开箱可用）。
             for level in TaskLevel::ALL {
                 let mut task = TaskRoute::new_enabled();
                 task.primary = Some(model_id.clone());
-                task.translation = Some(model_id.clone());
-                task.translation_enabled = true;
                 draft.tasks.insert(level, task);
             }
         }
@@ -1635,90 +1588,72 @@ pub fn resolve_task(read: &SettingsRead, level: TaskLevel, env: &EnvView) -> Res
                     ignored: ignored_env,
                 };
             };
-            resolve_model(
-                path,
-                settings,
-                level,
-                model_id,
-                Capability::Chat,
-                ignored_env,
-            )
+            resolve_model(path, settings, level, model_id, ignored_env)
         }
     }
 }
 
-/// 翻译用哪套配置：`fast` 的翻译模型优先，缺则退 `advanced` 的。
+/// 翻译用哪套配置——就是 `TaskLevel::Translate` 那一档。
+///
+/// **不回退 env**：环境变量里没有「翻译模型」这种东西，静默拿主对话模型去翻译
+/// 只会让用户以为配好了。文件缺失 / 坏 / 没有 translate 档一律如实报。
 pub fn resolve_translation(read: &SettingsRead, env: &EnvView) -> Resolution {
     let ignored_env = env.set_var_names();
 
-    let SettingsRead::Loaded { path, settings } = read else {
-        // 文件缺失/坏/不完整时，翻译没有 env 兜底（env 里没有「翻译模型」这种东西）。
-        return match read {
-            SettingsRead::Missing => Resolution {
-                config: None,
-                source: ConfigSource::None,
-                problem: Some(ConfigProblem::NoTranslationModel),
-                ignored: Vec::new(),
-            },
-            SettingsRead::Unreadable { path, error } => Resolution {
-                config: None,
-                source: ConfigSource::None,
-                problem: Some(ConfigProblem::Unreadable {
-                    path: path.clone(),
-                    error: error.clone(),
-                }),
-                ignored: ignored_env,
-            },
-            SettingsRead::Incomplete { path, fields, .. } => Resolution {
-                config: None,
-                source: ConfigSource::None,
-                problem: Some(ConfigProblem::Incomplete {
-                    path: path.clone(),
-                    fields: fields.clone(),
-                }),
-                ignored: ignored_env,
-            },
-            SettingsRead::Loaded { .. } => unreachable!("上面已经匹配过"),
-        };
-    };
-
-    if settings.providers.is_empty() {
-        return Resolution {
+    match read {
+        SettingsRead::Missing => Resolution {
             config: None,
             source: ConfigSource::None,
             problem: Some(ConfigProblem::NoTranslationModel),
             ignored: Vec::new(),
-        };
-    }
-
-    for level in TaskLevel::ALL {
-        let Some(task) = settings.tasks.get(&level) else {
-            continue;
-        };
-        if !task.enabled || !task.translation_enabled {
-            continue;
+        },
+        SettingsRead::Unreadable { path, error } => Resolution {
+            config: None,
+            source: ConfigSource::None,
+            problem: Some(ConfigProblem::Unreadable {
+                path: path.clone(),
+                error: error.clone(),
+            }),
+            ignored: ignored_env,
+        },
+        SettingsRead::Incomplete { path, fields, .. } => Resolution {
+            config: None,
+            source: ConfigSource::None,
+            problem: Some(ConfigProblem::Incomplete {
+                path: path.clone(),
+                fields: fields.clone(),
+            }),
+            ignored: ignored_env,
+        },
+        SettingsRead::Loaded { path, settings } => {
+            let Some(task) = settings.tasks.get(&TaskLevel::Translate) else {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    problem: Some(ConfigProblem::NoTranslationModel),
+                    ignored: ignored_env,
+                };
+            };
+            if !task.enabled {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    problem: Some(ConfigProblem::TaskDisabled {
+                        level: TaskLevel::Translate,
+                    }),
+                    ignored: ignored_env,
+                };
+            }
+            let Some(model_id) = task.primary.as_deref() else {
+                return Resolution {
+                    config: None,
+                    source: ConfigSource::None,
+                    problem: Some(ConfigProblem::NoTranslationModel),
+                    ignored: ignored_env,
+                };
+            };
+            resolve_model(path, settings, TaskLevel::Translate, model_id, ignored_env)
         }
-        let Some(model_id) = task.translation.as_deref() else {
-            continue;
-        };
-        let resolution = resolve_model(
-            path,
-            settings,
-            level,
-            model_id,
-            Capability::Translation,
-            ignored_env.clone(),
-        );
-        if resolution.config.is_some() {
-            return resolution;
-        }
-    }
-
-    Resolution {
-        config: None,
-        source: ConfigSource::None,
-        problem: Some(ConfigProblem::NoTranslationModel),
-        ignored: ignored_env,
     }
 }
 
@@ -1728,7 +1663,6 @@ fn resolve_model(
     settings: &ModelSettings,
     level: TaskLevel,
     model_id: &str,
-    need: Capability,
     ignored: Vec<&'static str>,
 ) -> Resolution {
     let Some(model) = settings.model(model_id) else {
@@ -1771,18 +1705,6 @@ fn resolve_model(
     }
     if !provider.configured() {
         return unusable("缺少 API Key");
-    }
-    if !model.has(need) {
-        return Resolution {
-            config: None,
-            source: ConfigSource::None,
-            problem: Some(ConfigProblem::CapabilityMismatch {
-                level,
-                model: model.api_name.clone(),
-                need: need.label(),
-            }),
-            ignored,
-        };
     }
     match normalize_base_url(&provider.base_url) {
         Some(base_url) => Resolution {
@@ -1858,15 +1780,11 @@ mod tests {
         };
         let chat = draft.add_model("p-openai", "gpt-4o-mini");
         chat.id = "m-chat".into();
-        chat.capabilities = vec![Capability::Chat, Capability::Translation];
         let extract = draft.add_model("p-bailian", "qwen-max");
         extract.id = "m-extract".into();
-        extract.capabilities = vec![Capability::Chat];
 
         let mut fast = TaskRoute::new_enabled();
         fast.primary = Some("m-chat".into());
-        fast.translation = Some("m-chat".into());
-        fast.translation_enabled = true;
         draft.set_task(TaskLevel::Fast, fast);
 
         let mut advanced = TaskRoute::new_enabled();
@@ -1953,7 +1871,6 @@ mod tests {
         assert_eq!(settings.providers.len(), 1);
         assert_eq!(settings.models.len(), 1);
         assert_eq!(settings.models[0].api_name, "gpt-4o-mini");
-        assert!(settings.models[0].has(Capability::Translation));
 
         for level in TaskLevel::ALL {
             let r = resolve_task(&read, level, &EnvView::default());
@@ -2218,65 +2135,57 @@ mod tests {
     }
 
     #[test]
-    fn capability_mismatch_is_reported() {
-        let path = temp_path("capability");
-        let mut draft = two_services();
-        // 把 Advanced 的主模型换成一个不带 chat 的模型
-        let model = draft.add_model("p-bailian", "embed-only");
-        model.capabilities = vec![Capability::Embedding];
-        let id = model.id.clone();
-        let mut task = draft.task(TaskLevel::Advanced);
-        task.primary = Some(id);
-        draft.set_task(TaskLevel::Advanced, task);
+    fn translation_is_its_own_task() {
+        let path = temp_path("translation");
+        save_draft(&path, &two_services()).unwrap();
 
-        let body = serde_json::to_string_pretty(&ModelSettings {
-            providers: draft.providers.clone(),
-            models: draft.models.clone(),
-            tasks: draft.tasks.clone(),
-        })
-        .unwrap();
-        write(&path, &body);
+        // two_services 没配 translate 档：如实报未配置，而不是偷偷用 fast/advanced。
+        let read = read_settings(&path);
         assert!(matches!(
-            resolve_task(
-                &read_settings(&path),
-                TaskLevel::Advanced,
-                &EnvView::default()
-            )
-            .problem,
-            Some(ConfigProblem::CapabilityMismatch { need: "chat", .. })
+            resolve_translation(&read, &EnvView::default()).problem,
+            Some(ConfigProblem::NoTranslationModel)
         ));
+
+        // 配上 translate 档之后才可用。
+        let mut draft = two_services();
+        let mut translate = TaskRoute::new_enabled();
+        translate.primary = Some("m-extract".into());
+        draft.set_task(TaskLevel::Translate, translate);
+        save_draft(&path, &draft).unwrap();
+
+        let cfg = resolve_translation(&read_settings(&path), &EnvView::default())
+            .config
+            .unwrap();
+        assert_eq!(cfg.model, "qwen-max", "翻译用自己那一档的模型");
     }
 
+    /// v3.0 把翻译挂在 fast/advanced 上；升级后要读得出来、迁到独立档。
     #[test]
-    fn translation_prefers_fast_then_falls_back_to_advanced() {
-        let path = temp_path("translation");
-        let mut draft = two_services();
-        save_draft(&path, &draft).unwrap();
+    fn legacy_translation_fields_migrate_to_the_translate_task() {
+        let path = temp_path("legacy-translate");
+        write(
+            &path,
+            r#"{"providers":[{"id":"p1","name":"X","base_url":"https://x.example/v1","api_key":"sk-123456"}],
+                "models":[{"id":"m1","provider":"p1","api_name":"chat"},
+                          {"id":"m2","provider":"p1","api_name":"tr"}],
+                "tasks":{"fast":{"primary":"m1","translation":"m2","translation_enabled":true}}}"#,
+        );
+
         let read = read_settings(&path);
-        let first = resolve_translation(&read, &EnvView::default())
+        let SettingsRead::Loaded { settings, .. } = &read else {
+            panic!("应当读成 v3");
+        };
+        let translate = settings
+            .tasks
+            .get(&TaskLevel::Translate)
+            .expect("旧字段要迁成独立档");
+        assert_eq!(translate.primary.as_deref(), Some("m2"));
+        assert!(translate.enabled);
+
+        let cfg = resolve_translation(&read, &EnvView::default())
             .config
             .unwrap();
-        assert_eq!(first.model, "gpt-4o-mini", "fast 的翻译模型优先");
-
-        // 关掉 fast 的翻译 → 退到 advanced（它没配翻译模型 → 报未配置）
-        let mut fast = draft.task(TaskLevel::Fast);
-        fast.translation_enabled = false;
-        draft.set_task(TaskLevel::Fast, fast);
-        let mut advanced = draft.task(TaskLevel::Advanced);
-        advanced.translation = Some("m-extract".into());
-        advanced.translation_enabled = true;
-        draft.set_task(TaskLevel::Advanced, advanced);
-        draft
-            .model_mut("m-extract")
-            .unwrap()
-            .capabilities
-            .push(Capability::Translation);
-        save_draft(&path, &draft).unwrap();
-
-        let second = resolve_translation(&read_settings(&path), &EnvView::default())
-            .config
-            .unwrap();
-        assert_eq!(second.model, "qwen-max", "退到 advanced 的翻译模型");
+        assert_eq!(cfg.model, "tr");
     }
 
     // ── 校验与级联 ──
@@ -2286,13 +2195,11 @@ mod tests {
         let draft = Draft::default();
         assert_eq!(validate(&draft).unwrap_err(), RejectReason::NoProviders);
 
+        // 「只加了 provider、还没挑模型」必须可保存：改动即保存下这是必经的中间态。
         let mut only_provider = Draft::default();
         only_provider.add_provider();
         only_provider.providers[0].api_key = "sk-123456".into();
-        assert_eq!(
-            validate(&only_provider).unwrap_err(),
-            RejectReason::NoEnabledTask
-        );
+        assert!(validate(&only_provider).is_ok());
 
         let mut no_key = two_services();
         no_key.provider_mut("p-openai").unwrap().api_key = String::new();
@@ -2324,8 +2231,6 @@ mod tests {
         assert_eq!(draft.models[0].api_name, "qwen-max");
         let fast = draft.task(TaskLevel::Fast);
         assert!(fast.primary.is_none(), "指向被删模型的引用要清掉");
-        assert!(fast.translation.is_none());
-        assert!(!fast.translation_enabled);
         // 另一档的引用原样保留。
         assert_eq!(
             draft.task(TaskLevel::Advanced).primary.as_deref(),
@@ -2340,7 +2245,6 @@ mod tests {
         draft.remove_model("m-chat");
         let fast = draft.task(TaskLevel::Fast);
         assert!(fast.primary.is_none());
-        assert!(fast.translation.is_none());
         assert_eq!(
             draft.task(TaskLevel::Advanced).primary.as_deref(),
             Some("m-extract")

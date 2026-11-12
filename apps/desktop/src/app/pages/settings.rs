@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::shell::WorkspacePage;
-use super::super::{ModelEditor, ModelTab, PageMode, WorkspaceView};
+use super::super::{ModelEditor, ModelTab, PageMode, SelectTarget, WorkspaceView};
 use crate::app::model;
 use crate::app::theme::{self, DesignTokens as _};
 
@@ -322,9 +322,10 @@ fn row(
         .into_any_element()
 }
 
-/// 模型配置区：三个页签（Providers / Models / Task Routing）+ 底部保存。
+/// 模型配置区：三个页签（Providers / Models / Task Routing）。
 ///
-/// 只负责画与取字符串：解析、校验、迁移、写盘都在 [`crate::app::model`]。
+/// **没有「保存」按钮**：每次改动立刻写盘（`WorkspaceView::persist`）。
+/// 只负责画与取字符串；解析、校验、迁移、写盘都在 [`crate::app::model`]。
 fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let t = theme.clone();
@@ -355,9 +356,10 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         .child(row(
             "来源",
             format!(
-                "对话 {} ／ 后台抽取 {}",
+                "对话 {} ／ 后台抽取 {} ／ 翻译 {}",
                 view.llm_fast.describe(),
-                view.llm_advanced.describe()
+                view.llm_advanced.describe(),
+                view.llm_translate.describe()
             ),
             div().into_any_element(),
             &t,
@@ -371,13 +373,6 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                 .py_3()
                 .gap_2()
                 .items_center()
-                .child(
-                    Button::new("model-save")
-                        .small()
-                        .label("保存")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.save_model(window, cx))),
-                )
                 .child(
                     Button::new("model-clear")
                         .small()
@@ -418,14 +413,14 @@ fn tab_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement 
     bar.into_any_element()
 }
 
-/// 状态徽标：有 key 且启用 = Connected，否则说清缺什么。
+/// 状态徽标：只说事实。真的连没连过，由「测试连接」回答，不在这里假装。
 fn provider_status(provider: &model::Provider, theme: &Theme) -> AnyElement {
     let (text, color) = if !provider.enabled {
-        ("Disabled", theme.muted_foreground)
+        ("已停用", theme.muted_foreground)
     } else if provider.configured() {
-        ("Connected", theme.green)
+        ("有 Key", theme.green)
     } else {
-        ("No API Key", theme.warning)
+        ("无 Key", theme.warning)
     };
     div()
         .text_xs()
@@ -445,7 +440,7 @@ fn providers_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("一个 Provider 可以关联多个模型。"),
+                    .child("一个 Provider 可以关联多个模型。改动立即生效。"),
             )
             .child(
                 Button::new("provider-add")
@@ -532,7 +527,7 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("模型是独立实体：任务路由从这里挑。标签决定它能被用在哪里。"),
+                    .child("模型挂在某个 Provider 下；任务路由从这里挑。"),
             )
             .child(
                 h_flex()
@@ -556,7 +551,16 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                             })
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))),
-                    ),
+                    )
+                    .when(busy, |this| {
+                        this.child(
+                            Button::new("models-cancel")
+                                .small()
+                                .outline()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_fetch(cx))),
+                        )
+                    }),
             ),
     );
 
@@ -602,7 +606,7 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("点一个 id 就把它加到当前 Provider 下（能力默认 chat，可再编辑）"),
+                .child("点一个 id 就加到当前 Provider 下，并立即保存"),
         );
         block = block.child(grid);
     }
@@ -621,18 +625,6 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     for m in &view.llm_draft.models {
         let id = m.id.clone();
         let edit_id = m.id.clone();
-        let mut tags = h_flex().gap_1();
-        for cap in &m.capabilities {
-            tags = tags.child(
-                div()
-                    .px_1()
-                    .rounded(px(4.))
-                    .bg(theme.surface_secondary())
-                    .text_xs()
-                    .text_color(theme.blue)
-                    .child(cap.label()),
-            );
-        }
         block =
             block.child(
                 h_flex()
@@ -653,7 +645,6 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                                 format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
                             )),
                     )
-                    .child(tags)
                     .child(
                         Button::new(SharedString::from(format!("model-edit-{id}")))
                             .small()
@@ -668,11 +659,9 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                             .small()
                             .outline()
                             .label("删除")
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.delete_model(id.clone(), cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_model(id.clone(), window, cx)
+                            })),
                     ),
             );
     }
@@ -680,12 +669,7 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     block.into_any_element()
 }
 
-fn model_label(view: &WorkspaceView, id: Option<&String>) -> String {
-    id.and_then(|id| view.llm_draft.model(id))
-        .map(|m| format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name))
-        .unwrap_or_else(|| "未选择".to_string())
-}
-
+/// 任务路由：三档，各自选一个模型（下拉），改动立即保存。
 fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let busy = view.llm_busy;
@@ -693,7 +677,13 @@ fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
 
     for level in model::TaskLevel::ALL {
         let task = view.llm_draft.task(level);
-        let mut card =
+        let current = task
+            .primary
+            .as_deref()
+            .and_then(|id| view.llm_draft.model(id))
+            .map(|m| format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name));
+
+        block = block.child(
             v_flex()
                 .w_full()
                 .p_3()
@@ -715,6 +705,7 @@ fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                                         model::TaskLevel::Advanced => {
                                             "扫描 / 深挖 / 学习计划：要稳、上下文长"
                                         }
+                                        model::TaskLevel::Translate => "阅读器选区翻译：独立一档",
                                     },
                                 )),
                         )
@@ -732,8 +723,7 @@ fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.verify_task(level, cx)
-                                    }))
-                                    .into_any_element(),
+                                    })),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!(
@@ -748,144 +738,37 @@ fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
                                         "已停用"
                                     })
                                     .toggled(task.enabled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_task_enabled(level, !task.enabled, cx)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_task_enabled(level, !task.enabled, window, cx)
                                     })),
                                 ),
                         ),
-                );
-
-        // 主模型：只列带 chat 的模型
-        card = card.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "主模型 · 当前 {}",
-                    model_label(view, task.primary.as_ref())
-                )),
-        );
-        let chat_models: Vec<(String, String)> = view
-            .llm_draft
-            .models_with(model::Capability::Chat)
-            .into_iter()
-            .map(|m| {
-                (
-                    m.id.clone(),
-                    format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
-                )
-            })
-            .collect();
-        if chat_models.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child("先在 Models 里加一个带 chat 能力的模型"),
-            );
-        } else {
-            let mut row = h_flex().gap_1();
-            for (id, label) in chat_models {
-                let picked = task.primary.as_deref() == Some(id.as_str());
-                let model_id = id.clone();
-                row = row.child(
-                    Button::new(SharedString::from(format!("task-{}-{id}", level.label())))
-                        .small()
-                        .outline()
-                        .label(label)
-                        .toggled(picked)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_task_primary(level, model_id.clone(), cx)
-                        })),
-                );
-            }
-            card = card.child(row);
-        }
-
-        // 翻译模型：只列带 translation 的模型
-        card = card.child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "翻译模型 · 当前 {}",
-                            model_label(view, task.translation.as_ref())
-                        )),
                 )
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "translate-toggle-{}",
-                        level.label()
-                    )))
-                    .xsmall()
-                    .outline()
-                    .label(if task.translation_enabled {
-                        "翻译已开"
-                    } else {
-                        "翻译已关"
-                    })
-                    .toggled(task.translation_enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_task_translation_enabled(level, !task.translation_enabled, cx)
-                    })),
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(96.)).text_xs().child("模型"))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "task-select-{}",
+                                level.label()
+                            )))
+                            .small()
+                            .outline()
+                            .label(current.clone().unwrap_or_else(|| "选择模型".to_string()))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.toggle_select(SelectTarget::Task(level), cx)
+                                },
+                            )),
+                        ),
                 ),
         );
-        let translation_models: Vec<(String, String)> = view
-            .llm_draft
-            .models_with(model::Capability::Translation)
-            .into_iter()
-            .map(|m| {
-                (
-                    m.id.clone(),
-                    format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
-                )
-            })
-            .collect();
-        if translation_models.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("没有带 translation 能力的模型（编辑模型勾上 translation 即可）"),
-            );
-        } else {
-            let mut row = h_flex().gap_1();
-            for (id, label) in translation_models {
-                let picked = task.translation.as_deref() == Some(id.as_str());
-                let model_id = id.clone();
-                row = row.child(
-                    Button::new(SharedString::from(format!(
-                        "task-tr-{}-{id}",
-                        level.label()
-                    )))
-                    .small()
-                    .outline()
-                    .label(label)
-                    .toggled(picked)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_task_translation(level, model_id.clone(), cx)
-                    })),
-                );
-            }
-            card = card.child(row);
-        }
-
-        block = block.child(card);
     }
 
-    block
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("主模型与翻译模型相互独立；改完记得点底部「保存」写盘。"),
-        )
-        .into_any_element()
+    block.into_any_element()
 }
 
 /// 覆盖层：新增/编辑 Provider 与 Model。
@@ -932,52 +815,35 @@ pub(in crate::app) fn editor_overlay(
             )
             .into_any_element(),
         ModelEditor::Model => {
-            let mut body = v_flex().w_full().gap_2();
-            body = body.child(
-                h_flex()
-                    .w_full()
-                    .gap_1()
-                    .items_center()
-                    .child(div().w(px(96.)).text_xs().child("Provider"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                view.llm_draft
-                                    .selected()
-                                    .map(|p| p.name.clone())
-                                    .unwrap_or_else(|| "先在 Providers 里选一个".to_string()),
-                            ),
-                    ),
-            );
-            body = body
-                .child(input_row("模型 ID", &view.llm_model_api, &t))
-                .child(input_row("显示名", &view.llm_model_display, &t));
-            let mut caps = h_flex().gap_1();
-            for cap in model::Capability::ALL {
-                let picked = view.llm_model_caps.contains(&cap);
-                caps = caps.child(
-                    Button::new(SharedString::from(format!("cap-{}", cap.label())))
-                        .small()
-                        .outline()
-                        .label(cap.label())
-                        .toggled(picked)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.toggle_capability(cap, cx)),
+            let provider = view
+                .llm_edit_provider
+                .clone()
+                .and_then(|id| view.llm_draft.provider(&id))
+                .or_else(|| view.llm_draft.selected())
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "先选一个 Provider".to_string());
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .items_center()
+                        .child(div().w(px(96.)).text_xs().child("Provider"))
+                        .child(
+                            Button::new("editor-provider-select")
+                                .small()
+                                .outline()
+                                .label(provider)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_select(SelectTarget::EditorProvider, cx)
+                                })),
                         ),
-                );
-            }
-            body.child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .items_center()
-                    .child(div().w(px(96.)).text_xs().child("能力"))
-                    .child(caps),
-            )
-            .into_any_element()
+                )
+                .child(input_row("模型 ID", &view.llm_model_api, &t))
+                .child(input_row("显示名", &view.llm_model_display, &t))
+                .into_any_element()
         }
     };
 
@@ -1021,11 +887,113 @@ pub(in crate::app) fn editor_overlay(
                                     cx.listener(|this, _, _, cx| this.close_model_editor(cx)),
                                 ),
                         )
-                        .child(Button::new("editor-commit").small().label("确定").on_click(
+                        .child(Button::new("editor-commit").small().label("保存").on_click(
                             cx.listener(|this, _, window, cx| this.commit_editor(window, cx)),
                         )),
                 ),
         )
+        .into_any_element()
+}
+
+/// 下拉：点开一张选项卡片，点一项即选中并立刻保存。
+pub(in crate::app) fn select_overlay(
+    view: &WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(target) = view.llm_select else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+
+    let (title, options): (&str, Vec<(String, String)>) = match target {
+        SelectTarget::Task(level) => (
+            level.label(),
+            view.llm_draft
+                .models
+                .iter()
+                .filter(|m| m.enabled)
+                .map(|m| {
+                    (
+                        m.id.clone(),
+                        format!("{} / {}", view.llm_draft.provider_name_of(m), m.api_name),
+                    )
+                })
+                .collect(),
+        ),
+        SelectTarget::EditorProvider => (
+            "Provider",
+            view.llm_draft
+                .providers
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect(),
+        ),
+    };
+
+    let mut card = v_flex()
+        .id("model-select-card")
+        .w(px(420.))
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .p_3()
+        .gap_1()
+        .rounded(px(12.))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .child(format!("选择{title}")),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("选中即生效并保存"),
+        );
+
+    if options.is_empty() {
+        card = card.child(
+            div()
+                .p_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("没有可选项：先去 Models 里加一个，或新增 Provider。"),
+        );
+    }
+    for (id, label) in options {
+        let picked = match target {
+            SelectTarget::Task(level) => {
+                view.llm_draft.task(level).primary.as_deref() == Some(id.as_str())
+            }
+            SelectTarget::EditorProvider => view.llm_edit_provider.as_deref() == Some(id.as_str()),
+        };
+        let target_copy = target;
+        card = card.child(
+            Button::new(SharedString::from(format!("pick-{id}")))
+                .small()
+                .outline()
+                .label(label)
+                .toggled(picked)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_option(target_copy, id.clone(), window, cx)
+                })),
+        );
+    }
+
+    div()
+        .id("model-select-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .bg(gpui::rgba(0x00000055))
+        .occlude()
+        .on_click(cx.listener(|this, _, _, cx| this.close_select(cx)))
+        .child(card)
         .into_any_element()
 }
 

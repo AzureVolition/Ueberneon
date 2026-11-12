@@ -451,6 +451,15 @@ pub enum ModelTab {
     Routing,
 }
 
+/// 哪个下拉被打开了。同一时刻只允许一个（打开一个就关掉另一个）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectTarget {
+    /// 某档任务的主模型。
+    Task(model::TaskLevel),
+    /// 模型编辑器里的 Provider。
+    EditorProvider,
+}
+
 /// 一次选区翻译的结果。
 #[derive(Clone, Debug)]
 pub struct Translation {
@@ -836,6 +845,8 @@ pub struct WorkspaceView {
     /// 两档用途各自的解析结果（对话 / 后台抽取）。状态栏与面板头各读自己那一档。
     llm_fast: model::Resolution,
     llm_advanced: model::Resolution,
+    /// 翻译档的解析结果（独立一档，不是 fast/advanced 的属性）。
+    llm_translate: model::Resolution,
     /// 设置页的草稿：provider 列表 + 两档映射 + 当前选中的 provider。
     llm_draft: model::Draft,
     /// 当前正在编辑的用途（「用途模型」框与「设为某用途」按钮的目标）。
@@ -855,10 +866,14 @@ pub struct WorkspaceView {
     llm_editor: Option<ModelEditor>,
     /// 正在编辑的对象 id；`None` = 新增。
     llm_edit_id: Option<String>,
-    /// 模型编辑器里的 API 名 / 显示名 / 能力标签。
+    /// 模型编辑器里的 API 名 / 显示名，以及它归属哪个 provider。
     llm_model_api: Entity<InputState>,
     llm_model_display: Entity<InputState>,
-    llm_model_caps: Vec<model::Capability>,
+    llm_edit_provider: Option<String>,
+    /// 打开中的下拉（同一时刻只有一个）。
+    llm_select: Option<SelectTarget>,
+    /// 草稿里有「没能写进磁盘」的改动：此时进设置页**不要**用磁盘内容覆盖它。
+    llm_dirty: bool,
     llm_busy: bool,
     llm_result: Option<Result<String, String>>,
     probe_task: Option<gpui::Task<()>>,
@@ -945,6 +960,8 @@ impl WorkspaceView {
         let loaded = model::load_at(None);
         let llm_fast = loaded.fast.clone();
         let llm_advanced = loaded.advanced.clone();
+        let llm_translate =
+            model::resolve_translation(&loaded.read, &model::EnvView::from_process());
         let llm_draft = loaded.draft.clone();
         let selected = llm_draft.selected();
         let llm_label_input = cx.new(|cx| {
@@ -1090,6 +1107,7 @@ impl WorkspaceView {
             import_progress_task: None,
             llm_fast,
             llm_advanced,
+            llm_translate,
             llm_draft,
             llm_task: model::TaskLevel::Fast,
             llm_path: None,
@@ -1105,7 +1123,9 @@ impl WorkspaceView {
             llm_edit_id: None,
             llm_model_api,
             llm_model_display,
-            llm_model_caps: vec![model::Capability::Chat],
+            llm_edit_provider: None,
+            llm_select: None,
+            llm_dirty: false,
             llm_busy: false,
             llm_result: None,
             probe_task: None,
@@ -4101,6 +4121,8 @@ impl WorkspaceView {
         let loaded = model::load_at(self.llm_path.as_deref());
         self.llm_fast = loaded.fast;
         self.llm_advanced = loaded.advanced;
+        self.llm_translate =
+            model::resolve_translation(&loaded.read, &model::EnvView::from_process());
         let resolution = self.resolution(purpose).clone();
         match resolution.config {
             Some(config) => Some(config),
@@ -4148,11 +4170,7 @@ impl WorkspaceView {
             // 空输入不当作「清空主模型」：任务路由已经能直接选中模型，
             // 把空框解释成「删掉主模型」会让保存莫名失败。
             if !api_name.is_empty() {
-                let model = draft.add_model(&provider, &api_name);
-                if model.capabilities.is_empty() {
-                    model.capabilities = vec![model::Capability::Chat];
-                }
-                let model_id = model.id.clone();
+                let model_id = draft.add_model(&provider, &api_name).id.clone();
                 let mut task = draft.task(self.llm_task);
                 task.primary = Some(model_id);
                 draft.set_task(self.llm_task, task);
@@ -4201,6 +4219,8 @@ impl WorkspaceView {
         let loaded = model::load_at(self.llm_path.as_deref());
         self.llm_fast = loaded.fast;
         self.llm_advanced = loaded.advanced;
+        self.llm_translate =
+            model::resolve_translation(&loaded.read, &model::EnvView::from_process());
         self.llm_draft = loaded.draft;
         self.apply_model_parts(&self.llm_draft.clone(), window, cx);
     }
@@ -4210,7 +4230,18 @@ impl WorkspaceView {
     /// 这是「手改过 llm.json / 另一个窗口保存过」之后唯一的刷新入口——回填 `InputState`
     /// 需要 `&mut Window`，而五个 LLM 动作点只有 `Context`，它们只更新来源行。
     pub(crate) fn refresh_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload_model(window, cx);
+        if self.llm_dirty {
+            // 上一轮改动没能写进磁盘（校验不过/写失败）：保留内存里的草稿，
+            // 只刷新来源行，否则用户刚填的东西会在切页时静默消失。
+            let loaded = model::load_at(self.llm_path.as_deref());
+            self.llm_fast = loaded.fast;
+            self.llm_advanced = loaded.advanced;
+            self.llm_translate =
+                model::resolve_translation(&loaded.read, &model::EnvView::from_process());
+            self.status = "有改动尚未保存，见上方原因".into();
+        } else {
+            self.reload_model(window, cx);
+        }
         cx.notify();
     }
 
@@ -4267,52 +4298,78 @@ impl WorkspaceView {
             .as_deref()
             .and_then(|id| self.llm_draft.model(id))
             .cloned();
-        let (api_name, display, caps, provider) = match &existing {
+        let (api_name, display, provider) = match &existing {
             Some(m) => (
                 m.api_name.clone(),
                 m.display_name.clone(),
-                m.capabilities.clone(),
                 m.provider.clone(),
             ),
             None => (
                 String::new(),
                 String::new(),
-                vec![model::Capability::Chat],
                 self.llm_draft.selected_provider.clone().unwrap_or_default(),
             ),
         };
-        if !provider.is_empty() {
-            self.llm_draft.selected_provider = Some(provider);
-        }
+        self.llm_edit_provider = if provider.is_empty() {
+            None
+        } else {
+            Some(provider)
+        };
         self.llm_model_api
             .update(cx, |state, cx| state.set_value(api_name, window, cx));
         self.llm_model_display
             .update(cx, |state, cx| state.set_value(display, window, cx));
-        self.llm_model_caps = caps;
         self.llm_editor = Some(ModelEditor::Model);
+        self.llm_select = None;
         cx.notify();
     }
 
     pub(crate) fn close_model_editor(&mut self, cx: &mut Context<Self>) {
         self.llm_editor = None;
         self.llm_edit_id = None;
+        self.llm_edit_provider = None;
+        self.llm_select = None;
         cx.notify();
     }
 
-    pub(crate) fn toggle_capability(
-        &mut self,
-        capability: model::Capability,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(ix) = self.llm_model_caps.iter().position(|c| *c == capability) {
-            self.llm_model_caps.remove(ix);
-        } else {
-            self.llm_model_caps.push(capability);
+    /// 把草稿写到磁盘。**每次改动都调它**——界面没有「保存」按钮。
+    ///
+    /// 注意它**不看 `llm_busy`**：拉取/测试连接是网络动作，与「改配置要落盘」无关；
+    /// 早先版本在网络忙时静默跳过写盘，界面改了、磁盘没改。
+    fn persist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.llm_draft.clone();
+        let outcome = match self.llm_path.clone() {
+            Some(path) => model::save_draft(&path, &draft),
+            None => model::save_draft_current(&draft),
+        };
+        match outcome {
+            Ok(settings) => {
+                self.llm_dirty = false;
+                // 用磁盘上的事实刷新来源行与输入框（草稿 == 磁盘，所以不会丢东西）。
+                let loaded = model::load_at(self.llm_path.as_deref());
+                self.llm_fast = loaded.fast;
+                self.llm_advanced = loaded.advanced;
+                self.llm_translate =
+                    model::resolve_translation(&loaded.read, &model::EnvView::from_process());
+                self.llm_draft = loaded.draft;
+                self.apply_model_parts(&self.llm_draft.clone(), window, cx);
+                let env = model::EnvView::from_process();
+                self.status =
+                    model::saved_notice(&settings, &env).unwrap_or_else(|| "已保存".to_string());
+                self.llm_result = Some(Ok("已保存".into()));
+            }
+            Err(failure) => {
+                // 校验不过/写盘失败：**不写盘**，草稿留在内存，原因说清楚。
+                self.llm_dirty = true;
+                let message = format!("未保存：{}", failure.message());
+                self.status = message.clone();
+                self.llm_result = Some(Err(message));
+            }
         }
         cx.notify();
     }
 
-    /// 覆盖层里的「保存」：把编辑器内容并回草稿（还不写盘——写盘是底部「保存」）。
+    /// 覆盖层里的「保存」：把编辑器内容并回草稿，并**立刻写盘**（没有第二步）。
     pub(crate) fn commit_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.llm_editor else {
             return;
@@ -4358,13 +4415,16 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
-                let Some(provider) = self.llm_draft.selected_provider.clone() else {
+                let provider = self
+                    .llm_edit_provider
+                    .clone()
+                    .or_else(|| self.llm_draft.selected_provider.clone());
+                let Some(provider) = provider.clone() else {
                     self.llm_result = Some(Err("先选一个 Provider".into()));
                     cx.notify();
                     return;
                 };
                 let display = self.llm_model_display.read(cx).value().to_string();
-                let caps = self.llm_model_caps.clone();
                 match self
                     .llm_edit_id
                     .clone()
@@ -4373,22 +4433,20 @@ impl WorkspaceView {
                     Some(model) => {
                         model.api_name = api_name;
                         model.display_name = display;
-                        model.capabilities = caps;
-                        model.provider = provider;
+                        model.provider = provider.clone();
                     }
                     None => {
                         let model = self.llm_draft.add_model(&provider, &api_name);
                         model.display_name = display;
-                        model.capabilities = caps;
                     }
                 }
+                self.llm_draft.selected_provider = Some(provider);
             }
         }
         self.llm_editor = None;
         self.llm_edit_id = None;
-        self.apply_model_parts(&self.llm_draft.clone(), window, cx);
-        self.status = "已加入草稿，记得点「保存」写盘".into();
-        cx.notify();
+        self.llm_edit_provider = None;
+        self.persist(window, cx);
     }
 
     /// 按 id 删 provider（列表里每个卡片各自一个按钮）。
@@ -4432,10 +4490,9 @@ impl WorkspaceView {
         self.status = if already {
             format!("{api_name} 已经在列表里")
         } else {
-            format!("已加入 {api_name}（能力默认 chat，可编辑后再保存）")
+            format!("已加入 {api_name}")
         };
-        let _ = window;
-        cx.notify();
+        self.persist(window, cx);
     }
 
     /// 「从服务拉取」：用**表单里的** base_url + key 调一次 `/models`（还没保存也能拉）。
@@ -4482,10 +4539,9 @@ impl WorkspaceView {
         }));
     }
 
-    pub(crate) fn delete_model(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn delete_model(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.llm_draft.remove_model(&id);
-        self.status = "已删除该模型（指向它的任务引用也一并清掉，记得保存）".into();
-        cx.notify();
+        self.persist(window, cx);
     }
 
     /// 任务路由：开关 / 主模型 / 翻译模型 / 翻译开关。
@@ -4493,82 +4549,62 @@ impl WorkspaceView {
         &mut self,
         level: model::TaskLevel,
         enabled: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut task = self.llm_draft.task(level);
         task.enabled = enabled;
         self.llm_draft.set_task(level, task);
-        cx.notify();
+        self.persist(window, cx);
     }
 
-    pub(crate) fn set_task_primary(
-        &mut self,
-        level: model::TaskLevel,
-        model_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let mut task = self.llm_draft.task(level);
-        task.primary = Some(model_id);
-        self.llm_draft.set_task(level, task);
-        cx.notify();
-    }
-
-    pub(crate) fn set_task_translation(
-        &mut self,
-        level: model::TaskLevel,
-        model_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let mut task = self.llm_draft.task(level);
-        task.translation = Some(model_id);
-        task.translation_enabled = true;
-        self.llm_draft.set_task(level, task);
-        cx.notify();
-    }
-
-    pub(crate) fn set_task_translation_enabled(
-        &mut self,
-        level: model::TaskLevel,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let mut task = self.llm_draft.task(level);
-        task.translation_enabled = enabled;
-        self.llm_draft.set_task(level, task);
-        cx.notify();
-    }
-
-    /// 保存模型配置。校验不过或写盘失败时**不动内存状态**，界面显示的就是磁盘上的事实。
-    pub(crate) fn save_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.llm_busy {
-            return;
-        }
-        let draft = self.draft_from_form(cx);
-        let outcome = match self.llm_path.clone() {
-            Some(path) => model::save_draft(&path, &draft),
-            None => model::save_draft_current(&draft),
+    /// 打开/关闭某个下拉。同一时刻只允许一个，且打开下拉会关掉编辑器。
+    pub(crate) fn toggle_select(&mut self, target: SelectTarget, cx: &mut Context<Self>) {
+        self.llm_select = if self.llm_select == Some(target) {
+            None
+        } else {
+            // 两个弹层不能同时开：留一个就不会有「关不掉的那一层」。
+            self.llm_editor = None;
+            Some(target)
         };
-        let message = match outcome {
-            Ok(settings) => {
-                self.reload_model(window, cx);
-                // 文件存在即权威：某档没配就等于它原来那份 env 兜底没了，必须说出来。
-                let env = model::EnvView::from_process();
-                match model::saved_notice(&settings, &env) {
-                    Some(notice) => notice,
-                    None => "模型配置已保存".to_string(),
-                }
+        cx.notify();
+    }
+
+    pub(crate) fn close_select(&mut self, cx: &mut Context<Self>) {
+        self.llm_select = None;
+        cx.notify();
+    }
+
+    /// 下拉里点了一项：主模型直接落盘；Provider 选择只改编辑器里的归属（保存时一起写）。
+    pub(crate) fn pick_option(
+        &mut self,
+        target: SelectTarget,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.llm_select = None;
+        match target {
+            SelectTarget::Task(level) => {
+                let mut task = self.llm_draft.task(level);
+                task.primary = Some(id);
+                task.enabled = true;
+                self.llm_draft.set_task(level, task);
+                self.persist(window, cx);
             }
-            Err(failure) => failure.message(),
-        };
-        self.status = message.clone();
-        self.llm_result = Some(
-            if message.contains("失败") || message.contains("不能") || message.contains("先给")
-            {
-                Err(message)
-            } else {
-                Ok(message)
-            },
-        );
+            SelectTarget::EditorProvider => {
+                self.llm_edit_provider = Some(id);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 「取消」拉取模型列表：丢弃任务即取消，不必等超时。
+    pub(crate) fn cancel_fetch(&mut self, cx: &mut Context<Self>) {
+        self.models_task = None;
+        self.llm_busy = false;
+        self.llm_models_error = Some("已取消".to_string());
+        self.status = "已取消获取模型列表".into();
         cx.notify();
     }
 
@@ -4641,6 +4677,7 @@ impl WorkspaceView {
         match purpose {
             model::TaskLevel::Fast => &self.llm_fast,
             model::TaskLevel::Advanced => &self.llm_advanced,
+            model::TaskLevel::Translate => &self.llm_translate,
         }
     }
 
@@ -6592,7 +6629,6 @@ mod ui_tests {
         };
         let chat = draft.add_model("p-file", "gpt-4o-mini");
         chat.id = "m-chat".into();
-        chat.capabilities = vec![model::Capability::Chat, model::Capability::Translation];
         let extract = draft.add_model("p-file", "qwen-max");
         extract.id = "m-extract".into();
         let mut fast = model::TaskRoute::new_enabled();
@@ -6628,25 +6664,45 @@ mod ui_tests {
             .unwrap();
     }
 
-    /// 保存走注入的路径，写出的是 v3 结构；保存后 key 框被清空、来源切到「文件」。
+    /// 改动即保存：编辑器一提交，文件里就有；没有「保存」按钮。
     #[test]
-    fn saving_persists_the_draft_as_v3() {
+    fn changes_are_persisted_immediately() {
         let (mut cx, handle, root) = ui("model-save");
         let path = root.join("llm.json");
 
         handle
             .update(&mut cx, |view, window, cx| {
                 view.llm_path = Some(path.clone());
-                view.llm_draft.add_provider();
-                view.apply_model_parts(&view.llm_draft.clone(), window, cx);
+                view.refresh_model_form(window, cx);
+
+                view.open_provider_editor(None, window, cx);
+                view.llm_label_input
+                    .update(cx, |state, cx| state.set_value("OpenAI", window, cx));
                 view.llm_base_url.update(cx, |state, cx| {
                     state.set_value("https://api.example.com/v1", window, cx)
                 });
-                view.llm_model
-                    .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
                 view.llm_api_key
                     .update(cx, |state, cx| state.set_value("sk-new-123456", window, cx));
-                view.save_model(window, cx);
+                view.commit_editor(window, cx);
+
+                view.open_model_editor(None, window, cx);
+                view.llm_model_api
+                    .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
+                view.commit_editor(window, cx);
+                let model_id = view
+                    .llm_draft
+                    .models
+                    .iter()
+                    .find(|m| m.api_name == "qwen-max")
+                    .unwrap()
+                    .id
+                    .clone();
+                view.pick_option(
+                    SelectTarget::Task(model::TaskLevel::Fast),
+                    model_id,
+                    window,
+                    cx,
+                );
             })
             .unwrap();
 
@@ -6656,27 +6712,51 @@ mod ui_tests {
             &model::EnvView::default(),
         )
         .config
-        .expect("配置应已写入");
+        .expect("每次改动都该已经落盘");
         assert_eq!(saved.model, "qwen-max");
         assert_eq!(saved.api_key, "sk-new-123456");
-
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"providers\""), "写出的应是 v3 结构：{raw}");
-        assert!(raw.contains("\"tasks\""), "写出的应是 v3 结构：{raw}");
-
-        handle
-            .update(&mut cx, |view, _, cx| {
-                assert_eq!(view.model_form(cx).api_key, "", "保存后 key 框应清空");
-                assert!(
-                    view.llm_fast.describe().contains("文件"),
-                    "{}",
-                    view.llm_fast.describe()
-                );
-            })
-            .unwrap();
     }
 
-    /// 新增 / 删除 provider 与切换任务档后，草稿与输入框要一致；删掉最后一个等于清除配置。
+    /// bug 回归：编辑完取消，不得把输入写到另一个 provider 上。
+    #[test]
+    fn cancelling_an_editor_does_not_touch_another_provider() {
+        let (mut cx, handle, root) = ui("editor-cancel");
+        let path = root.join("llm.json");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.llm_path = Some(path.clone());
+                view.refresh_model_form(window, cx);
+                view.open_provider_editor(None, window, cx);
+                view.llm_label_input
+                    .update(cx, |state, cx| state.set_value("A", window, cx));
+                view.llm_base_url.update(cx, |state, cx| {
+                    state.set_value("https://a.example/v1", window, cx)
+                });
+                view.llm_api_key
+                    .update(cx, |state, cx| state.set_value("sk-a-1234567", window, cx));
+                view.commit_editor(window, cx);
+
+                // 打开新增、填一半、取消
+                view.open_provider_editor(None, window, cx);
+                view.llm_base_url.update(cx, |state, cx| {
+                    state.set_value("https://half-typed.example/v1", window, cx)
+                });
+                view.close_model_editor(cx);
+
+                view.persist(window, cx);
+            })
+            .unwrap();
+
+        let settings = match model::read_settings(&path) {
+            model::SettingsRead::Loaded { settings, .. } => settings,
+            other => panic!("expected Loaded, got {other:?}"),
+        };
+        assert_eq!(settings.providers.len(), 1, "取消不该新增 provider");
+        assert_eq!(settings.providers[0].base_url, "https://a.example/v1");
+    }
+
+    /// 新增 / 删除 provider 与切换任务档后，草稿与磁盘要一致；删掉最后一个等于清除配置。
     #[test]
     fn provider_crud_and_task_switch_keep_the_draft_consistent() {
         let (mut cx, handle, root) = ui("provider-crud");
@@ -6688,33 +6768,34 @@ mod ui_tests {
                 view.refresh_model_form(window, cx);
                 assert!(view.llm_draft.providers.is_empty());
 
-                view.llm_draft.add_provider();
-                assert_eq!(view.llm_draft.providers.len(), 1);
-
+                view.open_provider_editor(None, window, cx);
                 view.llm_base_url.update(cx, |state, cx| {
                     state.set_value("https://api.example.com/v1", window, cx)
                 });
                 view.llm_api_key.update(cx, |state, cx| {
                     state.set_value("sk-crud-123456", window, cx)
                 });
-                view.llm_model
-                    .update(cx, |state, cx| state.set_value("gpt-4o-mini", window, cx));
-                view.save_model(window, cx);
+                view.commit_editor(window, cx);
+                assert_eq!(view.llm_draft.providers.len(), 1);
 
-                // 切成后台抽取，给它另一个模型
-                view.llm_task = model::TaskLevel::Advanced;
-                view.apply_model_parts(&view.llm_draft.clone(), window, cx);
-                assert_eq!(view.model_form(cx).model, "", "未配置的档没有模型可回填");
-                view.llm_model
-                    .update(cx, |state, cx| state.set_value("qwen-max", window, cx));
-                view.save_model(window, cx);
-
-                assert!(view.model_form(cx).api_key.is_empty(), "保存后 key 框清空");
-                assert_eq!(
-                    view.model_form(cx).base_url,
-                    "https://api.example.com/v1",
-                    "切任务档不该把 provider 表单清掉"
-                );
+                for (api, level) in [
+                    ("gpt-4o-mini", model::TaskLevel::Fast),
+                    ("qwen-max", model::TaskLevel::Advanced),
+                ] {
+                    view.open_model_editor(None, window, cx);
+                    view.llm_model_api
+                        .update(cx, |state, cx| state.set_value(api, window, cx));
+                    view.commit_editor(window, cx);
+                    let model_id = view
+                        .llm_draft
+                        .models
+                        .iter()
+                        .find(|m| m.api_name == api)
+                        .unwrap()
+                        .id
+                        .clone();
+                    view.pick_option(SelectTarget::Task(level), model_id, window, cx);
+                }
             })
             .unwrap();
 
@@ -6771,8 +6852,10 @@ mod ui_tests {
                 assert_eq!(view.llm_draft.models.len(), 1);
 
                 let model_id = view.llm_draft.models[0].id.clone();
-                view.set_task_primary(model::TaskLevel::Fast, model_id, cx);
-                view.save_model(window, cx);
+                let mut task = view.llm_draft.task(model::TaskLevel::Fast);
+                task.primary = Some(model_id);
+                view.llm_draft.set_task(model::TaskLevel::Fast, task);
+                view.persist(window, cx);
             })
             .unwrap();
 
@@ -6802,10 +6885,12 @@ mod ui_tests {
                 };
                 let model = view.llm_draft.add_model("p-x", "m-1");
                 model.id = "m-1".into();
-                view.set_task_primary(model::TaskLevel::Fast, "m-1".into(), cx);
-                view.set_task_primary(model::TaskLevel::Advanced, "m-1".into(), cx);
-                view.set_task_enabled(model::TaskLevel::Advanced, false, cx);
-                view.save_model(window, cx);
+                for level in [model::TaskLevel::Fast, model::TaskLevel::Advanced] {
+                    let mut task = view.llm_draft.task(level);
+                    task.primary = Some("m-1".into());
+                    view.llm_draft.set_task(level, task);
+                }
+                view.set_task_enabled(model::TaskLevel::Advanced, false, window, cx);
             })
             .unwrap();
 
@@ -6837,7 +6922,6 @@ mod ui_tests {
         draft.selected_provider = Some(provider.id.clone());
         let model = draft.add_model(&provider.id, "m-1");
         // 只有 chat，没有 translation
-        model.capabilities = vec![model::Capability::Chat];
         let model_id = model.id.clone();
         let mut task = model::TaskRoute::new_enabled();
         task.primary = Some(model_id.clone());
