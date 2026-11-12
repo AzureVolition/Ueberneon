@@ -591,6 +591,9 @@ pub fn provider_for(config: &LlmConfig) -> Result<Box<dyn llm::Provider>, String
 ///
 /// 注意 `llm::Request` 里**没有 `model`**——model 是 provider 的构造参数，
 /// 所以「用的是配置里的 model」由 [`provider_for`] 保证，请求结构断言不了。
+///
+/// `max_tokens` 不能太小：推理模型会先花 token 思考，16 个可能全被 reasoning 吃掉，
+/// 于是只拿到「没有文本」的假失败。
 pub fn probe_request() -> llm::Request {
     llm::Request {
         messages: vec![llm::Message {
@@ -600,7 +603,7 @@ pub fn probe_request() -> llm::Request {
         }],
         tools: Vec::new(),
         temperature: 0.0,
-        max_tokens: 16,
+        max_tokens: 64,
     }
 }
 
@@ -610,10 +613,60 @@ pub fn probe_request() -> llm::Request {
 /// **无法按调用关闭**，所以只能在外面套一层超时——否则填错地址时按钮会一直禁用。
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// 真的发一次最小请求。成功返回模型回的第一段文本，失败返回可读原因。
-pub fn probe(config: &LlmConfig) -> Result<String, String> {
+/// 一次测试连接看到的事实。
+///
+/// `chunks` 不是装饰：出现「连上了但没内容」时，用户能凭它区分「服务端一块都没发」
+/// 与「发了很多块但没有文本」，不必再去猜。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeReport {
+    pub text: String,
+    pub chunks: usize,
+}
+
+/// 把一条回复流读完，返回去空白后的文本。
+///
+/// 三条判定（都不是「拿到第一块就返回」）：
+/// - 有非空白文本 → 成功（累加**全部**文本块，不是只取第一块）；
+/// - 只有空白 → 失败，明说「只返回了空白」；
+/// - 一块都没有 → 失败，明说「没有返回任何内容」；
+/// - 只有推理块 → 失败，明说「未返回文本（只收到推理内容）」。
+pub async fn probe_text<S>(mut stream: S) -> Result<ProbeReport, String>
+where
+    S: futures::Stream<Item = Result<llm::Chunk, llm::ProviderError>> + Unpin,
+{
     use futures::StreamExt as _;
 
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut chunks = 0usize;
+    while let Some(chunk) = stream.next().await {
+        chunks += 1;
+        match chunk.map_err(|e| e.to_string())? {
+            llm::Chunk::Text(part) => text.push_str(&part),
+            llm::Chunk::Reasoning { text: part, .. } => reasoning.push_str(&part),
+            _ => {}
+        }
+    }
+
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        return Ok(ProbeReport {
+            text: trimmed.to_string(),
+            chunks,
+        });
+    }
+    let reason = if !reasoning.trim().is_empty() {
+        "已连接，但模型未返回文本（只收到推理内容）".to_string()
+    } else if !text.is_empty() {
+        "已连接，但模型只返回了空白".to_string()
+    } else {
+        "已连接，但模型没有返回任何内容".to_string()
+    };
+    Err(format!("{reason}（{chunks} 块）"))
+}
+
+/// 真的发一次最小请求。
+pub fn probe(config: &LlmConfig) -> Result<ProbeReport, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -621,16 +674,11 @@ pub fn probe(config: &LlmConfig) -> Result<String, String> {
     runtime.block_on(async {
         let provider = provider_for(config)?;
         let call = async {
-            let mut stream = provider
+            let stream = provider
                 .stream(&probe_request())
                 .await
                 .map_err(|e| e.to_string())?;
-            while let Some(chunk) = stream.next().await {
-                if let llm::Chunk::Text(text) = chunk.map_err(|e| e.to_string())? {
-                    return Ok(text);
-                }
-            }
-            Err("模型未返回文本".to_string())
+            probe_text(stream).await
         };
         match tokio::time::timeout(PROBE_TIMEOUT, call).await {
             Ok(result) => result,
@@ -1072,8 +1120,49 @@ mod tests {
                 .is_some_and(|c| !c.is_empty())
         );
         assert!(req.tools.is_empty());
-        // 「测试连接」不该花掉一分钟的额度。
-        assert!(req.max_tokens <= 32, "max_tokens={}", req.max_tokens);
+        // 小，但没有小到让推理模型把预算全花在思考上（16 就会）。
+        assert!(
+            (16..=128).contains(&req.max_tokens),
+            "max_tokens={}",
+            req.max_tokens
+        );
+    }
+
+    fn chunks(
+        items: Vec<Result<llm::Chunk, llm::ProviderError>>,
+    ) -> impl futures::Stream<Item = Result<llm::Chunk, llm::ProviderError>> + Unpin {
+        futures::stream::iter(items)
+    }
+
+    /// 回归：「连接可用」后面必须是完整文本，不是第一小块。
+    #[test]
+    fn probe_text_returns_every_chunk() {
+        let stream = chunks(vec![
+            Ok(llm::Chunk::Text("Po".into())),
+            Ok(llm::Chunk::Text("ng".into())),
+        ]);
+        let report = futures::executor::block_on(probe_text(stream)).unwrap();
+        assert_eq!(report.text, "Pong");
+        assert_eq!(report.chunks, 2);
+    }
+
+    /// 非空但全是空白：不能报成功——那正是「连接可用：」后面空一排的来源。
+    #[test]
+    fn probe_text_rejects_whitespace_only() {
+        let stream = chunks(vec![Ok(llm::Chunk::Text("\n\n".into()))]);
+        let err = futures::executor::block_on(probe_text(stream)).unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+    }
+
+    /// 只有推理块：说清「未返回文本」，而不是含糊的失败。
+    #[test]
+    fn probe_text_reports_reasoning_only() {
+        let stream = chunks(vec![Ok(llm::Chunk::Reasoning {
+            text: "思考中…".into(),
+            signature: None,
+        })]);
+        let err = futures::executor::block_on(probe_text(stream)).unwrap_err();
+        assert!(err.contains("推理"), "{err}");
     }
 
     #[test]
