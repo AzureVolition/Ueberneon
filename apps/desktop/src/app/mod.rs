@@ -4246,28 +4246,24 @@ impl WorkspaceView {
         // 句柄必须存下来：丢掉的 `Task` 会被取消，完成回调不跑，`llm_busy` 永远卡住。
         self.probe_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { model::probe(&config) })
+                .background_spawn(async move { model::verify(&config) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.llm_busy = false;
-                // 成功时把「几块 · 几字符」一起显示：出现「连上了却没内容」时，
-                // 这两个数能把「服务端一块都没发」和「发了很多块但没有文本」分开。
+                // 连通性用 /models 验（不生成 token）；只有网关不支持它时才退化为 1 token 探测。
+                // 「模型能不能出文本」交给普通对话回答，这里不再假装。
                 this.status = match &result {
-                    Ok(report) => format!(
-                        "连接可用（{} 块 · {} 字符）：{}",
-                        report.chunks,
-                        report.text.chars().count(),
-                        report.text
-                    ),
+                    Ok(model::VerifyReport::Models { count }) => {
+                        format!("连接可用（/models 返回 {count} 个模型，未生成 token）")
+                    }
+                    Ok(model::VerifyReport::Chat { note }) => format!("已连接（{note}）"),
                     Err(e) => format!("连接失败：{e}"),
                 };
-                this.llm_result = Some(result.map(|report| {
-                    format!(
-                        "{}（{} 块 · {} 字符）",
-                        report.text,
-                        report.chunks,
-                        report.text.chars().count()
-                    )
+                this.llm_result = Some(result.map(|report| match report {
+                    model::VerifyReport::Models { count } => {
+                        format!("连接可用（/models 返回 {count} 个模型，未生成 token）")
+                    }
+                    model::VerifyReport::Chat { note } => format!("已连接（{note}）"),
                 }));
                 cx.notify();
             });

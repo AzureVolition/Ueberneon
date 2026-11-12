@@ -437,13 +437,13 @@ pub fn provider_for(config: &LlmConfig) -> Result<Box<dyn llm::Provider>, String
     .map_err(|e| format!("创建模型客户端失败: {e}"))
 }
 
-/// 测试连接的请求：一条 user 消息、`max_tokens` 很小、无工具、温度 0。
+/// 退化探测的请求：一条 user 消息、`max_tokens = 1`、无工具、温度 0。
 ///
 /// 注意 `llm::Request` 里**没有 `model`**——model 是 provider 的构造参数，
 /// 所以「用的是配置里的 model」由 [`provider_for`] 保证，请求结构断言不了。
 ///
-/// `max_tokens` 不能太小：推理模型会先花 token 思考，16 个可能全被 reasoning 吃掉，
-/// 于是只拿到「没有文本」的假失败。
+/// 只用来验「鉴权通不通」，所以只要 1 个 token：正常路径根本不走这里——
+/// 先用 `GET /models` 验连通（**不生成任何 token**），只有网关不支持它时才退化到这条。
 pub fn probe_request() -> llm::Request {
     llm::Request {
         messages: vec![llm::Message {
@@ -453,7 +453,7 @@ pub fn probe_request() -> llm::Request {
         }],
         tools: Vec::new(),
         temperature: 0.0,
-        max_tokens: 64,
+        max_tokens: 1,
     }
 }
 
@@ -548,27 +548,77 @@ where
     Err(format!("{reason}（{chunks} 块）"))
 }
 
-/// 真的发一次最小请求。
-pub fn probe(config: &LlmConfig) -> Result<ProbeReport, String> {
+/// 一次连通性验证看到的事实。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyReport {
+    /// `GET /models` 成功：域名、TLS、鉴权头、key 全通，**没有生成任何 token**。
+    Models { count: usize },
+    /// 网关不支持 `/models`，退化为一次 `max_tokens = 1` 的探测。
+    Chat { note: &'static str },
+}
+
+/// 纯决策：拿到 `/models` 的结果，决定下一步。
+///
+/// 只对「网关没有这个接口」退化：404/405/501。鉴权失败（401/403）必须直接报出来——
+/// 退化掩盖不了 key 的问题，只会多花一次请求。
+pub fn verify_step(models: Result<Vec<String>, llm::ProviderError>) -> VerifyStep {
+    match models {
+        Ok(list) => VerifyStep::Done(VerifyReport::Models { count: list.len() }),
+        Err(llm::ProviderError::HttpStatus { status, .. }) if matches!(status, 404 | 405 | 501) => {
+            VerifyStep::FallbackToChat
+        }
+        Err(error) => VerifyStep::Fail(error.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyStep {
+    Done(VerifyReport),
+    FallbackToChat,
+    Fail(String),
+}
+
+/// 验连通：先 `/models`（0 token），必要时才退化到 1 token 的探测。
+pub fn verify(config: &LlmConfig) -> Result<VerifyReport, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("无法启动网络运行时：{e}"))?;
     runtime.block_on(async {
-        let provider = provider_for(config)?;
-        let call = async {
-            let stream = provider
-                .stream(&probe_request())
-                .await
-                .map_err(|e| e.to_string())?;
-            probe_text(stream).await
+        let listed = tokio::time::timeout(
+            PROBE_TIMEOUT,
+            llm::list_models(&config.base_url, &config.api_key),
+        )
+        .await;
+        let step = match listed {
+            Ok(result) => verify_step(result),
+            Err(_) => {
+                return Err(format!("测试连接超时（>{} 秒）", PROBE_TIMEOUT.as_secs()));
+            }
         };
-        match tokio::time::timeout(PROBE_TIMEOUT, call).await {
-            Ok(result) => result,
-            Err(_) => Err(format!(
-                "测试连接超时（>{} 秒）：服务端可能在限流或重试",
-                PROBE_TIMEOUT.as_secs()
-            )),
+
+        match step {
+            VerifyStep::Done(report) => Ok(report),
+            VerifyStep::Fail(error) => Err(error),
+            VerifyStep::FallbackToChat => {
+                let provider = provider_for(config)?;
+                let call = async {
+                    let stream = provider
+                        .stream(&probe_request())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    // 内容不重要：这条请求只为验鉴权。失败也当「通」，只是没有文本。
+                    let _ = probe_text(stream).await;
+                    Ok::<(), String>(())
+                };
+                match tokio::time::timeout(PROBE_TIMEOUT, call).await {
+                    Ok(Ok(())) => Ok(VerifyReport::Chat {
+                        note: "该网关没有 /models，用 1 token 探测",
+                    }),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(format!("测试连接超时（>{} 秒）", PROBE_TIMEOUT.as_secs())),
+                }
+            }
         }
     })
 }
@@ -1590,18 +1640,64 @@ mod tests {
                 .is_some_and(|c| !c.is_empty())
         );
         assert!(req.tools.is_empty());
-        // 小，但没有小到让推理模型把预算全花在思考上（16 就会）。
-        assert!(
-            (16..=128).contains(&req.max_tokens),
-            "max_tokens={}",
-            req.max_tokens
-        );
+        // 退化探测只要 1 个 token：正常路径根本不走它。
+        assert_eq!(req.max_tokens, 1);
     }
 
     fn chunks(
         items: Vec<Result<llm::Chunk, llm::ProviderError>>,
     ) -> impl futures::Stream<Item = Result<llm::Chunk, llm::ProviderError>> + Unpin {
         futures::stream::iter(items)
+    }
+
+    /// 正常路径：`/models` 成功就够了，**不再发 chat**（因此不生成 token）。
+    #[test]
+    fn verify_step_returns_models_count_on_success() {
+        let step = verify_step(Ok(vec!["a".into(), "b".into()]));
+        assert_eq!(step, VerifyStep::Done(VerifyReport::Models { count: 2 }));
+    }
+
+    /// 只有「网关没有这个接口」才退化；别的状态码都要如实报。
+    #[test]
+    fn verify_step_falls_back_only_for_404_405_501() {
+        for status in [404u16, 405, 501] {
+            assert_eq!(
+                verify_step(Err(llm::ProviderError::HttpStatus {
+                    status,
+                    body: String::new()
+                })),
+                VerifyStep::FallbackToChat,
+                "status {status}"
+            );
+        }
+        for status in [400u16, 401, 403, 429, 500] {
+            assert!(
+                matches!(
+                    verify_step(Err(llm::ProviderError::HttpStatus {
+                        status,
+                        body: String::new()
+                    })),
+                    VerifyStep::Fail(_)
+                ),
+                "status {status} 不该退化"
+            );
+        }
+    }
+
+    /// 鉴权失败必须把服务端的说法带出来，而不是含糊的「已连接」。
+    #[test]
+    fn verify_step_reports_auth_failure_without_fallback() {
+        let step = verify_step(Err(llm::ProviderError::HttpStatus {
+            status: 401,
+            body: "invalid api key".into(),
+        }));
+        match step {
+            VerifyStep::Fail(message) => {
+                assert!(message.contains("401"), "{message}");
+                assert!(message.contains("invalid api key"), "{message}");
+            }
+            other => panic!("expected Fail, got {other:?}"),
+        }
     }
 
     /// 回归：「连接可用」后面必须是完整文本，不是第一小块。
