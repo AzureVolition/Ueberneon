@@ -27,6 +27,8 @@ created: 2026-11-13
 
 ## Decisions so far
 
+- [T7 流程要不要改](../decisions/0003-process.md)：砍掉 `plan-review`（计划即代码的预言），
+  保留 `code-review` 并让它核对文档里的现状断言；`ub-mode` 三闸门未装；分支串行
 - [T6 是否重构](../decisions/0002-refactor.md)：要重构，四块 A 依据链 → B 提案模型 →
   C 对话层 → D 布局与权限；不重写 `app/mod.rs`；阻断项是存量概念的回填策略
 - [T5 需求是否合理](../decisions/0001-need-review.md)：需求基本合理，但漏了「对话即工作面」；
