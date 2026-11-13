@@ -54,7 +54,7 @@
 5. 四个入口改用 `jump_to_page`：`app/pages/materials.rs`（目录 ×2）、`jump_to_hit` 经
    `open_material_at`、页码输入框、`turn_page`；`open_material_at` 与 `restore_tabs`/切标签
    同样经它
-6. 测试：逆函数 roundtrip；`jump_to_page` 后 `pending_jump` 被清空且 `page_index` 落到目标
+6. 测试：逆函数 roundtrip；源码守卫「完成分支不得回读可见页」；跳转请求的范围覆盖目标页
 
 ## 4. 涉及文件
 
@@ -69,7 +69,7 @@
 | 风险 | 应对 |
 |---|---|
 | 有人把跳转目标重新做成字段 | 没有字段可写：目标只在 `load_page_range` 的 `scroll_to` 参数里，且有一条源码守卫查"回读可见页"的写法 |
-| 跳转后用户立刻手动滚动 | `pending_jump` 在异步完成时清空，之后列表接管，符合预期 |
+| 跳转后用户立刻手动滚动 | 跳转只负责把视口送到目标；落地后滚动完全由用户/列表接管 |
 | 缩放时视口锚点的既有行为被改坏 | 缩放分支原样保留；测试覆盖 `reader_offset_for` 的 roundtrip |
 | 大跨度跳转仍有 ~100ms 位图渲染 | 与本次无关，异步已存在；不在此处优化 |
 
@@ -110,3 +110,12 @@ cargo test  -p ueberneon-desktop
 | 导入完成 | 删掉 `page_index = 0` 却没换成跳转 → 新书停在上本书的位置，并把旧页码写进新标签 | `jump_to_page(0, cx)` |
 | 扫描页 OCR | `focus_page` 读的是被列表改回的可见页 → 跳进扫描页不跑 OCR，永久无文字层 | `scroll_to.unwrap_or(self.page_index)` |
 | 可见范围补齐 | 飞行中的跳转会被"补齐可见范围"的加载顶掉 | 加 `!this.page_loading` 条件 |
+
+### E8 复审第二轮抓到的 B5 与两条连带（已修）
+
+| 位置 | 问题 | 修法 |
+|---|---|---|
+| 缩放锚点 | `pending_zoom_anchor` 在 `match` 之前 `take()`，被顶掉的那次加载不会消费它，于是它被**下一次**完成分支取走：跳转前后一次缩放会把视口拉回跳转前的页，跨材料还会用 A 书的页码滚 B 书 | 完成分支改成 `match (scroll_to, anchor)`：**跳转优先**；`jump_to_page` 开始时把过期的锚点作废 |
+| `turn_page` | 连击时每次都从"旧可见页"算，连点只前进一页 | 以飞行中加载范围的中点为基准 |
+| `sync_active_tab` | 跳转在飞行时把旧的可见页写进标签并落盘 | `page_loading` 期间不写标签页码 |
+| 导入完成 | `jump_to_page(0)` 落在 `if let` 之外，材料未入库时会跳旧书 | 移进 `if let` |

@@ -688,7 +688,13 @@ impl WorkspaceView {
                     tab.dirty = dirty;
                 }
             }
-            super::TabKind::Material { .. } => tab.page_index = page_index,
+            super::TabKind::Material { .. } => {
+                // 跳转还在飞行时不要落盘：此刻的 page_index 还是上一页，
+                // 落下去就成了「跳转成功但标签记住的是旧页」。
+                if !self.page_loading {
+                    tab.page_index = page_index;
+                }
+            }
             super::TabKind::Learning { .. } => tab.plan_sub = self.plan_sub,
             super::TabKind::Proposals => tab.proposal_sub = self.proposal_sub,
             _ => {}
