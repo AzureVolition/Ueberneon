@@ -60,7 +60,7 @@
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
-| 概念状态在界面上可见（暂定 / 正式 / 废弃） | 半通 | | `apps/desktop/src/app/mod.rs::WorkspaceView`；`concept_starts_provisional_and_promotes_only_with_evidence` | |
+| 概念状态在界面上可见（暂定 / 正式 / 废弃） | 可用 | | `apps/desktop/src/app/mod.rs::WorkspaceView`；`concept_starts_provisional_and_promotes_only_with_evidence` | 2026-11-13 我点：列表两行都显示「暂定」与「依据 0」，详情头也显示状态 |
 | 概念改名与归档 | 不存在 | 只有「新建概念」一条路；改名要做引用检查，归档没有入口 | `crates/knowledge/src/lib.rs::KnowledgeService` | |
 | Wiki 正文版本号随保存递增 | 半通 | | `crates/storage/src/store.rs::save_page_body`；`crates/knowledge/src/lib.rs::KnowledgeService` | |
 
@@ -105,7 +105,7 @@
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
-| 行级右键菜单（与「⋯」按钮同一份菜单） | 半通 | | `apps/desktop/src/app/mod.rs::promote_concept_at`；`concept_starts_provisional_and_promotes_only_with_evidence` | |
+| 行级右键菜单（与「⋯」按钮同一份菜单） | 可用 | | `apps/desktop/src/app/pages/knowledge.rs::row_menu_overlay`；`apps/desktop/src/app/mod.rs::open_row_menu`；`opening_the_row_menu_selects_that_row_and_reloads_the_editor` | 2026-11-13 我点：⋯/右键 → 菜单浮在鼠标位置不被行遮挡；点菜单外关闭；选中甲点乙行的⋯，菜单标题是乙 |
 | 待你拍板（聚合视图） | 不存在 | 提案、待确认关系、待晋升候选分散在三个界面 | `apps/desktop/src/app/mod.rs::ProposalSub` | |
 | 策展三级：何时必须人工介入 | 半通 | | `crates/agent/src/lib.rs::decide`；`anything_touching_curated_wiki_needs_immediate_review` | |
 | Agent 只写候选与提案，不写正式知识 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/agent/src/lib.rs::NewProposal` | |

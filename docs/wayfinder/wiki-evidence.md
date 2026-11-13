@@ -20,13 +20,16 @@ created: 2026-11-13
   对话（可批准，不改状态）｜独立编辑窗口（改字，**无状态权**）｜右侧工作区（改状态与结构）
 - 顺序：A1 → A2 → A3 → A4 → B → C → D；**一次只有一条分支**（`docs/decisions/0003-process.md` §5）
 - A 拆成五张：A1 依据与状态闸门（不联网）/ A2 网页获取 / A3 正文 `[n]` 引用 /
-  A4 逃生口与解析器收口点 / A5 wiki 树面板（按 `concepts.domain` 多级路径）
+  A4 逃生口与解析器收口点 / A5 wiki 树面板（按 `concepts.domain` 多级路径）/
+  A6 新建弹窗与文件夹（依赖 A5）
 - 写工具只能写草稿，不能写正式知识（`AGENTS.md` §2.1）
 - 交付门：`/skill:code-review`；`ub-mode` 三闸门尚未安装
 
 ## Decisions so far
 
-（空）
+- [A1 依据与状态闸门](tickets/WE-A1-concept-evidence.md)：概念依据表落地；新建默认暂定；
+  转正式只有一个窗口（先数依据再改、同一事务）；晋升只复制依据不转正式；
+  界面有状态徽标与「依据 N」，行级菜单在顶层浮层。用户已亲手验证，两行转 `可用`
 
 ## Not yet specified
 
