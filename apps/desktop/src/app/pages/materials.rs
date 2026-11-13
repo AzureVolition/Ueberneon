@@ -292,8 +292,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(page) = row.page {
-                                this.page_index = page.saturating_sub(1);
-                                this.load_current_page(cx);
+                                this.jump_to_page(page.saturating_sub(1), cx);
                             }
                         }))
                 })),
@@ -428,8 +427,7 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(page) = page {
-                                        this.page_index = page.saturating_sub(1);
-                                        this.load_current_page(cx);
+                                        this.jump_to_page(page.saturating_sub(1), cx);
                                     }
                                 }))
                         },

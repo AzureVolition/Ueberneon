@@ -260,10 +260,10 @@ impl WorkspaceView {
         self.page = WorkspacePage::Materials;
         self.center = super::CenterPane::Material;
         self.current_material = Some(mat_ix);
-        self.page_index = page_index;
         // 不清空命中列表：证据跳转常常是从命中列表点进来的，清空会让列表
         // 在用户眼前消失。active_hit 由调用方决定。
-        self.load_current_page(cx);
+        // 跳页统一走 jump_to_page：它不写 page_index（那是虚拟列表的字段）。
+        self.jump_to_page(page_index, cx);
         self.persist_ui(cx);
         cx.notify();
     }
@@ -744,10 +744,10 @@ impl WorkspaceView {
                         {
                             self.current_material = Some(mat_ix);
                             let pages = self.materials[mat_ix].pages;
-                            self.page_index = page_index.min(pages.saturating_sub(1));
                             self.hits.clear();
                             self.active_hit = None;
-                            self.load_current_page(cx);
+                            // 恢复「上次看到第几页」也走单入口，否则切回来会落在旧页。
+                            self.jump_to_page(page_index.min(pages.saturating_sub(1)), cx);
                         } else {
                             self.current_material = None;
                             self.reader_pages.clear();

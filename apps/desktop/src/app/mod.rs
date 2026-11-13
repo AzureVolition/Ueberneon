@@ -667,6 +667,8 @@ pub struct WorkspaceView {
 
     materials: Vec<MaterialRow>,
     current_material: Option<usize>,
+    /// 现在看到第几页（0 起）。**只由虚拟列表回调写入**：它表示「实际可见的范围」，
+    /// 不表示「想去哪一页」。跳转不写这个字段，走 `jump_to_page`。
     page_index: u32,
     pdf_error: Option<String>,
     /// True while the page window is being rendered off the UI thread.
@@ -1227,8 +1229,7 @@ impl WorkspaceView {
                     let raw = this.page_jump.read(cx).value().to_string();
                     match raw.trim().parse::<u32>() {
                         Ok(page) if page > 0 => {
-                            this.page_index = page - 1;
-                            this.load_current_page(cx);
+                            this.jump_to_page(page - 1, cx);
                             this.page_jump
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                         }
@@ -1585,7 +1586,6 @@ impl WorkspaceView {
                             .position(|m| m.material.id == report.material.id)
                         {
                             this.current_material = Some(ix);
-                            this.page_index = 0;
                             this.hits.clear();
                             this.active_hit = None;
                             this.attach_material_tab(cx);
@@ -3166,6 +3166,26 @@ impl WorkspaceView {
         .detach();
     }
 
+    /// 去第 `page_index` 页（0 起）。**所有跳转的唯一入口**。
+    ///
+    /// 两条不可协商的约定：
+    /// 1. 目标在这里就算好、夹好，作为局部量传进异步闭包；完成时不允许重读自身状态。
+    /// 2. 不写 `self.page_index`——它是「现在看到第几页」，由虚拟列表回调独占写入。
+    ///    写了就会和列表抢同一个字段，也就是这次 bug 的成因。
+    pub(crate) fn jump_to_page(&mut self, page_index: u32, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let pages_total = self.materials.get(ix).map(|row| row.pages).unwrap_or(0);
+        if pages_total == 0 {
+            return;
+        }
+        let target = page_index.min(pages_total - 1);
+        let lo = target.saturating_sub(1);
+        let hi = (target + 1).min(pages_total - 1);
+        self.load_page_range(lo, hi, true, Some(target), cx);
+    }
+
     fn load_current_page(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             return;
@@ -3183,19 +3203,27 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self.page_index >= pages_total {
-            self.page_index = pages_total - 1;
-        }
-        let lo = self.page_index.saturating_sub(1);
-        let hi = (self.page_index + 1).min(pages_total.saturating_sub(1));
-        self.load_page_range(lo, hi, true, cx);
+        let page = self.page_index.min(pages_total - 1);
+        let lo = page.saturating_sub(1);
+        let hi = (page + 1).min(pages_total.saturating_sub(1));
+        // 不传跳转目标：重载保持当前位置（例如 OCR 回填后的重渲染）。
+        self.load_page_range(lo, hi, true, None, cx);
     }
 
     /// 加载 `[lo, hi]` 的页面位图与全书页面尺寸。
     ///
     /// 连续滚动时调用方会按可视范围传入更大的区间；页面尺寸只算一次并落盘，
     /// 未加载的页在视图里用同尺寸占位，滚动条长度因此从一开始就是整本书。
-    fn load_page_range(&mut self, lo: u32, hi: u32, notify: bool, cx: &mut Context<Self>) {
+    /// `scroll_to`: 加载完成后要停到哪一页（0 起）。跳转把它当**局部量**捕获进异步闭包，
+    /// 完成时绝不回头读 `self.page_index`——那正是「页码瞬跳又回退」的成因。
+    fn load_page_range(
+        &mut self,
+        lo: u32,
+        hi: u32,
+        notify: bool,
+        scroll_to: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ix) = self.current_material else {
             return;
         };
@@ -3419,8 +3447,10 @@ impl WorkspaceView {
                             .set_offset(point(px(0.), px(-offset.as_f32())));
                     }
                     None => {
-                        this.reader_scroll
-                            .scroll_to_item(this.page_index as usize, ScrollStrategy::Top);
+                        if let Some(target) = scroll_to {
+                            this.reader_scroll
+                                .scroll_to_item(target as usize, ScrollStrategy::Top);
+                        }
                     }
                 }
                 this.pdf_error = match error {
@@ -3439,18 +3469,7 @@ impl WorkspaceView {
     fn reader_top_anchor(&self) -> (u32, f32) {
         let zoom = self.reader_zoom;
         let offset = (-self.reader_scroll.offset().y).max(px(0.)).as_f32();
-        let mut acc = 0.0;
-        for (index, (_, height_pt)) in self.reader_metrics.iter().enumerate() {
-            let page_h = height_pt * zoom;
-            if offset < acc + page_h {
-                return (
-                    index as u32,
-                    ((offset - acc) / page_h.max(1.0)).clamp(0.0, 1.0),
-                );
-            }
-            acc += page_h + READER_PAGE_GAP;
-        }
-        (self.reader_metrics.len().saturating_sub(1) as u32, 0.0)
+        page_for_offset(&self.reader_metrics, offset, zoom)
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -3770,9 +3789,8 @@ impl WorkspaceView {
         if pages == 0 {
             return;
         }
-        let next = self.page_index as i64 + delta;
-        self.page_index = next.clamp(0, pages as i64 - 1) as u32;
-        self.load_current_page(cx);
+        let next = (self.page_index as i64 + delta).clamp(0, pages as i64 - 1) as u32;
+        self.jump_to_page(next, cx);
         self.persist_ui(cx);
     }
 }
@@ -5796,7 +5814,7 @@ impl WorkspaceView {
                         .count()
                         == (hi - lo + 1) as usize;
                     if !covered && this.reader_loading_range != Some((lo, hi)) {
-                        this.load_page_range(lo, hi, false, cx);
+                        this.load_page_range(lo, hi, false, None, cx);
                     }
                     if changed {
                         // 渲染期间不直接 notify；放到本帧结束后统一处理。
@@ -6324,6 +6342,26 @@ impl WorkspaceView {
 
 /// 缩放后要把视口放到「第 page 页、页内 fraction 处」时，内容坐标该滚到哪。
 /// 与 `material_view` 使用的 `READER_PAGE_GAP` / `READER_PAGE_PAD` 必须一致。
+/// `reader_offset_for` 的逆：滚动偏移 → (第几页, 页内比例)。
+///
+/// 与 `reader_offset_for` 互为逆函数，这一点由 `page_offset_roundtrip` 守住。
+/// 它是纯函数（不碰 UI、不读字段），所以「跳页算得对不对」能被单元测试锁住，
+/// 而不再依赖「跑一遍看看」。
+fn page_for_offset(metrics: &[(f32, f32)], offset: f32, zoom: f32) -> (u32, f32) {
+    let mut acc = 0.0;
+    for (index, (_, height_pt)) in metrics.iter().enumerate() {
+        let page_h = height_pt * zoom;
+        if offset < acc + page_h {
+            return (
+                index as u32,
+                ((offset - acc) / page_h.max(1.0)).clamp(0.0, 1.0),
+            );
+        }
+        acc += page_h + READER_PAGE_GAP;
+    }
+    (metrics.len().saturating_sub(1) as u32, 0.0)
+}
+
 fn reader_offset_for(metrics: &[(f32, f32)], page: u32, fraction: f32, zoom: f32) -> gpui::Pixels {
     let page = page.min(metrics.len().saturating_sub(1) as u32) as usize;
     let mut offset = READER_PAGE_PAD;
@@ -7560,6 +7598,41 @@ mod ui_tests {
     }
 
     /// 材料标签记住自己的页码；切到概念再切回来仍在同一页。
+    /// 跳页的数学必须能被单元测试锁住：`reader_offset_for` 与 `page_for_offset` 互为逆。
+    ///
+    /// 这条测试是「跳转算得对不对」的唯一机械保证——UI 层的异步时序没法在单测里复现，
+    /// 但「算出来的偏移能不能读回同一页」可以。
+    #[test]
+    fn page_offset_roundtrip() {
+        // 178 页，页高不等，覆盖三种缩放。
+        let metrics: Vec<(f32, f32)> = (0..178)
+            .map(|i| (600.0, 700.0 + (i % 7) as f32 * 13.0))
+            .collect();
+        for zoom in [0.75_f32, 1.0, 1.5] {
+            for page in 0..metrics.len() as u32 {
+                let offset = reader_offset_for(&metrics, page, 0.0, zoom).as_f32();
+                let (back, fraction) = page_for_offset(&metrics, offset, zoom);
+                assert_eq!(
+                    back, page,
+                    "zoom {zoom} page {page} -> offset {offset} -> page {back}"
+                );
+                assert!(
+                    fraction.abs() < 1e-4,
+                    "页顶的页内比例应为 0，得到 {fraction}"
+                );
+            }
+            for fraction in [0.25_f32, 0.5, 0.99] {
+                let offset = reader_offset_for(&metrics, 42, fraction, zoom).as_f32();
+                let (back, back_fraction) = page_for_offset(&metrics, offset, zoom);
+                assert_eq!(back, 42);
+                assert!(
+                    (back_fraction - fraction).abs() < 1e-3,
+                    "zoom {zoom} fraction {fraction} 回来变成 {back_fraction}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn material_tab_keeps_its_page_across_documents() {
         let (mut cx, handle, dir) = ui("doctab-page");
@@ -7586,7 +7659,9 @@ mod ui_tests {
                 view.activate_tab(mat_tab, window, cx);
                 let pages = view.materials[view.current_material.unwrap()].pages;
                 let target = pages.saturating_sub(1);
-                view.page_index = target;
+                // 「上次看到第几页」属于标签的持久化状态，不是实时页字段。
+                view.tabs[mat_tab].page_index = target;
+                view.jump_to_page(target, cx);
 
                 view.open_concept(0, window, cx);
                 let concept_tab = view.active_tab;
@@ -7596,7 +7671,11 @@ mod ui_tests {
                 ));
 
                 view.activate_tab(mat_tab, window, cx);
-                assert_eq!(view.page_index, target);
+                // 恢复走 jump_to_page：加载范围必须覆盖目标页。
+                assert_eq!(
+                    view.reader_loading_range,
+                    Some((target.saturating_sub(1), target))
+                );
                 assert_eq!(view.page, WorkspacePage::Materials);
             })
             .unwrap();
@@ -7839,7 +7918,6 @@ mod ui_tests {
 
                 // Reading book A, where the search box is.
                 view.current_material = Some(a_ix);
-                view.page_index = 0;
 
                 // The hit belongs to book B.
                 view.hits = view.material.search_hits_in(&b.id, "特征值", 10).unwrap();
@@ -7853,7 +7931,12 @@ mod ui_tests {
                     Some(b_ix),
                     "the jump must switch to the hit's material"
                 );
-                assert_eq!(view.page_index, 6, "1-based page 7 is index 6");
+                assert!(
+                    view.reader_loading_range
+                        .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
+                    "跳转必须把第 7 页（索引 6）装进加载范围，实际 {:?}",
+                    view.reader_loading_range
+                );
                 assert_eq!(view.active_hit, Some(0));
                 assert_eq!(
                     view.materials[b_ix].material.id, b.id,
