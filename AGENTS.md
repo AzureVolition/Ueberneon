@@ -83,8 +83,9 @@
    - **Standards**：是否符合本仓库文档化的规范（本文件、`docs/product/`、`docs/adr/`）
    - **Spec**：是否忠实实现变更文档 / ticket；**并显式核对变更文档里的现状断言**
      （"现在是这样"这类句子），逐句要求在代码里定位到 `path:line`
-2. **质量闸门**（`ub-mode`，尚未安装）：`crapper`（CRAP < 10）、`dryer`（结构重复 ≥ 0.8）、
-   `mutator`（变异测试）。装好之前这一档记为"未验证"，不要声称跑过。
+2. **质量闸门**（`ub-mode` 三件工具）：`crapper`（CRAP < 10）、`dryer`（结构重复 ≥ 0.8）、
+   `mutator`（变异测试）。**跑不了就写"未验证"，不要声称跑过。** 装了没有、装到哪，
+   记在 `docs/decisions/0003-process.md`，不记在这里。
 
 报告放 `docs/reviews/<date>-<task-slug>.md`，blocker / concern 分级，末行给结论。
 
@@ -174,6 +175,7 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 | 领域术语的增删改 | `GLOSSARY.md` |
 | 未决事项与路线 | `docs/wayfinder/` 下的 map（一个努力一个文件） 与对应 ticket |
 | 某项判断的结论 | `docs/decisions/<NNNN>-<slug>.md` |
+| 某项能力的缺口 / 未做 | `docs/capabilities.md` 的对应行（`不存在` 行的偏移列写缺口说明、`偏移` 行动机写清）；**不写进本文件** |
 | ticket 关闭 | 该 ticket 文件加「结论」一节 + 在 map 的 `Decisions so far` 补一行 |
 
 **归档规矩（自动执行，不需要人提醒）**：一份文档被新的判断推翻时，**当次改动内**就
@@ -256,8 +258,7 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 1. **重建与缓存**：派生层可以缓存（OCR 很慢），可以重建，但重建的触发是四元组：
    原件指纹（`sha256`）、`parser_name`、`parser_version`、`processing_runs.config_json`。
-   新写入的 `processing_runs.parser_version` **必须非空**（目标不变量：schema 尚未强制，
-   这条欠账记在 `docs/capabilities.md` 材料分组的「解析重建的判定」一行）。**例外**：OCR 事后补写的段落是派生层里
+   新写入的 `processing_runs.parser_version` **必须非空**。**例外**：OCR 事后补写的段落是派生层里
    特例——它是花钱买来的结果，重建之前必须先保留或单独存放，否则会静默丢掉。
 2. **逃生口**：渲染永远不能是读到原件的唯一路径。任何材料即使解析全挂，也必须能
    「用外部程序打开原件」。
