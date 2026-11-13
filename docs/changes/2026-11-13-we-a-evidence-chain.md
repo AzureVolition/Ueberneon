@@ -50,6 +50,8 @@ ticket 给的验收：
 | S15 | 已有的 0600 写入与 Debug 打码可以照抄 | `apps/desktop/src/app/model.rs:744`、`apps/desktop/src/app/model.rs:55` |
 | S16 | 候选依据已有「按页码跳材料」的现成路径，可当依据面板的样板 | `crates/storage/src/store.rs:3181`、`apps/desktop/src/app/mod.rs:3046` |
 | S17 | `providers` 现有两个实现都是书目来源（公版书/开放教材），不是网页搜索 | `crates/providers/src/lib.rs:33` `default_providers` |
+| S18 | 把概念变 `active` 的老路径有两处，都不看依据、也不复制候选依据：① 候选页「沉淀到 Wiki」→ `knowledge.promote_candidate`；② 计划页「提升为概念」→ 提案审批 → `apply_create_concept_proposal`（SQL 里硬写 `'active'`） | ① `apps/desktop/src/app/mod.rs:3054` → `crates/knowledge/src/lib.rs:240` → `:293`；② `apps/desktop/src/app/mod.rs:2455` → `crates/storage/src/store.rs:4064` → `:4365`，`'active'` 在 `:4442` |
+| S19 | 删块的唯一路径是 `discard_run`，只被「修复半截导入」调用；已完成的 run 目前没有重建路径 | `crates/storage/src/store.rs:1695`；调用点 `crates/material/src/lib.rs:708` |
 
 ## 3. 范围
 
@@ -179,7 +181,7 @@ CREATE TABLE IF NOT EXISTS web_snapshots (
 
 | 风险 | 说明 | 缓解 |
 |---|---|---|
-| **重建解析会把依据一起打掉** | `concept_evidence.block_id` 指向 `document_blocks`；重建先 `discard_run` 删块，外键默认 RESTRICT 会让重建失败 | 迁移里不写 `ON DELETE CASCADE`；重建前先查依据，有就拦下并提示「这份材料上有 N 条依据」（与 `AGENTS.md` §2.2 OCR 例外同性质） |
+| **将来加重建时依据会被一起打掉** | 删块的唯一路径是 `discard_run`（`crates/storage/src/store.rs:1695` `DELETE FROM document_blocks`），今天只被「重复导入同一份文件、且上次 run 卡在 pending/running/failed」的修复分支调用（`crates/material/src/lib.rs:708`、`crates/storage/src/store.rs:1676`）。已 `completed`/`partial` 的 run 的块，今天没有任何代码会删——**重建本身还不存在**（`docs/capabilities.md` 「解析重建的判定」= 不存在）。风险的是将来实现重建时 | 迁移里不写 `ON DELETE CASCADE`：删块被外键 RESTRICT 挡住，宁可报错也不静默丢依据；将来重建实现时必须先查依据并提示「这份材料上有 N 条依据」（与 `AGENTS.md` §2.2 OCR 例外同性质） |
 | `[n]` 编号漂移 | 依据增删会让正文里的 `[n]` 指到别处 | 页头显示引用数与依据数的差；「重新编号」不做自动写回 |
 | `[n]` 误伤 | 数学下标 `x[1]`、代码 `arr[0]` 会被替换 | 只在行内非代码区域替换；单测覆盖代码块、行内代码、公式 |
 | 网页抓取的法律/边界 | 抓的是搜索结果页，可能是动态站点 | 只抓用户点选的那一条，限大小（复用 `MAX_DOWNLOAD_BYTES`）、限超时；不做批量 |
@@ -221,7 +223,7 @@ scripts/dev-desktop.sh
 |---|---|---|---|
 | D1 | 网页搜索的 token 存哪 | 新文件 `~/.ueberneon/web.json`（与 `llm.json` 同款：0600、打码、不落库）。spec §2.3 明确「抓取 provider 与模型 provider 不混」，文件分开才不会一次误改两样 | 塞进 `llm.json` 的一个新字段，少一个文件 |
 | D2 | `web_snapshot` 这轮怎么「读」 | 材料页右侧列段落，点段落高亮；不做 HTML 排版。符合 spec §2.2「文本渲染」 | 现在就做 HTML → Markdown 渲染（工作量大、收益低） |
-| D3 | 闸门是否也卡候选晋升 | 卡，但先把 `candidate_evidence` 复制成 `concept_evidence` 再判；复制后仍为空就留在 `provisional` 并提示 | 晋升路径豁免闸门（人点过晋升按钮就算拍板） |
+| D3 | 两条老晋升路径怎么处理 | 统一：两条都把概念落在 `provisional`，并复制 `candidate_evidence` → `concept_evidence`；「人点过审批」不等于「有依据」，所以审批不再顺带转正式 | 删掉候选页的直写路径（见下），只留「提案审批 → 再人工转正式」 |
 | D4 | `[n]` 的语义 | 渲染时按依据顺序算；正文只写 `[n]` | 编辑器插入带 id 的引用语法（`[[ev:<id>]]`），稳但正文可读性差 |
 | D5 | 范围 | 12 步全做（一个分支，按表顺序提交） | 拆成两张票：先做 1–5 + 8–10（库与依据链），网页搜索 provider 与设置页另开一张（对应 6–7） |
 
