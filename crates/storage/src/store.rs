@@ -218,7 +218,8 @@ impl Store {
         description: Option<&str>,
         domain: Option<&str>,
     ) -> Result<Concept> {
-        self.create_concept_full(title, description, domain, &[], ConceptStatus::Active)
+        // 没有依据的新概念只能是暂定；转正式要人工做，且要 ≥1 条依据（0011 + 闸门）。
+        self.create_concept_full(title, description, domain, &[], ConceptStatus::Provisional)
     }
 
     pub fn create_concept_full(
@@ -294,7 +295,8 @@ impl Store {
             description: None,
             domain: None,
             aliases: Vec::new(),
-            status: ConceptStatus::Active,
+            // 与 `create_concept` 一致：没有依据的新概念只能是暂定。
+            status: ConceptStatus::Provisional,
             created_at: now(),
             updated_at: now(),
         };
@@ -322,6 +324,78 @@ impl Store {
             "UPDATE concepts SET aliases = ?2, updated_at = ?3 WHERE id = ?1",
             params![concept_id, aliases_json(aliases), ts(now())],
         )?;
+        Ok(())
+    }
+
+    /// 给概念挂一条依据。依据必须指向真实的段落块（外键会拒绝伪造的 id）。
+    pub fn add_concept_evidence(&self, concept_id: &str, block_id: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![concept_id, block_id, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// 把某候选的依据复制到概念上（晋升时用）。重复调用是幂等的。
+    pub fn copy_candidate_evidence(&self, candidate_id: &str, concept_id: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
+             SELECT ?1, block_id, ?2 FROM candidate_evidence WHERE candidate_id = ?3",
+            params![concept_id, ts(now()), candidate_id],
+        )?;
+        Ok(())
+    }
+
+    /// 概念的依据列表，连带材料标题、页码与原文片段（界面直接用）。
+    pub fn concept_evidence(&self, concept_id: &str) -> Result<Vec<ConceptEvidenceRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT e.block_id, m.id, m.title,
+                    CAST(json_extract(b.locator_json, '$.page') AS INTEGER),
+                    b.content
+               FROM concept_evidence e
+               JOIN document_blocks b   ON b.id = e.block_id
+               JOIN processing_runs r   ON r.id = b.processing_run_id
+               JOIN material_versions v ON v.id = r.material_version_id
+               JOIN materials m         ON m.id = v.material_id
+              WHERE e.concept_id = ?1
+              ORDER BY e.created_at",
+        )?;
+        let rows = stmt.query_map([concept_id], |row| {
+            Ok(ConceptEvidenceRow {
+                block_id: row.get(0)?,
+                material_id: row.get(1)?,
+                material_title: row.get(2)?,
+                page: row.get::<_, Option<i64>>(3)?.map(|p| p as u32),
+                content: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// 转正式：**先数依据再改状态**，两件事在同一个事务里。
+    ///
+    /// 这是人工动作（`KnowledgeService` 的文档里会写明），Agent 不得调用。
+    pub fn promote_concept_if_evidenced(&self, concept_id: &str) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM concept_evidence WHERE concept_id = ?1",
+            [concept_id],
+            |row| row.get(0),
+        )?;
+        if count == 0 {
+            return Err(anyhow!("概念「{concept_id}」还没有依据，不能转正式"));
+        }
+        let changed = tx.execute(
+            "UPDATE concepts SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![concept_id, ConceptStatus::Active.as_str(), ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("概念不存在: {concept_id}"));
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -3995,6 +4069,18 @@ pub struct NewBlock<'a> {
     pub block_order: i64,
 }
 
+/// 概念的一条依据：指向某个材料的某一段原文。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptEvidenceRow {
+    pub block_id: String,
+    pub material_id: String,
+    pub material_title: String,
+    /// 页码（`SourceLocator::Pdf.page`）。非 PDF 材料为 `None`。
+    pub page: Option<u32>,
+    /// 原文片段；扫描件在 OCR 之前为 `None` —— 显示成「页级依据（原文未解析）」。
+    pub content: Option<String>,
+}
+
 /// Result of applying a proposal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyReport {
@@ -4439,10 +4525,16 @@ impl Store {
             if concept_is_new {
                 tx.execute(
                     "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
-                     VALUES (?1,?2,?3,NULL,'[]','active',?4,?4)",
+                     VALUES (?1,?2,?3,NULL,'[]','provisional',?4,?4)",
                     params![concept_id, title, candidate.description, t],
                 )?;
             }
+            // 晋升的语义只到"把候选的依据搬过来"，不替人做「转正式」。
+            tx.execute(
+                "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
+                 SELECT ?1, block_id, ?2 FROM candidate_evidence WHERE candidate_id = ?3",
+                params![concept_id, t, candidate_id],
+            )?;
             if page_is_new {
                 tx.execute(
                     "INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at)
@@ -5141,6 +5233,141 @@ mod proposal_tests {
         );
         // Refreshing the description is still allowed.
         assert_eq!(again.description.as_deref(), Some("更精确的描述"));
+    }
+
+    /// 造一份材料 + 一个段落块，返回 block_id（依据必须挂到真实块上）。
+    fn block_for_evidence(s: &Store) -> String {
+        let (_material, version) = s
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = s
+            .start_processing_run(&version.id, "test", Some("1"))
+            .unwrap();
+        s.add_block(
+            &run,
+            "paragraph",
+            Some("线性映射保持加法"),
+            r#"{"type":"pdf","page":42}"#,
+            0,
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn new_concepts_start_provisional() {
+        let s = store();
+        let c = s.create_concept("线性映射", None, None).unwrap();
+        assert_eq!(
+            c.status,
+            ueberneon_domain::ConceptStatus::Provisional,
+            "没有依据的新概念只能是暂定"
+        );
+    }
+
+    #[test]
+    fn concept_evidence_rejects_an_unknown_block() {
+        let s = store();
+        let c = s.create_concept("线性映射", None, None).unwrap();
+        assert!(
+            s.add_concept_evidence(&c.id, "block-does-not-exist")
+                .is_err(),
+            "依据必须指向真实的段落块"
+        );
+    }
+
+    #[test]
+    fn promoting_without_evidence_is_refused() {
+        let s = store();
+        let c = s.create_concept("线性映射", None, None).unwrap();
+        assert!(s.promote_concept_if_evidenced(&c.id).is_err());
+        let after = s.get_concept(&c.id).unwrap().unwrap();
+        assert_eq!(after.status, ueberneon_domain::ConceptStatus::Provisional);
+    }
+
+    #[test]
+    fn promoting_with_evidence_switches_to_active() {
+        let s = store();
+        let c = s.create_concept("线性映射", None, None).unwrap();
+        let block = block_for_evidence(&s);
+        s.add_concept_evidence(&c.id, &block).unwrap();
+        assert_eq!(s.concept_evidence(&c.id).unwrap().len(), 1);
+
+        s.promote_concept_if_evidenced(&c.id).unwrap();
+        let after = s.get_concept(&c.id).unwrap().unwrap();
+        assert_eq!(after.status, ueberneon_domain::ConceptStatus::Active);
+    }
+
+    #[test]
+    fn promoting_a_candidate_copies_evidence_and_stays_provisional() {
+        let s = store();
+        let (material, version) = s
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = s
+            .start_processing_run(&version.id, "test", Some("1"))
+            .unwrap();
+        let block = s
+            .add_block(
+                &run,
+                "paragraph",
+                Some("线性映射保持加法"),
+                r#"{"type":"pdf","page":42}"#,
+                0,
+            )
+            .unwrap();
+        let (candidate, _) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "线性映射",
+                Some("向量空间之间的线性函数"),
+                Some(0.9),
+                None,
+            )
+            .unwrap();
+        s.add_candidate_evidence(&candidate.id, &block.id, "quote")
+            .unwrap();
+
+        let prop = s
+            .propose_concept_from_candidate(&candidate.id, None, "晋升")
+            .unwrap();
+        let report = s.apply_create_concept_proposal(&prop).unwrap();
+
+        let concept = s.get_concept(&report.concept_id).unwrap().unwrap();
+        assert_eq!(
+            concept.status,
+            ueberneon_domain::ConceptStatus::Provisional,
+            "晋升只复制依据，不替人做「转正式」"
+        );
+        let ev = s.concept_evidence(&concept.id).unwrap();
+        assert_eq!(ev.len(), 1, "候选的依据必须跟着概念一起过来");
+        assert_eq!(ev[0].block_id, block.id);
+        assert_eq!(ev[0].material_title, "线性代数");
+        assert_eq!(ev[0].page, Some(42));
     }
 
     #[test]

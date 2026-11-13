@@ -62,6 +62,20 @@ pub trait KnowledgeService: Send + Sync {
 
     fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()>;
 
+    /// 给概念挂一条依据（指向某份材料的某一段原文）。
+    fn add_concept_evidence(&self, concept_id: &str, block_id: &str) -> anyhow::Result<()>;
+
+    /// 概念的依据列表，带材料标题、页码与原文片段。
+    fn concept_evidence(
+        &self,
+        concept_id: &str,
+    ) -> anyhow::Result<Vec<ueberneon_storage::store::ConceptEvidenceRow>>;
+
+    /// 把概念转成正式。**人工动作，Agent 不得调用**（`AGENTS.md` §2.1）。
+    ///
+    /// 要求至少一条依据；没有依据时返回错误且状态不变。
+    fn promote_concept(&self, concept_id: &str) -> anyhow::Result<()>;
+
     /// Create a Wiki page from the standard concept template and link it.
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage>;
 
@@ -237,6 +251,24 @@ impl KnowledgeService for SqliteKnowledgeService {
         self.store.set_concept_status(concept_id, status)
     }
 
+    fn add_concept_evidence(&self, concept_id: &str, block_id: &str) -> anyhow::Result<()> {
+        if self.store.get_concept(concept_id)?.is_none() {
+            anyhow::bail!("概念不存在: {concept_id}");
+        }
+        self.store.add_concept_evidence(concept_id, block_id)
+    }
+
+    fn concept_evidence(
+        &self,
+        concept_id: &str,
+    ) -> anyhow::Result<Vec<ueberneon_storage::store::ConceptEvidenceRow>> {
+        self.store.concept_evidence(concept_id)
+    }
+
+    fn promote_concept(&self, concept_id: &str) -> anyhow::Result<()> {
+        self.store.promote_concept_if_evidenced(concept_id)
+    }
+
     fn promote_candidate(
         &self,
         candidate: &ueberneon_domain::KnowledgeCandidate,
@@ -289,8 +321,9 @@ impl KnowledgeService for SqliteKnowledgeService {
             self.store.save_page_body(&page, &body)?;
         }
 
+        // 晋升把候选的依据搬过来，但**不做「转正式」**：那是人工动作（A1）。
         self.store
-            .set_concept_status(&concept.id, ueberneon_domain::ConceptStatus::Active)?;
+            .copy_candidate_evidence(&candidate.id, &concept.id)?;
         self.store.set_candidate_status(
             &candidate.id,
             ueberneon_domain::CandidateStatus::Accepted,
@@ -488,7 +521,11 @@ mod promotion_tests {
         let (concept, page) = svc.promote_candidate(&c, &[125, 126]).unwrap();
 
         assert_eq!(concept.title, "特征值");
-        assert_eq!(concept.status, ConceptStatus::Active);
+        assert_eq!(
+            concept.status,
+            ConceptStatus::Provisional,
+            "晋升只复制依据，转正式要人点（A1）"
+        );
         assert_eq!(page.title, "特征值");
 
         let body = svc.get_page_content(&page.id).unwrap();
