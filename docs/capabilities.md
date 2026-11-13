@@ -1,0 +1,86 @@
+# 能力对账
+
+本表记录**现在能不能用**，不记录「我们做了哪些工作」。目标能力见
+`docs/product/capabilities-spec.md`。
+
+**空白 ≠ 不存在。** 本表只收 T1–T3 取证过程中拿到证据的条目；没被列出的能力不代表没有，
+只代表还没人查过。
+
+## 表格式契约
+
+解析器（`apps/desktop/tests/capabilities_evidence.rs`）按**列名**读，不按列序：
+
+| 列名 | 含义 |
+|---|---|
+| `工程条目` | 一行一个条目，不合并；页面只是分组标题 |
+| `状态` | 5 个字面值之一，由下面两个二值问推导，不得自选 |
+| `偏移` | 与规格的差：能做但不对的地方；`不存在` 的行填缺口说明 |
+| `证据` | 反引号内的符号 / 路径 / 测试名，每个都必须真实存在 |
+| `亲手验证` | 只有人能填：`YYYY-MM-DD` + 点了什么 + 看到什么；空着就是没人跑通过 |
+
+### 状态词怎么推导
+
+| 亲手跑通整条链路？ | 有偏移？ | 状态 |
+|---|---|---|
+| 是 | 否 | `可用` |
+| 是 | 是 | `可用(偏移)` |
+| 否 | 否 | `半通` |
+| 否 | 是 | `偏移` |
+| —— | —— | `不存在`（没有实现，或只有占位/假开关） |
+
+`偏移` 非空 ⇒ 状态是 `可用(偏移)` 或 `偏移`；`可用` 与 `半通` 的 `偏移` 必空；
+`不存在` 可空可非空（非空时是缺口说明）。唯一 tiebreak：偏移非空且无人跑通时，
+状态是 `偏移` 而不是 `半通`。
+
+### 证据怎么写
+
+只有四种形态算证据，其余内容写在正文里、不加反引号：
+路径（`apps/.../x.rs`）、路径加符号（`x.rs::Sym`）、路径加符号组（`x.rs::{a,b}`）、测试名
+（能在源码里 grep 到 `fn 名字` 且上方有 `#[test]`）。
+
+## 概念尺度
+
+| 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
+|---|---|---|---|---|
+| 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
+| 概念状态三值（暂定 / 正式 / 废弃） | 偏移 | 三值齐全，但新建概念默认直接落正式，状态闸门实际不存在 | `crates/domain/src/lib.rs::ConceptStatus`；`crates/storage/src/store.rs::create_concept` | |
+| 概念的依据（concept_evidence） | 不存在 | 概念没有依据表，依据只挂在候选与关系上 | `crates/storage/src/lib.rs::migrations_apply_on_fresh_db` | |
+| 概念转正式的人工闸门 | 不存在 | 没有转正式入口，也没有可检查的依据 | — | |
+| Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
+| 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
+| 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
+| 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
+| 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
+
+## 材料尺度
+
+| 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
+|---|---|---|---|---|
+| PDF 导入保留原件并抽出段落 | 半通 | | `crates/material/src/lib.rs::PdfParser`；`import_stores_original_and_extracts_page_blocks` | |
+| 章节树与段落归属 | 半通 | | `outline_becomes_a_section_tree_and_blocks_are_assigned`；`pdf_outline_produces_nested_sections` | |
+| 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
+| 段落级检索与跳转 | 半通 | | `search_returns_page_and_snippet_for_navigation`；`searchable_pdf_imports_as_completed` | |
+| 非 PDF 材料（docx / epub / html / plain_text） | 不存在 | 导入直接拒绝非 PDF；定位方式的枚举有变体，但没有解析实现 | `crates/material/src/lib.rs::mime_for`；`non_pdf_is_refused_before_anything_is_written` | |
+| 网页快照作为材料 | 不存在 | 没有抓取、没有快照文件、没有专属表 | — | |
+| 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
+| 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
+
+## 学习计划尺度
+
+| 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
+|---|---|---|---|---|
+| 计划的阶段与任务 | 半通 | | `crates/domain/src/lib.rs::LearningPlan`；`crates/domain/src/lib.rs::LearningStage` | |
+| 推导验证（SymPy 侧进程） | 半通 | | `crates/verify/src/lib.rs::SympyVerifier`；`verifies_and_refutes_algebra`；`a_correct_step_is_verified_algebraically_not_proven` | |
+| 计划里只允许正式概念作必需项 | 不存在 | 计划不区分概念状态 | — | |
+
+## 横切不变量
+
+| 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
+|---|---|---|---|---|
+| 提案中心四态可查 | 半通 | | `apps/desktop/src/app/pages/proposals.rs`；`apps/desktop/src/app/mod.rs::ProposalSub` | |
+| 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 今天只有 Agent 的 payload 与批准拒绝两种动作 | `crates/storage/src/store.rs::apply_proposal` | |
+| 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
+| 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
+| Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view` | |
+| 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
+| 待你拍板（聚合视图） | 不存在 | 提案、待确认关系、待晋升候选分散在三个界面 | `apps/desktop/src/app/mod.rs::ProposalSub` | |
