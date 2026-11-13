@@ -173,6 +173,16 @@ T4 横切不变量 ┘
   符号」会逼着改代码，与 D17 成环
 - 报错附最近候选（编辑距离），避免被 `#[ignore]` 掉
 
+### 3.6 概念状态、提案边界、依据落点（2026-11-13 第二轮拍板）
+
+| # | 决策 | 依据 |
+|---|---|---|
+| D9b | **提案 = 一次文本变更提交**（像 git commit）：可见 diff（新建或修改）、可批注、可**在 Agent 的修改上继续改**、审批后应用。三份东西分开存：`payload`（Agent 原始建议）/ `draft`（你的草稿，审批应用 draft）/ `comments`（带行号的批注）。**提案只管正文文本，不改任何状态** | 用户原话：“agent 的提案像 git 的提交…完成的是文本的更改，而不是状态的改变” |
+| D10d | **概念状态闸门**：`active` 必须有 ≥1 依据，且**只能由人在概念页手动转**；`provisional → active` **不进提案**。反过来，**提案创建的概念只能是 `provisional`**（今天 `apply_create_concept_proposal` 直接写 `active`，`store.rs:4441-4444`，这是要改的行为，归 T6） | `ConceptStatus` 三值已存在（`domain/lib.rs:23-27`），但默认路径直给 `Active`（`store.rs:215-222`） |
+| D10e | `provisional` 概念**可以被看见、被引用**（带「暂定·缺依据」标记），但不参与前置遍历、不能有 `accepted` 关系、不能进学习计划的必需项（与 §2.6 同构） | 用户选 (A)：隐藏会让“只想搞懂一个概念”的第一步走不通 |
+| D18 | **概念的依据用直接表** `concept_evidence(concept_id, block_id, created_at)`，与 `candidate_evidence` / `knowledge_relation_evidence` 同构。代价：晋升时需复制一次 `candidate_evidence` → `concept_evidence`（一次性，归 T6） | 手动补依据的路径不经过候选；间接推导会把“这个概念凭什么”变成跳表推导，且中间夹着一个可被删的候选 |
+| D19 | **依据在正文里就是引用**：正文只写 `[1]`、`[2]`，渲染层变成 chip（与 Agent 回复的引用一致，`app/mod.rs:385`）；`page → [block_id]` 的映射存 SQLite。**代价（必须写进规格，T6 复审）**：Markdown 变得**不自包含**——页面 md 单拷走只剩 `[1]`。另：脚注语法 `[^1]` 在本项目渲染器下不可用（gpui-kit 0.9.1 无 footnote） | 用户：“依据在 wiki 页面的样子就是引用那样”；渲染器事实 |
+
 ## 4. 计划步骤
 
 1. `docs/product/capabilities-spec.md`：尺度 × 三问（三句措辞见 D4）；材料格写全
