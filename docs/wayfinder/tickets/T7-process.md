@@ -9,7 +9,7 @@ blocked_by: ['T6-refactor.md']
 
 ## Question
 
-这套流程（一任务一 worktree、变更文档、plan-review 门禁、四态对账、证据测试）
+这套流程（一任务一 worktree、变更文档、plan-review 门禁、状态词对账、证据测试）
 在跑完 T1–T6 之后，哪里重了、哪里不够重？
 
 已知的摩擦点：7 个 worktree 各自冷编译；`plan-review` 五轮才到 0 blocker；

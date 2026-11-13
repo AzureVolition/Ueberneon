@@ -28,15 +28,24 @@
 | 否 | 是 | `偏移` |
 | —— | —— | `不存在`（没有实现，或只有占位/假开关） |
 
-`偏移` 非空 ⇒ 状态是 `可用(偏移)` 或 `偏移`；`可用` 与 `半通` 的 `偏移` 必空；
-`不存在` 可空可非空（非空时是缺口说明）。唯一 tiebreak：偏移非空且无人跑通时，
-状态是 `偏移` 而不是 `半通`。
+`偏移` 的相容规则分三种（没有例外）：
+
+- 状态是 `可用(偏移)` 或 `偏移` → `偏移` **必非空**
+- 状态是 `可用` 或 `半通` → `偏移` **必空**
+- 状态是 `不存在` → `偏移` 可空；非空时写的是**缺口说明**（与规格差在哪）
+
+唯一 tiebreak：`偏移` 非空且无人跑通时，状态是 `偏移` 而不是 `半通`；`不存在` 不受这条 tiebreak
+约束（它本来就不适用「跑通了吗」这一问）。
 
 ### 证据怎么写
 
 只有四种形态算证据，其余内容写在正文里、不加反引号：
 路径（`apps/.../x.rs`）、路径加符号（`x.rs::Sym`）、路径加符号组（`x.rs::{a,b}`）、测试名
 （能在源码里 grep 到 `fn 名字` 且上方有 `#[test]`）。
+
+> 本批 27 行里没有 `可用` 行，所以“可用必有留痕”与“留痕写了没跑通就降级”两组断言暂无数据可验；
+> 它们的有效性靠四次反向验证保证（改错测试名、半通写成可用、留痕写没跑通却标可用、列数错位，
+> 四次全部变红）。
 
 ## 概念尺度
 
@@ -77,7 +86,7 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| 提案中心四态可查 | 半通 | | `apps/desktop/src/app/pages/proposals.rs`；`apps/desktop/src/app/mod.rs::ProposalSub` | |
+| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 半通 | | `apps/desktop/src/app/pages/proposals.rs`；`apps/desktop/src/app/mod.rs::ProposalSub` | |
 | 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 今天只有 Agent 的 payload 与批准拒绝两种动作 | `crates/storage/src/store.rs::apply_proposal` | |
 | 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
