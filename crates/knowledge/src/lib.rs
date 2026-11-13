@@ -71,6 +71,9 @@ pub trait KnowledgeService: Send + Sync {
         concept_id: &str,
     ) -> anyhow::Result<Vec<ueberneon_storage::store::ConceptEvidenceRow>>;
 
+    /// 每个概念的依据条数（列表页一次问完）。
+    fn concept_evidence_counts(&self) -> anyhow::Result<std::collections::HashMap<String, usize>>;
+
     /// 把概念转成正式。**人工动作，Agent 不得调用**（`AGENTS.md` §2.1）。
     ///
     /// 要求至少一条依据；没有依据时返回错误且状态不变。
@@ -263,6 +266,10 @@ impl KnowledgeService for SqliteKnowledgeService {
         concept_id: &str,
     ) -> anyhow::Result<Vec<ueberneon_storage::store::ConceptEvidenceRow>> {
         self.store.concept_evidence(concept_id)
+    }
+
+    fn concept_evidence_counts(&self) -> anyhow::Result<std::collections::HashMap<String, usize>> {
+        self.store.concept_evidence_counts()
     }
 
     fn promote_concept(&self, concept_id: &str) -> anyhow::Result<()> {

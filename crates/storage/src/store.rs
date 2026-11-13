@@ -374,6 +374,22 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// 每个概念有几条依据（列表页一次问完，避免逐行查询）。
+    pub fn concept_evidence_counts(&self) -> Result<std::collections::HashMap<String, usize>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT concept_id, COUNT(*) FROM concept_evidence GROUP BY concept_id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, n) = row?;
+            out.insert(id, n);
+        }
+        Ok(out)
+    }
+
     /// 转正式：**先数依据再改状态**，两件事在同一个事务里。
     ///
     /// 这是人工动作（`KnowledgeService` 的文档里会写明），Agent 不得调用。

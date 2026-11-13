@@ -428,6 +428,8 @@ pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
     pub status: LearnerStatus,
+    /// 该概念有几条依据（A1：转正式的前提条件，界面要看得见）。
+    pub evidence_count: usize,
 }
 
 /// A learning plan plus its derived progress.
@@ -664,6 +666,10 @@ pub struct WorkspaceView {
 
     rows: Vec<ConceptRow>,
     selected: Option<usize>,
+    /// 当前选中概念的依据（详情页列出来，可点到材料）。
+    selected_evidence: Vec<ueberneon_storage::store::ConceptEvidenceRow>,
+    /// 哪一行的行级菜单是打开的（存概念 id）。
+    row_menu: Option<String>,
 
     materials: Vec<MaterialRow>,
     current_material: Option<usize>,
@@ -1021,6 +1027,8 @@ impl WorkspaceView {
             material: services.material,
             workspace_root: services.workspace_root,
             rows: Vec::new(),
+            selected_evidence: Vec::new(),
+            row_menu: None,
             selected: None,
             materials: Vec::new(),
             current_material: None,
@@ -1379,10 +1387,16 @@ impl WorkspaceView {
                         .flatten()
                         .map(|s| s.status)
                         .unwrap_or(LearnerStatus::Unknown);
+                    let evidence_count = self
+                        .knowledge
+                        .concept_evidence(&concept.id)
+                        .map(|rows| rows.len())
+                        .unwrap_or(0);
                     rows.push(ConceptRow {
                         concept,
                         page,
                         status,
+                        evidence_count,
                     });
                 }
                 let previous = self.selected_id();
@@ -1430,6 +1444,30 @@ impl WorkspaceView {
         self.editor
             .update(cx, |state, cx| state.set_value(body, window, cx));
         self.dirty = false;
+        self.selected_evidence = self
+            .knowledge
+            .concept_evidence(&self.rows[ix].concept.id)
+            .unwrap_or_default();
+    }
+
+    /// 把选中的概念转正式（人工动作）。没有依据时状态不变，只在状态栏说明原因。
+    pub(crate) fn promote_selected_concept(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else { return };
+        let id = self.rows[ix].concept.id.clone();
+        let title = self.rows[ix].concept.title.clone();
+        match self.knowledge.promote_concept(&id) {
+            Ok(()) => {
+                self.status = format!("「{title}」已转正式");
+                if let Ok(c) = self.knowledge.get_concept(&id) {
+                    if let Some(c) = c {
+                        self.rows[ix].concept = c;
+                    }
+                }
+            }
+            Err(e) => self.status = format!("不能转正式：{e}"),
+        }
+        self.row_menu = None;
+        cx.notify();
     }
 
     fn create_concept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3862,42 +3900,137 @@ impl WorkspaceView {
                         let selected = self.selected == Some(ix);
                         let badge = status_badge(row.status, cx);
                         let vers = row.page.as_ref().map(|p| p.version);
-                        h_flex()
-                            .id(("concept", ix))
-                            .w_full()
-                            .px_3()
-                            .py_1()
-                            .gap_2()
-                            .justify_between()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(selected, |this| this.bg(theme.muted))
+                        let concept = row.concept.clone();
+                        let evidence = row.evidence_count;
+                        let menu_open = self.row_menu.as_deref() == Some(concept.id.as_str());
+                        let menu_id = concept.id.clone();
+                        let right_id = concept.id.clone();
+                        let (status_label, status_color) = match concept.status {
+                            ueberneon_domain::ConceptStatus::Provisional => ("暂定", theme.warning),
+                            ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
+                            ueberneon_domain::ConceptStatus::Deprecated => {
+                                ("废弃", theme.muted_foreground)
+                            }
+                        };
+                        let theme = theme.clone();
+                        v_flex()
+                            .relative()
                             .child(
-                                v_flex()
-                                    .child(div().child(row.concept.title.clone()))
-                                    .when_some(vers, |this, v| {
+                                h_flex()
+                                    .id(("concept", ix))
+                                    .w_full()
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
+                                    .justify_between()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(selected, |this| this.bg(theme.muted))
+                                    .child(
+                                        v_flex()
+                                            .min_w(px(0.))
+                                            .child(div().child(concept.title.clone()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(match (vers, evidence) {
+                                                        (Some(v), n) => {
+                                                            format!("v{v} · 依据 {n}")
+                                                        }
+                                                        (None, n) => format!("依据 {n}"),
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(status_color)
+                                            .text_color(theme.background)
+                                            .child(status_label),
+                                    )
+                                    .when_some(badge, |this, (label, color)| {
                                         this.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(format!("v{v}")),
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(color)
+                                                .text_color(color)
+                                                .child(label),
                                         )
-                                    }),
+                                    })
+                                    .child(
+                                        Button::new(("concept-menu", ix))
+                                            .small()
+                                            .label("⋯")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.row_menu = if this.row_menu.as_deref()
+                                                    == Some(menu_id.as_str())
+                                                {
+                                                    None
+                                                } else {
+                                                    Some(menu_id.clone())
+                                                };
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.selected = Some(ix);
+                                            this.row_menu = Some(right_id.clone());
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.row_menu = None;
+                                        this.open_concept(ix, window, cx);
+                                    })),
                             )
-                            .when_some(badge, |this, (label, color)| {
+                            .when(menu_open, |this| {
                                 this.child(
-                                    div()
-                                        .text_xs()
-                                        .px_1p5()
-                                        .rounded(px(4.))
-                                        .bg(color)
-                                        .text_color(theme.background)
-                                        .child(label),
+                                    v_flex()
+                                        .absolute()
+                                        .top(px(34.))
+                                        .right(px(6.))
+                                        .w(px(196.))
+                                        .p_1()
+                                        .gap_0p5()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.background)
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("依据 {evidence} 条")),
+                                        )
+                                        .child(if evidence == 0 {
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .text_color(theme.warning)
+                                                .child("转正式（缺依据，先补一条）")
+                                                .into_any_element()
+                                        } else {
+                                            Button::new(("promote-concept", ix))
+                                                .small()
+                                                .label("转正式")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.promote_selected_concept(cx);
+                                                }))
+                                                .into_any_element()
+                                        }),
                                 )
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_concept(ix, window, cx);
-                            }))
                     }))
                     .when(self.rows.is_empty(), |this| {
                         this.child(
@@ -7708,6 +7841,89 @@ mod ui_tests {
                 assert_eq!(
                     view.tabs[mat_tab].page_index, sentinel,
                     "跳转在飞时标签页码不该被写（旧页会冲掉哨兵）"
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A1 的状态闸门：新概念是暂定；没有依据转正式被拒绝；补一条依据后能转。
+    #[test]
+    fn concept_starts_provisional_and_promotes_only_with_evidence() {
+        use ueberneon_domain::ConceptStatus;
+        use ueberneon_storage::store::MaterialVersionInput;
+
+        let (mut cx, handle, dir) = ui("concept-gate");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value("线性映射", window, cx));
+                view.create_concept(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                assert_eq!(view.rows[0].concept.status, ConceptStatus::Provisional);
+                assert_eq!(view.rows[0].evidence_count, 0);
+
+                // 无依据 → 拒绝，状态不变
+                view.selected = Some(0);
+                view.promote_selected_concept(cx);
+                assert_eq!(
+                    view.rows[0].concept.status,
+                    ConceptStatus::Provisional,
+                    "没有依据不能转正式"
+                );
+                assert!(view.status.contains("不能转正式"), "{}", view.status);
+
+                // 补一条依据：造一份材料 + 一个段落块，挂到概念上
+                let store = view.material.store();
+                let (_material, version) = store
+                    .create_material(
+                        "mat",
+                        "线性代数",
+                        "pdf",
+                        MaterialVersionInput {
+                            original_path: "materials/originals/mat/original.pdf",
+                            file_name: "x.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "x",
+                        },
+                    )
+                    .unwrap();
+                let run = store
+                    .start_processing_run(&version.id, "test", Some("1"))
+                    .unwrap();
+                let block = store
+                    .add_block(
+                        &run,
+                        "paragraph",
+                        Some("线性映射保持加法"),
+                        r#"{"type":"pdf","page":42}"#,
+                        0,
+                    )
+                    .unwrap();
+                let concept_id = view.rows[0].concept.id.clone();
+                view.knowledge
+                    .add_concept_evidence(&concept_id, &block.id)
+                    .unwrap();
+                view.reload(window, cx);
+
+                view.selected = Some(0);
+                view.load_into_editor(0, window, cx);
+                assert_eq!(view.rows[0].evidence_count, 1);
+                assert_eq!(view.selected_evidence.len(), 1, "详情页要能列出依据");
+
+                view.promote_selected_concept(cx);
+                assert_eq!(
+                    view.rows[0].concept.status,
+                    ConceptStatus::Active,
+                    "有依据后可以转正式"
                 );
             })
             .unwrap();

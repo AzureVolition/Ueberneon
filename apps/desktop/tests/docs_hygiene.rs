@@ -24,7 +24,9 @@ fn repo_root() -> PathBuf {
 }
 
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -50,9 +52,15 @@ fn no_stale_document_stays_in_place() {
 
     let mut offenders = Vec::new();
     for path in files {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
         if text.contains(STALE_MARKER) {
-            let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
             offenders.push(rel);
         }
     }

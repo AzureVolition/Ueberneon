@@ -5,7 +5,7 @@
 //! 它们都属于「知识」，只是置信度不同。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, Theme, button::Button, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -79,6 +79,9 @@ pub(in crate::app) fn render(
                     ),
             )
             .child(view.page_body_view(cx))
+            .when(!view.selected_evidence.is_empty(), |this| {
+                this.child(evidence_section(view, cx, &theme))
+            })
             .into_any_element(),
     };
 
@@ -188,6 +191,74 @@ fn sub_tab(
                 _ => {}
             }
             cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// 选中概念的依据列表：材料标题 + 页码 + 原文片段，点一条跳到材料那一页。
+fn evidence_section(
+    view: &WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+    theme: &Theme,
+) -> AnyElement {
+    v_flex()
+        .flex_none()
+        .border_t_1()
+        .border_color(theme.border)
+        .p_3()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("依据 · {}", view.selected_evidence.len())),
+        )
+        .children(view.selected_evidence.iter().enumerate().map(|(ix, ev)| {
+            let label = match ev.page {
+                Some(page) => format!("{} · p.{page}", ev.material_title),
+                None => ev.material_title.clone(),
+            };
+            let snippet = ev
+                .content
+                .clone()
+                .unwrap_or_else(|| "页级依据（原文未解析）".to_string());
+            let material_id = ev.material_id.clone();
+            let page = ev.page.unwrap_or(1);
+            h_flex()
+                .id(("concept-evidence", ix))
+                .w_full()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.surface_hover()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .child(format!("[{}]", ix + 1)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(160.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .text_xs()
+                        .child(snippet),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_material_at(&material_id, page, cx);
+                }))
         }))
         .into_any_element()
 }
