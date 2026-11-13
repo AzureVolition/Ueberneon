@@ -77,6 +77,10 @@
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
+| PDF 页面位图渲染与缩放 | 半通 | | `crates/pdf/src/lib.rs::render_page_png`；`renders_real_pdf_page_with_selectable_glyphs` | |
+| 跨页选区与复制 | 半通 | | `apps/desktop/src/reader.rs::hit_test`；`apps/desktop/src/reader.rs::snap_to_word`；`rects_only_cover_the_selected_part`；`selection_order_is_direction_agnostic` | |
+| 公式识别（UniMERNet ONNX） | 半通 | | `crates/ocr/src/lib.rs::FormulaOcrError`；`crates/ocr/src/lib.rs::SingleSlotCache` | |
+| 合法来源下载（Gutenberg / OpenStax） | 半通 | | `crates/providers/src/gutenberg.rs::GutenbergProvider`；`crates/providers/src/openstax.rs::OpenStaxProvider` | |
 
 ## 学习计划尺度
 
