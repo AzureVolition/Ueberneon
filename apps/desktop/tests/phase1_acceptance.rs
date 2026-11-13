@@ -1,6 +1,6 @@
 //! Phase 1 acceptance: the exact call sequence the workbench UI performs.
 //!
-//! Acceptance criteria (from docs/refactor-plan.md):
+//! Acceptance criteria (from docs/archive/refactor-plan.md):
 //!   "手动建立一套线性代数知识库，能建前置关系，并能从某个概念反向查询前置知识，
 //!    重启后数据仍在。"
 

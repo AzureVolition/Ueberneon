@@ -1,6 +1,6 @@
 //! Phase 3 slice acceptance: PDF import produces **Level 1 only**.
 //!
-//! Contract from docs/refactor-plan.md:
+//! Contract from docs/archive/refactor-plan.md:
 //!   "导入是渐进式吸收的第一步。导入阶段只做自动抽取（原文、章节、全文索引、
 //!    候选知识），不得自动生成正式 Wiki 页面。"
 

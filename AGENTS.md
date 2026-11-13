@@ -175,9 +175,18 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 | 未决事项与路线 | `docs/wayfinder/` 下的 map（一个努力一个文件） 与对应 ticket |
 | 某项判断的结论 | `docs/decisions/<NNNN>-<slug>.md` |
 | ticket 关闭 | 该 ticket 文件加「结论」一节 + 在 map 的 `Decisions so far` 补一行 |
+
+**归档规矩（自动执行，不需要人提醒）**：一份文档被新的判断推翻时，**当次改动内**就
+`git mv` 到 `docs/archive/`，并在所有引用处把路径改过去。**不要**在原位留一份带
+「历史，仅供追溯」横幅的文档——留在原位的旧文档会被下一个会话当成现行依据。
+`docs/` 根下只放现行的东西；`docs/archive/` 可追溯、不作依据。
+
+这条由测试守着：`cargo test -p ueberneon-desktop --test docs_hygiene`
+（`docs/`、`README.md`、`AGENTS.md` 里出现「历史，仅供追溯」即红，`docs/archive/`、
+`docs/changes/`、`docs/reviews/` 豁免）。
 | 架构红线、锁语义、工具链、crates 清单变化 | 本文件 `AGENTS.md` |
 | 使用方式、启动命令、目录变化 | `README.md` |
-| 新增 migration | `docs/prd-v1-alignment.md` §三 Schema 差异清单（该文件已是历史档案） |
+| 新增 migration | 迁移文件本身 + `docs/capabilities.md` 对应行（`docs/archive/` 里的旧清单不再更新） |
 
 **状态词表（唯一）**：
 
@@ -208,7 +217,14 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 1. **Knowledge Wiki 描述世界，Learner Wiki 描述用户，Agent 负责让两者不断对齐。**
 2. **不要把 Wiki 的完整程度作为用户学习的前置条件。** 只导入一本书就能直接读、问、学；知识体系随使用生长。
 
-详细设计见 [`docs/refactor-plan.md`](./docs/refactor-plan.md)。
+设计口径的入口（按顺序读）：
+
+1. `docs/product/capabilities-spec.md` —— 系统**应该**能做什么
+2. `docs/decisions/` —— 已经拍板的判断与代价
+3. `GLOSSARY.md` —— 词义以它为准
+4. `docs/wayfinder/` —— 未决事项与路线
+
+`docs/archive/` 是**历史档案，不得作为现行依据引用**。
 
 ---
 
@@ -299,7 +315,13 @@ ueberneon/
 ├── migrations/            # SQLite schema
 ├── src/                   # 旧代码（Legacy，保留不删）
 │   ├── llm/  pdf/  page_ocr/  formula_ocr/  permission/  tools/  ui/
-└── docs/refactor-plan.md
+├── docs/
+│   ├── product/capabilities-spec.md   # 应该能做什么
+│   ├── decisions/                     # 已拍板的判断
+│   ├── capabilities.md                # 现在能不能用（唯一进度权威）
+│   ├── wayfinder/                     # 未决路线
+│   └── archive/                       # 历史档案，不作依据
+└── GLOSSARY.md
 ```
 
 `src/` 是**遗留的编程 Agent**，保留可用但不在新 UI 暴露。不要在没有明确要求时删除或重写它。

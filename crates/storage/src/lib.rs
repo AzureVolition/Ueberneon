@@ -1,6 +1,6 @@
 //! Storage layer — SQLite + Markdown + filesystem.
 //!
-//! Authority rules (see `docs/refactor-plan.md`):
+//! Authority rules (see `docs/archive/refactor-plan.md`):
 //! - Markdown is the authority for Wiki *body text*.
 //! - SQLite is the authority for structure, learner state and indexes.
 //! - Vector / full-text indexes are rebuildable derived data.
