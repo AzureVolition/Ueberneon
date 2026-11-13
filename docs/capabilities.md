@@ -74,6 +74,7 @@
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
 | 非 PDF 材料（docx / epub / html / plain_text） | 不存在 | 导入直接拒绝非 PDF；定位方式的枚举有变体，但没有解析实现 | `crates/material/src/lib.rs::mime_for`；`non_pdf_is_refused_before_anything_is_written` | |
 | 网页快照作为材料 | 不存在 | 没有抓取、没有快照文件、没有专属表 | | |
+| 网页获取（DuckDuckGo / Brave Search 等 provider） | 不存在 | 没有搜索 provider、没有 token 配置、也没有抓取入口 | | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |

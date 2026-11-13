@@ -173,6 +173,8 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 | 目标能力的增删改 | `docs/product/capabilities-spec.md` |
 | 领域术语的增删改 | `GLOSSARY.md` |
 | 未决事项与路线 | `docs/wayfinder/` 下的 map（一个努力一个文件） 与对应 ticket |
+| 某项判断的结论 | `docs/decisions/<NNNN>-<slug>.md` |
+| ticket 关闭 | 该 ticket 文件加「结论」一节 + 在 map 的 `Decisions so far` 补一行 |
 | 架构红线、锁语义、工具链、crates 清单变化 | 本文件 `AGENTS.md` |
 | 使用方式、启动命令、目录变化 | `README.md` |
 | 新增 migration | `docs/prd-v1-alignment.md` §三 Schema 差异清单（该文件已是历史档案） |
