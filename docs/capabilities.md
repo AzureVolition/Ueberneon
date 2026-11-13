@@ -54,12 +54,15 @@
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态三值（暂定 / 正式 / 废弃） | 偏移 | 三值齐全，但新建概念默认直接落正式，状态闸门实际不存在 | `crates/domain/src/lib.rs::ConceptStatus`；`crates/storage/src/store.rs::create_concept` | |
 | 概念的依据（concept_evidence） | 不存在 | 概念没有依据表，依据只挂在候选与关系上 | `crates/storage/src/lib.rs::migrations_apply_on_fresh_db` | |
-| 概念转正式的人工闸门 | 不存在 | 没有转正式入口，也没有可检查的依据 | — | |
+| 概念转正式的人工闸门 | 不存在 | 没有转正式入口，也没有可检查的依据 | | |
 | Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
 | 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
+| 概念状态在界面上可见（暂定 / 正式 / 废弃） | 不存在 | 状态只存在于库里，界面从不显示它；没有「转正式」的入口，也就没有地方可点 | `crates/domain/src/lib.rs::ConceptStatus` | |
+| 概念改名与归档 | 不存在 | 只有「新建概念」一条路；改名要做引用检查，归档没有入口 | `crates/knowledge/src/lib.rs::KnowledgeService` | |
+| Wiki 正文版本号随保存递增 | 半通 | | `crates/storage/src/store.rs::save_page_body`；`crates/knowledge/src/lib.rs::KnowledgeService` | |
 
 ## 材料尺度
 
@@ -70,7 +73,7 @@
 | 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
 | 非 PDF 材料（docx / epub / html / plain_text） | 不存在 | 导入直接拒绝非 PDF；定位方式的枚举有变体，但没有解析实现 | `crates/material/src/lib.rs::mime_for`；`non_pdf_is_refused_before_anything_is_written` | |
-| 网页快照作为材料 | 不存在 | 没有抓取、没有快照文件、没有专属表 | — | |
+| 网页快照作为材料 | 不存在 | 没有抓取、没有快照文件、没有专属表 | | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
@@ -81,7 +84,7 @@
 |---|---|---|---|---|
 | 计划的阶段与任务 | 半通 | | `crates/domain/src/lib.rs::LearningPlan`；`crates/domain/src/lib.rs::LearningStage` | |
 | 推导验证（SymPy 侧进程） | 半通 | | `crates/verify/src/lib.rs::SympyVerifier`；`verifies_and_refutes_algebra`；`a_correct_step_is_verified_algebraically_not_proven` | |
-| 计划里只允许正式概念作必需项 | 不存在 | 计划不区分概念状态 | — | |
+| 计划里只允许正式概念作必需项 | 不存在 | 计划不区分概念状态 | | |
 
 ## 横切不变量
 
