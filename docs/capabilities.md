@@ -68,7 +68,7 @@
 | PDF 导入保留原件并抽出段落 | 半通 | | `crates/material/src/lib.rs::PdfParser`；`import_stores_original_and_extracts_page_blocks` | |
 | 章节树与段落归属 | 半通 | | `outline_becomes_a_section_tree_and_blocks_are_assigned`；`pdf_outline_produces_nested_sections` | |
 | 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
-| 段落级检索与跳转 | 半通 | | `search_returns_page_and_snippet_for_navigation`；`searchable_pdf_imports_as_completed` | |
+| 页级检索与跳转（命中列表 / 目录条目） | 偏移 | 点了跳不过去：页码瞬跳又回到原页。`page_index` 同时是「跳转命令」和「虚拟列表可见范围的衍生值」，异步渲染完成时 `scroll_to_item` 读到的是被虚拟列表改回的值 | `crates/material/src/lib.rs::PdfParser`；`search_returns_page_and_snippet_for_navigation`；`apps/desktop/src/app/mod.rs::load_current_page` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码闪一下又回原页 |
 | 非 PDF 材料（docx / epub / html / plain_text） | 不存在 | 导入直接拒绝非 PDF；定位方式的枚举有变体，但没有解析实现 | `crates/material/src/lib.rs::mime_for`；`non_pdf_is_refused_before_anything_is_written` | |
 | 网页快照作为材料 | 不存在 | 没有抓取、没有快照文件、没有专属表 | — | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
