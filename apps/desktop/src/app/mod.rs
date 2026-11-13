@@ -3813,8 +3813,7 @@ impl WorkspaceView {
             return;
         }
         // 以「上一次请求的目标」为基准：连击时不至于每一击都从旧可见页算起。
-        let base = self.requested_page.unwrap_or(self.page_index);
-        let next = (base as i64 + delta).clamp(0, pages as i64 - 1) as u32;
+        let next = stepped_page(self.requested_page.unwrap_or(self.page_index), delta, pages);
         self.jump_to_page(next, cx);
         self.persist_ui(cx);
     }
@@ -6370,6 +6369,14 @@ impl WorkspaceView {
 
 /// 缩放后要把视口放到「第 page 页、页内 fraction 处」时，内容坐标该滚到哪。
 /// 与 `material_view` 使用的 `READER_PAGE_GAP` / `READER_PAGE_PAD` 必须一致。
+/// 前后翻一页，两端夹住。`pages` 为 0 时返回 0（调用方已提前返回）。
+///
+/// 抽成纯函数是为了让「连击翻页的边界」能被测——样本 PDF 只有 1 页，
+/// UI 层没法用它验证多页连击。
+fn stepped_page(base: u32, delta: i64, pages: u32) -> u32 {
+    (base as i64 + delta).clamp(0, pages.saturating_sub(1) as i64) as u32
+}
+
 /// `reader_offset_for` 的逆：滚动偏移 → (第几页, 页内比例)。
 ///
 /// 与 `reader_offset_for` 互为逆函数，这一点由 `page_offset_roundtrip` 守住。
@@ -7651,6 +7658,61 @@ mod ui_tests {
             body.contains("Some(target)"),
             "jump_to_page 必须把夹好的 target 传进 load_page_range"
         );
+    }
+
+    /// 连击翻页的边界：两端夹住，单页书不动。
+    ///
+    /// `turn_page` 以 `requested_page`（上一次请求的目标）为基准，这条测的是它调用的
+    /// 纯函数——样本 PDF 只有 1 页，多页连击只能在函数层断言。
+    #[test]
+    fn page_steps_clamp_at_both_ends() {
+        // 连击三下：0 -> 1 -> 2 -> 3，起点是「请求的目标」而不是旧可见页。
+        assert_eq!(stepped_page(0, 1, 10), 1);
+        assert_eq!(stepped_page(1, 1, 10), 2);
+        assert_eq!(stepped_page(2, 1, 10), 3);
+        // 两端夹住。
+        assert_eq!(stepped_page(0, -1, 10), 0);
+        assert_eq!(stepped_page(9, 1, 10), 9);
+        // 单页书：两个方向都不动。
+        assert_eq!(stepped_page(0, 1, 1), 0);
+        assert_eq!(stepped_page(0, -1, 1), 0);
+    }
+
+    /// 跳转在飞时不得把旧页写进标签页码（否则「跳转成功但切回来是旧页」）。
+    #[test]
+    fn a_jump_in_flight_does_not_persist_the_old_page() {
+        let (mut cx, handle, dir) = ui("jump-persist");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let mat_tab = view
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t.kind, TabKind::Material { .. }))
+                    .expect("导入会打开材料标签");
+                view.activate_tab(mat_tab, window, cx);
+                // 哨兵值：单页书上「跳转前后相同」会让断言恒真，改成先写一个不可能的值，
+                // 只要 sync 真写了标签，哨兵就会被冲掉。
+                let sentinel = 999u32;
+                view.tabs[mat_tab].page_index = sentinel;
+                let pages = view.materials[view.current_material.unwrap()].pages;
+                let target = pages.saturating_sub(1);
+
+                view.jump_to_page(target, cx);
+                view.sync_active_tab(cx);
+                assert_eq!(
+                    view.tabs[mat_tab].page_index, sentinel,
+                    "跳转在飞时标签页码不该被写（旧页会冲掉哨兵）"
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 跳页的数学必须能被单元测试锁住：`reader_offset_for` 与 `page_for_offset` 互为逆。

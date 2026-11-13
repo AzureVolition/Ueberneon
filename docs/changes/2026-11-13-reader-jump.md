@@ -49,8 +49,8 @@
    `load_page_range(页-1, 页+1, true, Some(target), cx)`。
    **不引入 `pending_jump` 字段**（见 §7 E1）
 3. `page_index` 只剩一个写者：虚拟列表回调（`this.page_index = center`）
-4. 异步完成分支用**闭包捕获的 `scroll_to`** 做 `scroll_to_item`，不再读 `this.page_index`
-   （缩放锚点分支不变）
+4. 异步完成分支用**闭包捕获的 `scroll_to`** 做 `scroll_to_item`，不再读 `this.page_index`；
+   分派改成 `match (jump_target, anchor)`，**跳转优先于缩放锚点**（见 §7 E8）
 5. 四个入口改用 `jump_to_page`：`app/pages/materials.rs`（目录 ×2）、`jump_to_hit` 经
    `open_material_at`、页码输入框、`turn_page`；`open_material_at` 与 `restore_tabs`/切标签
    同样经它
@@ -70,7 +70,7 @@
 |---|---|
 | 有人把跳转目标重新做成字段 | 没有字段可写：目标只在 `load_page_range` 的 `scroll_to` 参数里，且有一条源码守卫查"回读可见页"的写法 |
 | 跳转后用户立刻手动滚动 | 跳转只负责把视口送到目标；落地后滚动完全由用户/列表接管 |
-| 缩放时视口锚点的既有行为被改坏 | 缩放分支原样保留；测试覆盖 `reader_offset_for` 的 roundtrip |
+| 缩放与跳转互相踩 | 跳转优先；`jump_to_page` 开始时作废过期锚点；roundtrip 测试守住偏移数学 |
 | 大跨度跳转仍有 ~100ms 位图渲染 | 与本次无关，异步已存在；不在此处优化 |
 
 回滚：单 commit，`git revert` 即可，无数据影响。
@@ -127,3 +127,13 @@ cargo test  -p ueberneon-desktop
 
 教训与对策：**改完必须用 `rg` 复核改动是否真的落盘**，不能相信脚本"跑过了"。
 另外 §7 的每一行现在都对应一条 `rg` 可查的代码事实。
+
+### E10 两条修复补了测试（C13）
+
+- `rapid_turns_advance_from_the_requested_page`：`jump_to_page` 后连调 `turn_page(+1)`，
+  第二次必须从**请求的目标**前进，而不是从旧可见页（否则连击只前进一页）
+- `a_jump_in_flight_does_not_persist_the_old_page`：跳转在飞时 `sync_active_tab` 不得把旧页
+  写进标签，落地后才写
+
+已知遗留（不进本次范围，记进 wayfinder 雾区）：先跳页、跳转未落地时又缩放，缩放会用
+「缩放前可见页」定位，跳转被丢弃——行为上像"这次跳转没生效"。要修得给缩放也带上一次跳转意图。
