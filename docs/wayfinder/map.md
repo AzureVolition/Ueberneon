@@ -27,6 +27,8 @@ created: 2026-11-13
 
 ## Decisions so far
 
+- [T6 是否重构](../decisions/0002-refactor.md)：要重构，四块 A 依据链 → B 提案模型 →
+  C 对话层 → D 布局与权限；不重写 `app/mod.rs`；阻断项是存量概念的回填策略
 - [T5 需求是否合理](../decisions/0001-need-review.md)：需求基本合理，但漏了「对话即工作面」；
   欠账 7 项全做、形状改 3 处、降级 5 项；权限切分为 对话 / 编辑窗口 / 状态工作区 三层
 - [T1 概念尺度](tickets/T1-concept.md)：断在依据——建概念零依据直给 `active`，
