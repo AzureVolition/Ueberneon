@@ -1330,7 +1330,9 @@ impl WorkspaceView {
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
-        if view.current_material.is_some() {
+        if view.current_material.is_some() && !view.page_loading {
+            // 恢复标签时已经发过一次加载（jump_to_page），这里再发一次会用同范围的
+            // 新 generation 顶掉它，让「重启回到上次页」静默失效。
             view.defer_page_load(cx);
         }
 
@@ -1590,7 +1592,8 @@ impl WorkspaceView {
                             this.active_hit = None;
                             this.attach_material_tab(cx);
                         }
-                        this.load_current_page(cx);
+                        // 新导入的书从第 1 页开始：直接删掉旧写法会让视口停在上本书的位置。
+                        this.jump_to_page(0, cx);
                     }
                     Err(e) => {
                         eprintln!("[pkos] 导入失败: {e}");
@@ -3174,10 +3177,14 @@ impl WorkspaceView {
     ///    写了就会和列表抢同一个字段，也就是这次 bug 的成因。
     pub(crate) fn jump_to_page(&mut self, page_index: u32, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
+            self.status = "没有打开的材料，无法跳页".into();
+            cx.notify();
             return;
         };
         let pages_total = self.materials.get(ix).map(|row| row.pages).unwrap_or(0);
         if pages_total == 0 {
+            self.status = "这份材料还没有解析出页面".into();
+            cx.notify();
             return;
         }
         let target = page_index.min(pages_total - 1);
@@ -3265,7 +3272,8 @@ impl WorkspaceView {
         let image_cache = self.image_cache.clone();
         let load_material_id = material_id.clone();
         // 只为当前页跑扫描页 OCR；相邻页等成为当前页再处理，避免一次加载卡很久。
-        let focus_page = self.page_index;
+        // 跳转时以目标页为准；纯重载（scroll_to 为 None）才读当前可见页。
+        let focus_page = scroll_to.unwrap_or(self.page_index);
         // 只复用同一份材料、同一缩放的页面。
         let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
             self.reader_pages.clone()
@@ -3423,8 +3431,10 @@ impl WorkspaceView {
                 this.outline = outline;
                 // 首次打开长目录：只展开当前页所在的一级分支。
                 if !this.outline_collapsed.contains_key(&material_id) {
-                    let collapsed =
-                        default_collapsed(&this.outline, Some(this.page_index.saturating_add(1)));
+                    let collapsed = default_collapsed(
+                        &this.outline,
+                        Some(scroll_to.unwrap_or(this.page_index).saturating_add(1)),
+                    );
                     this.outline_collapsed
                         .insert(material_id.clone(), collapsed);
                 }
@@ -5813,7 +5823,10 @@ impl WorkspaceView {
                         .filter(|p| p.index >= lo && p.index <= hi)
                         .count()
                         == (hi - lo + 1) as usize;
-                    if !covered && this.reader_loading_range != Some((lo, hi)) {
+                    // 有加载在飞行时不要用「补齐可见范围」去顶掉它：
+                    // 那个加载可能正是用户刚点的跳转（带 scroll_to）。
+                    if !covered && !this.page_loading && this.reader_loading_range != Some((lo, hi))
+                    {
                         this.load_page_range(lo, hi, false, None, cx);
                     }
                     if changed {
@@ -7598,6 +7611,30 @@ mod ui_tests {
     }
 
     /// 材料标签记住自己的页码；切到概念再切回来仍在同一页。
+    /// 完成跳转时**不许回读可见页**。
+    ///
+    /// 这条是源码级守卫，不是行为断言：上面那个「视口应停在目标页」的断言在无头环境里
+    /// 对 bug 形状不敏感（把完成分支改回读 `this.page_index`，它依然通过，已实测）。
+    /// 所以直接把「异步闭包里回读可见页」当作禁止写法查一遍，它能抓住这次 bug 的原始形状。
+    #[test]
+    fn jump_scroll_never_rereads_the_visible_page() {
+        let src = include_str!("mod.rs");
+        // 拼出来再查：否则这条断言会命中自己的注释与消息文本。
+        let forbidden = ["scroll_to_item(", "this.", "page_index"].concat();
+        assert!(
+            !src.contains(&forbidden),
+            "跳转完成时回读可见页会拿到被虚拟列表改回的旧值；必须用闭包捕获的目标页"
+        );
+        let jump = src
+            .split("pub(crate) fn jump_to_page")
+            .nth(1)
+            .expect("jump_to_page 存在");
+        assert!(
+            jump.contains("Some(target)"),
+            "jump_to_page 必须把夹好的 target 传进 load_page_range"
+        );
+    }
+
     /// 跳页的数学必须能被单元测试锁住：`reader_offset_for` 与 `page_for_offset` 互为逆。
     ///
     /// 这条测试是「跳转算得对不对」的唯一机械保证——UI 层的异步时序没法在单测里复现，
@@ -7675,6 +7712,12 @@ mod ui_tests {
                 assert_eq!(
                     view.reader_loading_range,
                     Some((target.saturating_sub(1), target))
+                );
+                // 而且视口必须真的落在目标页——这一条才区分"发起了请求"与"落到了那里"。
+                let settled = view.reader_top_anchor().0;
+                assert_eq!(
+                    settled, target,
+                    "切回标签后视口应停在 {target} 页，实际 {settled}"
                 );
                 assert_eq!(view.page, WorkspacePage::Materials);
             })

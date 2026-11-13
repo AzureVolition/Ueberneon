@@ -24,9 +24,10 @@
 **目标**：跳转只表达意图；`page_index` 只由"当前实际看到的页"决定；异步回调不得重读自身状态。
 
 - [ ] 目录条目、命中列表、页码输入框、`turn_page` 四个入口全部走同一个 `jump_to_page`
-- [ ] 虚拟列表回调是 `page_index` 的**唯一**常规写者：`pending_jump` 未清空时跳过回写
+- [ ] `page_index` 只有一个写者：虚拟列表回调（`grep "page_index = "` 可核）
 - [ ] 异步渲染完成用**捕获的 target** 滚动，不读 `self.page_index`
 - [ ] 纯函数 `page_for_offset` 与 `reader_offset_for` 互为逆：178 页 × 3 个缩放比逐页断言
+- [ ] 源码守卫：完成分支不得回读可见页（`jump_scroll_never_rereads_the_visible_page`）
 - [ ] `restore_tabs` / 切标签恢复也走 `jump_to_page`，"切回来变旧页"不复发
 - [ ] `cargo test -p ueberneon-desktop` 全绿
 
@@ -67,7 +68,7 @@
 
 | 风险 | 应对 |
 |---|---|
-| `pending_jump` 已是"半个第二写者"，有人误解为可以随便写 | 它只允许由 `jump_to_page` 置位；注释写明"只表达意图，不表示当前页" |
+| 有人把跳转目标重新做成字段 | 没有字段可写：目标只在 `load_page_range` 的 `scroll_to` 参数里，且有一条源码守卫查"回读可见页"的写法 |
 | 跳转后用户立刻手动滚动 | `pending_jump` 在异步完成时清空，之后列表接管，符合预期 |
 | 缩放时视口锚点的既有行为被改坏 | 缩放分支原样保留；测试覆盖 `reader_offset_for` 的 roundtrip |
 | 大跨度跳转仍有 ~100ms 位图渲染 | 与本次无关，异步已存在；不在此处优化 |
@@ -92,3 +93,20 @@ cargo test  -p ueberneon-desktop
 | E3 | 切标签恢复与 `open_material_at` 都改走 `jump_to_page` | 计划已写；实现时确认 `open_material_at` 自己写 `page_index` 会覆盖 tab 里刚存的页码 |
 | E4 | `material_tab_keeps_its_page_across_documents` 的断言从"字段等于目标"改成"加载范围覆盖目标" | `page_index` 不再是"想去哪"，断言字段等于目标会锁死旧语义。新断言验证的是"恢复路径真的请求了那一页" |
 | E5 | 新增 `page_for_offset`（纯函数）并从 `reader_top_anchor` 抽出 | 计划第 1 步；`READER_PAGE_PAD` 为 0，故与 `reader_offset_for` 严格互逆，roundtrip 测试可断言页内比例 |
+
+### E6 行为断言不够灵敏，补一条源码守卫
+
+`material_tab_keeps_its_page_across_documents` 里加了「视口必须停在目标页」的断言，
+但把完成分支改回 `scroll_to_item(可见页)` 的 bug 形状后，**它依然通过**（无头环境里
+虚拟列表的回写路径走不到）。所以补 `jump_scroll_never_rereads_the_visible_page`：
+在 `app/mod.rs` 源码里查"异步闭包回读可见页"这个写法，出现即红。已反向验证：
+改回 bug 形状 → 红；恢复 → 绿。
+
+### E7 复审抓到的四条（已修）
+
+| 位置 | 问题 | 修法 |
+|---|---|---|
+| 启动恢复 | `defer_page_load` 的第二次加载顶掉 `restore_tabs` 已经发起的跳转（新 generation） → 「重启回到上次页」静默失效 | `current_material.is_some() && !page_loading` 才 defer |
+| 导入完成 | 删掉 `page_index = 0` 却没换成跳转 → 新书停在上本书的位置，并把旧页码写进新标签 | `jump_to_page(0, cx)` |
+| 扫描页 OCR | `focus_page` 读的是被列表改回的可见页 → 跳进扫描页不跑 OCR，永久无文字层 | `scroll_to.unwrap_or(self.page_index)` |
+| 可见范围补齐 | 飞行中的跳转会被"补齐可见范围"的加载顶掉 | 加 `!this.page_loading` 条件 |

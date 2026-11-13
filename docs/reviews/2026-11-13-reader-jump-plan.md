@@ -41,3 +41,92 @@
 - **UI 手动验证能否执行**：§6 的手动项需要 GPUI 窗口 + 一份多页 PDF；按 AGENTS §0，给用户的验证命令应带 worktree 前缀（`cd .worktrees/reader-jump && scripts/dev-desktop.sh`），计划里只写了 `scripts/dev-desktop.sh`。
 
 不通过
+
+---
+
+## 偏差复审（reader-jump）
+
+- 计划：`docs/changes/2026-11-13-reader-jump.md`（§7 偏差表 E1–E5）
+- 实现：`f522609`（`apps/desktop/src/app/mod.rs`、`apps/desktop/src/app/pages/materials.rs`、`apps/desktop/src/app/shell/mod.rs`）
+- 本轮范围：只审「实现偏离计划的部分」及其连带后果，不重扫上一轮已 closed 的项
+- 结论：**需修改**（blocker 4 / concern 5 / suggestion 2）
+
+### 一、上一轮 5 条 blocker 的关闭情况
+
+| # | 上轮 blocker | 结论 | 证据 |
+|---|---|---|---|
+| 1 | `page_index` 是命令还是衍生值没定 | **部分 closed** | 身份已定死为衍生值：字段注释 `mod.rs:669-672`、`jump_to_page` 文档 `mod.rs:3169-3173`，`jump_to_page` 不写字段（`mod.rs:3183-3186`）。`turn_page` 改为按可见页相对移动（`mod.rs:3792`，语义正确）。但上轮要求的「`focus_page` 的替代取值」没做：`mod.rs:3268` 仍是 `let focus_page = self.page_index;` → 见 B3；`mod.rs:3427` 仍读 `this.page_index` → 见 C2 |
+| 2 | `pending_jump.is_none()` 只挡赋值、挡不住 `changed`/`defer_in` 满速重绘 | **closed（结构性消失）** | `changed = this.page_index != center` 后立刻赋值（`mod.rs:5805-5806`），`defer_in` 只在 `changed` 时提交（`mod.rs:5819-5825`）。稳态下 `page_index == center`，`changed` 恒 `false`。`grep -rn pending_jump apps/` 无命中（只剩计划文档里的提法） |
+| 3 | 谁负责清空跳转意图（三条泄漏路径） | **closed（字段不存在）** | `pending_jump` 已按 E1 取消：`grep -rn "pending_jump" apps/` 0 命中。①跨材料：目标随闭包死，A 的完成分支被 gen 早退丢弃（`mod.rs:3402-3404`），不会再喂给 B；②缩放：`scroll_to` 只作用于 `None` 分支（`mod.rs:3447-3454`），缩放分支走 `pending_zoom_anchor.take()`（`mod.rs:3436-3446`），互不消费；③无完成分支：`jump_to_page` 自己先挡掉 `current_material == None` / `pages_total == 0`（`mod.rs:3176-3182`），不再有挂起状态 |
+| 4 | 完成分支在完成时刻读自身状态 | **closed（滚动）/ 残留（大纲）** | 滚动只用捕获的 `scroll_to`（`mod.rs:3450-3453`），完成分支不再出现 `scroll_to_item(this.page_index…)`。但同一段里 `default_collapsed(&this.outline, Some(this.page_index.saturating_add(1)))`（`mod.rs:3427`）仍在完成时刻读衍生字段 → C2 |
+| 5 | 遗漏的写入点 `1588`（导入 =0）与 `3187`（越界夹取） | **`3187` closed，`1588` 只删未替换 → 见 B2** | `3187` 的夹取改成局部量 `let page = self.page_index.min(...)`（`mod.rs:3206`），不再写字段。`1588` 直接删除（`git show f522609 -- apps/desktop/src/app/mod.rs`，`- this.page_index = 0;`），没有换成上轮建议的 `jump_to_page(0)`；导入完成只剩 `attach_material_tab` + `load_current_page`（`mod.rs:1586-1593`） |
+
+### 二、`grep -n "page_index = " apps/desktop/src` 现在有几个生产写入点
+
+| 命中 | 类型 | 为什么安全 |
+|---|---|---|
+| `mod.rs:5806` `this.page_index = center;` | **唯一**生产写入点 | 虚拟列表回调，写的是「本帧可见范围中点」，与字段语义一致；紧邻 `changed` 判定（`5805`） |
+| `shell/mod.rs:172,180,246,256,312,578,591,691` | `DocTab.page_index` | 另一个类型（`mod.rs:138` 的 `pub page_index`），是「切回来还在」的标签持久值，不是实时页字段 |
+| `mod.rs:7663` | 测试代码 | `view.tabs[mat_tab].page_index = target;`，同上，且是唯一能设定「上次看到第几页」的入口 |
+| `mod.rs:1020` `page_index: 0` | 初始化 | 构造时默认值 |
+| `crates/pdf/src/lib.rs:383`、`crates/material/src/lib.rs:582`、`src/pdf/pdfium.rs:378` | 同名局部变量 | 与 `WorkspaceView` 无关 |
+
+结论：**生产写入点确实只剩虚拟列表回调一处**，E2 的声明属实。但这只证明「没有第二个写者」，不证明「读这个字段的地方都还成立」——读点共 6 处（`materials.rs:104,204`、`mod.rs:3268,3427,3792`、`shell/mod.rs:664`），其中 2 处在跳转语义下读到的是旧页（B3 / C2）。
+
+### 三、本轮新发现
+
+| # | 级别 | 位置 | 问题 | 依据 | 建议 |
+|---|---|---|---|---|---|
+| B1 | blocker | `mod.rs:1329-1334` + `shell/mod.rs:750` + `mod.rs:3203-3210` | **「重启后回到上次页」被静默取消。** `restore_tabs → apply_tab → jump_to_page(saved)` 发起的加载带着 `Some(target)`；紧接着 `defer_page_load` 无条件再发一次 `load_current_page`，读的是还没被列表写过的 `page_index`（=0），`scroll_to: None`。第二次加载把 `page_load_gen` 顶掉，第一次的完成分支早退 → **再没有任何一次加载会滚动**。改前这里靠「完成分支读 `self.page_index`（=恢复页）」偶然成立，改后这个兜底被 E1 拿掉了。 | `mod.rs:1329`（restore_tabs）、`1333-1334`（defer_page_load）、`3160-3166`（defer 体）、`3253`（gen+1）、`3402-3404`（gen 早退，`scroll_to` 一起丢）、`3210`（第二次加载 `None`）；`shell/mod.rs:750`（恢复走 jump） | `defer_page_load` 里加一行：`if this.page_loading { return; }`（已有字段 `mod.rs:675`），或在 `load_page_range` 里「有在飞的跳转加载时不接受 `None` 请求」。并补测试：`restore_tabs` 到第 N 页 → `run_until_parked` + `paint` → 断言 `reader_top_anchor().0 == N`（顶部页，`ScrollStrategy::Top` 下确定；不要断言 `page_index`，那是可见范围中点，窗高不同会差 ±1） |
+| B2 | blocker | `mod.rs:1586-1593`（导入完成）+ `shell/mod.rs:172,180` | **导入后不再回到第 1 页，而且把上一本书的页码写进了新标签。** 删掉 `page_index = 0` 后：`attach_material_tab` 把当时的 `page_index`（上一本书的页）写进新标签与 `pos`（`shell/mod.rs:172,180`），`load_current_page` 按这个页号取窗口且**不滚动**；`reader_scroll` 的偏移跨材料从不重置（全仓只有 `3445/3451/3471/5832` 四处用到它），列表在 prepaint 里把越界偏移钳到内容底部（`gpui-base-0.9.1/src/virtual_list.rs:647-656`）→ 换到更短的新书就停在**末页**，更长的书停在同像素位置。无报错、无提示。这正是上轮 blocker 5 建议的 `jump_to_page(0)` 没落地的后果。 | `git show f522609 -- apps/desktop/src/app/mod.rs`（`- this.page_index = 0;`）、`mod.rs:1588-1593`、`shell/mod.rs:163-186`、`mod.rs:3206-3210`、`virtual_list.rs:647-656` | 导入完成分支改成 `this.jump_to_page(0, cx);`（保留 `load_current_page` 也可以，但必须在 `current_material` 换人之后**先**把目标显式给出来）；或给材料切换加一条「滚到第 1 页」的显式路径，并补测试：读着 A 的第 N 页导入 B（页数 < N）→ 断言请求范围是 `(0,1)` |
+| B3 | blocker | `mod.rs:3268` | **扫描页跳转后拿不到文字层，静默。** `focus_page` 仍是 `self.page_index`，跳转飞行期它是**旧页**；于是 `index == focus_page` 只对旧页成立（`mod.rs:3373`），目标窗口里没有一页会跑 `ocr_page_chars`/`page_text_with_doc`。而目标页随后被 `reader_pages` 覆盖（`mod.rs:5816` 的 `!covered` 不成立），不会再触发一次带新 `focus_page` 的加载 → 跳进扫描页就是永久无字符盒、无文本。改前 `page_index` 在跳转时被写成目标页，这条路径成立；这是 E1 的直接后果，也是上轮 blocker 1「必须给出 `focus_page` 的替代取值」的欠账。 | `mod.rs:3268`、`3373-3395`、`5816`、`3447-3454`（相邻页 OCR 明确留给「成为当前页」时） | `load_page_range` 里改成 `let focus_page = scroll_to.unwrap_or(self.page_index);`——目标页本来就是这次请求的入参，不需要新字段。补测试：两页扫描 fixture 上 `jump_to_page(1)` 后 `reader_pages` 里第 1 页 `chars` 非空 |
+| B4 | blocker | `mod.rs:7674-7678`、`7934-7938`、`3256`、`3420` | **新断言与被修的行为无关，放宽后仍绿。** `reader_loading_range` 在**请求时刻**被同步写入（`3256`，早于任何 `await`），完成时清空（`3420`）；两条断言都在同一个 `handle.update` 闭包里、`run_until_parked` 之前执行，所以只证明「发起了加载」，不证明「跳转落地」。把完成分支改回 `scroll_to_item(this.page_index as usize, …)`（原 bug）或把 `scroll_to` 整个丢掉，这两条测试依然全绿。AGENTS §6 明写「不要为了通过而放宽断言」，而 E4 正是把 `assert_eq!(page_index, target)` 换成了请求侧断言。顺带：`mod.rs:8539` 的 `assert_eq!(view.page_index, 0)` 已成同义反复（跳转不再写该字段），其上注释「越界页码会被夹回 0」不再被任何机械检查覆盖。 | `mod.rs:3256`、`3420`、`3402-3404`、`7674-7678`、`7934-7938`、`8535-8543`；`git show f522609` 里被删掉的 `assert_eq!(view.page_index, 6, …)` | 留一条请求侧断言可以，但必须补一条落地断言：`import_file(sample-outline.pdf)` → `jump_to_page(3)` → `run_until_parked()` → `paint(handle, &mut cx)` ×2 → 断言 `view.page_index == 3`（第二帧后仍是 3，同时能证伪「中点覆盖」）。`paint` 辅助函数现成（`mod.rs:6647`）。`8539` 改成断言被请求的范围 `== (0,1)` |
+| C1 | concern | `mod.rs:5816-5818` + `3402-3404` | **衍生加载会把跳转命令顶掉。** 可见范围补齐走的也是 `load_page_range(..., None)`，它 `page_load_gen += 1` 后，跳转那次加载的完成分支早退 → `scroll_to` 永不执行、也没有任何提示（用户点了目录，页面不动）。触发条件：跳转请求之后的一帧里可见范围未被 `reader_pages` 覆盖（刚滚过一页后的那一两帧就是这样），100ms 内完成。跳转与补齐共用一个「最新者赢」的 gen，命令被衍生值抢占，方向反了。 | `mod.rs:5810-5818`、`3253`、`3402-3404`、`675`（`page_loading`）、`5754`（已在用的同一字段） | 补齐分支加一个条件：`if !covered && !this.page_loading && this.reader_loading_range != Some((lo, hi))`——在飞的加载优先，等它完成后再按新的可见范围判定。 |
+| C2 | concern | `mod.rs:3427` | 完成分支仍读 `this.page_index` 决定大纲默认展开。跳进一份尚未展开过的材料时，展开的是**上一本书的页**附近的分支（改前是目标页）。影响仅限首次打开，但它是「完成分支读自身状态」的同类残留，正好落在 §1 第三条要守的那句话上。 | `mod.rs:3425-3429` | 用 `scroll_to.unwrap_or(this.page_index)`（与 B3 同一处取值），或把这段挪到完成分支之外 |
+| C3 | concern | `mod.rs:1229-1236` + `3176-3182` | 页码输入框在「没有选中材料 / 材料还没解析出页」时静默无事发生：输入框照样被清空（`1232-1235`），`jump_to_page` 静默 `return`（`3178-3181`）。改前至少会经 `load_current_page` 写入 `pdf_error`（`mod.rs:3197-3204`）。上轮 blocker 3③ 指的就是这个入口。 | `mod.rs:1229-1236`、`3176-3182`、`3197-3204` | 在 `jump_to_page` 的两个早退分支写 `self.status`（例如「先选中一份材料」），并 `cx.notify()`；成本一次字符串赋值 |
+| C4 | concern | 计划 §1 第 2 条、§3 Step 6、§5 风险表前两行 | 偏差已写进 §7，但 §1/§3/§5 仍以 `pending_jump` 为验收与风险描述（「`pending_jump` 未清空时跳过回写」「`jump_to_page` 后 `pending_jump` 被清空」）。按这批验收项去核对实现会得出「未完成」，而字段根本不存在——验收清单变成不可核对。AGENTS §0 要求实现偏离时回写文档。 | 计划 `:27`、`:56`、`:70-71`；`grep -rn pending_jump apps/` 0 命中 | 把 §1 第 2 条改成「`rg 'self\.page_index =|this\.page_index =' apps/desktop/src` 只命中虚拟列表回调一处」；§3 Step 6 改成「跳转后完成分支用捕获的 `scroll_to` 滚动」；§5 前两行随 `pending_jump` 一起删掉 |
+| C5 | concern | 提交粒度 | 一个 commit 同时做了：纯重构（`page_for_offset` 抽取 + roundtrip 测试）、行为修复（`jump_to_page` + 6 个入口替换 + `load_page_range` 签名）、测试改写（3 处断言）。上轮 suggestion 13 要求拆 3 个 commit，未采纳；现在 B1/B2/B3 都落在「行为修复」这一半里，回滚 `page_for_offset` 只能整单回滚。 | `git show --stat f522609`（`mod.rs` 147 行、`materials.rs`、`shell/mod.rs` 同一 commit） | 合并前拆成 3 个 commit 不现实，但至少在 §7 补一行「本 commit 混合了三件事，回滚口径 = 整单回滚」；后续同类改动按 §0「一个 commit 只做一件事」 |
+| S1 | suggestion | `mod.rs:6343-6350`、`mod.rs:7600-7604` | `page_for_offset` 的文档注释头部是 `reader_offset_for` 的旧两行（「缩放后要把视口放到…」），`reader_offset_for` 自己反而没有文档；`material_tab_keeps_its_page_across_documents` 的 doc 注释跟着被顶到了新测试上方。让「互为逆函数」这对函数的契约读起来是错位的。 | `mod.rs:6343-6344`（错位注释）、`6365`（`reader_offset_for` 无注释）、`7600-7601` | 把两行还给 `reader_offset_for`，`page_for_offset` 只留「逆函数」那段 |
+| S2 | suggestion | `mod.rs:2874`、`5881` | `Focus.page`（喂给 LLM 的「当前页」）与 `scanned_page`（「扫描页没有文字层」提示）也读 `page_index`，跳转飞行期一帧内仍是旧页。窗口极短，不构成用户可见问题，但和 B3 是同一个根因（衍生字段被当成命令读）。 | `mod.rs:2874`、`5879-5882` | 本轮不必改；如果采纳 B3 的 `scroll_to.unwrap_or(...)`，可顺手在同一处记下「跳转期间的当前页 = 目标页」这一取值规则 |
+
+### 四、`load_page_range(.., scroll_to: None)` 不再滚动：哪些调用方依赖它
+
+`load_current_page` 的三个调用方（`mod.rs:1593`、`3164`、`3781`）+ 补齐加载（`5817`）：
+
+| 调用方 | 依赖「重载后回到当前页」？ | 现状 |
+|---|---|---|
+| `defer_page_load`（启动，`3160-3166`） | **是**：它与 `restore_tabs` 的跳转抢 gen | 被 B1 打破 |
+| 导入完成（`1593`） | **是**：材料换人后「当前位置」已无意义 | 被 B2 打破 |
+| `set_reader_zoom`（`3781`） | 否：走 `pending_zoom_anchor` 的 `set_offset`（`3436-3446`） | 正常 |
+| 可见范围补齐（`5817`） | 否：用户本来就在那儿 | 正常，但会顶掉跳转（C1） |
+| OCR 回填 | 不存在这个调用方：OCR 在 `load_page_range` 内部跑（`3373-3395`），没有「OCR 完成 → 重载」的路径 | `3209` 的注释「例如 OCR 回填后的重渲染」举的例子在本仓库不存在 |
+
+### 五、`page_for_offset` 抽取是否等价
+
+等价。函数体与旧 `reader_top_anchor` 的内联循环逐字同构（页高 `height_pt * zoom`、`READER_PAGE_GAP`、末尾回退 `len-1`），只有 `self.reader_metrics` → 入参 `metrics` 一处替换；`READER_PAGE_PAD` 没有进入任一侧，是原行为。唯一缺点是注释错位（S1）。
+
+`page_offset_roundtrip`（`mod.rs:7600-7633`）在 `READER_PAGE_PAD == 0` 的前提下是有效断言（页顶 `fraction < 1e-4` 只有在 PAD=0 时成立），它守住的是「数学互逆」，守不住「跳转真的落地」——后者是 B4。
+
+### 六、测试改成断言 `reader_loading_range` 还能不能守住「跳转后落到那一页」
+
+不能。`reader_loading_range` 在请求时刻写入、完成时刻清空（`3256` / `3420`），两条断言都在 `run_until_parked` 之前（`7674-7678`、`7934-7938`），因此只覆盖「窗口算对了吗」这一半，而本次修的是「窗口渲染完成后滚到哪儿」那一半。本轮唯一能证伪回归的机械检查缺失 → B4。
+
+### 七、`docs/capabilities.md` 那一行该怎么标
+
+现状（`agent/retro-capabilities` 分支 `:71`）：状态 `偏移`，偏移列写「点了跳不过去：页码瞬跳又回到原页」，亲手验证列有 `2026-11-13 … 页码闪一下又回原页`。
+
+**不建议现在就改成 `半通`。** 表格式契约（同文件「状态词怎么推导」）规定：`半通` 要求「没亲手跑通 + 偏移必须为空」，`可用(偏移)`/`偏移` 要求偏移非空，且**只有人能填「亲手验证」**。也就是说：
+
+- `偏移` 清空 = 声称「我重新亲手跑过、没发现偏移」。本分支没有新的亲手验证记录，而且 B1/B2/B3 说明这条链路上**仍然有偏移**（重启不回上次页、导入不回第 1 页、扫描页跳转无文字层）——清空偏移不成立。
+- 所以正确的动作是**改偏移列的内容、保留 `偏移`**：把「页码瞬跳又回到原页」换成现在的实际差值，例如「跳转本身已改为捕获目标（`f522609`），但同期引入三处静默退化：重启不回到上次页、导入后不回第 1 页、扫描页跳转后无文字层；且无人重新亲手验证」。
+- 只有在 B1/B2/B3 修掉、并由人按 `cd <repo>/.worktrees/<task-slug> && scripts/dev-desktop.sh` 亲手点过命中列表 / 目录 / 重启恢复之后，才能 `偏移` 置空 → `半通`；链路全通且无偏移才是 `可用`。
+- 证据列也要跟着改：`apps/desktop/src/app/mod.rs::load_current_page` 已经不再是这条路径的入口（跳转走 `jump_to_page`），换成 `apps/desktop/src/app/mod.rs::jump_to_page` 才与实现对应。
+- 该文件在另一分支，本轮不改（只读）。
+
+### 八、无法判断
+
+- **没有跑手动 UI 验证**（需要 GPUI 窗口 + 多页 PDF）。B1 的「谁先完成」、B2 的「新书停在末页还是同像素位置」依赖真实渲染耗时（~100ms）与窗口高度，是读代码得出的路径推断，不是实测结论；这两条都建议在修完后亲手验证一次。
+- **C1 的触发频率未实测**：需要「跳转请求之后的一帧里可见范围未被覆盖」，我只证明了这个窗口在代码里存在（`5810-5818`）。
+- `docs/capabilities.md` 的解析器约束（`apps/desktop/tests/capabilities_evidence.rs`）在另一分支，未核对其对 `偏移`/`亲手验证` 的具体判定实现；上面的推导只依据文档里的表格式契约。
+
+需要修
