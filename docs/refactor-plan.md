@@ -486,6 +486,9 @@ desktop 1 个（`proposals_show_a_diff_and_can_be_undone`，两端各 paint 一�
 
 ## 13. 当前下一步（2026-11-11 修订）
 
+> **历史，仅供追溯，状态不再更新。** 下一步看 `docs/wayfinder/map.md`，
+> 进度看 `docs/capabilities.md`。本节保留以说明当时的排序理由。
+
 原计划把 Phase 2 Learner Wiki 当下一步，实际早已落地（见 `docs/prd-v1-alignment.md` §六 7-A）。按「读得到 → 改得对 → 记得住」重排：
 
 | 顺序 | 事项 | 状态 |
