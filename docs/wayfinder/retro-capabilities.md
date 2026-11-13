@@ -9,6 +9,10 @@ created: 2026-11-13
 > 本地 markdown tracker（见 `docs/adr/0001-progress-truth-lives-in-the-repo.md`）。
 > 每张 ticket 的 `blocked_by` 写在文件头；无依赖的 ticket 可以并行。
 
+> **状态：已完成（2026-11-13）。** T1–T7 全部关闭，三项判断落在
+> `docs/decisions/0001-need-review.md`、`0002-refactor.md`、`0003-process.md`。
+> 后续工作见 `docs/wayfinder/wiki-evidence.md`。
+
 ## Destination
 
 一份能支撑三项判断的证据集：① 仓库内的目标能力规格（`docs/product/capabilities-spec.md`）

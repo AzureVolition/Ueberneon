@@ -1,0 +1,41 @@
+---
+map: wiki-evidence
+labels: wayfinder:map
+created: 2026-11-13
+---
+
+# Wiki 的依据与对话工作台
+
+## Destination
+
+**概念的每句断言都能追到依据；agent 能在对话里与你一起改 wiki，而你随时能拒绝。**
+
+具体到可验证：建一个概念 → 从网页取一条依据 → 正文里出现 `[1]` → 点开跳到材料对应位置 →
+你把它转正式 → 下次对话里 agent 改两处 wiki，你中途改一处，它看得见 → 你否决一步，它继续。
+
+## Notes
+
+- 词义以 `GLOSSARY.md` 为准；「提案」= 一次文本变更提交，不改变状态
+- 权限切分（`docs/decisions/0001-need-review.md` §3）：
+  对话（可批准，不改状态）｜独立编辑窗口（改字，**无状态权**）｜右侧工作区（改状态与结构）
+- 顺序固定 A → B → C → D；**一次只有一条分支**（`docs/decisions/0003-process.md` §5）
+- 写工具只能写草稿，不能写正式知识（`AGENTS.md` §2.1）
+- 交付门：`/skill:code-review`；`ub-mode` 三闸门尚未安装
+
+## Decisions so far
+
+（空）
+
+## Not yet specified
+
+- **对话内的撤销**：你否决 agent 的一步之后，它已经改过的多处草稿怎么回退
+- **一个 step 里跨多个 wiki 的边界**：一次能改几个页面、超了要不要拆 step
+- **批注的行号如何随正文变化重定位**
+- **状态工作区与编辑窗口之间的一致性**：编辑窗口保存后，右侧状态工作区何时刷新
+- **`app/mod.rs` 8930 行的拆分**：等 A–D 把职责搬出去再看剩什么
+
+## Out of scope
+
+- 实时协同合并（CRDT / OT）
+- 跨窗口事件广播（`fork_services` 之后各窗口独立，靠重读库）
+- docx / epub / plain_text / 公式识别 / 来源下载（已降级）
