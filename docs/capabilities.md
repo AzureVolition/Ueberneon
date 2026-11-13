@@ -105,3 +105,6 @@
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
 | 待你拍板（聚合视图） | 不存在 | 提案、待确认关系、待晋升候选分散在三个界面 | `apps/desktop/src/app/mod.rs::ProposalSub` | |
+| 策展三级：何时必须人工介入 | 半通 | | `crates/agent/src/lib.rs::decide`；`anything_touching_curated_wiki_needs_immediate_review` | |
+| Agent 只写候选与提案，不写正式知识 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/agent/src/lib.rs::NewProposal` | |
+| 元数据与知识都在本机 SQLite，断网可用 | 半通 | | `crates/storage/src/sqlite.rs`；`migrations_apply_on_fresh_db` | |
