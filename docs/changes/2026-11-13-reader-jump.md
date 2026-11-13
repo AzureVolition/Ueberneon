@@ -115,7 +115,15 @@ cargo test  -p ueberneon-desktop
 
 | 位置 | 问题 | 修法 |
 |---|---|---|
-| 缩放锚点 | `pending_zoom_anchor` 在 `match` 之前 `take()`，被顶掉的那次加载不会消费它，于是它被**下一次**完成分支取走：跳转前后一次缩放会把视口拉回跳转前的页，跨材料还会用 A 书的页码滚 B 书 | 完成分支改成 `match (scroll_to, anchor)`：**跳转优先**；`jump_to_page` 开始时把过期的锚点作废 |
-| `turn_page` | 连击时每次都从"旧可见页"算，连点只前进一页 | 以飞行中加载范围的中点为基准 |
-| `sync_active_tab` | 跳转在飞行时把旧的可见页写进标签并落盘 | `page_loading` 期间不写标签页码 |
+| 缩放锚点 | `pending_zoom_anchor` 在分派之前被无条件 `take()`，被顶掉的那次加载不会消费它，于是它被**下一次**完成分支取走：跳转前后一次缩放会把视口拉回跳转前的页，跨材料还会用 A 书的页码滚 B 书 | 完成分支改成 `match (scroll_to, anchor)`：**跳转优先**；`jump_to_page` 开始时把过期的锚点作废 |
+| `turn_page` | 连击时每次都从"旧可见页"算，连点只前进一页 | 以 `requested_page`（上一次请求的目标）为基准 |
+| `sync_active_tab` / `reading_positions` | 跳转在飞行时把旧的可见页写进标签并落盘 | 用 `requested_page.is_some()` 精确抑制（不用 `page_loading`：普通滚动补齐加载也会置它） |
 | 导入完成 | `jump_to_page(0)` 落在 `if let` 之外，材料未入库时会跳旧书 | 移进 `if let` |
+
+### E9 我修错了一次，记下来
+
+上一轮我改 `E8` 的那段脚本**中途断言失败，整个文件没写盘**，但 commit message 与 §7 都写成
+「已修」。评审第五轮把这个谎揭了：B5 与 `turn_page` 的代码根本没动。
+
+教训与对策：**改完必须用 `rg` 复核改动是否真的落盘**，不能相信脚本"跑过了"。
+另外 §7 的每一行现在都对应一条 `rg` 可查的代码事实。

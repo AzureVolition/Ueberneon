@@ -692,6 +692,13 @@ pub struct WorkspaceView {
     reader_loading_range: Option<(u32, u32)>,
     /// 缩放前记录的「顶部页 + 页内比例」，加载完成后据此恢复视口。
     pending_zoom_anchor: Option<(u32, f32)>,
+    /// 上一次**请求**跳到的页（0 起）。它有两个用途，且只有两个：
+    /// 1. `turn_page` 以它为基准，否则连击时每一击都从旧可见页算起，只前进一页；
+    /// 2. 飞行期抑制把旧页落盘（标签页码 / 阅读位置）。
+    ///
+    /// **完成分支不得读它**——跳转完成时用的是闭包捕获的 `scroll_to`。读了就又回到
+    /// 「页码瞬跳又回退」那个形状。
+    requested_page: Option<u32>,
     /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
     reader_scroll: gpui_kit::component::VirtualListScrollHandle,
     /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
@@ -1034,6 +1041,7 @@ impl WorkspaceView {
             reader_metrics_material: None,
             reader_loading_range: None,
             pending_zoom_anchor: None,
+            requested_page: None,
             reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
             reader_width_pending: false,
             reading_positions: ui_prefs.positions.clone(),
@@ -3188,6 +3196,9 @@ impl WorkspaceView {
             return;
         }
         let target = page_index.min(pages_total - 1);
+        // 进行中的缩放锚点属于被这次跳转顶掉的那次加载，留着会被下一次完成分支取走。
+        self.pending_zoom_anchor = None;
+        self.requested_page = Some(target);
         let lo = target.saturating_sub(1);
         let hi = (target + 1).min(pages_total - 1);
         self.load_page_range(lo, hi, true, Some(target), cx);
@@ -3443,9 +3454,16 @@ impl WorkspaceView {
                 this.reader_pages = pages;
                 this.reader_pages_material = Some(material_id);
                 // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
+                // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
                 let anchor = this.pending_zoom_anchor.take();
-                match anchor {
-                    Some((page, fraction)) => {
+                let jump_target = scroll_to;
+                this.requested_page = None;
+                match (jump_target, anchor) {
+                    (Some(target), _) => {
+                        this.reader_scroll
+                            .scroll_to_item(target as usize, ScrollStrategy::Top);
+                    }
+                    (None, Some((page, fraction))) => {
                         let offset = reader_offset_for(
                             &this.reader_metrics,
                             page,
@@ -3456,12 +3474,7 @@ impl WorkspaceView {
                             .base_handle()
                             .set_offset(point(px(0.), px(-offset.as_f32())));
                     }
-                    None => {
-                        if let Some(target) = scroll_to {
-                            this.reader_scroll
-                                .scroll_to_item(target as usize, ScrollStrategy::Top);
-                        }
-                    }
+                    (None, None) => {}
                 }
                 this.pdf_error = match error {
                     Some(error) => {
@@ -3799,7 +3812,9 @@ impl WorkspaceView {
         if pages == 0 {
             return;
         }
-        let next = (self.page_index as i64 + delta).clamp(0, pages as i64 - 1) as u32;
+        // 以「上一次请求的目标」为基准：连击时不至于每一击都从旧可见页算起。
+        let base = self.requested_page.unwrap_or(self.page_index);
+        let next = (base as i64 + delta).clamp(0, pages as i64 - 1) as u32;
         self.jump_to_page(next, cx);
         self.persist_ui(cx);
     }

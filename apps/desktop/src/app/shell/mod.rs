@@ -671,7 +671,10 @@ impl WorkspaceView {
             material_id: Some(id),
         } = &tab.kind
         {
-            self.reading_positions.insert(id.clone(), page_index);
+            // 与标签页码同一条规则：跳转在飞时不把旧页写进阅读位置。
+            if self.requested_page.is_none() {
+                self.reading_positions.insert(id.clone(), page_index);
+            }
         }
         match &tab.kind {
             super::TabKind::Knowledge { .. } => {
@@ -690,8 +693,10 @@ impl WorkspaceView {
             }
             super::TabKind::Material { .. } => {
                 // 跳转还在飞行时不要落盘：此刻的 page_index 还是上一页，
-                // 落下去就成了「跳转成功但标签记住的是旧页」。
-                if !self.page_loading {
+                // 落下去就成了「跳转成功但标签记住的是旧页」。用 requested_page 而不是
+                // page_loading 更精确——普通滚动触发的补齐加载同样会置 page_loading，
+                // 那种情况本来就该照常落盘。
+                if self.requested_page.is_none() {
                     tab.page_index = page_index;
                 }
             }

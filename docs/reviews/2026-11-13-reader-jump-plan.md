@@ -186,3 +186,48 @@
 - 已跑：`cargo test -p ueberneon-desktop jump`、`cargo test -p ueberneon-desktop material_tab` 均通过（含新守卫与 C6 里那条恒真断言），所以 C6 不是「测试红」问题，是「测试测不到」问题。
 
 需要修
+
+---
+
+## 偏差复审第三轮（reader-jump）
+
+- 计划：`docs/changes/2026-11-13-reader-jump.md`（§7 E8）
+- 实现：`b6f67e7`（`apps/desktop/src/app/mod.rs` 3 个 hunk + `shell/mod.rs` 1 个 hunk + 计划 + 复审报告）
+- 本轮范围：只核上一轮 1 条 blocker（B5）与 4 条 concern（C7 / C8 / S4）落地情况，外加「§7 E8 与实际改动是否一致」，不重扫全文
+- 结论：**需要修**（blocker 1 / concern 3 / suggestion 1）
+
+### 一、五条核对点结论
+
+| # | 核对点 | 结论 |
+|---|---|---|
+| 1 | B5：还有没有路径让「被顶掉那次加载」的锚点被别的加载消费？ | **有，两条原封不动**（见 B5'） |
+| 2 | C7：`page_loading` 期间不写标签页码，会不会「跳转成功但标签永远记不住新页」？ | **不会永久失记**（着陆后列表回调的 `changed` 分支会补写）；但这个 gate 太粗，**引入了新的静默漏记**，且 `reading_positions` 仍在飞行期落盘旧页（见 C7'） |
+| 3 | C8：`turn_page` 用加载范围中点当基准，边界是否算错？ | **代码未改**（仍用可见页）；且 E8 描述的中点规则本身在**末页反向**时少一页（见 C8'） |
+| 4 | S4：`jump_to_page(0)` 导入失败路径是否还有残留？ | **closed**：已移进 `if let`（`mod.rs:1593-1595`），失败分支不跳；只剩一条很窄的 status 覆盖（见 S4'） |
+| 5 | §7 E8 与实际改动是否一致 | **不一致：4 行里 2 行没有任何代码改动**；`docs/changes` 的 `pending_jump` 残留已清干净（见 E8'） |
+
+### 二、本轮发现
+
+| # | 级别 | 位置 | 问题 | 依据 | 建议 |
+|---|---|---|---|---|---|
+| B5' | blocker | `mod.rs:3446`、`3447-3455`、`3423-3426`、`3178-3194` | **B5 一行代码都没改，但计划 §7 E8 与 commit message 都写着已修。** 锚点仍然是「`match` 之前无条件 `take()`」，`Some(anchor)` 分支先命中、`scroll_to` 完全不参与 → **锚点优先于跳转**（与 E8 声称的「跳转优先」相反）；gen 不匹配的早退不清锚点；`jump_to_page` 全文没有作废锚点的语句。于是上一轮的两条泄漏路径完整保留：①缩放后立刻跳转 → 缩放那次加载的锚点被跳转的完成分支取走，视口回到缩放前的页，跳转静默丢失（与本次要修的症状同形）；②A 书缩放后换到 B 书 → A 书的 `(page, fraction)` 被 B 书的完成分支消费 → B 书被滚到第 A 页（`reader_offset_for` 在 `6377` 把 page 夹到末页，**不 panic**，所以是静默错位） | `3446` `let anchor = this.pending_zoom_anchor.take();`；`3447-3455` `Some` 分支只做 `set_offset(reader_offset_for(...))`，`scroll_to` 只在 `None` 分支（`3456-3466`）；`3424-3426` 早退不清 anchor；`3178-3194` 无清零；`grep -rn pending_zoom_anchor apps/` 只有 `694`（声明）/`1036`（初始化）/`3446`（take）/`3787`（置位）四行，**没有任何清零点**；`git show b6f67e7 -- apps/desktop/src/app/mod.rs` 只有 `1591-1600`、`7625-7639`、`7713-7722` 三个 hunk，完成分支与 `turn_page` 未被触碰；123 条单测全绿，没有一条覆盖锚点/跳转优先级（`7052-7057` 只断言缩放夹取） | 二选一，别留「声称已修」。①真修：把锚点做成 `load_page_range` 的入参（`zoom_anchor: Option<(u32, f32)>`，由 `set_reader_zoom` 传入），完成分支改成 `match (scroll_to, zoom_anchor)` 且 `scroll_to` 优先——被顶掉时锚点随任务一起消失，两条泄漏结构性消失；②不修：在 §2 非目标里写「跳转与缩放在同一渲染窗口相遇时，跳转被丢弃」，并删掉 E8 第 1 行与 §5 第三行「缩放分支原样保留」。无论选哪个，都得先把 E8 的表述改成与代码一致 |
+| C7' | concern | `shell/mod.rs:694-696`、`674`、`312`；`mod.rs:3262`、`3427`、`5815-5816`、`5830`、`5832-5837` | **gate 挂在全局 `page_loading` 上，把普通滚动的落盘也一起挡掉了；而真正要挡的 `reading_positions` 没挡。** ①不会永久失记：`3427` 置 `page_loading=false` → `3437` `scroll_to_item(target)` → 下一帧回调 `5815` `changed=true` → `5832` defer → `5835 persist_ui` → `4734 sync_active_tab`（此时 `page_loading` 已为 false）→ `695` 写 `tab.page_index`，跳转能落地记上。②但 `page_loading` 只表示「有加载在飞」，不表示「这次加载带跳转」：普通滚动触发的补齐（`5830` → `3262` 同步置 true）期间，同帧的 `changed` 分支落盘**全部被跳过**；补齐完成后回调 `changed=false`，不再补写。用户在滚动后、下一次页变化前退出，`prefs.tabs[].page`（`312` 重启恢复读的就是它，不是 `reading_positions`）停在滚动前的页。③`674` 的 `reading_positions.insert` 没加 gate，飞行期照旧写入旧页并随 `4766` 落盘，`open_material` 的初始页读的正是它（`565`）——上一轮 C7 指出的「飞行期盘上记的是旧页」只修了标签那一半 | 建议把 gate 条件从「`page_loading`」改成「**飞行中这次请求带跳转目标**」：有目标就写目标页，没目标就写 `page_index`，`reading_positions`（`674`）用同一条件。要拿到目标，把 `reader_loading_range: Option<(u32, u32)>` 扩成带上 target（或并列一个 `reader_loading_target: Option<u32>`，在 `3263` 置、`3428` 清）。这个字段只被同步代码（`sync_active_tab` / `turn_page`）读、不进 `cx.spawn` 闭包，所以不违反 E1 的「异步不读字段」 |
+| C8' | concern | `mod.rs:3802`、`3191-3192` | **C8 未修，且 E8 给出的修法本身有边界错。** 代码仍是 `self.page_index as i64 + delta`（飞行期=旧页），连点只前进一页；E8 说「以飞行中加载范围的中点为基准」在代码里不存在。而且照那规则实现会引入新错：`lo = target-1`、`hi = (target+1).min(last)`，中点 `(lo+hi)/2` 只在中间页等于 target；`target == last`（且页数 ≥3、`last ≥ 2`）时中点算成 `last-1`，于是**末页按 ◀ 会退两页**（10 页书 `target=9`：`lo=8`、`hi=9`、中点 8，`delta=-1` → 7，应为 8） | `3794-3805`（`turn_page` 全文，本轮未改）；`3191-3192` 的 range 构造；算例：`pages=10, target=9 → lo=8, hi=9, mid=8` | 别用中点。`turn_page` 的基准取「飞行中那次请求的目标页」（即 C7' 建议加的那个字段）：`let base = self.reader_loading_target.unwrap_or(self.page_index);`。这样首尾页、单页书（`lo==hi==0`）、含相邻页范围都自然正确，不需要按边界分支特判。同时把 §7 E8 第 2 行改成实际做法 |
+| E8' | concern | 计划 §7 E8 四行 | **E8 的 4 行里 2 行与代码不符，且 §5 第三行仍与 B5 相反。** 有对应改动的只有「`sync_active_tab`」（`shell:691-696`）与「导入完成」（`1593-1595`）；「缩放锚点」「`turn_page`」两行在 `b6f67e7` 里没有任何代码改动（见 B5' 依据）。§5 风险表第三行仍写「缩放时视口锚点的既有行为被改坏 → 缩放分支原样保留」，而缩放分支恰恰还在吞跳转。另外 `b6f67e7` 又把 fix + 计划 + 复审报告合成一个 commit（C10 的欠账） | `git show b6f67e7 -- apps/desktop/src/app/mod.rs`（三个 hunk，均不在完成分支）；计划 `:70` 的表行；`git show --stat b6f67e7`（`mod.rs`/`shell/mod.rs`/计划/复审报告同一 commit） | E8 表改成逐行对应 commit 里的 hunk；未落地的两行移回「未做」并给出结论（修 / 写进 §2 非目标）。§5 第三行换成实际状态。`pending_jump` 已无待办残留（只剩 `:50` Step 2 与 `:91` E1 的「不引入」表述，属正当），C9 可判 closed |
+| S4' | suggestion | `mod.rs:1593-1595`、`3178-3188` | S4 主症状已 closed。残留两点：①材料在 `reload_materials` 后查不到时，该分支**什么都不做**（无 fallback、无 status），旧行为是 `load_current_page`；②`jump_to_page` 的 `pages_total == 0` 早退会把 `self.status` 写成「这份材料还没有解析出页面」，覆盖掉 `1585` 刚设的导入摘要 | `1588-1596`、`3178-3188` | ①可在 `else` 里保留一句 `self.status = "导入完成，但在材料库中找不到这本书"`，别静默；②导入路径可先判 `pages > 0` 再调 `jump_to_page`。都不阻塞合并 |
+
+### 三、已核实的现状（本轮）
+
+- `jump_to_page` 全文（`3178-3194`）确无 `pending_zoom_anchor` 清零，属实（`grep` 4 处全部列出）。
+- `turn_page`（`3794-3805`）确仍以 `self.page_index` 起算，属实。
+- `sync_active_tab` 的 `!self.page_loading` gate 确实只覆盖 `tab.page_index`（`694-696`），`reading_positions.insert`（`674`）在 gate 之上，属实。
+- 跳转落地后确有第二次 `sync`：`5832` 的 `changed` 分支 → `5835 persist_ui` → `4734 sync_active_tab`，属实。
+- 重启恢复读 `prefs.tabs[].page`（`shell:312`），不是 `reading_positions`，属实。
+- 测试现状：`cargo test -p ueberneon-desktop` 全绿（123 单测 + 7 个集成目标），因此 E8 两条不实项**没有任何测试挡住**；`jump_scroll_never_rereads_the_visible_page` 的第二段已从「整份文件」收窄到函数体（`.split("\n    fn ").next()`，`7631-7634`，`jump_to_page` 体内无该分隔串），恒真的 `settled` 断言已删（`7716-7719`）——C6 的 ①② 实质上收口，但守卫仍只查 `Some(target)`，覆盖不到锚点/turn_page。
+
+### 四、无法判断
+
+- 没有跑手动 UI 验证（需 GPUI 窗口 + 多页 PDF）。B5' 的两条泄漏、C7' 的「滚动后退出」都依赖一次页面加载的真实时长（注释 ~100ms，扫描页叠加 OCR 更久）与窗口高度，是路径推断，不是实测。
+- 「末页按 ◀ 退两页」是按 E8 描述的算法做的算术推演，代码里并未实现该算法，无法实测。
+
+需要修
