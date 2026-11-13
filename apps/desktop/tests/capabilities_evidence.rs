@@ -49,8 +49,7 @@ fn repo_root() -> PathBuf {
 
 fn capabilities_doc() -> String {
     let path = repo_root().join("docs").join("capabilities.md");
-    fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("读不到 {}: {e}", path.display()))
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}: {e}", path.display()))
 }
 
 fn cells(line: &str) -> Vec<String> {
@@ -147,7 +146,9 @@ fn nearest(target: &str, candidates: impl Iterator<Item = String>) -> String {
 
 fn rs_files() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -174,7 +175,11 @@ fn rs_files() -> Vec<PathBuf> {
 /// 证据的四种形态。
 enum Evidence {
     Path(PathBuf),
-    Symbol { file: PathBuf, path: String, symbol: String },
+    Symbol {
+        file: PathBuf,
+        path: String,
+        symbol: String,
+    },
     Test(String),
 }
 
@@ -190,7 +195,10 @@ fn classify(raw: &str) -> Option<Evidence> {
         return Some(Evidence::Symbol {
             file: repo_root().join(file),
             path: file.to_string(),
-            symbol: symbol.trim_start_matches('{').trim_end_matches('}').to_string(),
+            symbol: symbol
+                .trim_start_matches('{')
+                .trim_end_matches('}')
+                .to_string(),
         });
     }
     if text.contains('/') {
@@ -200,7 +208,9 @@ fn classify(raw: &str) -> Option<Evidence> {
 }
 
 fn symbol_definitions(file: &Path) -> Vec<String> {
-    let Ok(src) = fs::read_to_string(file) else { return Vec::new() };
+    let Ok(src) = fs::read_to_string(file) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for line in src.lines() {
         for kind in DEFINITION_KINDS {
@@ -222,10 +232,14 @@ fn symbol_definitions(file: &Path) -> Vec<String> {
 fn test_names() -> Vec<String> {
     let mut out = Vec::new();
     for file in rs_files() {
-        let Ok(src) = fs::read_to_string(&file) else { continue };
+        let Ok(src) = fs::read_to_string(&file) else {
+            continue;
+        };
         let lines: Vec<&str> = src.lines().collect();
         for (ix, line) in lines.iter().enumerate() {
-            let Some(pos) = line.find("fn ") else { continue };
+            let Some(pos) = line.find("fn ") else {
+                continue;
+            };
             let name: String = line[pos + 3..]
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -324,10 +338,7 @@ fn capability_rows_follow_the_contract() {
 
         // A. 状态词合法。
         if !STATUSES.contains(&row.status.as_str()) {
-            problems.push(format!(
-                "{at} 状态「{}」不在 {:?} 里",
-                row.status, STATUSES
-            ));
+            problems.push(format!("{at} 状态「{}」不在 {:?} 里", row.status, STATUSES));
             continue;
         }
 
@@ -352,7 +363,9 @@ fn capability_rows_follow_the_contract() {
         let manual = row.manual.trim();
         if matches!(row.status.as_str(), "可用" | "可用(偏移)") {
             let dated = manual.len() >= 10
-                && manual.get(0..4).is_some_and(|y| y.chars().all(|c| c.is_ascii_digit()))
+                && manual
+                    .get(0..4)
+                    .is_some_and(|y| y.chars().all(|c| c.is_ascii_digit()))
                 && manual.get(4..5) == Some("-")
                 && manual.get(7..8) == Some("-");
             if !dated {
