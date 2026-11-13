@@ -3,6 +3,7 @@ ticket: T3
 map: retro-capabilities
 labels: wayfinder:task
 blocked_by: []
+status: closed   # 见文末「结论」
 ---
 
 # T3 学习计划尺度：规格节 + 现状对账

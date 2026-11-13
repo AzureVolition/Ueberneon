@@ -3,6 +3,7 @@ ticket: T1
 map: retro-capabilities
 labels: wayfinder:task
 blocked_by: []
+status: closed   # 见文末「结论」
 ---
 
 # T1 概念尺度：规格节 + 现状对账

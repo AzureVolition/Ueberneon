@@ -3,6 +3,7 @@ ticket: T4
 map: retro-capabilities
 labels: wayfinder:task
 blocked_by: []
+status: closed   # 见文末「结论」
 ---
 
 # T4 横切不变量：逐条对账

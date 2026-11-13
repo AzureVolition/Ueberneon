@@ -3,6 +3,7 @@ ticket: T2
 map: retro-capabilities
 labels: wayfinder:task
 blocked_by: []
+status: closed   # 见文末「结论」
 ---
 
 # T2 材料尺度：规格节 + 现状对账
