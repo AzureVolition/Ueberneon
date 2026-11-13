@@ -87,6 +87,10 @@
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
 | 计划的阶段与任务 | 半通 | | `crates/domain/src/lib.rs::LearningPlan`；`crates/domain/src/lib.rs::LearningStage` | |
+| 阶段与任务依赖（成环拒绝） | 半通 | | `crates/storage/src/learning.rs::add_task_dependency`；`dependencies_gate_actionable_tasks`；`dependency_cycles_are_rejected` | |
+| 进度由状态推导而非存储 | 半通 | | `progress_is_derived_not_stored` | |
+| 计划关联材料（幂等） | 半通 | | `linking_a_material_is_idempotent` | |
+| 删计划不影响已整理的知识 | 半通 | | `deleting_a_plan_leaves_curated_knowledge_alone` | |
 | 推导验证（SymPy 侧进程） | 半通 | | `crates/verify/src/lib.rs::SympyVerifier`；`verifies_and_refutes_algebra`；`a_correct_step_is_verified_algebraically_not_proven` | |
 | 计划里只允许正式概念作必需项 | 不存在 | 计划不区分概念状态 | | |
 
