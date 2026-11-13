@@ -52,15 +52,15 @@
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
-| 概念状态三值（暂定 / 正式 / 废弃） | 偏移 | 三值齐全，但新建概念默认直接落正式，状态闸门实际不存在 | `crates/domain/src/lib.rs::ConceptStatus`；`crates/storage/src/store.rs::create_concept` | |
-| 概念的依据（concept_evidence） | 不存在 | 概念没有依据表，依据只挂在候选与关系上 | `crates/storage/src/lib.rs::migrations_apply_on_fresh_db` | |
-| 概念转正式的人工闸门 | 不存在 | 没有转正式入口，也没有可检查的依据 | | |
+| 概念状态三值（暂定 / 正式 / 废弃） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`new_concepts_start_provisional` | |
+| 概念的依据（`concept_evidence`） | 半通 | | `crates/storage/src/store.rs::add_concept_evidence`；`crates/storage/src/store.rs::concept_evidence`；`concept_evidence_rejects_an_unknown_block` | |
+| 概念转正式的人工闸门 | 半通 | | `crates/storage/src/store.rs::promote_concept_if_evidenced`；`promoting_without_evidence_is_refused`；`promoting_with_evidence_switches_to_active` | |
 | Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
 | 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
-| 概念状态在界面上可见（暂定 / 正式 / 废弃） | 不存在 | 状态只存在于库里，界面从不显示它；没有「转正式」的入口，也就没有地方可点 | `crates/domain/src/lib.rs::ConceptStatus` | |
+| 概念状态在界面上可见（暂定 / 正式 / 废弃） | 半通 | | `apps/desktop/src/app/mod.rs::WorkspaceView`；`concept_starts_provisional_and_promotes_only_with_evidence` | |
 | 概念改名与归档 | 不存在 | 只有「新建概念」一条路；改名要做引用检查，归档没有入口 | `crates/knowledge/src/lib.rs::KnowledgeService` | |
 | Wiki 正文版本号随保存递增 | 半通 | | `crates/storage/src/store.rs::save_page_body`；`crates/knowledge/src/lib.rs::KnowledgeService` | |
 
@@ -105,7 +105,7 @@
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
-| 行级右键菜单（与「⋯」按钮同一份菜单） | 不存在 | 没有菜单组件，也没有任何右键交互 | | |
+| 行级右键菜单（与「⋯」按钮同一份菜单） | 半通 | | `apps/desktop/src/app/mod.rs::promote_selected_concept`；`concept_starts_provisional_and_promotes_only_with_evidence` | |
 | 待你拍板（聚合视图） | 不存在 | 提案、待确认关系、待晋升候选分散在三个界面 | `apps/desktop/src/app/mod.rs::ProposalSub` | |
 | 策展三级：何时必须人工介入 | 半通 | | `crates/agent/src/lib.rs::decide`；`anything_touching_curated_wiki_needs_immediate_review` | |
 | Agent 只写候选与提案，不写正式知识 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/agent/src/lib.rs::NewProposal` | |
