@@ -52,6 +52,8 @@ ticket 给的验收：
 | S17 | `providers` 现有两个实现都是书目来源（公版书/开放教材），不是网页搜索 | `crates/providers/src/lib.rs:33` `default_providers` |
 | S18 | 把概念变 `active` 的老路径有两处，都不看依据、也不复制候选依据：① 候选页「沉淀到 Wiki」→ `knowledge.promote_candidate`；② 计划页「提升为概念」→ 提案审批 → `apply_create_concept_proposal`（SQL 里硬写 `'active'`） | ① `apps/desktop/src/app/mod.rs:3054` → `crates/knowledge/src/lib.rs:240` → `:293`；② `apps/desktop/src/app/mod.rs:2455` → `crates/storage/src/store.rs:4064` → `:4365`，`'active'` 在 `:4442` |
 | S19 | 删块的唯一路径是 `discard_run`，只被「修复半截导入」调用；已完成的 run 目前没有重建路径 | `crates/storage/src/store.rs:1695`；调用点 `crates/material/src/lib.rs:708` |
+| S20 | 批准（= 正文保存生效）今天只发生在提案中心页，**对话里没有**；按 `0001` §3 它属于 C 块 | `apps/desktop/src/app/pages/proposals.rs:922` → `apps/desktop/src/app/mod.rs:2764` |
+| S21 | 右侧已有详情检查器（`attributes_pane`，300px、可隐藏），目前只放前置知识 / 前置链 / 学习证据；它是 `0001` §3 里「右侧工作区」的雏形 | `apps/desktop/src/app/pages/knowledge.rs:158`、`apps/desktop/src/app/mod.rs:6189` |
 
 ## 3. 范围
 
@@ -145,13 +147,25 @@ CREATE TABLE IF NOT EXISTS web_snapshots (
 | 5 | `feat(material): HTML 解析与 web_snapshot 导入` | `HtmlParser` + `import_web_snapshot` + 段落/章节/定位 | 同上 |
 | 6 | `feat(providers): 网页搜索 provider 与 token 配置` | `WebSearch` trait、DDG、Brave、`web.json`（0600、打码） | `cargo test -p ueberneon-providers` |
 | 7 | `feat(desktop): 设置页网页获取分区` | provider 行 + token 输入 + 状态 | `cargo test -p ueberneon-desktop` |
-| 8 | `feat(desktop): 概念状态与转正式闸门` | 状态 chip + 按钮 + 无依据时的原因 | 同上 |
-| 9 | `feat(desktop): 概念依据面板` | 列 / 加 / 删 / 点跳转 | 同上 |
+| 8 | `feat(desktop): 概念状态与转正式闸门` | 右栏检查器里加状态行 + 「转正式」（无依据时禁用并写原因），**不放正文页头** | 同上 |
+| 9 | `feat(desktop): 概念依据面板` | 右栏检查器：列依据 / 加依据 / 删 / 点依据跳材料 | 同上 |
 | 10 | `feat(desktop): 正文依据 chip 与跳转` | linkify + `on_link_click` + 定位 | 同上 |
 | 11 | `feat(desktop): 材料打开原件与网页段落视图` | 逃生口 + `web_snapshot` 文本阅读 | 同上 |
 | 12 | `docs: WE-A 收口` | `docs/capabilities.md` 6 行 + spec 偏差回写 + 本文档收尾 | `cargo test -p ueberneon-desktop --test capabilities_evidence` |
 
 步 11 是票面「另：解析全挂的材料仍能打开原件」，所以它不能挪到最后之外的任何位置——它必须在合并前落地。
+
+### 5.1 权限落点（按已拍板的切分，不自己发明）
+
+`docs/decisions/0001-need-review.md` §3 已经把权限切完了，本节只是把 A 的入口摆到对应的格子里：
+
+| 地方 | 能做什么 | A 块要做什么 |
+|---|---|---|
+| 对话 | 读、改草稿、批注、**批准/拒绝提案**（= 正文保存生效） | 不做（属 C 块；今天批准只在提案中心页，`apps/desktop/src/app/pages/proposals.rs:922`） |
+| 独立编辑窗口 | 改字 | 不做（属 D 块） |
+| **右侧工作区** | **状态变更（暂定→正式）、结构变更（改关系、**晋升候选**、接受/拒绝关系）** | 把状态行 + 依据面板放进现有右栏检查器（`apps/desktop/src/app/mod.rs:6189`），D 块再把它升级成完整工作区 |
+
+所以「正文页头的状态 chip + 转正式按钮」是我上一版的偏差，已删：正文区只负责改字与 `[n]` 呈现，不承担状态权。
 
 ## 6. 涉及文件
 
@@ -168,8 +182,8 @@ CREATE TABLE IF NOT EXISTS web_snapshots (
 | `crates/providers/src/web.rs` | 新：`WebSearch` + DDG + Brave |
 | `apps/desktop/src/app/webcfg.rs` | 新：`web.json` 读写（0600、打码），照 `model.rs` 的写法 |
 | `apps/desktop/src/app/pages/settings.rs` | 网页获取分区 |
-| `apps/desktop/src/app/pages/knowledge.rs` | 状态 chip + 转正式按钮 + 依据面板 |
-| `apps/desktop/src/app/mod.rs` | linkify、`on_link_click`、事件处理 |
+| `apps/desktop/src/app/pages/knowledge.rs` | 右栏子页签只调入口；状态与依据落在 `attributes_pane` |
+| `apps/desktop/src/app/mod.rs` | `attributes_pane` 加状态行与依据面板；linkify、`on_link_click`、事件处理 |
 | `apps/desktop/src/app/pages/materials.rs` | 打开原件、网页段落视图 |
 | `docs/capabilities.md` | 6 行状态与证据 |
 | `docs/product/capabilities-spec.md` | 若实现与 spec 有偏差，回写偏差 |
@@ -221,11 +235,24 @@ scripts/dev-desktop.sh
 
 | # | 问题 | 我的建议 | 备选 |
 |---|---|---|---|
+| **D0** | **存量概念怎么处理**（`0002` §4 列为「阻断 A 落地」） | 全降 `provisional`，并在迁移里把降过的 id 写进 `audit_logs`，可回滚 | 惰性校验（只在下次编辑/引用时要求补依据），代价是「名义正式、实际无依据」长期存在 |
 | D1 | 网页搜索的 token 存哪 | 新文件 `~/.ueberneon/web.json`（与 `llm.json` 同款：0600、打码、不落库）。spec §2.3 明确「抓取 provider 与模型 provider 不混」，文件分开才不会一次误改两样 | 塞进 `llm.json` 的一个新字段，少一个文件 |
 | D2 | `web_snapshot` 这轮怎么「读」 | 材料页右侧列段落，点段落高亮；不做 HTML 排版。符合 spec §2.2「文本渲染」 | 现在就做 HTML → Markdown 渲染（工作量大、收益低） |
-| D3 | 两条老晋升路径怎么处理 | 统一：两条都把概念落在 `provisional`，并复制 `candidate_evidence` → `concept_evidence`；「人点过审批」不等于「有依据」，所以审批不再顺带转正式 | 删掉候选页的直写路径（见下），只留「提案审批 → 再人工转正式」 |
+| D3 | 两条老晋升路径怎么处理 | **只改落点，不改入口**：两条都落 `provisional` + 复制 `candidate_evidence` → `concept_evidence`；入口收敛（候选子页/提案页 → 对话里「待你拍板」）属 C/D 块，A 不动 | 删掉候选页直写路径（跨到 C/D 的范围） |
 | D4 | `[n]` 的语义 | 渲染时按依据顺序算；正文只写 `[n]` | 编辑器插入带 id 的引用语法（`[[ev:<id>]]`），稳但正文可读性差 |
 | D5 | 范围 | 12 步全做（一个分支，按表顺序提交） | 拆成两张票：先做 1–5 + 8–10（库与依据链），网页搜索 provider 与设置页另开一张（对应 6–7） |
+
+## 9.1 本文档里每句话的来处
+
+| 内容 | 来源 |
+|---|---|
+| 交付物清单（表、`[n]`、网页、闸门、逃生口、收口点） | `docs/decisions/0002-refactor.md` §1.A 与 §完成判据；`tickets/WE-A-evidence.md` |
+| 「依据/闸门/网页三段必须一起做」 | `0002` §1.A 「1–3 是同一件事的三段」；`0001` §2.1 |
+| 权限落点（对话 / 编辑窗口 / 右侧工作区各能做什么） | `0001` §3，用户 2026-11-13 拍板 |
+| 「对话即工作面」「提案页退为审计历史」 | `0001` §1 / §2.2，属 C 块，本文不碰 |
+| 存量概念这个阻断 | `0002` §4 |
+| S1–S21 的现状断言 | 本次 `rg` / `sed` 核过的代码行号（见 §2） |
+| 新表结构、`[n]` 编号、风险与缓解 | 本文档提出，待你拍板（§9） |
 
 ## 10. 进度
 
