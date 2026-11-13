@@ -121,8 +121,9 @@
 
 | # | 决策 | 依据 |
 |---|---|---|
-| D10 | 依据 = 「`document_blocks` 里一行，**且 `content` 非空**」的一段原文；硬规则 + 允许显式「个人理解」（依据为空但标记来源是"我自己"） | `content TEXT` 可空（`0001:138`）；扫描件导入时页块为空（`material/lib.rs:531`）→ 若只查外键存在，「有一段原文」就落空 |
+| D10 | 依据 = 「`document_blocks` 里一行，**且 `content` 非空**」的一段原文（或 D10b 的页级依据）。**硬规则（用户 2026-11-13 拍板）：新建概念必须有依据**——「个人理解」**不能**当知识侧依据，它只能当 Learner 侧证据（`learning_evidence`）。现实反例：今天 UI 新建概念传的是 `create_concept(&title, None, None)`（`apps/desktop/src/app/mod.rs:1424-1431`），即零依据就能建概念 | `content TEXT` 可空（`0001:138`）；扫描件导入时页块为空（`material/lib.rs:531`）；实测新建概念零依据 |
 | D10b | `content IS NULL` 时依据降级为**页级依据（原文未解析）**，与 D16 用同一个标记 | 同上 |
+| D10c | **推论（需用户一句确认）**：概念必须有依据 ⇒「只想搞懂一个概念」这条路径**不是"无材料"，而是"按需取材料"**（联网搜索 + 网页快照，即 D11）。于是 D11 对「概念」尺度是**前置依赖**，不再是可选增强；双 Wiki 也自洽："我个人这么理解"属 Learner 侧，不是知识侧依据 | 用户前轮：“落库的知识都要有依据，单个概念我想可以用联网搜索工具，可以把网页快照作为材料” |
 | D14 | blocks 是**派生视图**（不是"缓存"）：允许持久缓存；重建触发 = **四元组** `material_versions.sha256` / `parser_name` / `parser_version` / `processing_runs.config_json`；`parser_version` 对**新写入**的 run 必填 | `processing_runs` 已有 `parser_name NOT NULL`（`:115`）、`parser_version`（`:116`，可空）、`config_json`（`:118`） |
 | D14b | **OCR 补写的块不能靠重建恢复**：OCR 只为正在读的那页跑、事后 `replace_block_content` 直接 UPDATE 且不落 `processing_runs`（`material/lib.rs:529-536`、`store.rs:1803-1824`）。重建前必须保留 `block_type='page' AND content IS NOT NULL` 的块，或把 OCR 结果单独存放 | 评审 blocker 5：三元组会静默丢 OCR 文本 |
 | D14c | `parser_version` 必填是**目标不变量**，不是现状：`0001:116` 仍可空且本轮无 migration。AGENTS.md 那句必须写成「新写入的 `processing_runs.parser_version` 必须非空（尚未由 schema 强制，见 T2/T4）」，否则就是在红线文件里造一条代码不执行的规则 | 评审 blocker 6 |
@@ -194,7 +195,7 @@ T4 横切不变量 ┘
 ## 5. 涉及文件 / crate / 数据
 
 - 新增文档：`docs/product/capabilities-spec.md`、`docs/capabilities.md`、`GLOSSARY.md`、
-  `docs/adr/0001-*.md`、`docs/wayfinder/*`
+  `docs/adr/0001-*.md`、`docs/wayfinder/*`、`docs/decisions/*`（判决结论）
 - 修改：`AGENTS.md`（三处）、`docs/prd-v1-alignment.md`（§六 顶部横幅，**不改条目**）、
   `docs/refactor-plan.md`（§13 顶部横幅）
 - 新增代码：`apps/desktop/tests/capabilities_evidence.rs`（只读文件系统，不碰 DB）。
@@ -225,11 +226,14 @@ cargo test  -p ueberneon-desktop
 反向验证：把 `capabilities.md` 里某个符号名改错 → `capabilities_evidence` 必须红 → 改回 → 绿。
 **不接受按函数名 `cargo test capabilities_evidence` 的写法**（实测会 `running 0 tests` 并退出 0）。
 
-## 8. 需要用户拍板的决策点
+## 8. 已拍板的决策点（2026-11-13 用户确认）
 
-1. 规格里「概念优先、无材料」这条路径：`Knowledge 侧` 允许"先有概念、后有依据"吗？
-   （D10 允许显式「个人理解」，但这会让概念在无依据状态下进入正式知识）
-2. 首批 `capabilities.md` 覆盖范围：本计划写死「T1–T3 取证中被亲手验证过的行」。
-   是否接受？还是要求一次覆盖 §六 的 109 条（工作量是数倍）
-3. 判决类结论落盘位置：`docs/capabilities.md` 附录 / 单独 `docs/decisions/` /
-   直接改写 `refactor-plan.md`
+1. **生成概念必须要有依据**（D10 改写，「个人理解」不得出现在知识侧；见 D10c 的推论待确认）
+2. **首批覆盖范围 = T1–T3 取证中被亲手验证过的行**（写死，不追求一次覆盖 §六 那 109 条）
+3. **判决结论落 `docs/decisions/`**（不进 `capabilities.md` 附录，也不改写 `refactor-plan.md`）
+
+### 仍未确认的一项
+
+D10c 的推论：概念必须有依据 ⇒ “一个概念”这条路径的真实形态是**按需取材料**（联网搜索 + 网页快照）。
+若你认可，规格里「概念」尺度的 `Knowledge 侧` 就写成“概念 + 至少一份依据（可即时抓取）”，
+而不是“允许无依据的概念”。
