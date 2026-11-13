@@ -49,6 +49,8 @@ pub enum ProviderError {
     Parse(String),
     /// The download exceeded [`MAX_DOWNLOAD_BYTES`].
     TooLarge(String),
+    /// 调用方还没配好（缺 token、缺端点之类）。**不是网络问题**，重试没用。
+    Config(String),
 }
 
 impl fmt::Display for ProviderError {
@@ -60,6 +62,7 @@ impl fmt::Display for ProviderError {
             ProviderError::Network(m) => write!(f, "网络错误：{m}"),
             ProviderError::Parse(m) => write!(f, "响应解析失败：{m}"),
             ProviderError::TooLarge(m) => write!(f, "文件过大：{m}"),
+            ProviderError::Config(m) => write!(f, "配置不完整：{m}"),
         }
     }
 }

@@ -19,12 +19,14 @@ pub mod gutenberg;
 pub mod openstax;
 pub mod provider;
 pub mod types;
+pub mod websearch;
 
 use std::sync::Arc;
 
 pub use gutenberg::GutenbergProvider;
 pub use openstax::OpenStaxProvider;
 pub use provider::{MaterialProvider, ProviderError};
+pub use websearch::{FetchedPage, WebHit, WebSearchProvider};
 pub use types::{
     AcquiredMaterial, MaterialCandidate, MaterialFormat, MaterialMetadata, MaterialSearchQuery,
 };

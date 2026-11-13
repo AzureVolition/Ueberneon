@@ -1,0 +1,181 @@
+//! DuckDuckGo：公开 HTML 端点，零配置可用。
+//!
+//! 两点必须清楚：
+//! 1. 它**不是官方 API**，页面结构一变就解析不出来。所以"解析不出结果"必须报
+//!    [`ProviderError::Parse`]，不能返回空列表让人以为"网上没有"。
+//! 2. 它给的是**跳转链接**（`//duckduckgo.com/l/?uddg=<percent-encoded>`），
+//!    要在这一层解成真实 URL——调用方拿到的 `url` 必须能直接 GET。
+
+use scraper::{Html, Selector};
+
+use super::{clean_text, percent_decode, WebHit, WebSearchProvider};
+use crate::provider::{http_client, ProviderError};
+
+const ENDPOINT: &str = "https://html.duckduckgo.com/html/";
+
+pub struct DuckDuckGo;
+
+impl DuckDuckGo {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for DuckDuckGo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl WebSearchProvider for DuckDuckGo {
+    fn name(&self) -> &'static str {
+        "duckduckgo"
+    }
+
+    fn label(&self) -> &'static str {
+        "DuckDuckGo"
+    }
+
+    fn needs_token(&self) -> bool {
+        false
+    }
+
+    async fn search(
+        &self,
+        _token: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<WebHit>, ProviderError> {
+        let response = http_client()
+            .get(ENDPOINT)
+            .query(&[("q", query)])
+            .header(reqwest::header::USER_AGENT, "ueberneon/0.1")
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(ProviderError::Http {
+                status: response.status().as_u16(),
+                url: ENDPOINT.to_string(),
+            });
+        }
+        let body = response.text().await?;
+        let hits = parse_results(&body);
+        if hits.is_empty() {
+            // 端点还在、但结构已经不是我们认识的样子。
+            return Err(ProviderError::Parse(
+                "DuckDuckGo 没有返回可解析的结果（端点结构可能变了）".into(),
+            ));
+        }
+        Ok(hits.into_iter().take(limit).collect())
+    }
+}
+
+/// 把结果页解析成 hits。纯函数，夹具可测。
+pub(crate) fn parse_results(html: &str) -> Vec<WebHit> {
+    let document = Html::parse_document(html);
+    let Ok(result_sel) = Selector::parse("div.result") else {
+        return Vec::new();
+    };
+    let Ok(link_sel) = Selector::parse("a.result__a") else {
+        return Vec::new();
+    };
+    let Ok(snippet_sel) = Selector::parse(".result__snippet") else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for node in document.select(&result_sel) {
+        // 广告块也带 result class，但它多一个 result--ad。
+        let classes = node.value().attr("class").unwrap_or("");
+        if classes.contains("result--ad") {
+            continue;
+        }
+        let Some(link) = node.select(&link_sel).next() else {
+            continue;
+        };
+        let Some(url) = link.value().attr("href").and_then(unwrap_redirect) else {
+            continue;
+        };
+        let title = clean_text(&link.text().collect::<String>());
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = node
+            .select(&snippet_sel)
+            .next()
+            .map(|s| clean_text(&s.text().collect::<String>()))
+            .unwrap_or_default();
+        out.push(WebHit {
+            title,
+            url,
+            snippet,
+        });
+    }
+    out
+}
+
+/// `//duckduckgo.com/l/?uddg=<encoded>` → 真实 URL。已经是 http(s) 的原样返回。
+pub(crate) fn unwrap_redirect(href: &str) -> Option<String> {
+    let href = href.trim();
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return Some(href.to_string());
+    }
+    if let Some(pos) = href.find("uddg=") {
+        let rest = &href[pos + "uddg=".len()..];
+        let encoded = rest.split('&').next().unwrap_or(rest);
+        let decoded = percent_decode(encoded);
+        if decoded.starts_with("http://") || decoded.starts_with("https://") {
+            return Some(decoded);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = r#"
+    <html><body>
+      <div class="result results_links results_links_deep web-result">
+        <div class="links_main links_deep result__body">
+          <h2 class="result__title">
+            <a rel="nofollow" class="result__a"
+               href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FLinear_map&amp;rut=abc">
+               Linear map - Wikipedia
+            </a>
+          </h2>
+          <a class="result__snippet" href="x">In <b>linear algebra</b>, a linear map is a mapping V &amp;rarr; W.</a>
+        </div>
+      </div>
+      <div class="result result--ad">
+        <a class="result__a" href="https://ads.example.com/">Buy something</a>
+      </div>
+    </body></html>
+    "#;
+
+    #[test]
+    fn redirect_links_are_unwrapped_into_real_urls() {
+        let hits = parse_results(FIXTURE);
+        assert_eq!(hits.len(), 1, "广告块必须被跳过");
+        assert_eq!(hits[0].url, "https://en.wikipedia.org/wiki/Linear_map");
+        assert_eq!(hits[0].title, "Linear map - Wikipedia");
+        assert!(hits[0].snippet.contains("linear map"), "{:?}", hits[0].snippet);
+    }
+
+    #[test]
+    fn plain_http_links_pass_through() {
+        assert_eq!(
+            unwrap_redirect("https://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(unwrap_redirect("/l/?uddg=nonsense"), None);
+        assert_eq!(unwrap_redirect("#anchor"), None);
+    }
+
+    #[test]
+    fn an_unrecognized_page_yields_no_hits() {
+        assert!(parse_results("<html><body><p>nope</p></body></html>").is_empty());
+    }
+}
