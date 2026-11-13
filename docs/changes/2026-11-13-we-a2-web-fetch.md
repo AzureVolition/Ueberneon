@@ -1,0 +1,122 @@
+# A2 网页获取：按需取一份材料
+
+日期：2026-11-13
+分支：`agent/we-a2`
+ticket：`docs/wayfinder/tickets/WE-A2-web-fetch.md`
+来源决策：`docs/decisions/0001-need-review.md` §2.1 第 3 条、`docs/product/capabilities-spec.md` §2.3
+
+## 0. 现状（每句带 `path:line`，写入前已 `rg` 核过）
+
+| 事实 | 证据 |
+|---|---|
+| 已有 HTTP 客户端与"最多 N 字节"的下载助手 | `crates/providers/src/provider.rs:88`（`MAX_DOWNLOAD_BYTES`）、`:95`（`http_client`）、`:113`（`download_bytes_limited`） |
+| 已有两个"材料来源"provider（Gutenberg / OpenStax），走的是 async + 搜索 | `crates/providers/src/gutenberg.rs:27`、`openstax.rs:17`、`agent/src/materials.rs:49` |
+| 桌面端调 async 网络时必须自建 runtime（GPUI 的 executor 不是 tokio） | `apps/desktop/src/app/model.rs:504-522`（`list_models` 自建 current_thread runtime + `block_on` + 超时） |
+| 材料导入把类型写死 `"pdf"`，并在 `mime_for` 处拒绝非 PDF | `crates/material/src/lib.rs:760`（`create_material(..., "pdf", ...)`）、`:967-975`（`mime_for`） |
+| 解析器是可插拔 trait：`supports(mime)` + `parse_with_progress` | `crates/material/src/lib.rs:313-322` |
+| 网页类定位已经存在：`SourceLocator::Html { url, selector }` | `crates/material/src/lib.rs:118-121` |
+| 概念依据表与挂依据的服务接口（A1 已落地） | `crates/storage/src/store.rs::add_concept_evidence`、`crates/knowledge/src/lib.rs::add_concept_evidence` |
+| 设置页已有「provider + token + 0600 + Debug 打码」的成熟范式可借 | `apps/desktop/src/app/model.rs`（`Provider` / `restrict_file` / `restrict_dir`）、`apps/desktop/src/app/pages/settings.rs::{providers_tab,models_tab,routing_tab}` |
+| 仓库里**没有任何 HTML 解析依赖** | `Cargo.toml` / `crates/*/Cargo.toml` 里 `scraper|html5ever|html2text` 零命中 |
+
+## 1. 目标与验收
+
+**目标**：概念没有现成材料时，能**按需取一份网页**当依据，且这份材料遵守三层权威
+（原件落文件、正文派生、元数据进 SQLite）。
+
+验收（可点）：
+
+```
+概念详情 →「找依据」→ 输入查询 → 结果列表 → 选一条 → 抓取并落成材料 →
+该概念出现 1 条依据 → 转正式按钮变成可用
+```
+
+验收（可测）：
+
+- [ ] DuckDuckGo 结果解析：给定一段固定的 HTML 夹具，解析出 N 条（标题 / URL / 摘要），URL 全是 http(s)
+- [ ] Brave：给了 token 才发起请求，没给 token 时**明确报错**而不是静默退到别的 provider
+- [ ] 抓取落盘：快照写到 `materials/originals/<material_id>/original.html`，`sha256` 与文件一致
+- [ ] `material_type = web_snapshot`，`SourceLocator::Html { url, .. }` 的 url 等于**抓取时**的 URL
+- [ ] HTML → blocks：段落级切分，`content` 非空；解析不完整时带 warning（不静默丢）
+- [ ] 挂依据：抓完能拿到 block id，走 A1 的 `add_concept_evidence`
+
+## 2. 范围 / 非目标
+
+**做**：搜索 provider（DuckDuckGo / Brave）+ token 配置 + 抓取 + 快照材料 + HTML 解析 +
+概念页「找依据」入口。
+
+**不做**：
+
+- 正文 `[n]` 引用渲染（A3）
+- 材料逃生口、解析器选择收口点（A4）
+- 抓取去重/增量更新/定时刷新：一次搜索一次抓取，不做站点扫描
+- 富文本保真：不做 CSS、图片、脚本；只要**文字与段落顺序**
+- 多语言搜索参数调优：先用 provider 默认
+
+## 3. 关键决策
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D1 | 搜索放 `crates/providers/src/websearch/`，与 Gutenberg/OpenStax 并列 | 它俩已经是"外部材料来源"，同一层的职责；不新开 crate |
+| D2 | `trait WebSearch { async fn search(&self, q, limit) -> Vec<WebHit> }`，两个实现：`DuckDuckGo`、`Brave` | provider 选择在设置里，接口必须统一；Brave 用 `X-Subscription-Token`，DuckDuckGo 用公开 HTML 端点不需要 token |
+| D3 | token 存 `~/.ueberneon/web-search.json`，0600 + 原子写 + Debug 打码 | 与模型配置同一套做法，但**不塞进模型的任务路由**：一个回答"去哪取"，一个回答"用谁想" |
+| D4 | 快照正文**落文件**，`document_blocks` 是派生 | 三层权威：原件在磁盘、可重建、可 diff |
+| D5 | 新增 `HtmlParser: DocumentParser`（`supports("text/html")`），块级 = 段落/标题/列表项，`locator = Html { url, selector }` | 复用既有解析管线；`selector` 用 `tag:nth-of-type(n)` 形状，A3 的跳转要靠它 |
+| D6 | HTML 解析引入 `scraper`（html5ever） | 手写 HTML 切分在这件事上一定错（转义、嵌套、注释、`<script>` 里的假标签）。代价：多一棵依赖树，首次编译变慢；写进 §5 风险 |
+
+## 4. 计划步骤（分两次提交，第一次不碰 UI）
+
+**① 搜索与抓取（CLI/测试可验）**
+
+1. `crates/providers/Cargo.toml` 加 `scraper`
+2. `crates/providers/src/websearch/mod.rs`：`WebHit { title, url, snippet }`、`trait WebSearch`、
+   `pub enum WebSearchKind { DuckDuckGo, Brave }`、`search(kind, token, query, limit)`
+3. `duckduckgo.rs`：解析 `https://html.duckduckgo.com/html/?q=…` 的结果块
+4. `brave.rs`：`https://api.search.brave.com/res/v1/web/search`，`X-Subscription-Token`
+5. `crates/material`：`import_web_snapshot(bytes, url, title) -> ImportReport`（写 `original.html`、
+   `material_type = "web_snapshot"`、`mime = text/html`、sha256、解析成 blocks）
+6. `HtmlParser` 实现 `DocumentParser`，`parse` 产出 `ParsedDocument`（含 warnings）
+7. 测试：结果解析夹具、token 缺失报错、快照落盘 + sha256、HTML→块
+
+**② 概念页「找依据」**
+
+8. `apps/desktop/src/app/websearch.rs`（新）：配置读写（0600、原子写、Debug 打码）+ 自建 runtime 调搜索/抓取
+9. 设置页新增「网页获取」卡片：provider 选择 + token 输入 + 保存
+10. 概念详情「找依据」按钮 → 面板（查询框 + 结果列表 + 「用这条」）→ 抓到后挂依据、刷新依据数
+
+## 5. 风险 / 回滚
+
+| 风险 | 应对 |
+|---|---|
+| 新增 `scraper` 拖慢首次编译 | 一次性成本；只在 `crates/providers` 用。若不可接受，退路是手写 tokenizer + 明确标注"只支持简单页面" |
+| 搜索端点是公开但**非官方 API**（DuckDuckGo HTML） | 解析失败必须报错并用结果数=0 区分"没结果"；Brave 是官方 API，优先推荐 Brave |
+| 抓页面可能很大（>256MB 上限） | 复用 `download_bytes_limited`；超限报错，不截断后假装完整 |
+| 抓到的页面需要登录/是 SPA | 解析出的块为空 → 明确警告"未解析到正文"，不落一条空依据 |
+| 存 token 的文件 | 0600 + 原子写 + Debug 打码；不进 SQLite（与模型配置一致） |
+| 网络不可用 | 报错到状态栏，不重试、不阻塞 UI（沿用模型配置的 runtime + 超时） |
+
+回滚：新增文件为主；迁移零改动（`material_type` 是 TEXT，`web_snapshot` 只是新取值）。
+`git revert` 即可，已抓的快照材料留在磁盘上不影响启动。
+
+## 6. 验证命令
+
+```bash
+cargo test -p ueberneon-providers
+cargo test -p ueberneon-material
+cargo test -p ueberneon-desktop
+```
+
+手动（两行）：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/we-a2
+scripts/dev-desktop.sh
+```
+
+## 7. 需要你拍板
+
+1. **默认 provider**：Brave（要 token，官方 API，稳）还是 DuckDuckGo（不要 token，靠解析 HTML，可能随时坏）？
+   我推荐**两个都做、默认 DuckDuckGo**（零配置就能用），Brave 需要 token 时再切。
+2. **一次抓几条**：搜索结果限 10 条（我推荐），用户选一条再抓。
+3. **挂依据挂哪块**：抓完自动挂"与查询最相关的那一段"（按关键词命中数选），还是让用户在段落列表里自己点？
+   我推荐**自动选一个 + 允许再换**，否则"找依据"变成"读整页再挑"，比手动粘链接还慢。
