@@ -1031,6 +1031,8 @@ impl WorkspaceView {
             // `Root`，而 ui_tests 的窗口没有，见变更文档 §5.3。
             .child(super::pages::settings::editor_overlay(self, cx))
             .child(super::pages::settings::select_overlay(self, cx))
+            // 行级菜单也在顶层：挂在行里会被滚动容器裁剪、被后面的行盖住。
+            .child(super::pages::knowledge::row_menu_overlay(self, window, cx))
             .into_any_element()
     }
 

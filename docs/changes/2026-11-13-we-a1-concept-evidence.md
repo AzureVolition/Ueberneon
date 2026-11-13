@@ -159,7 +159,7 @@ scripts/dev-desktop.sh
 |---|---|---|
 | E1 | `find_or_create_concept` 也从 `Active` 改成 `Provisional` | `ensure_concept` → 晋升路径都走它；不改就是留了一个零依据的正式入口 |
 | E2 | 返回类型叫 `ConceptEvidenceRow` 而不是计划里写的 `KnowledgeBlockRef` | 它带材料标题、页码、原文片段，不只是 block 引用 |
-| E3 | 菜单只实现了「右键 + ⋯」两个触发器与"执行动作后关闭" | spec §5 还要求 Esc、点外部关闭、边缘翻转，本轮没做；已记进 `capabilities.md` 的偏移列，留给 A5（树面板会重做这层） |
+| E3 | 菜单挂在**顶层浮层**（`render_shell` 的 relative 根上），不是行内 | 行内绝对定位会被 `overflow_y_scroll` 裁剪、被后面的行盖住（用户实测："在暂定下面、被遮盖了"）。顶层 + 全窗捕获层顺带实现了"点菜单外关闭"与靠边翻转；**Esc 关闭仍未做**，留给 A5 |
 | E4 | 概念详情依据为空时不渲染依据区 | 0 条依据时"依据 0"已显示在头部，空区块反而占地方 |
 
 ### 未做 / 后续

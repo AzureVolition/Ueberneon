@@ -670,6 +670,8 @@ pub struct WorkspaceView {
     selected_evidence: Vec<ueberneon_storage::store::ConceptEvidenceRow>,
     /// 哪一行的行级菜单是打开的（存概念 id）。
     row_menu: Option<String>,
+    /// 菜单弹出的窗口坐标：右键/「⋯」按下时的鼠标位置。
+    row_menu_at: gpui::Point<gpui::Pixels>,
 
     materials: Vec<MaterialRow>,
     current_material: Option<usize>,
@@ -1029,6 +1031,7 @@ impl WorkspaceView {
             rows: Vec::new(),
             selected_evidence: Vec::new(),
             row_menu: None,
+            row_menu_at: gpui::Point::default(),
             selected: None,
             materials: Vec::new(),
             current_material: None,
@@ -1458,6 +1461,7 @@ impl WorkspaceView {
             return;
         }
         self.select(ix, window, cx);
+        self.row_menu_at = window.mouse_position();
         let id = self.rows[ix].concept.id.clone();
         self.row_menu = if self.row_menu.as_deref() == Some(id.as_str()) {
             None
@@ -3923,7 +3927,6 @@ impl WorkspaceView {
                         let vers = row.page.as_ref().map(|p| p.version);
                         let concept = row.concept.clone();
                         let evidence = row.evidence_count;
-                        let menu_open = self.row_menu.as_deref() == Some(concept.id.as_str());
                         let (status_label, status_color) = match concept.status {
                             ueberneon_domain::ConceptStatus::Provisional => ("暂定", theme.warning),
                             ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
@@ -3932,118 +3935,76 @@ impl WorkspaceView {
                             }
                         };
                         let theme = theme.clone();
-                        v_flex()
-                            .relative()
-                            .child(
-                                h_flex()
-                                    .id(("concept", ix))
-                                    .w_full()
-                                    .px_3()
-                                    .py_1()
-                                    .gap_2()
-                                    .justify_between()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .when(selected, |this| this.bg(theme.muted))
-                                    .child(
-                                        v_flex()
-                                            .min_w(px(0.))
-                                            .child(div().child(concept.title.clone()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(match (vers, evidence) {
-                                                        (Some(v), n) => {
-                                                            format!("v{v} · 依据 {n}")
-                                                        }
-                                                        (None, n) => format!("依据 {n}"),
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
+                        v_flex().relative().child(
+                            h_flex()
+                                .id(("concept", ix))
+                                .w_full()
+                                .px_3()
+                                .py_1()
+                                .gap_2()
+                                .justify_between()
+                                .text_sm()
+                                .cursor_pointer()
+                                .when(selected, |this| this.bg(theme.muted))
+                                .child(
+                                    v_flex()
+                                        .min_w(px(0.))
+                                        .child(div().child(concept.title.clone()))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(match (vers, evidence) {
+                                                    (Some(v), n) => {
+                                                        format!("v{v} · 依据 {n}")
+                                                    }
+                                                    (None, n) => format!("依据 {n}"),
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .px_1p5()
+                                        .rounded(px(4.))
+                                        .bg(status_color)
+                                        .text_color(theme.background)
+                                        .child(status_label),
+                                )
+                                .when_some(badge, |this, (label, color)| {
+                                    this.child(
                                         div()
                                             .text_xs()
                                             .px_1p5()
                                             .rounded(px(4.))
-                                            .bg(status_color)
-                                            .text_color(theme.background)
-                                            .child(status_label),
+                                            .border_1()
+                                            .border_color(color)
+                                            .text_color(color)
+                                            .child(label),
                                     )
-                                    .when_some(badge, |this, (label, color)| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .px_1p5()
-                                                .rounded(px(4.))
-                                                .border_1()
-                                                .border_color(color)
-                                                .text_color(color)
-                                                .child(label),
-                                        )
-                                    })
-                                    .child(
-                                        Button::new(("concept-menu", ix))
-                                            .small()
-                                            .label("⋯")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                // 子元素点击必须阻止冒泡，否则行的 on_click
-                                                // 会立刻把菜单关掉并跳到概念页。
-                                                cx.stop_propagation();
-                                                this.open_row_menu(ix, window, cx);
-                                            })),
-                                    )
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Right,
-                                        cx.listener(move |this, _, window, cx| {
+                                })
+                                .child(
+                                    Button::new(("concept-menu", ix))
+                                        .small()
+                                        .label("⋯")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            // 子元素点击必须阻止冒泡，否则行的 on_click
+                                            // 会立刻把菜单关掉并跳到概念页。
+                                            cx.stop_propagation();
                                             this.open_row_menu(ix, window, cx);
-                                        }),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.row_menu = None;
-                                        this.open_concept(ix, window, cx);
-                                    })),
-                            )
-                            .when(menu_open, |this| {
-                                this.child(
-                                    v_flex()
-                                        .absolute()
-                                        .top(px(34.))
-                                        .right(px(6.))
-                                        .w(px(196.))
-                                        .p_1()
-                                        .gap_0p5()
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.background)
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(format!("依据 {evidence} 条")),
-                                        )
-                                        .child(if evidence == 0 {
-                                            div()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .text_color(theme.warning)
-                                                .child("转正式（缺依据，先补一条）")
-                                                .into_any_element()
-                                        } else {
-                                            Button::new(("promote-concept", ix))
-                                                .small()
-                                                .label("转正式")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.promote_concept_at(ix, cx);
-                                                }))
-                                                .into_any_element()
-                                        }),
+                                        })),
                                 )
-                            })
+                                .on_mouse_down(
+                                    gpui::MouseButton::Right,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.open_row_menu(ix, window, cx);
+                                    }),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.row_menu = None;
+                                    this.open_concept(ix, window, cx);
+                                })),
+                        )
                     }))
                     .when(self.rows.is_empty(), |this| {
                         this.child(

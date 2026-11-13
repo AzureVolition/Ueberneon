@@ -307,3 +307,90 @@ fn evidence_section(
         }))
         .into_any_element()
 }
+
+/// 行级菜单的**顶层浮层**。
+///
+/// 挂在 `render_shell` 的 relative 根容器上（与设置页的 modal 同一套做法），而不是
+/// 挂在列表行里：行在 `overflow_y_scroll` 容器内，绝对定位会被裁剪、也会被后面的行盖住。
+///
+/// 另外铺一层全窗透明捕获层：点菜单外任意处即关闭——菜单开着时也应该能"点外面就消失"。
+pub(in crate::app) fn row_menu_overlay(
+    view: &WorkspaceView,
+    window: &gpui::Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(id) = view.row_menu.clone() else {
+        return div().into_any_element();
+    };
+    let Some(ix) = view.rows.iter().position(|r| r.concept.id == id) else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let evidence = view.rows[ix].evidence_count;
+    let title = view.rows[ix].concept.title.clone();
+
+    // 靠边向内翻转：菜单宽 200、高约 96。
+    let size = window.viewport_size();
+    let x = view.row_menu_at.x.min(size.width - px(208.)).max(px(4.));
+    let y = view.row_menu_at.y.min(size.height - px(104.)).max(px(4.));
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            // 捕获层：点菜单外就关。放在菜单之前，所以菜单的点击不会被它吃掉。
+            div()
+                .id("row-menu-dismiss")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.row_menu = None;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("row-menu")
+                .absolute()
+                .left(x)
+                .top(y)
+                .w(px(200.))
+                .p_1()
+                .gap_0p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .occlude()
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{title} · 依据 {evidence}")),
+                )
+                .child(if evidence == 0 {
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child("转正式（缺依据，先补一条）")
+                        .into_any_element()
+                } else {
+                    Button::new("promote-concept-menu")
+                        .small()
+                        .label("转正式")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.promote_concept_at(ix, cx);
+                        }))
+                        .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
