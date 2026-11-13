@@ -1,0 +1,124 @@
+# A1 概念的依据与状态闸门
+
+日期：2026-11-13
+分支：`agent/we-a1`
+ticket：`docs/wayfinder/tickets/WE-A1-concept-evidence.md`
+来源决策：`docs/decisions/0001-need-review.md` §2.1（依据链）、`0002-refactor.md` §1-A
+
+## 0. 现状（每句都带 `path:line`，写入前已 `rg` 核过）
+
+| 事实 | 证据 |
+|---|---|
+| 新建概念写死正式态 | `crates/storage/src/store.rs:221` → `create_concept_full(..., ConceptStatus::Active)` |
+| 概念状态三值已存在（暂定 / 正式 / 废弃） | `crates/domain/src/lib.rs:23-27` |
+| **概念没有依据表**；依据只挂在候选与关系上 | `migrations/0001_init.sql:186`（`candidate_evidence`）、`migrations/0002_prd_alignment.sql:19`（`knowledge_relation_evidence`） |
+| 转正式的服务接口**已有**，但没有依据检查 | `crates/knowledge/src/lib.rs:63`、`:233`（`set_concept_status`） |
+| 候选晋升时直接写 `'active'`，且**不复制**候选证据 | `crates/storage/src/store.rs:4442` |
+| 概念状态在界面上**完全不可见** | `apps/desktop/src/app/pages/knowledge.rs`、`pages/learner.rs` 里 `ConceptStatus`/`provisional` 零命中 |
+| 迁移靠数组登记，新文件必须加进去 | `crates/storage/src/lib.rs:26` 起的 `include_str!` 列表 |
+| 库里存量概念已清空（上次删掉了测试留下那条） | `concepts` 表 0 行，无需回填 |
+
+## 1. 目标与验收
+
+**目标**：让"正式概念必须有依据"从一句话变成可点的路径，且**不联网**（网页获取在 A2）。
+
+验收（可点）：
+
+```
+建概念 → 状态显示「暂定 · 0 条依据」→ 转正式按钮不可点并说明原因
+      → （晋升一个带证据的候选后）依据变成 1 条 → 可以转正式 → 变成「正式」
+```
+
+验收（可测）：
+
+- [ ] 新库迁移后存在 `concept_evidence` 表且外键指向 `concepts` / `document_blocks`
+- [ ] `create_concept` 默认 `provisional`；`create_concept_full` 显式传状态的行为不变
+- [ ] `promote_concept` 在 0 条依据时报错，且状态不变；有 ≥1 条依据时转 `active`
+- [ ] 晋升候选时 `candidate_evidence` 被复制成 `concept_evidence`
+- [ ] `concept_evidence.block_id` 指向不存在的 block 时被外键拒绝
+
+## 2. 范围 / 非目标
+
+**做**：迁移、默认状态、依据写入与读取、转正式闸门、晋升时复制证据、状态与依据数在界面可见。
+
+**不做**（各有归属）：
+
+- 网页获取（A2）、正文 `[n]` 渲染（A3）、逃生口与解析器收口点（A4）
+- 提案模型（B）、对话层（C）、布局与权限（D）
+- **不做"手动从材料里挑一段挂到概念"的完整界面**：A1 只提供 service API
+  `add_concept_evidence`，让晋升路径与测试能用；挑段落的交互放到 A2（那时才有"按需取依据"的入口，
+  两个入口应当一起做）
+
+## 3. 计划步骤
+
+1. `migrations/0011_concept_evidence.sql`：
+
+   ```sql
+   CREATE TABLE IF NOT EXISTS concept_evidence (
+       concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+       block_id   TEXT NOT NULL REFERENCES document_blocks(id),
+       created_at TEXT NOT NULL,
+       PRIMARY KEY (concept_id, block_id)
+   );
+   CREATE INDEX IF NOT EXISTS idx_concept_evidence_block ON concept_evidence(block_id);
+   ```
+
+   登记进 `crates/storage/src/lib.rs` 的迁移数组（`0001` 起的那份列表）。
+
+2. `Store::create_concept` 默认状态改 `Provisional`（`store.rs:215-222`）；
+   其余显式传状态的调用点不动。
+
+3. `Store` 增三个方法：`add_concept_evidence(concept_id, block_id)`、
+   `concept_evidence(concept_id) -> Vec<KnowledgeBlockRef>`（带材料与页码，供界面用）、
+   `promote_concept_if_evidenced(concept_id)`（**一个事务里**先数依据再改状态）。
+
+4. `KnowledgeService` 暴露 `add_concept_evidence` / `promote_concept`；
+   `promote_concept` 的文档注释写明"人工动作，不供 Agent 调用"。
+
+5. 晋升路径（`store.rs:4365` 的 `apply_create_concept_proposal`）：概念新建成 `provisional`，
+   并把该候选的 `candidate_evidence` 复制进 `concept_evidence`。
+
+6. 界面：
+   - 概念详情页顶部显示状态徽标（暂定 / 正式 / 废弃）与「N 条依据」
+   - 暂定时显示「转正式」按钮：0 条依据时置灰并给出原因文案
+   - 依据列表（每条：材料标题 + 页码 + 原文片段）先做成只读列表，点击跳材料（复用 `jump_to_page`）
+
+## 4. 涉及文件
+
+- `migrations/0011_concept_evidence.sql`（新）
+- `crates/storage/src/lib.rs`（迁移数组）、`crates/storage/src/store.rs`（默认状态、三个方法、晋升复制）
+- `crates/knowledge/src/lib.rs`（服务接口）
+- `apps/desktop/src/app/pages/knowledge.rs`（状态徽标、依据数、转正式按钮、依据列表）
+- 测试：`crates/storage/src/lib.rs`（迁移与外键）、`crates/storage/src/store.rs` 或
+  `crates/knowledge/src/lib.rs`（默认状态与闸门）、`apps/desktop/src/app/mod.rs` 的 ui_tests（点击路径）
+
+## 5. 风险 / 回滚
+
+| 风险 | 应对 |
+|---|---|
+| 默认状态改动打破既有测试（有测试断言新建即 `active`） | 已定位：`crates/knowledge/src/lib.rs:491` 断言晋升后为 `Active`（那是晋升路径，A1 里晋升仍应产出**暂定**，该断言需改成 `Provisional`）；`knowledge/lib.rs:293` 是显式设 Active，不受影响；`apps/desktop/tests/phase3_import.rs:535` 只是引用枚举，不受影响 |
+| 晋升路径改状态后，既有"导入即可用"的流程变慢（多一步人工转正式） | 这是本次要的行为，但要在两个既有测试里同步语义：`promote_creates_concept_page_and_records_source_pages` 与 `promote_matched_candidate_reuses_existing_concept` |
+| 依据列表的"原文片段"需要 `document_blocks.content`，扫描件为 NULL | 已定（`docs/decisions/0001` D10b）：`content` 为空时显示「页级依据（原文未解析）」，不装作有原文 |
+| 迁移不可回退 | 表是纯追加（新表 + 索引），回滚只需 revert 代码；库里多一张空表不碍事 |
+
+## 6. 验证命令
+
+```bash
+cargo test -p ueberneon-storage
+cargo test -p ueberneon-knowledge
+cargo test -p ueberneon-desktop
+```
+
+手动（两行，别写成一整行——终端会折行）：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/we-a1
+scripts/dev-desktop.sh
+```
+
+## 7. 需要你拍板的地方
+
+1. **「转正式」按钮放哪**：概念详情页顶部（我推荐，符合"改状态要刻意进入"）还是知识空间列表行内？
+2. **晋升后概念是暂定还是直接正式**：我推荐**暂定**（依据已复制，但"这个候选值得成为正式知识"
+   仍需你点一次）——副作用是导入流程多一步人工
+3. **依据列表点击后跳哪**：材料对应页（我推荐）还是打开只读的原文片段弹层？

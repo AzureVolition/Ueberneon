@@ -18,7 +18,8 @@ created: 2026-11-13
 - 词义以 `GLOSSARY.md` 为准；「提案」= 一次文本变更提交，不改变状态
 - 权限切分（`docs/decisions/0001-need-review.md` §3）：
   对话（可批准，不改状态）｜独立编辑窗口（改字，**无状态权**）｜右侧工作区（改状态与结构）
-- 顺序固定 A → B → C → D；**一次只有一条分支**（`docs/decisions/0003-process.md` §5）
+- 顺序：A1 → A2 → A3 → A4 → B → C → D；**一次只有一条分支**（`docs/decisions/0003-process.md` §5）
+- A 拆成四张：A1 依据与状态闸门（不联网）/ A2 网页获取 / A3 正文 `[n]` 引用 / A4 逃生口与解析器收口点
 - 写工具只能写草稿，不能写正式知识（`AGENTS.md` §2.1）
 - 交付门：`/skill:code-review`；`ub-mode` 三闸门尚未安装
 
