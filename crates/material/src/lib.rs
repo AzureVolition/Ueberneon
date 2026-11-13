@@ -354,6 +354,119 @@ pub struct RawBlock {
     pub order: i64,
 }
 
+// ── HTML parser（网页快照）─────────────────────────────────────────────────
+
+/// 网页快照的解析器：段落级切分，每块记住它在原文里的选择器。
+///
+/// 和 PDF 一样只做"文本 + 定位"，不碰样式、图片、脚本。定位用
+/// `SourceLocator::Html { url, selector }`，`selector` 形如 `p:nth-of-type(3)`，
+/// 够 A3 的 `[n]` 跳转把读者送回去。
+pub struct HtmlParser {
+    /// 抓取时**重定向之后**的地址。存进 locator，跳转才不会跑偏。
+    url: String,
+}
+
+impl HtmlParser {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into() }
+    }
+}
+
+impl DocumentParser for HtmlParser {
+    fn supports(&self, mime_type: &str) -> bool {
+        matches!(mime_type, "text/html" | "application/xhtml+xml")
+    }
+
+    fn parse_with_progress(
+        &self,
+        input: &Path,
+        progress: ParseProgress<'_>,
+    ) -> Result<ParsedDocument> {
+        let raw = std::fs::read_to_string(input)
+            .with_context(|| format!("读取网页快照失败: {}", input.display()))?;
+        progress(0, 1);
+        let parsed = parse_html_document(&raw, &self.url);
+        progress(1, 1);
+        Ok(parsed)
+    }
+}
+
+/// 把一页 HTML 切成块。纯函数，夹具可测。
+pub fn parse_html_document(html: &str, url: &str) -> ParsedDocument {
+    use scraper::{Html, Selector};
+
+    let document = Html::parse_document(html);
+    let title = document
+        .select(&Selector::parse("title").expect("title 选择器"))
+        .next()
+        .map(|node| node.text().collect::<String>().trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    let mut blocks: Vec<RawBlock> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut notes = Vec::new();
+
+    // 只看正文容器：宁可少抓，也不要把导航与页脚当知识。
+    let scope: scraper::ElementRef = ["main", "article", "body"]
+        .iter()
+        .filter_map(|sel| Selector::parse(sel).ok())
+        .find_map(|sel| document.select(&sel).next())
+        .unwrap_or_else(|| document.root_element());
+
+    for tag in [
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "li",
+        "blockquote",
+        "pre",
+    ] {
+        let Ok(sel) = Selector::parse(tag) else {
+            continue;
+        };
+        for (index, node) in scope.select(&sel).enumerate() {
+            let text = node.text().collect::<String>();
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let block_type = match tag {
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => BlockType::Heading,
+                "li" => BlockType::List,
+                "blockquote" => BlockType::Quote,
+                "pre" => BlockType::Code,
+                _ => BlockType::Paragraph,
+            };
+            blocks.push(RawBlock {
+                block_type,
+                text: Some(text.to_string()),
+                locator: SourceLocator::Html {
+                    url: url.to_string(),
+                    selector: Some(format!("{tag}:nth-of-type({})", index + 1)),
+                },
+                order: blocks.len() as i64,
+            });
+        }
+    }
+
+    if blocks.is_empty() {
+        warnings.push("没有解析到正文（可能需要登录或页面由脚本渲染）".to_string());
+    }
+    notes.push(format!("网页快照：{url}"));
+
+    ParsedDocument {
+        title,
+        blocks,
+        sections: Vec::new(),
+        warnings,
+        notes,
+    }
+}
+
 // ── PDF parser ─────────────────────────────────────────────────────────────
 
 /// Level 1 PDF extraction: one block per page, with the page's text layer.
@@ -718,7 +831,7 @@ impl MaterialService {
         if let Some((material, version)) = existing.take() {
             // The file on disk is the same bytes, so only the derived text needs
             // to be rebuilt.
-            return self.write_parsed(material, version, parsed, true);
+            return self.write_parsed(material, version, parsed, true, "ueberneon-pdf/pdfium");
         }
 
         let title = title
@@ -776,7 +889,84 @@ impl MaterialService {
             }
         };
 
-        self.write_parsed(material, version, parsed, false)
+        self.write_parsed(material, version, parsed, false, "ueberneon-pdf/pdfium")
+    }
+
+    /// 把一页网页落成材料：快照写文件、正文派生、元数据进库。
+    ///
+    /// 与 PDF 导入同一条纪律：解析失败不留半成品；原件永远是权威，
+    /// `document_blocks` 只是它的派生。`final_url` 必须是**重定向之后**的地址。
+    pub fn import_web_snapshot(
+        &self,
+        bytes: &[u8],
+        final_url: &str,
+        title: Option<&str>,
+    ) -> Result<ImportReport> {
+        if bytes.is_empty() {
+            return Err(anyhow!("网页内容为空，导入已取消"));
+        }
+        let sha256 = sha256_hex(bytes);
+        let file_size = bytes.len() as i64;
+
+        let mut existing = self.store.find_version_by_sha256(&sha256)?;
+        if let Some((material, version)) = &existing {
+            let pending = self.store.incomplete_runs(&version.id)?;
+            if pending.is_empty() {
+                return Ok(self.reused_report(material, version));
+            }
+            for run_id in &pending {
+                self.store.discard_run(run_id)?;
+            }
+        }
+
+        let material_id = Store::next_id("material");
+        let rel_dir = PathBuf::from("materials")
+            .join("originals")
+            .join(&material_id);
+        let abs_dir = self.store.workspace().root().join(&rel_dir);
+        std::fs::create_dir_all(&abs_dir)
+            .with_context(|| format!("创建原件目录失败: {}", abs_dir.display()))?;
+        let abs_file = abs_dir.join("original.html");
+        std::fs::write(&abs_file, bytes)
+            .with_context(|| format!("保存网页快照失败: {}", abs_file.display()))?;
+
+        // 先解析再写库：解析不了就不该留下一条空材料。
+        let parsed = match HtmlParser::new(final_url).parse(&abs_file) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&abs_dir);
+                return Err(e);
+            }
+        };
+
+        let rel_path = rel_dir.join("original.html");
+        let title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| parsed.title.clone())
+            .unwrap_or_else(|| final_url.to_string());
+
+        let created = self.store.create_material(
+            &material_id,
+            &title,
+            "web_snapshot",
+            ueberneon_storage::store::MaterialVersionInput {
+                original_path: &rel_path.to_string_lossy(),
+                file_name: "original.html",
+                mime_type: Some("text/html"),
+                file_size,
+                sha256: &sha256,
+            },
+        );
+        let (material, version) = match created {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&abs_dir);
+                return Err(e);
+            }
+        };
+        self.write_parsed(material, version, parsed, false, "ueberneon-html/scraper")
     }
 
     /// Report for a material we already had, so the caller can say "reused".
@@ -812,10 +1002,11 @@ impl MaterialService {
         version: MaterialVersion,
         parsed: ParsedDocument,
         reused: bool,
+        parser_name: &str,
     ) -> Result<ImportReport> {
         let run_id = self
             .store
-            .start_processing_run(&version.id, "ueberneon-pdf/pdfium", None)?;
+            .start_processing_run(&version.id, parser_name, None)?;
 
         let mut parse_error = None;
         let mut warnings = parsed.warnings.clone();

@@ -8,8 +8,8 @@
 
 use scraper::{Html, Selector};
 
-use super::{clean_text, percent_decode, WebHit, WebSearchProvider};
-use crate::provider::{http_client, ProviderError};
+use super::{WebHit, WebSearchProvider, clean_text, percent_decode};
+use crate::provider::{ProviderError, http_client};
 
 const ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 
@@ -161,7 +161,11 @@ mod tests {
         assert_eq!(hits.len(), 1, "广告块必须被跳过");
         assert_eq!(hits[0].url, "https://en.wikipedia.org/wiki/Linear_map");
         assert_eq!(hits[0].title, "Linear map - Wikipedia");
-        assert!(hits[0].snippet.contains("linear map"), "{:?}", hits[0].snippet);
+        assert!(
+            hits[0].snippet.contains("linear map"),
+            "{:?}",
+            hits[0].snippet
+        );
     }
 
     #[test]

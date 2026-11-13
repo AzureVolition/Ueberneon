@@ -121,7 +121,10 @@ fn decode_entity(entity: &str) -> String {
         "apos" | "#39" => "'".into(),
         "nbsp" => " ".into(),
         other => {
-            if let Some(hex) = other.strip_prefix("#x").or_else(|| other.strip_prefix("#X")) {
+            if let Some(hex) = other
+                .strip_prefix("#x")
+                .or_else(|| other.strip_prefix("#X"))
+            {
                 if let Ok(n) = u32::from_str_radix(hex, 16) {
                     if let Some(c) = char::from_u32(n) {
                         return c.to_string();

@@ -26,10 +26,10 @@ use std::sync::Arc;
 pub use gutenberg::GutenbergProvider;
 pub use openstax::OpenStaxProvider;
 pub use provider::{MaterialProvider, ProviderError};
-pub use websearch::{FetchedPage, WebHit, WebSearchProvider};
 pub use types::{
     AcquiredMaterial, MaterialCandidate, MaterialFormat, MaterialMetadata, MaterialSearchQuery,
 };
+pub use websearch::{FetchedPage, WebHit, WebSearchProvider};
 
 /// The providers available out of the box. Order is presentation order.
 pub fn default_providers() -> Vec<Arc<dyn MaterialProvider>> {

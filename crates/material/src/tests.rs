@@ -776,3 +776,80 @@ fn page_text_falls_back_to_ocr_and_backfills_the_block() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_web_snapshot_becomes_a_material_with_paragraph_blocks() {
+    let html = br#"<html><head><title>Linear map - Wikipedia</title></head>
+    <body>
+      <nav><a href="/x">Navigation</a></nav>
+      <main>
+        <h1>Linear map</h1>
+        <p>In linear algebra, a linear map is a mapping between vector spaces.</p>
+        <p>It preserves addition and scalar multiplication.</p>
+        <ul><li>kernel</li><li>image</li></ul>
+      </main>
+    </body></html>"#;
+    let url = "https://en.wikipedia.org/wiki/Linear_map";
+
+    let (store, _root) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service.import_web_snapshot(html, url, None).unwrap();
+
+    assert_eq!(report.material.material_type, "web_snapshot");
+    assert_eq!(report.material.title, "Linear map - Wikipedia");
+    assert!(!report.reused);
+    assert!(report.block_count >= 4, "标题 + 两段 + 两个列表项");
+
+    let blocks = store.list_blocks(&report.material.id).unwrap();
+    // 定位必须带着抓取时的 URL，A3 的跳转靠它。
+    let first = serde_json::from_str::<SourceLocator>(&blocks[0].locator_json).unwrap();
+    match first {
+        SourceLocator::Html { url: u, selector } => {
+            assert_eq!(u, url);
+            assert!(selector.is_some(), "每块都要能定位回原文");
+        }
+        other => panic!("网页快照的定位必须是 Html，得到 {other:?}"),
+    }
+
+    // 原文落盘，且哈希与内容一致。
+    let version = &report.version;
+    let stored = store.workspace().root().join(&version.original_path);
+    assert!(stored.is_file(), "快照原件必须落盘：{}", stored.display());
+    assert_eq!(
+        std::fs::read(&stored).unwrap(),
+        html.to_vec(),
+        "落盘的字节必须与抓到的字节一致"
+    );
+}
+
+#[test]
+fn an_empty_page_is_refused_and_leaves_nothing_behind() {
+    let (store, root) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let err = service
+        .import_web_snapshot(b"", "https://example.com/empty", None)
+        .unwrap_err();
+    assert!(err.to_string().contains("为空"), "{err}");
+    // 目录可能由 workspace 预先建好；判定标准是"没有材料行、没有半成品"。
+    assert!(
+        store.list_materials().unwrap().is_empty(),
+        "失败不该留下材料行"
+    );
+    let _ = root;
+}
+
+#[test]
+fn a_page_without_body_text_records_a_warning_instead_of_pretending() {
+    let html = br#"<html><body><script>var x=1;</script></body></html>"#;
+    let (store, _root) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import_web_snapshot(html, "https://spa.example.com/", Some("SPA"))
+        .unwrap();
+    assert_eq!(report.block_count, 0);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("没有解析到正文")),
+        "解析不出正文必须给警告，不能静默导入：{:?}",
+        report.warnings
+    );
+}

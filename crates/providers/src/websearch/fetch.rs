@@ -3,7 +3,7 @@
 //! 只做三件事：下载（带上限）、记下**重定向之后的最终 URL**、把字节交出去。
 //! 解析 HTML 不在这里：那是材料层的事（`ueberneon_material::HtmlParser`）。
 
-use crate::provider::{download_bytes_limited, http_client, ProviderError, MAX_DOWNLOAD_BYTES};
+use crate::provider::{MAX_DOWNLOAD_BYTES, ProviderError, download_bytes_limited, http_client};
 
 /// 抓回来的一页。
 #[derive(Debug, Clone)]

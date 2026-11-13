@@ -3,8 +3,8 @@
 //! 它返回的 `url` 就是可直接 GET 的真实地址（不需要像 DuckDuckGo 那样解跳转），
 //! 代价是必须先去注册拿 `X-Subscription-Token`。没配 token 时**报错**，不静默换 provider。
 
-use super::{clean_text, WebHit, WebSearchProvider};
-use crate::provider::{http_client, ProviderError};
+use super::{WebHit, WebSearchProvider, clean_text};
+use crate::provider::{ProviderError, http_client};
 
 const ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
 
