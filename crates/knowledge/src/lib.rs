@@ -60,6 +60,9 @@ pub trait KnowledgeService: Send + Sync {
     /// instead of being re-extracted as duplicates.
     fn set_aliases(&self, concept_id: &str, aliases: &[String]) -> anyhow::Result<()>;
 
+    /// 直接改状态。**不要用它把概念转正式**——转正式走 [`promote_concept`]，它要求依据。
+    ///
+    /// 保留这个入口是给"暂定 / 废弃"这类不需要依据的转换用的；正式的闸门只有一处。
     fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()>;
 
     /// 给概念挂一条依据（指向某份材料的某一段原文）。

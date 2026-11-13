@@ -211,7 +211,7 @@ impl Store {
 
     // ── Concepts ───────────────────────────────────────────────────────────
 
-    /// Convenience: an active concept with no aliases.
+    /// Convenience: a **provisional** concept with no aliases (A1：没有依据不能是正式)。
     pub fn create_concept(
         &self,
         title: &str,
@@ -4541,11 +4541,20 @@ impl Store {
             if concept_is_new {
                 tx.execute(
                     "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
-                     VALUES (?1,?2,?3,NULL,'[]','provisional',?4,?4)",
-                    params![concept_id, title, candidate.description, t],
+                     VALUES (?1,?2,?3,NULL,'[]',?5,?4,?4)",
+                    params![
+                        concept_id,
+                        title,
+                        candidate.description,
+                        t,
+                        ConceptStatus::Provisional.as_str()
+                    ],
                 )?;
             }
             // 晋升的语义只到"把候选的依据搬过来"，不替人做「转正式」。
+            // 注意：这条 SQL 与 `copy_candidate_evidence` 是同一条语句——那边不能在这里
+            // 复用，因为它要 `&self.conn()`，而本处已在事务里（重入会 panic，见 AGENTS §2.7）。
+            // 改一处必须改两处。
             tx.execute(
                 "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
                  SELECT ?1, block_id, ?2 FROM candidate_evidence WHERE candidate_id = ?3",
@@ -5289,6 +5298,23 @@ mod proposal_tests {
             c.status,
             ueberneon_domain::ConceptStatus::Provisional,
             "没有依据的新概念只能是暂定"
+        );
+    }
+
+    #[test]
+    fn deleting_a_concept_takes_its_evidence_with_it() {
+        let s = store();
+        let c = s.create_concept("线性映射", None, None).unwrap();
+        let block = block_for_evidence(&s);
+        s.add_concept_evidence(&c.id, &block).unwrap();
+        assert_eq!(s.concept_evidence(&c.id).unwrap().len(), 1);
+
+        s.conn()
+            .execute("DELETE FROM concepts WHERE id = ?1", [&c.id])
+            .unwrap();
+        assert!(
+            s.concept_evidence(&c.id).unwrap().is_empty(),
+            "概念的 ON DELETE CASCADE 必须把它的依据一起带走"
         );
     }
 

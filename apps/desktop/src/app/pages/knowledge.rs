@@ -41,6 +41,38 @@ pub(in crate::app) fn render(
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().text_sm().font_semibold().child(title))
+                    .when_some(
+                        view.selected_row().map(|r| r.concept.status),
+                        |this, status| {
+                            let (label, color) = match status {
+                                ueberneon_domain::ConceptStatus::Provisional => {
+                                    ("暂定", theme.warning)
+                                }
+                                ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
+                                ueberneon_domain::ConceptStatus::Deprecated => {
+                                    ("废弃", theme.muted_foreground)
+                                }
+                            };
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .px_1p5()
+                                    .rounded(px(4.))
+                                    .bg(color)
+                                    .text_color(theme.background)
+                                    .child(label),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "依据 {}",
+                                view.selected_row().map(|r| r.evidence_count).unwrap_or(0)
+                            )),
+                    )
                     .when(view.dirty, |this| {
                         this.child(div().text_xs().text_color(theme.warning).child("未保存"))
                     })
@@ -223,7 +255,7 @@ fn evidence_section(
                 .clone()
                 .unwrap_or_else(|| "页级依据（原文未解析）".to_string());
             let material_id = ev.material_id.clone();
-            let page = ev.page.unwrap_or(1);
+            let page = ev.page;
             h_flex()
                 .id(("concept-evidence", ix))
                 .w_full()
@@ -256,8 +288,21 @@ fn evidence_section(
                         .text_xs()
                         .child(snippet),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_material_at(&material_id, page, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    match page {
+                        // 有页码就落到那一页
+                        Some(page) => this.open_material_at(&material_id, page, cx),
+                        // 没页码（非 PDF / 原文未解析）就只打开材料，不假装是第 1 页
+                        None => {
+                            if let Some(ix) = this
+                                .materials
+                                .iter()
+                                .position(|m| m.material.id == material_id)
+                            {
+                                this.open_material(ix, window, cx);
+                            }
+                        }
+                    }
                 }))
         }))
         .into_any_element()

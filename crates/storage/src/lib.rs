@@ -129,6 +129,7 @@ mod tests {
             "concepts",
             "wiki_pages",
             "page_concepts",
+            "concept_evidence",
             "knowledge_relations",
             "learner_states",
             "learner_abilities",

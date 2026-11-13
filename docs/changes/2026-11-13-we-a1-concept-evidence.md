@@ -31,11 +31,14 @@ ticket：`docs/wayfinder/tickets/WE-A1-concept-evidence.md`
 
 验收（可测）：
 
-- [ ] 新库迁移后存在 `concept_evidence` 表且外键指向 `concepts` / `document_blocks`
-- [ ] `create_concept` 默认 `provisional`；`create_concept_full` 显式传状态的行为不变
-- [ ] `promote_concept` 在 0 条依据时报错，且状态不变；有 ≥1 条依据时转 `active`
-- [ ] 晋升候选时 `candidate_evidence` 被复制成 `concept_evidence`
-- [ ] `concept_evidence.block_id` 指向不存在的 block 时被外键拒绝
+- [x] 新库迁移后存在 `concept_evidence` 表且外键指向 `concepts` / `document_blocks`
+      （`migrations_apply_on_fresh_db` 的表清单已加；`deleting_a_concept_takes_its_evidence_with_it` 守 CASCADE）
+- [x] `create_concept` 默认 `provisional`；`create_concept_full` 显式传状态的行为不变（`new_concepts_start_provisional`）
+- [x] `promote_concept` 在 0 条依据时报错且状态不变；有 ≥1 条时转 `active`
+      （`promoting_without_evidence_is_refused` / `promoting_with_evidence_switches_to_active`）
+- [x] 晋升候选时 `candidate_evidence` 被复制成 `concept_evidence`
+      （`promoting_a_candidate_copies_evidence_and_stays_provisional`）
+- [x] `concept_evidence.block_id` 指向不存在的 block 时被外键拒绝（`concept_evidence_rejects_an_unknown_block`）
 
 ## 2. 范围 / 非目标
 
@@ -130,3 +133,41 @@ scripts/dev-desktop.sh
 3. `feat(knowledge): 服务层暴露依据与转正式（人工动作）`
 4. `feat(desktop): 状态徽标、依据数、行级菜单与转正式`
 5. `test(desktop): 点击路径`（能测的部分；菜单交互留给手动验证）
+
+## 9. 收尾（2026-11-13）
+
+### 实际改动
+
+- `migrations/0011_concept_evidence.sql` + `crates/storage/src/lib.rs`（迁移数组）
+- `crates/storage/src/store.rs`：两条默认状态路径改暂定、`add_concept_evidence` /
+  `concept_evidence` / `concept_evidence_counts` / `promote_concept_if_evidenced` /
+  `copy_candidate_evidence`、晋升复制依据
+- `crates/knowledge/src/lib.rs`：服务层四个方法 + `set_concept_status` 的用途注释
+- `apps/desktop/src/app/mod.rs`：行内状态徽标与「依据 N」、行级菜单（`open_row_menu` /
+  `promote_concept_at`）、详情依据列表的数据加载
+- `apps/desktop/src/app/pages/knowledge.rs`：详情头状态徽标 + 依据列表（点一条跳材料）
+
+### 测试结果
+
+`cargo test -p ueberneon-storage`（80）、`-p ueberneon-knowledge`（20）、
+`-p ueberneon-desktop`（128 + 集成测试）全绿。新增 8 条测试，其中 3 条做过反向验证
+（去掉依据计数检查 / 用 `selected` 代替行索引 / 菜单不切选中 → 各自变红）。
+
+### 偏差（回写）
+
+| # | 偏差 | 原因 |
+|---|---|---|
+| E1 | `find_or_create_concept` 也从 `Active` 改成 `Provisional` | `ensure_concept` → 晋升路径都走它；不改就是留了一个零依据的正式入口 |
+| E2 | 返回类型叫 `ConceptEvidenceRow` 而不是计划里写的 `KnowledgeBlockRef` | 它带材料标题、页码、原文片段，不只是 block 引用 |
+| E3 | 菜单只实现了「右键 + ⋯」两个触发器与"执行动作后关闭" | spec §5 还要求 Esc、点外部关闭、边缘翻转，本轮没做；已记进 `capabilities.md` 的偏移列，留给 A5（树面板会重做这层） |
+| E4 | 概念详情依据为空时不渲染依据区 | 0 条依据时"依据 0"已显示在头部，空区块反而占地方 |
+
+### 未做 / 后续
+
+- 网页获取（A2）、正文 `[n]` 引用（A3）、逃生口与解析器收口点（A4）、树面板（A5）
+- **手动挑一条段落挂到概念** 的界面：本轮只有 service API，等 A2 的"找依据"入口一起做
+- `set_concept_status` 仍是另一个可写正式态的入口（UI 已不再调用）；保留是给"废弃"用的，
+  已加注释说明，若日后要收严可让它转发到闸门
+- 菜单的 Esc / 点外关闭 / 边缘翻转（E3）
+- 手动验证：两个概念，A 有依据 B 无依据；选中 A → 点 B 行「⋯」→ 应只开 B 的菜单，
+  点「转正式」时 B 报"缺依据"、A 不变

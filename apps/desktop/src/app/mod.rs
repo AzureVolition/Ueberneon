@@ -1367,6 +1367,9 @@ impl WorkspaceView {
 
         match concepts {
             Ok(concepts) => {
+                // 一次问完所有概念的依据条数：逐概念查会变成 N+1，而 reload 挂在
+                // 搜索框的每次输入上（评审 P1）。
+                let counts = self.knowledge.concept_evidence_counts().unwrap_or_default();
                 let mut rows = Vec::with_capacity(concepts.len());
                 for concept in concepts {
                     let page =
@@ -1387,11 +1390,7 @@ impl WorkspaceView {
                         .flatten()
                         .map(|s| s.status)
                         .unwrap_or(LearnerStatus::Unknown);
-                    let evidence_count = self
-                        .knowledge
-                        .concept_evidence(&concept.id)
-                        .map(|rows| rows.len())
-                        .unwrap_or(0);
+                    let evidence_count = counts.get(&concept.id).copied().unwrap_or(0);
                     rows.push(ConceptRow {
                         concept,
                         page,
@@ -1450,10 +1449,32 @@ impl WorkspaceView {
             .unwrap_or_default();
     }
 
-    /// 把选中的概念转正式（人工动作）。没有依据时状态不变，只在状态栏说明原因。
-    pub(crate) fn promote_selected_concept(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected else { return };
+    /// 打开（或收起）第 `ix` 行的行级菜单。
+    ///
+    /// 两个触发器（右键、行尾「⋯」）都只调这一个方法：它先把选中切到该行（连同编辑器
+    /// 重载与 `dirty` 复位），再切换菜单。把逻辑放在这里而不是闭包里，是因为闭包测不到。
+    pub(crate) fn open_row_menu(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.rows.len() {
+            return;
+        }
+        self.select(ix, window, cx);
         let id = self.rows[ix].concept.id.clone();
+        self.row_menu = if self.row_menu.as_deref() == Some(id.as_str()) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    /// 把**第 `ix` 行**的概念转正式（人工动作）。
+    ///
+    /// 按行身份而不是"当前选中"：行级菜单可以开在没被选中的那一行上，
+    /// 用 `selected` 会把别的概念写成正式（评审 P0-1）。
+    /// 没有依据时状态不变，只在状态栏说明原因。
+    pub(crate) fn promote_concept_at(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else { return };
+        let id = row.concept.id.clone();
         let title = self.rows[ix].concept.title.clone();
         match self.knowledge.promote_concept(&id) {
             Ok(()) => {
@@ -3903,8 +3924,6 @@ impl WorkspaceView {
                         let concept = row.concept.clone();
                         let evidence = row.evidence_count;
                         let menu_open = self.row_menu.as_deref() == Some(concept.id.as_str());
-                        let menu_id = concept.id.clone();
-                        let right_id = concept.id.clone();
                         let (status_label, status_color) = match concept.status {
                             ueberneon_domain::ConceptStatus::Provisional => ("暂定", theme.warning),
                             ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
@@ -3967,23 +3986,17 @@ impl WorkspaceView {
                                         Button::new(("concept-menu", ix))
                                             .small()
                                             .label("⋯")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.row_menu = if this.row_menu.as_deref()
-                                                    == Some(menu_id.as_str())
-                                                {
-                                                    None
-                                                } else {
-                                                    Some(menu_id.clone())
-                                                };
-                                                cx.notify();
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                // 子元素点击必须阻止冒泡，否则行的 on_click
+                                                // 会立刻把菜单关掉并跳到概念页。
+                                                cx.stop_propagation();
+                                                this.open_row_menu(ix, window, cx);
                                             })),
                                     )
                                     .on_mouse_down(
                                         gpui::MouseButton::Right,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.selected = Some(ix);
-                                            this.row_menu = Some(right_id.clone());
-                                            cx.notify();
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.open_row_menu(ix, window, cx);
                                         }),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -4024,8 +4037,8 @@ impl WorkspaceView {
                                             Button::new(("promote-concept", ix))
                                                 .small()
                                                 .label("转正式")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.promote_selected_concept(cx);
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.promote_concept_at(ix, cx);
                                                 }))
                                                 .into_any_element()
                                         }),
@@ -7848,6 +7861,131 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 造一份材料 + 一个段落块，并把依据挂到指定概念上（A1 的测试夹具）。
+    fn attach_evidence(view: &WorkspaceView, concept_id: &str) {
+        use ueberneon_storage::store::MaterialVersionInput;
+        let store = view.material.store();
+        let (_material, version) = store
+            .create_material(
+                "mat",
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/mat/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "x",
+                },
+            )
+            .unwrap();
+        let run = store
+            .start_processing_run(&version.id, "test", Some("1"))
+            .unwrap();
+        let block = store
+            .add_block(
+                &run,
+                "paragraph",
+                Some("线性映射保持加法"),
+                r#"{"type":"pdf","page":42}"#,
+                0,
+            )
+            .unwrap();
+        view.knowledge
+            .add_concept_evidence(concept_id, &block.id)
+            .unwrap();
+    }
+
+    /// 行级菜单的「转正式」必须打在**被点的那一行**上，不是"当前选中"（评审 P0-1）。
+    #[test]
+    fn promoting_targets_the_row_not_the_selection() {
+        use ueberneon_domain::ConceptStatus;
+
+        let (mut cx, handle, dir) = ui("concept-row-identity");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                for title in ["甲", "乙"] {
+                    view.new_concept
+                        .update(cx, |state, cx| state.set_value(title, window, cx));
+                    view.create_concept(window, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let second = view.rows[1].concept.id.clone();
+                attach_evidence(view, &second);
+                view.reload(window, cx);
+
+                // 选中第 0 行（无依据），却对第 1 行执行转正式。
+                view.selected = Some(0);
+                view.promote_concept_at(1, cx);
+
+                assert_eq!(
+                    view.rows[0].concept.status,
+                    ConceptStatus::Provisional,
+                    "第 0 行没有依据，不能因为被选中就被转正式"
+                );
+                assert_eq!(
+                    view.rows[1].concept.status,
+                    ConceptStatus::Active,
+                    "转正式必须命中被点的那一行"
+                );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 打开行级菜单必须同时切换选中并重载编辑器：否则「看 A 点 B 保存」会把 A 的正文
+    /// 写进 B 的页面（评审 P0-2）。两个触发器都走 `open_row_menu`。
+    #[test]
+    fn opening_the_row_menu_selects_that_row_and_reloads_the_editor() {
+        let (mut cx, handle, dir) = ui("concept-row-menu");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                for title in ["甲", "乙"] {
+                    view.new_concept
+                        .update(cx, |state, cx| state.set_value(title, window, cx));
+                    view.create_concept(window, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.select(0, window, cx);
+                let first_body = view.editor.read(cx).value().to_string();
+                view.editor.update(cx, |state, cx| {
+                    state.set_value("甲 的未保存改动", window, cx)
+                });
+                view.dirty = true;
+
+                // 相当于右键/⋯点在第 1 行
+                view.open_row_menu(1, window, cx);
+
+                assert_eq!(view.selected, Some(1), "菜单开在哪行就选中哪行");
+                assert_eq!(
+                    view.row_menu.as_deref(),
+                    Some(view.rows[1].concept.id.as_str())
+                );
+                assert!(!view.dirty, "切换选中要清掉未保存标记");
+                let second_body = view.editor.read(cx).value().to_string();
+                assert_ne!(second_body, "甲 的未保存改动");
+                assert_ne!(second_body, first_body);
+
+                // 再点一次同一行：菜单收起
+                view.open_row_menu(1, window, cx);
+                assert_eq!(view.row_menu, None);
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A1 的状态闸门：新概念是暂定；没有依据转正式被拒绝；补一条依据后能转。
     #[test]
     fn concept_starts_provisional_and_promotes_only_with_evidence() {
@@ -7872,7 +8010,7 @@ mod ui_tests {
 
                 // 无依据 → 拒绝，状态不变
                 view.selected = Some(0);
-                view.promote_selected_concept(cx);
+                view.promote_concept_at(0, cx);
                 assert_eq!(
                     view.rows[0].concept.status,
                     ConceptStatus::Provisional,
@@ -7919,7 +8057,7 @@ mod ui_tests {
                 assert_eq!(view.rows[0].evidence_count, 1);
                 assert_eq!(view.selected_evidence.len(), 1, "详情页要能列出依据");
 
-                view.promote_selected_concept(cx);
+                view.promote_concept_at(0, cx);
                 assert_eq!(
                     view.rows[0].concept.status,
                     ConceptStatus::Active,
