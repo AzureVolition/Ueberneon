@@ -229,7 +229,7 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 1. **重建与缓存**：派生层可以缓存（OCR 很慢），可以重建，但重建的触发是四元组：
    原件指纹（`sha256`）、`parser_name`、`parser_version`、`processing_runs.config_json`。
    新写入的 `processing_runs.parser_version` **必须非空**（目标不变量：schema 尚未强制，
-   这条欠账记在 `docs/capabilities.md` 的材料分组）。**例外**：OCR 事后补写的段落是派生层里
+   这条欠账记在 `docs/capabilities.md` 材料分组的「解析重建的判定」一行）。**例外**：OCR 事后补写的段落是派生层里
    特例——它是花钱买来的结果，重建之前必须先保留或单独存放，否则会静默丢掉。
 2. **逃生口**：渲染永远不能是读到原件的唯一路径。任何材料即使解析全挂，也必须能
    「用外部程序打开原件」。

@@ -308,3 +308,56 @@
 - 附注（不构成发现）：计划 §1 那条「输出 `N passed` 中 N = 表内被校验行数」的写法与实现不符——实测 `1 passed`（一个测试函数），行数在 `--nocapture` 的 eprintln 里。这是计划原措辞的问题，不是本次偏差，未计入
 
 **偏差复审结论：需要修**（blocker 2 / concern 6 / suggestion 1）。E1/E2/E3 的方向都立得住，但 E1 只改了实现没改完契约（且反转了已 closed 的判定），E4 在 `AGENTS.md` 自身就没统一——两条都在「文档说 X、代码说 Y」这个本次要修的病灶上，改完可合并。
+
+---
+
+## 偏差复审第二轮
+
+- 计划：`docs/changes/2026-11-13-retro-capabilities.md`（行号均指 HEAD `7537eb9`）
+- 复审范围：**只核**上一轮的 2 条 blocker（① 偏移规则三段式 / tiebreak 例外 / §9 反转；② `AGENTS.md` 词表禁令作用域）+ §2.2 的「派生可重建 × OCR 不可重建」是否讲通。不重扫全文。
+- 实测：`cargo test -p ueberneon-desktop --test capabilities_evidence` → `1 passed`（HEAD，未改任何文件）
+- 结论：**可以合并**（blocker 0 / concern 2 / suggestion 1）
+
+### 一、blocker 1（偏移规则自相矛盾 + tiebreak 缺例外 + §9 未记反转）→ closed
+
+| 子项 | 状态 | 本轮实测证据 |
+|---|---|---|
+| 三段式是否无例外 | **closed** | `docs/capabilities.md:31` 自称「分三种（没有例外）」，`:33-35` 三条对 5 个字面值构成**划分**：`可用(偏移)`/`偏移` 必非空、`可用`/`半通` 必空、`不存在` 可空——5 个全覆盖、互不重叠，`没有例外` 字面成立；`:29` 二维表把 `不存在` 放独立行，与三段式不冲突 |
+| tiebreak 是否开了 `不存在` 例外 | **closed** | `:37-38`「`偏移` 非空且无人跑通时，状态是 `偏移` 而不是 `半通`；`不存在` 不受这条 tiebreak 约束（它本来就不适用「跑通了吗」这一问）」——上一轮「9 行 `不存在` 字面上应读成 `偏移`」的漏洞被这条例外堵住 |
+| B 组断言与之逐字对应 | **closed（断言层面）** | `apps/desktop/tests/capabilities_evidence.rs:348-353`：`可用`/`半通` → `!has_offset`；`可用(偏移)`/`偏移` → `has_offset`；`不存在` → `true`，与 `:33-35` 逐条对应；报错文案 `:356` 复述同一规则；`:346` 注释亦写明「`不存在` 行…可空也可非空」。9 行 `不存在`（`capabilities.md:56,57,72,73,74,75,83,90,95`）全带缺口说明，实跑通过 |
+| §9 末是否记了反转 | **closed** | `docs/changes/2026-11-13-retro-capabilities.md:262-269`「E1 的连带反转（必须记）」写明「第一轮评审曾要求「`不存在` ⇒ `偏移` 必空」；E1 把这条**反转**了」，并记三段式 + tiebreak 例外 + 「若将来出现第六个状态字面值，必须重新审这条」；E1 行 `:255` 同步改成三段式描述 |
+
+残留（不重开 blocker，见下表 1 与 3）：测试文件头 `:7` 与计划 §3.5 `:155` 仍是 E1 之前那版 `⇔`。
+
+### 二、blocker 2（`AGENTS.md` 词表禁令自相矛盾）→ closed
+
+| 位置 | 状态 | 本轮实测证据 |
+|---|---|---|
+| `:183` 命令式 | **closed** | HEAD 中已不存在；`grep '当作文档 bug'` 退出 1。现 `:184-186` 改为陈述式「每条能力记录都要带一行「证据」…历史文档里的 `✅` 不再回填证据，也不修」，作用域收窄到「能力记录」，不再命令修掉一切 `✅` |
+| `:95` 悬空改名 | **closed** | `:95` 现为「（`可用` 门槛的 UI 验证、M 项手动清单…）」，不再引用旧小节标题；`grep '✅.*门槛'` 退出 1；`:170` 小节标题「状态词表（唯一）」与 `:172-174` 的 5 字面值自洽 |
+| §2.1 的 `✅/❌` 与禁令冲突 | **closed** | `:172-175` 禁令限定为「**新增内容不得**再用 `✅/🟡/⬜` 表达进度」，并以括号显式开例外「（§2.1 权限表里的 `✅ / ❌` 不是进度，是「可否」，不在此禁令内。）」；§2.1 表在 `:209-214`，无第二套进度语义 |
+| §2.2「派生可重建」× 「OCR 不能靠重建恢复」 | **讲通** | `:229-233` 同一条硬要求内先讲「派生层可以缓存、可以重建，但触发是四元组」，紧接「**例外**：OCR 事后补写的段落…重建之前必须先保留或单独存放，否则会静默丢掉」；原先那句无条件的「可重建，允许长期缓存」（`git show HEAD -- AGENTS.md` 的删除行）已移除，实现重建的人读到的是规则 + 同段例外 + 失败模式 |
+
+### 三、残留（不阻塞合并）
+
+| # | 级别 | 位置 | 问题 | 依据 | 建议 |
+|---|---|---|---|---|---|
+| 1 | concern | `apps/desktop/tests/capabilities_evidence.rs:7` | 测试文件头的契约摘要仍是 E1 之前那版 `⇔`：「`偏移` 非空 ⇔ 状态是 `可用(偏移)` 或 `偏移`」。它与同一文件 340 行后的断言（`:351` `"不存在" => true`）以及 `capabilities.md:35` 相反，于是同一文件里出现两套规则：读文件头的和读断言的各拿一套。代价有限——照文件头去删 `:351` 会被 9 行 `不存在` 立即判红 | `capabilities_evidence.rs:7` vs `:346-353`；`docs/capabilities.md:33-35`；HEAD `7537eb9` 的 diff **未触及**该文件 | 改成「`偏移` 与状态相容：`可用`/`半通` 必空；`可用(偏移)`/`偏移` 必非空；`不存在` 可空（非空即缺口说明）」 |
+| 2 | concern | `AGENTS.md:231-232` | 悬空指针只换了个目标：原「见 T2/T4 的欠账」被改成「这条欠账记在 `docs/capabilities.md` 的材料分组」，但该分组没有这一行。结果「`parser_version` 必须非空」这条 schema 未强制的红线，在唯一进度权威里查不到，欠账等于没登记（即上一轮 finding 8 的同一项） | `grep -n 'parser_version\|欠账' docs/capabilities.md` 零命中；`docs/capabilities.md:64-75` 材料尺度共 8 行，无一条涉及 `parser_version`；`grep -rn 'parser_version' docs/wayfinder docs/product` 零命中；`migrations/0001_init.sql:116` 仍可空 | 二选一：在材料尺度加一行「`processing_runs.parser_version` 强制非空 \| 不存在 \| schema 未强制（`0001:116` 可空），新写入靠约定 \| `migrations/0001_init.sql`」；或把 `:232` 括号改成「schema 尚未强制，归 T6」并同步 ticket |
+| 3 | suggestion | `docs/changes/2026-11-13-retro-capabilities.md:155` | 计划 §3.5 的 B 组表格仍是被 E1 推翻的那一版（「`偏移` 为空 ⇔ 状态 ∈ {`可用`, `半通`, `不存在`}」），与实现及 `capabilities.md:35` 相反。§9 `:255` 已记偏差，故不构成第二份权威，但读 §3.5 的人要翻到 §9 才知道这条已废 | `:155` vs `apps/desktop/tests/capabilities_evidence.rs:351`、`docs/capabilities.md:35`、计划 `:255` | 在 `:155` 规则后加「（已被 §9 E1 改为三段式：`不存在` 可空）」；上一轮只要求补 §9，故不计 blocker |
+
+### 四、核实过的现状
+
+- 9 行 `不存在` 全部带缺口说明且被判绿：`capabilities.md:56,57,72,73,74,75,83,90,95`；`cargo test -p ueberneon-desktop --test capabilities_evidence` → `1 passed`（HEAD `7537eb9`，工作区干净）
+- HEAD `7537eb9` 只改 `AGENTS.md` / `GLOSSARY.md` / `docs/capabilities.md` / 计划 / 本报告，**未改** `apps/desktop/tests/capabilities_evidence.rs` → 残留 1 属漏改，不是有意保留
+- `git show HEAD -- AGENTS.md` 里上一轮点名的三处旧文本（`✅` 门槛、`没有证据的 ✅ 一律…`、`见 T2/T4 的欠账`）全部消失，替换为 `:95`、`:184-186`、`:231-232`
+- `migrations/0001_init.sql:116` 仍是 `parser_version TEXT`（可空），故 `AGENTS.md:231`「schema 尚未强制」属实；`git diff` 无 schema 变更
+- `capabilities.md:17` 的列义「`不存在` 的行填缺口说明」与 `:35` 三段式同向，表头契约与相容规则不再互斥
+
+### 五、无法判断
+
+- 无。本轮五个判定点（三段式、tiebreak、B 组代码、§9 反转、AGENTS 三处 + §2.2）所需证据全部在仓库内并已实测。
+
+**第二轮偏差复审结论：可以合并（blocker 0 / concern 2 / suggestion 1）。** 上一轮 2 条 blocker 的每个子项均已 closed；残留三条都只是一两行文本，其中 concern 2（`AGENTS.md:232` 的欠账指针）建议合并前顺手改掉，其余可随后续 commit 处理。
+
+可以合并
