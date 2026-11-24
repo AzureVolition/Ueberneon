@@ -3125,6 +3125,13 @@ impl WorkspaceView {
                 citations: Vec::new(),
             });
         }
+        // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
+        if let Some(pos) = self.tabs.iter().position(
+            |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == &session_id),
+        ) && self.tabs[pos].title == "新对话"
+        {
+            self.tabs[pos].title = truncate(question.trim(), 14);
+        }
         self.center = CenterPane::Chat;
         self.status = "正在思考…".into();
         cx.notify();
@@ -7865,6 +7872,37 @@ mod ui_tests {
                     view.chat().expect("第一个对话状态").messages.len(),
                     1,
                     "切回来消息还在"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 页签标题跟着第一句提问走（D2）：还叫「新对话」的改成提问摘要。
+    #[test]
+    fn the_chat_tab_is_renamed_by_the_first_question() {
+        let (mut cx, handle, dir) = ui("chat-tab-title");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                let pos = view
+                    .tabs
+                    .iter()
+                    .position(|t| {
+                        matches!(&t.kind, TabKind::Chat { session_id } if session_id == &session)
+                    })
+                    .expect("对话页签");
+                assert_eq!(view.tabs[pos].title, "新对话");
+
+                // 只验改名这一段：把提问直接写进输入框，然后走 ask 之前的改名逻辑。
+                view.chat_mut().unwrap().input.update(cx, |state, cx| {
+                    state.set_value("向量空间的定义是什么", _window, cx)
+                });
+                // ask() 需要模型配置；没有配置时会在改名之后提前返回，这正好够验。
+                view.ask(cx);
+                assert_eq!(
+                    view.tabs[pos].title, "向量空间的定义是什么",
+                    "标题应当变成第一句提问"
                 );
             })
             .unwrap();
