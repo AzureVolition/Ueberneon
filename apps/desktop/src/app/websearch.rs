@@ -119,6 +119,11 @@ pub fn load_at(path: Option<&Path>) -> Loaded {
     }
 }
 
+/// 默认来源的名。界面文案与测试都用它，不再各处写死字符串。
+pub fn default_provider_name() -> &'static str {
+    websearch::default_provider_name()
+}
+
 pub fn load() -> Loaded {
     load_at(default_path(home_dir().as_deref()).as_deref())
 }
@@ -245,7 +250,11 @@ mod tests {
         let dir = temp_dir("missing");
         let loaded = load_at(Some(&dir.join("web-search.json")));
         assert_eq!(loaded.config, WebConfig::default());
-        assert_eq!(loaded.config.provider, "duckduckgo");
+        assert_eq!(
+            loaded.config.provider,
+            websearch::default_provider_name(),
+            "没有文件时用默认来源"
+        );
         assert!(loaded.config.token.is_none());
         assert!(loaded.problem.is_none(), "文件不存在不是问题");
     }

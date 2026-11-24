@@ -7404,7 +7404,11 @@ mod ui_tests {
             .update(&mut cx, |view, window, cx| {
                 view.web_path = Some(path.clone());
                 view.reload_web_config(window, cx);
-                assert_eq!(view.web_provider, "duckduckgo", "没有文件时是默认来源");
+                assert_eq!(
+                    view.web_provider,
+                    crate::app::websearch::default_provider_name(),
+                    "没有文件时是默认来源"
+                );
 
                 view.set_web_provider("brave", window, cx);
                 view.web_token_input.update(cx, |state, cx| {
