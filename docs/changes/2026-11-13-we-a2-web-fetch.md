@@ -131,3 +131,21 @@ scripts/dev-desktop.sh
 2. **一次抓几条**：搜索结果限 10 条（我推荐），用户选一条再抓。
 3. **挂依据挂哪块**：抓完自动挂"与查询最相关的那一段"（按关键词命中数选），还是让用户在段落列表里自己点？
    我推荐**自动选一个 + 允许再换**，否则"找依据"变成"读整页再挑"，比手动粘链接还慢。
+
+## 8. 进度（收尾回填）
+
+| 计划步骤 | 实际 | 验证 |
+|---|---|---|
+| ① 搜索与抓取 | `crates/providers/src/websearch/{mod,duckduckgo,brave,fetch}.rs`，`scraper` 只加进 providers | `cargo test -p ueberneon-providers` 23 passed |
+| ① 快照导入 + HTML 解析 | `HtmlParser` / `parse_html_document` / `import_web_snapshot`，`parser_name` 参数化 | `cargo test -p ueberneon-material` 23 passed |
+| ② 配置读写 | `apps/desktop/src/app/websearch.rs`（0600、原子写、打码、坏文件退回默认值） | 8 条单测 |
+| ② 设置页分区 | `ModelTab::WebSearch` + `websearch_tab` | 1 条 UI 测试（写盘 + 清除 + 不回填明文） |
+| ② 找依据 | 面板 + `preselect_block` + `hang_picked_evidence` | 预勾选单测 |
+| 补（原计划外） | 材料页 `web_snapshot` 段落视图——票面验收要求「点开能跳到快照原文」 | 1 条 UI 测试 |
+
+**偏差**：
+
+- 计划里第 3 条决策（自动选一段）在执行前被用户改成「段落索引 + 预勾选 + 多选」，已回写 §7
+- 原计划没料到的：材料页对非 PDF 材料会落进 PDF 管线报「没有可显示的页面」，
+  所以补了快照段落视图（也就顺带完成了票面验收里「点开能读」那一半）
+- 面板里「打开原件文件」没做，归 A4（解析器收口与逃生口是同一件事，拆开做会做两遍）
