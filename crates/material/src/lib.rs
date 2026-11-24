@@ -908,7 +908,7 @@ impl MaterialService {
         let sha256 = sha256_hex(bytes);
         let file_size = bytes.len() as i64;
 
-        let mut existing = self.store.find_version_by_sha256(&sha256)?;
+        let existing = self.store.find_version_by_sha256(&sha256)?;
         if let Some((material, version)) = &existing {
             let pending = self.store.incomplete_runs(&version.id)?;
             if pending.is_empty() {

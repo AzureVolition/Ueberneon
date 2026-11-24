@@ -24,6 +24,12 @@ pub(in crate::app) fn render(
         .map(|m| m.material.title.clone())
         .unwrap_or_else(|| "未选择材料".to_string());
     let pages = current.map(|m| m.pages).unwrap_or(0);
+    // 网页快照没有「页」：判定交给 material_type，不靠 pages == 0 去猜
+    // （解析失败的 PDF 也是 0 页，两件事不能混）。
+    let is_snapshot = current
+        .map(|m| m.material.material_type == "web_snapshot")
+        .unwrap_or(false);
+    let blocks = current.map(|m| m.blocks).unwrap_or(0);
 
     let outline = if view.reader_outline {
         Some(outline_panel(view, cx))
@@ -50,7 +56,15 @@ pub(in crate::app) fn render(
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
-                .child(toolbar(view, &title, pages, &theme, cx))
+                .child(toolbar(
+                    view,
+                    &title,
+                    pages,
+                    is_snapshot,
+                    blocks,
+                    &theme,
+                    cx,
+                ))
                 .child(view.material_search_bar(cx))
                 .child(
                     h_flex()
@@ -74,10 +88,19 @@ fn toolbar(
     view: &WorkspaceView,
     title: &str,
     pages: u32,
+    is_snapshot: bool,
+    blocks: i64,
     theme: &gpui_kit::component::Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    h_flex()
+    let page_label = if is_snapshot {
+        format!("{blocks} 段")
+    } else if pages == 0 {
+        "0 / 0".to_string()
+    } else {
+        format!("{} / {}", view.page_index + 1, pages)
+    };
+    let mut bar = h_flex()
         .w_full()
         .min_h(px(36.))
         .flex_none()
@@ -98,105 +121,107 @@ fn toolbar(
             div()
                 .text_xs()
                 .text_color(theme.text_muted())
-                .child(if pages == 0 {
-                    "0 / 0".to_string()
+                .child(page_label),
+        );
+
+    // 网页快照没有页、没有缩放：这些按钮在它上面全是假的，干脆不画。
+    if !is_snapshot {
+        bar = bar
+            .child(div().w(px(56.)).child(Input::new(&view.page_jump).xsmall()))
+            .child(
+                Button::new("material-prev")
+                    .xsmall()
+                    .outline()
+                    .label("◀")
+                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx))),
+            )
+            .child(
+                Button::new("material-next")
+                    .xsmall()
+                    .outline()
+                    .label("▶")
+                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx))),
+            )
+            .child(
+                Button::new("zoom-out")
+                    .xsmall()
+                    .outline()
+                    .label("−")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(-0.25, cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{:.0}%", view.reader_zoom * 100.0)),
+            )
+            .child(
+                Button::new("zoom-in")
+                    .xsmall()
+                    .outline()
+                    .label("+")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(0.25, cx))),
+            );
+    }
+
+    bar.child(
+        Button::new("toggle-outline")
+            .xsmall()
+            .outline()
+            .label(if view.reader_outline {
+                "隐藏大纲"
+            } else {
+                "大纲"
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reader_outline = !this.reader_outline;
+                cx.notify();
+            })),
+    )
+    .child(
+        Button::new("toggle-detail")
+            .xsmall()
+            .outline()
+            .label("详情")
+            .when(view.material_panel == MaterialPanel::Detail, |b| {
+                b.primary()
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.material_panel = if this.material_panel == MaterialPanel::Detail {
+                    MaterialPanel::None
                 } else {
-                    format!("{} / {}", view.page_index + 1, pages)
-                }),
-        )
-        .child(div().w(px(56.)).child(Input::new(&view.page_jump).xsmall()))
-        .child(
-            Button::new("material-prev")
-                .xsmall()
-                .outline()
-                .label("◀")
-                .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx))),
-        )
-        .child(
-            Button::new("material-next")
-                .xsmall()
-                .outline()
-                .label("▶")
-                .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx))),
-        )
-        .child(
-            Button::new("zoom-out")
-                .xsmall()
-                .outline()
-                .label("−")
-                .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(-0.25, cx))),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{:.0}%", view.reader_zoom * 100.0)),
-        )
-        .child(
-            Button::new("zoom-in")
-                .xsmall()
-                .outline()
-                .label("+")
-                .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(0.25, cx))),
-        )
-        .child(
-            Button::new("toggle-outline")
-                .xsmall()
-                .outline()
-                .label(if view.reader_outline {
-                    "隐藏大纲"
+                    MaterialPanel::Detail
+                };
+                cx.notify();
+            })),
+    )
+    .child(
+        Button::new("toggle-context")
+            .xsmall()
+            .outline()
+            .label("知识上下文")
+            .when(view.material_panel == MaterialPanel::Context, |b| {
+                b.primary()
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.material_panel = if this.material_panel == MaterialPanel::Context {
+                    MaterialPanel::None
                 } else {
-                    "大纲"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reader_outline = !this.reader_outline;
-                    cx.notify();
-                })),
-        )
-        .child(
-            Button::new("toggle-detail")
-                .xsmall()
-                .outline()
-                .label("详情")
-                .when(view.material_panel == MaterialPanel::Detail, |b| {
-                    b.primary()
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.material_panel = if this.material_panel == MaterialPanel::Detail {
-                        MaterialPanel::None
-                    } else {
-                        MaterialPanel::Detail
-                    };
-                    cx.notify();
-                })),
-        )
-        .child(
-            Button::new("toggle-context")
-                .xsmall()
-                .outline()
-                .label("知识上下文")
-                .when(view.material_panel == MaterialPanel::Context, |b| {
-                    b.primary()
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.material_panel = if this.material_panel == MaterialPanel::Context {
-                        MaterialPanel::None
-                    } else {
-                        MaterialPanel::Context
-                    };
-                    if this.material_panel == MaterialPanel::Context {
-                        this.reload_candidates(cx);
-                    }
-                    cx.notify();
-                })),
-        )
-        .child(
-            Button::new("material-import")
-                .xsmall()
-                .label("导入")
-                .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
-        )
-        .into_any_element()
+                    MaterialPanel::Context
+                };
+                if this.material_panel == MaterialPanel::Context {
+                    this.reload_candidates(cx);
+                }
+                cx.notify();
+            })),
+    )
+    .child(
+        Button::new("material-import")
+            .xsmall()
+            .label("导入")
+            .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
+    )
+    .into_any_element()
 }
 
 fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {

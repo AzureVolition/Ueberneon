@@ -349,6 +349,7 @@ fn model_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         ModelTab::Providers => providers_tab(view, cx),
         ModelTab::Models => models_tab(view, cx),
         ModelTab::Routing => routing_tab(view, cx),
+        ModelTab::WebSearch => websearch_tab(view, cx),
     };
 
     v_flex()
@@ -393,6 +394,7 @@ fn tab_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement 
         (ModelTab::Providers, "Providers"),
         (ModelTab::Models, "Models"),
         (ModelTab::Routing, "Task Routing"),
+        (ModelTab::WebSearch, "网页获取"),
     ];
     let mut bar = h_flex()
         .w_full()
@@ -670,6 +672,139 @@ fn models_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
 }
 
 /// 任务路由：三档，各自选一个模型（下拉），改动立即保存。
+/// 网页获取：搜索来源 + token。
+///
+/// 与模型配置同一套规矩（改动立即生效、token 不回填明文、留空 = 不修改），
+/// **但配置存另一个文件**：改这里不该连带重写 `llm.json` 里的 key。
+fn websearch_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let current = view.web_provider.clone();
+    let needs_token = view.web_needs_token();
+
+    let mut sources = h_flex().w_full().gap_2();
+    for provider in ueberneon_providers::websearch::default_providers() {
+        let name = provider.name().to_string();
+        let selected = name == current;
+        sources =
+            sources.child(
+                Button::new(SharedString::from(format!("web-provider-{name}")))
+                    .small()
+                    .outline()
+                    .label(format!(
+                        "{}（{}）",
+                        provider.label(),
+                        if provider.needs_token() {
+                            "需要 token"
+                        } else {
+                            "无需 token"
+                        }
+                    ))
+                    .toggled(selected)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_web_provider(&name, window, cx)
+                    })),
+            );
+    }
+
+    let token_row = h_flex()
+        .w_full()
+        .gap_2()
+        .items_center()
+        .child(div().w(px(96.)).text_xs().child("Token"))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(Input::new(&view.web_token_input)),
+        )
+        .child(
+            Button::new("web-token-save")
+                .small()
+                .label("保存")
+                .on_click(cx.listener(|this, _, window, cx| this.save_web_token(window, cx))),
+        )
+        .child(
+            Button::new("web-token-clear")
+                .small()
+                .outline()
+                .label("清除")
+                .on_click(cx.listener(|this, _, window, cx| this.clear_web_token(window, cx))),
+        );
+
+    let result = match &view.web_result {
+        None => div().into_any_element(),
+        Some(Ok(text)) => div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text.clone())
+            .into_any_element(),
+        Some(Err(text)) => div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(text.clone())
+            .into_any_element(),
+    };
+
+    v_flex()
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_3()
+        .child(
+            v_flex()
+                .w_full()
+                .p_3()
+                .gap_2()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .child(div().text_sm().font_semibold().child("搜索来源"))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    "概念缺依据时用它按需取一页网页。抓回来的是一片「网页快照」材料，\
+                                       原件留在 materials/originals/<id>/original.html。",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if needs_token && view.web_saved_token.is_none() {
+                                    theme.warning
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(format!(
+                                    "{} · {}",
+                                    view.web_source_label(),
+                                    view.web_token_state()
+                                )),
+                        ),
+                )
+                .child(sources)
+                .child(token_row)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "一次列 {} 条结果；token 存在 ~/.ueberneon/web-search.json（0600，不进数据库）",
+                            crate::app::websearch::RESULT_LIMIT
+                        )),
+                ),
+        )
+        .when_some(view.web_problem.clone(), |this, problem| {
+            this.child(div().text_xs().text_color(theme.danger).child(problem))
+        })
+        .child(result)
+        .into_any_element()
+}
+
 fn routing_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let busy = view.llm_busy;

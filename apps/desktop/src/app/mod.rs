@@ -433,6 +433,70 @@ pub struct ConceptRow {
     pub evidence_count: usize,
 }
 
+/// 「找依据」面板（A2）的全部状态：搜索 → 抓取 → 在快照段落里勾选 → 挂依据。
+///
+/// 抓到的页面**立刻**落成 `web_snapshot` 材料（原件在磁盘上），面板里显示的是它的
+/// 派生段落。所以中途关掉面板不会丢东西——材料还在材料库里，只是还没挂成依据。
+pub struct WebPick {
+    /// 该概念（面板标题与挂依据的目标）。
+    pub concept_id: String,
+    pub concept_title: String,
+    pub query: Entity<InputState>,
+    /// 正在搜索 / 正在抓取。
+    pub busy: bool,
+    /// 正在抓的那一条（`hits` 下标）。
+    pub pending: Option<usize>,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub hits: Vec<ueberneon_providers::WebHit>,
+    /// 抓完的快照：材料 id、标题、原网页地址、按原文顺序的段落、勾选状态。
+    pub snapshot: Option<SnapshotPick>,
+}
+
+/// 一次抓取的结果与它的勾选状态。
+pub struct SnapshotPick {
+    pub material_id: String,
+    pub title: String,
+    /// 抓取、重定向之后的地址（`SourceLocator::Html.url` 存的就是它）。
+    pub url: String,
+    pub blocks: Vec<ueberneon_domain::MaterialBlock>,
+    /// 勾选要挂成依据的块。
+    pub checked: std::collections::BTreeSet<String>,
+    /// 已经挂在该概念上的块（显示「已挂」，不重复挂）。
+    pub already: std::collections::BTreeSet<String>,
+}
+
+/// 预勾选：命中查询词最多的一段。
+///
+/// 全都没命中就**一个也不勾**——硬猜一段挂上去，比让人自己挑更糟。
+/// 查询按空白切词，大小写无关；中文没有空格，整串就是一个词。
+pub fn preselect_block(blocks: &[ueberneon_domain::MaterialBlock], query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for block in blocks {
+        let Some(text) = block.content.as_deref() else {
+            continue;
+        };
+        let lowered = text.to_lowercase();
+        let score: usize = terms.iter().map(|t| lowered.matches(t).count()).sum();
+        if score == 0 {
+            continue;
+        }
+        if best.is_none_or(|(top, _)| score > top) {
+            best = Some((score, block.id.as_str()));
+        }
+    }
+    best.map(|(_, id)| id.to_string())
+}
+
 /// A learning plan plus its derived progress.
 pub struct PlanRow {
     pub plan: ueberneon_domain::LearningPlan,
@@ -446,12 +510,15 @@ pub struct StageBlock {
     pub progress: ueberneon_storage::learning::Progress,
 }
 
-/// 设置页「模型」区的三个页签。
+/// 设置页「模型」区的页签。最后一格是网页获取：它和模型是两种 provider，
+/// 但都属于「配置一次、到处要用」的东西，放同一页比单开一页少一次跳转。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelTab {
     Providers,
     Models,
     Routing,
+    /// 网页获取：搜索 provider + token（`~/.ueberneon/web-search.json`）。
+    WebSearch,
 }
 
 /// 哪个下拉被打开了。同一时刻只允许一个（打开一个就关掉另一个）。
@@ -671,6 +738,8 @@ pub struct WorkspaceView {
     selected_evidence: Vec<ueberneon_storage::store::ConceptEvidenceRow>,
     /// 哪一行的行级菜单是打开的（存概念 id）。
     row_menu: Option<String>,
+    /// 「找依据」面板；`None` = 没打开。
+    web_pick: Option<WebPick>,
     /// 菜单弹出的窗口坐标：右键/「⋯」按下时的鼠标位置。
     row_menu_at: gpui::Point<gpui::Pixels>,
 
@@ -690,6 +759,10 @@ pub struct WorkspaceView {
     reader_pages: Vec<reader::RenderedPage>,
     /// 这组页面属于哪份材料。翻到另一份材料时不能复用页码相同的旧页。
     reader_pages_material: Option<String>,
+    /// 网页快照的段落（材料页阅读用）：属于哪份材料、按原文顺序。
+    /// 缓存是因为渲染每帧都会跑到；换材料时才重查一次。
+    snapshot_blocks: Vec<ueberneon_domain::MaterialBlock>,
+    snapshot_blocks_material: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
     /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
@@ -880,6 +953,18 @@ pub struct WorkspaceView {
     llm_api_key: Entity<InputState>,
     /// 设置页当前页签。
     llm_tab: ModelTab,
+    /// 网页获取（A2）：选中的搜索 provider、token 输入框、已保存的 token。
+    /// 输入框留空 = 不修改（与 provider 表单同一条规则），所以「已保存的」要单独记。
+    web_provider: String,
+    /// 配置文件路径注入：`None` = `$HOME/.ueberneon/web-search.json`。
+    /// UI 测试注入临时路径，否则会读到开发机上真实存在的配置。
+    web_path: Option<PathBuf>,
+    web_token_input: Entity<InputState>,
+    web_saved_token: Option<String>,
+    /// 读盘时发现的问题（坏文件 / 没有 HOME）。
+    web_problem: Option<String>,
+    /// 保存结果：只说一句话，不弹窗。
+    web_result: Option<Result<String, String>>,
     /// 覆盖层：正在新增/编辑哪种对象；`None` = 没有打开。
     llm_editor: Option<ModelEditor>,
     /// 正在编辑的对象 id；`None` = 新增。
@@ -1018,6 +1103,25 @@ impl WorkspaceView {
                 ))
         });
 
+        let web_loaded = websearch::load();
+        let web_provider = web_loaded.config.provider.clone();
+        let web_saved_token = web_loaded.config.token.clone();
+        let web_problem = web_loaded.problem.clone();
+        let web_token_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder(
+                web_saved_token
+                    .as_deref()
+                    .map(websearch::mask)
+                    .unwrap_or_else(|| {
+                        if web_provider == "brave" {
+                            "Brave 的 X-Subscription-Token".to_string()
+                        } else {
+                            "这个来源不需要 token".to_string()
+                        }
+                    }),
+            )
+        });
+
         let ui_prefs = prefs::load(&services.workspace_root);
         let shell_state = cx.new(|_| gpui_kit::component::ResizableState::default());
         let verifier_handle = services.verifier.clone();
@@ -1032,6 +1136,7 @@ impl WorkspaceView {
             rows: Vec::new(),
             selected_evidence: Vec::new(),
             row_menu: None,
+            web_pick: None,
             row_menu_at: gpui::Point::default(),
             selected: None,
             materials: Vec::new(),
@@ -1043,6 +1148,8 @@ impl WorkspaceView {
             page_task: None,
             reader_pages: Vec::new(),
             reader_pages_material: None,
+            snapshot_blocks: Vec::new(),
+            snapshot_blocks_material: None,
             outline: Vec::new(),
             outline_collapsed: ui_prefs
                 .outline_collapsed
@@ -1141,6 +1248,12 @@ impl WorkspaceView {
             translating: false,
             translate_task: None,
             llm_tab: ModelTab::Providers,
+            web_provider,
+            web_path: None,
+            web_token_input,
+            web_saved_token,
+            web_problem,
+            web_result: None,
             llm_editor: None,
             llm_edit_id: None,
             llm_model_api,
@@ -1493,6 +1606,269 @@ impl WorkspaceView {
             Err(e) => self.status = format!("不能转正式：{e}"),
         }
         self.row_menu = None;
+        cx.notify();
+    }
+
+    // ── 找依据（A2）────────────────────────────────────────────────────────
+
+    /// 打开面板。目标永远是**当前选中**的概念：面板标题写清是谁，避免挂错对象。
+    pub(crate) fn open_web_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            self.status = "先选一个概念，再去找依据".into();
+            cx.notify();
+            return;
+        };
+        let concept_id = row.concept.id.clone();
+        let concept_title = row.concept.title.clone();
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(format!("{concept_title} 是什么")));
+        self.web_pick = Some(WebPick {
+            concept_id,
+            concept_title,
+            query,
+            busy: false,
+            pending: None,
+            message: None,
+            error: None,
+            hits: Vec::new(),
+            snapshot: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_web_pick(&mut self, cx: &mut Context<Self>) {
+        self.web_pick = None;
+        cx.notify();
+    }
+
+    /// 搜一次。搜索与抓取都跑在后台线程 + 自建 runtime 上（见 [`websearch`]）。
+    pub(crate) fn run_web_search(&mut self, cx: &mut Context<Self>) {
+        let Some(pick) = self.web_pick.as_ref() else {
+            return;
+        };
+        if pick.busy {
+            return;
+        }
+        let query = pick.query.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let provider = self.web_provider.clone();
+        let token = self.web_saved_token.clone();
+        let label = self.web_source_label();
+        let missing_token = self.web_needs_token() && token.is_none();
+        if let Some(pick) = self.web_pick.as_mut() {
+            pick.hits.clear();
+            pick.snapshot = None;
+            pick.pending = None;
+            pick.error = None;
+            if missing_token {
+                pick.error = Some(format!(
+                    "{label} 需要 token，先到设置 → 模型 → 网页获取里填一个"
+                ));
+            } else {
+                pick.busy = true;
+                pick.message = Some(format!("正在用 {label} 搜索「{query}」…"));
+            }
+        }
+        cx.notify();
+        if missing_token {
+            return;
+        }
+
+        let searched = query.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    websearch::search(&provider, token.as_deref(), &searched)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(pick) = this.web_pick.as_mut() else {
+                    return;
+                };
+                pick.busy = false;
+                match outcome {
+                    Ok(hits) if hits.is_empty() => {
+                        pick.message = Some(format!("「{query}」没有结果，换个说法试试"));
+                    }
+                    Ok(hits) => {
+                        pick.message = Some(format!("{} 条结果，选一条取回来", hits.len()));
+                        pick.hits = hits;
+                    }
+                    Err(e) => {
+                        pick.message = None;
+                        pick.error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 把第 `ix` 条结果抓回来：落成 `web_snapshot` 材料 → 列出段落 → 预勾选最相关的一段。
+    pub(crate) fn fetch_web_hit(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(pick) = self.web_pick.as_ref() else {
+            return;
+        };
+        if pick.busy {
+            return;
+        }
+        let Some(hit) = pick.hits.get(ix).cloned() else {
+            return;
+        };
+        let concept_id = pick.concept_id.clone();
+        let query = pick.query.read(cx).value().to_string();
+        let service = self.material.clone();
+        let knowledge = self.knowledge.clone();
+        if let Some(pick) = self.web_pick.as_mut() {
+            pick.busy = true;
+            pick.pending = Some(ix);
+            pick.error = None;
+            pick.message = Some(format!("正在取回「{}」…", hit.title));
+        }
+        cx.notify();
+
+        let hit_title = hit.title.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let page = websearch::fetch(&hit.url)?;
+                    let report = service
+                        .import_web_snapshot(&page.bytes, &page.final_url, Some(&hit_title))
+                        .map_err(|e| e.to_string())?;
+                    let blocks = service
+                        .blocks(&report.material.id)
+                        .map_err(|e| e.to_string())?;
+                    let warnings = report.warnings.clone();
+                    Ok::<_, String>((
+                        report.material.id,
+                        report.material.title,
+                        page.final_url,
+                        blocks,
+                        warnings,
+                        report.reused,
+                    ))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reload_materials(cx);
+                let Some(pick) = this.web_pick.as_mut() else {
+                    return;
+                };
+                pick.busy = false;
+                pick.pending = None;
+                match outcome {
+                    Ok((material_id, title, url, blocks, warnings, reused)) => {
+                        let already: std::collections::BTreeSet<String> = knowledge
+                            .concept_evidence(&concept_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|row| row.block_id)
+                            .collect();
+                        let mut checked = std::collections::BTreeSet::new();
+                        if let Some(block) = preselect_block(&blocks, &query) {
+                            if !already.contains(&block) {
+                                checked.insert(block);
+                            }
+                        }
+                        let mut message = if reused {
+                            format!("这份网页之前取过（{} 段），直接复用", blocks.len())
+                        } else {
+                            format!("已存成网页快照材料（{} 段）", blocks.len())
+                        };
+                        if let Some(warning) = warnings.first() {
+                            message = format!("{message}；{warning}");
+                        }
+                        pick.message = Some(message);
+                        pick.snapshot = Some(SnapshotPick {
+                            material_id,
+                            title,
+                            url,
+                            blocks,
+                            checked,
+                            already,
+                        });
+                    }
+                    Err(e) => {
+                        pick.message = None;
+                        pick.error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 勾 / 取消勾一段。
+    pub(crate) fn toggle_web_pick_block(&mut self, block_id: &str, cx: &mut Context<Self>) {
+        let Some(pick) = self.web_pick.as_mut() else {
+            return;
+        };
+        let Some(snapshot) = pick.snapshot.as_mut() else {
+            return;
+        };
+        if snapshot.already.contains(block_id) {
+            return;
+        }
+        if !snapshot.checked.remove(block_id) {
+            snapshot.checked.insert(block_id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// 把勾选的段落挂成该概念的依据。一次挂多条，全部或部分成功都如实报数。
+    pub(crate) fn hang_picked_evidence(&mut self, cx: &mut Context<Self>) {
+        let Some(pick) = self.web_pick.as_ref() else {
+            return;
+        };
+        let concept_id = pick.concept_id.clone();
+        let ids: Vec<String> = pick
+            .snapshot
+            .as_ref()
+            .map(|s| s.checked.iter().cloned().collect())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        let mut hung = 0usize;
+        let mut last_error = None;
+        for id in &ids {
+            match self.knowledge.add_concept_evidence(&concept_id, id) {
+                Ok(()) => hung += 1,
+                Err(e) => last_error = Some(e.to_string()),
+            }
+        }
+
+        // 依据数只改这一行，不整表重载：重载会重新 load_into_editor，
+        // 把用户还没保存的正文草稿冲掉。
+        if let Some(ix) = self.rows.iter().position(|r| r.concept.id == concept_id) {
+            if let Ok(counts) = self.knowledge.concept_evidence_counts() {
+                self.rows[ix].evidence_count = counts.get(&concept_id).copied().unwrap_or(0);
+            }
+        }
+        self.selected_evidence = self
+            .knowledge
+            .concept_evidence(&concept_id)
+            .unwrap_or_default();
+
+        let title = self
+            .rows
+            .iter()
+            .find(|r| r.concept.id == concept_id)
+            .map(|r| r.concept.title.clone())
+            .unwrap_or_else(|| "该概念".to_string());
+        self.status = match last_error {
+            Some(e) if hung == 0 => format!("挂依据失败：{e}"),
+            Some(e) => format!("已挂 {hung} 条依据，另有失败：{e}"),
+            None => format!(
+                "「{title}」已挂 {hung} 条依据（共 {} 条）",
+                self.selected_evidence.len()
+            ),
+        };
+        self.web_pick = None;
         cx.notify();
     }
 
@@ -4401,6 +4777,117 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    // ── 网页获取（A2）──────────────────────────────────────────────────────
+
+    /// 当前搜索来源给人看的名字。
+    pub(crate) fn web_source_label(&self) -> String {
+        ueberneon_providers::websearch::resolve(&self.web_provider)
+            .map(|p| p.label().to_string())
+            .unwrap_or_else(|| format!("{}（未知来源）", self.web_provider))
+    }
+
+    /// 当前来源要不要 token。
+    pub(crate) fn web_needs_token(&self) -> bool {
+        ueberneon_providers::websearch::resolve(&self.web_provider)
+            .map(|p| p.needs_token())
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn web_token_state(&self) -> &'static str {
+        match &self.web_saved_token {
+            Some(_) => "有 token",
+            None => "无 token",
+        }
+    }
+
+    /// 换搜索来源：立刻写盘（与模型配置「改动立即生效」一致，没有保存按钮）。
+    pub(crate) fn set_web_provider(
+        &mut self,
+        provider: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.web_provider == provider {
+            return;
+        }
+        self.web_provider = provider.to_string();
+        self.refresh_web_token_input(window, cx);
+        self.persist_web_config(cx);
+    }
+
+    /// 保存 token。**留空 = 不修改**：输入框不回填明文，所以空串只能是「没动它」。
+    pub(crate) fn save_web_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.web_token_input.read(cx).value().trim().to_string();
+        if !typed.is_empty() {
+            self.web_saved_token = Some(typed);
+        }
+        self.refresh_web_token_input(window, cx);
+        self.persist_web_config(cx);
+    }
+
+    /// 清掉 token（换机器、换 key、不想再留着的时候）。
+    pub(crate) fn clear_web_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.web_saved_token = None;
+        self.refresh_web_token_input(window, cx);
+        self.persist_web_config(cx);
+    }
+
+    fn refresh_web_token_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match &self.web_saved_token {
+            Some(token) => websearch::mask(token),
+            None if self.web_needs_token() => {
+                "这个来源的 token（如 Brave 的 X-Subscription-Token）".to_string()
+            }
+            None => "这个来源不需要 token".to_string(),
+        };
+        self.web_token_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.set_placeholder(placeholder, window, cx);
+        });
+    }
+
+    fn web_config_path(&self) -> Result<PathBuf, String> {
+        match &self.web_path {
+            Some(path) => Ok(path.clone()),
+            None => websearch::save_path(),
+        }
+    }
+
+    /// 重新读盘（测试注入路径之后用）。
+    pub(crate) fn reload_web_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let loaded = match &self.web_path {
+            Some(path) => websearch::load_at(Some(path)),
+            None => websearch::load(),
+        };
+        self.web_provider = loaded.config.provider;
+        self.web_saved_token = loaded.config.token;
+        self.web_problem = loaded.problem;
+        self.refresh_web_token_input(window, cx);
+        cx.notify();
+    }
+
+    fn persist_web_config(&mut self, cx: &mut Context<Self>) {
+        let config = websearch::WebConfig {
+            provider: self.web_provider.clone(),
+            token: self.web_saved_token.clone(),
+        };
+        match self
+            .web_config_path()
+            .and_then(|path| websearch::save_at(&path, &config))
+        {
+            Ok(()) => {
+                self.web_problem = None;
+                self.web_result = Some(Ok(format!(
+                    "已保存：{}（{}）",
+                    self.web_source_label(),
+                    self.web_token_state()
+                )));
+            }
+            Err(e) => self.web_result = Some(Err(e)),
+        }
+        cx.notify();
+    }
+
     /// 打开 provider 编辑器（`id` 为 `None` 表示新增）。
     pub(crate) fn open_provider_editor(
         &mut self,
@@ -5842,8 +6329,103 @@ impl WorkspaceView {
     }
 
     /// The reader: a small stack of pages you can drag-select across.
+    /// 网页快照的阅读视图：按原文顺序列段落，段号在左。
+    ///
+    /// 这是**派生文本**，不是排版还原（`HtmlParser` 只留文字与段落顺序）。
+    /// 原件永远是权威：`materials/originals/<id>/original.html`。
+    fn snapshot_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(row) = self.current_material.and_then(|ix| self.materials.get(ix)) else {
+            return div().into_any_element();
+        };
+        let material_id = row.material.id.clone();
+        let title = row.material.title.clone();
+        if self.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
+            self.snapshot_blocks = self.material.blocks(&material_id).unwrap_or_default();
+            self.snapshot_blocks_material = Some(material_id.clone());
+        }
+
+        let mut list = v_flex().w_full().px_4().py_3().gap_1();
+        if self.snapshot_blocks.is_empty() {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child("这份快照没有解析到正文：页面可能需要登录，或由脚本渲染。"),
+            );
+        }
+        for block in &self.snapshot_blocks {
+            let text = block.content.clone().unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let is_heading = block.block_type == "heading";
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .py_0p5()
+                    .items_start()
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}", block.block_order + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_sm()
+                            .when(is_heading, |this| this.font_semibold())
+                            .child(text),
+                    ),
+            );
+        }
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_xs().font_semibold().child(title))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("快照正文（派生文本，不含排版）"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("snapshot-blocks")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .into_any_element()
+    }
+
     fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+
+        // 网页快照不是 PDF：走自己的段落视图，不进 PDF 渲染管线
+        // （进去只会得到一句「这份材料还没有可显示的页面」）。
+        if self
+            .current_material
+            .and_then(|ix| self.materials.get(ix))
+            .is_some_and(|row| row.material.material_type == "web_snapshot")
+        {
+            return self.snapshot_view(cx);
+        }
 
         if let Some(err) = &self.pdf_error {
             return v_flex()
@@ -6766,6 +7348,135 @@ mod ui_tests {
     /// A real `WorkspaceView` over a throwaway workspace, in a test window.
     ///
     /// GPUI's `TestAppContext` supplies a mock platform, so no display is needed.
+    fn block(id: &str, text: &str, order: i64) -> ueberneon_domain::MaterialBlock {
+        ueberneon_domain::MaterialBlock {
+            id: id.to_string(),
+            processing_run_id: "run-test".to_string(),
+            block_type: "paragraph".to_string(),
+            content: Some(text.to_string()),
+            locator_json: "{}".to_string(),
+            block_order: order,
+        }
+    }
+
+    /// 预勾选只挑命中最多的那一段；没命中就一个也不勾（硬猜比空着更糟）。
+    #[test]
+    fn preselection_takes_the_paragraph_that_matches_the_query() {
+        let blocks = vec![
+            block("b1", "Home | About | Contact", 0),
+            block(
+                "b2",
+                "A vector space over a field is a set closed under addition",
+                1,
+            ),
+            block("b3", "线性代数研究向量空间与线性映射", 2),
+        ];
+        assert_eq!(
+            preselect_block(&blocks, "vector space").as_deref(),
+            Some("b2")
+        );
+        assert_eq!(preselect_block(&blocks, "向量空间").as_deref(), Some("b3"));
+        assert_eq!(preselect_block(&blocks, ""), None, "空查询不猜");
+        assert_eq!(preselect_block(&blocks, "量子场论"), None, "没命中就不勾");
+    }
+
+    /// 网页获取的配置：换来源立刻写盘，token 只写进文件、不回填到输入框。
+    #[test]
+    fn the_web_search_settings_are_persisted_to_their_own_file() {
+        let (mut cx, handle, root) = ui("web-search-save");
+        let path = root.join("web-search.json");
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.web_path = Some(path.clone());
+                view.reload_web_config(window, cx);
+                assert_eq!(view.web_provider, "duckduckgo", "没有文件时是默认来源");
+
+                view.set_web_provider("brave", window, cx);
+                view.web_token_input.update(cx, |state, cx| {
+                    state.set_value("bsk-abcdefgh1234", window, cx)
+                });
+                view.save_web_token(window, cx);
+            })
+            .unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"brave\""), "{raw}");
+        assert!(
+            raw.contains("bsk-abcdefgh1234"),
+            "token 要真的写进文件：{raw}"
+        );
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.reload_web_config(window, cx);
+                assert_eq!(view.web_provider, "brave");
+                assert_eq!(view.web_saved_token.as_deref(), Some("bsk-abcdefgh1234"));
+                assert_eq!(
+                    view.web_token_input.read(cx).value().to_string(),
+                    "",
+                    "token 输入框不回填明文"
+                );
+
+                view.clear_web_token(window, cx);
+            })
+            .unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !raw.contains("bsk-abcdefgh1234"),
+            "清除之后文件里不能还有：{raw}"
+        );
+    }
+
+    /// 网页快照在材料页走段落视图，不进 PDF 管线（那里只会说「没有可显示的页面」）。
+    #[test]
+    fn a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages() {
+        let (mut cx, handle, _root) = ui("web-snapshot-read");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let report = view
+                    .material
+                    .import_web_snapshot(
+                        b"<html><body><h1>Vector space</h1>\
+                          <p>A vector space is a set closed under addition.</p></body></html>",
+                        "https://example.com/vector-space",
+                        Some("Vector space - example"),
+                    )
+                    .expect("网页快照导入应当成功");
+                view.reload_materials(cx);
+
+                let ix = view
+                    .materials
+                    .iter()
+                    .position(|m| m.material.id == report.material.id)
+                    .expect("新材料要出现在材料库里");
+                view.current_material = Some(ix);
+                assert_eq!(view.materials[ix].material.material_type, "web_snapshot");
+                assert_eq!(view.materials[ix].pages, 0, "网页没有「页」");
+
+                let _ = view.snapshot_view(cx);
+                assert!(
+                    view.pdf_error.is_none(),
+                    "网页快照不该被当成 PDF 渲染：{:?}",
+                    view.pdf_error
+                );
+                assert!(
+                    view.snapshot_blocks.len() >= 2,
+                    "标题与段落都要在：{:?}",
+                    view.snapshot_blocks.len()
+                );
+                let text: String = view
+                    .snapshot_blocks
+                    .iter()
+                    .filter_map(|b| b.content.clone())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(text.contains("Vector space"), "{text}");
+                assert!(text.contains("closed under addition"), "{text}");
+            })
+            .unwrap();
+    }
+
     fn ui(label: &str) -> Ui {
         let mut cx = gpui::TestAppContext::single();
         let dir = std::env::temp_dir().join(format!(

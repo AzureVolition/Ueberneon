@@ -172,6 +172,39 @@ pub fn fetch(url: &str) -> Result<FetchedPage, String> {
     run(async move { websearch::fetch::fetch_page(&url).await })
 }
 
+/// 用系统默认浏览器打开一个 http(s) 地址。
+///
+/// 逃生口的一半：派生文本永远不是唯一路径，抓回来的页面必须能回到原网页。
+/// 只放行 http(s)——这是「打开网页」，不是「执行任意参数」。
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("只支持 http(s) 地址，收到：{url}"));
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开浏览器失败：{e}"))
+}
+
 /// 建一个 current-thread runtime 跑完 `fut`，带超时。
 ///
 /// 错误一律转成一句能给人看的中文：界面只负责显示，不再解释 HTTP。
@@ -285,6 +318,13 @@ mod tests {
             err.contains("未知的搜索来源"),
             "错误里要说清是哪个来源：{err}"
         );
+    }
+
+    #[test]
+    fn only_http_urls_can_be_opened_in_a_browser() {
+        // 不真的拉起浏览器：只验拒绝分支（非法地址必须在 spawn 之前就报错）。
+        assert!(open_in_browser("file:///etc/passwd").is_err());
+        assert!(open_in_browser("javascript:alert(1)").is_err());
     }
 
     #[test]
