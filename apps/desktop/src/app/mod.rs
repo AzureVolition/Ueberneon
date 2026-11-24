@@ -2941,6 +2941,24 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 状态栏里「当前：…」该写什么。
+    ///
+    /// 只按**当前页面**判断，不做跨页兜底：在对话页就不该声称「当前：某份材料」。
+    pub(crate) fn status_context(&self) -> Option<String> {
+        match self.page {
+            WorkspacePage::Learning => self
+                .open_plan
+                .and_then(|ix| self.plans.get(ix))
+                .map(|p| p.plan.title.clone()),
+            WorkspacePage::Materials => self
+                .current_material
+                .and_then(|ix| self.materials.get(ix))
+                .map(|m| m.material.title.clone()),
+            WorkspacePage::Knowledge => self.selected_row().map(|r| r.concept.title.clone()),
+            _ => None,
+        }
+    }
+
     /// 当前对话是否正在等回答（状态栏、Agent 面板、按钮禁用都用它）。
     pub(crate) fn chat_busy(&self) -> bool {
         self.chat().is_some_and(|c| c.asking)
@@ -7873,6 +7891,39 @@ mod ui_tests {
                     1,
                     "切回来消息还在"
                 );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 状态栏的「当前：…」只承认你正在看的那个东西。
+    ///
+    /// bug 形状：启动时 `current_material` 被设成 `Some(0)`，而老逻辑不看你
+    /// 在哪一页就兜底到材料，于是在对话页显示「当前：园林设计」——用户看到的
+    /// 那句莫名其妙的话就是它。
+    #[test]
+    fn the_status_bar_only_names_what_you_are_actually_looking_at() {
+        let (mut cx, handle, dir) = ui("status-context");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(
+                    view.status_context(),
+                    None,
+                    "在对话页不该声称「当前：某份材料」"
+                );
+
+                // 知识页：当前概念
+                view.new_concept.update(cx, |state, cx| {
+                    state.set_value("向量空间", window, cx);
+                });
+                view.create_concept(window, cx);
+                view.go_to(WorkspacePage::Knowledge, window, cx);
+                assert_eq!(view.status_context().as_deref(), Some("向量空间"));
+
+                // 材料页：当前材料（没有材料时就是 None，不编一个）
+                view.go_to(WorkspacePage::Materials, window, cx);
+                assert_eq!(view.status_context(), None, "没有材料就不该有「当前」");
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);

@@ -24,16 +24,11 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
     .map(|(_, label)| *label)
     .collect();
 
-    let context = view
-        .open_plan
-        .and_then(|ix| view.plans.get(ix))
-        .map(|p| p.plan.title.clone())
-        .or_else(|| {
-            view.current_material
-                .and_then(|ix| view.materials.get(ix))
-                .map(|m| m.material.title.clone())
-        })
-        .or_else(|| view.selected_row().map(|r| r.concept.title.clone()));
+    // 「当前」说的是**你正在看的那个东西**，不是你库里恰好排第一的东西。
+    // 早先这里是 plan → material → concept 一路兜底，而 `current_material`
+    // 在启动时被设成 `Some(0)`，于是在对话页也会显示第一份材料的标题
+    // （用户看到过一句莫名其妙的「当前：园林设计」）。
+    let context = view.status_context();
 
     h_flex()
         .w_full()
