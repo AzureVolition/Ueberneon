@@ -496,9 +496,6 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
-    /// 这一轮真正发出去/收回来的东西。只有**本次运行**产生的回答才有；从库里
-    /// 读回来的历史没有（那些请求已经不存在了）。
-    pub trace: Option<std::sync::Arc<agent_loop::ChatTrace>>,
 }
 
 /// 一个对话页签的状态。
@@ -3077,18 +3074,33 @@ impl WorkspaceView {
         true
     }
 
-    /// 从库里读某个会话的历史。
-    fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
+    /// 从库里读某个会话的全部消息（含轨迹行）。
+    fn session_messages(
+        &self,
+        session_id: &str,
+    ) -> Vec<ueberneon_storage::store::ChatMessageRecord> {
         self.material
             .store()
             .messages(session_id)
             .unwrap_or_default()
+    }
+
+    /// 对话视图要的那部分：只留人看的问答。
+    ///
+    /// 过滤规则：`user` 全留；`assistant` 只留**没有工具调用**的那条（工具中间的
+    /// assistant 轮是过程，不是回答）；`tool` 行一律不进对话。
+    fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
+        self.session_messages(session_id)
             .into_iter()
+            .filter(|m| match m.role.as_str() {
+                "user" => true,
+                "assistant" => m.tool_calls_json.is_none(),
+                _ => false,
+            })
             .map(|m| RenderedTurn {
                 role: m.role.clone(),
                 content: m.content,
                 citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
-                trace: None,
             })
             .collect()
     }
@@ -3118,6 +3130,15 @@ impl WorkspaceView {
             return;
         }
         self.new_chat_tab(window, cx);
+    }
+
+    /// 从库里重读某个会话的对话（回答落地之后调用：库里是唯一真相）。
+    fn reload_chat(&mut self, session_id: &str) {
+        let history = self.chat_history(session_id);
+        if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+            chat.messages = history;
+            chat.context_turn = None;
+        }
     }
 
     /// 开一个新对话：新会话 + 新页签 + 切过去。输入框是空的。
@@ -3186,7 +3207,6 @@ impl WorkspaceView {
                 role: "user".into(),
                 content: question.clone(),
                 citations: Vec::new(),
-                trace: None,
             });
         }
         // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
@@ -3232,8 +3252,25 @@ impl WorkspaceView {
                         input,
                     ))?;
                     // 成功之后才落库，失败的对话不留痕。
+                    // 过程与「模型真正收到的输入」一起写：轨迹读库，不靠内存。
                     if let Some(session) = &session {
-                        let _ = chat::save_turn(&store, session, &question, &run.reply);
+                        let input_prompt = run
+                            .trace
+                            .input
+                            .iter()
+                            .filter(|m| m.role == llm::Role::User)
+                            .filter_map(|m| m.content.as_deref())
+                            .last();
+                        let _ = chat::save_exchange(
+                            &store,
+                            session,
+                            &question,
+                            &run.reply,
+                            &run.trace.process,
+                            input_prompt,
+                        );
+                        // 页签标题回写：不然库里一排「新对话」。
+                        let _ = store.rename_session(session, &truncate(&question, 60));
                     }
                     Ok::<_, anyhow::Error>(run)
                 })
@@ -3255,7 +3292,9 @@ impl WorkspaceView {
                                 run.reply.used_all_sources
                             )
                         };
-                        this.apply_reply(&asked_in, run);
+                        // 对话与轨迹都从库里读：`save_exchange` 刚写完，
+                        // 内存里不再留第二份。
+                        this.reload_chat(&asked_in);
                     }
                     Err(e) => {
                         // Roll back the optimistic user turn so the transcript
@@ -3271,17 +3310,6 @@ impl WorkspaceView {
         });
         if let Some(chat) = self.chat_tabs.get_mut(&session_id) {
             chat.task = Some(task);
-        }
-    }
-
-    fn apply_reply(&mut self, session_id: &str, run: agent_loop::RunResult) {
-        if let Some(chat) = self.chat_tabs.get_mut(session_id) {
-            chat.messages.push(RenderedTurn {
-                role: "assistant".into(),
-                content: run.reply.answer,
-                citations: run.reply.cited,
-                trace: Some(std::sync::Arc::new(run.trace)),
-            });
         }
     }
 
@@ -5674,24 +5702,21 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// 上下文视图：这一轮真正发出去 / 收回来的东西。
+    /// 上下文视图：一整个会话的轨迹，**全部从库里读**。
     ///
-    /// 它**替换**对话区，而不是叠在回答下面——用户要的是"切过去看一眼",
-    /// 不是让对话越滚越长。默认看最近一轮；有记录才轮得到上一轮/下一轮。
+    /// 样式是轨迹时间线：一轮一块，块里按顺序列出
+    /// 输入（模型真正收到的那段）→ 思考 → 工具调用（参数/返回）→ 回答。
     fn chat_context_view(
+        &self,
         context_turn: Option<usize>,
-        messages: &[RenderedTurn],
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // 有过程记录的轮次（只有本次运行产生的回答才有）。
-        let turns: Vec<usize> = messages
-            .iter()
-            .enumerate()
-            .filter(|(_, turn)| turn.trace.is_some())
-            .map(|(ix, _)| ix)
-            .collect();
-        if turns.is_empty() {
+        let Some(session_id) = self.active_chat.clone() else {
+            return div().into_any_element();
+        };
+        let rounds = chat_rounds(&self.session_messages(&session_id));
+        if rounds.is_empty() {
             return v_flex()
                 .size_full()
                 .items_center()
@@ -5702,28 +5727,20 @@ impl WorkspaceView {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("这个对话还没有可看的过程记录"),
+                        .child("这个对话还没有轨迹"),
                 )
                 .child(div().text_xs().text_color(theme.text_muted()).child(
-                    "「上下文」记录的是每一轮真正发给模型的东西：思考、工具调用、输入。\
-                         从库里读回来的旧对话没有这些（那些请求已经不存在了）。",
+                    "轨迹存在消息表里（思考 / 工具调用 / 模型收到的输入），\
+                     发出第一条提问之后就能在这里回放。",
                 ))
                 .into_any_element();
         }
 
-        let current = pick_context_turn(context_turn, &turns).expect("turns 非空");
-        let position = turns.iter().position(|ix| *ix == current).unwrap_or(0);
-        let trace = messages[current].trace.clone().expect("turns 里都有 trace");
-        // 这一轮的提问：往前找最近的一条 user 消息。
-        let question = messages[..current]
-            .iter()
-            .rev()
-            .find(|turn| turn.role == "user")
-            .map(|turn| truncate(&turn.content, 60))
-            .unwrap_or_else(|| "（没有提问）".to_string());
-
-        let prev = position.checked_sub(1).and_then(|i| turns.get(i)).copied();
-        let next = turns.get(position + 1).copied();
+        let current = pick_context_turn(context_turn, &(0..rounds.len()).collect::<Vec<_>>())
+            .unwrap_or(rounds.len() - 1);
+        let round = &rounds[current];
+        let prev = current.checked_sub(1);
+        let next = (current + 1 < rounds.len()).then_some(current + 1);
 
         v_flex()
             .flex_1()
@@ -5741,11 +5758,10 @@ impl WorkspaceView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "第 {} / {} 轮 · {} 次工具调用 · {} 条来源",
-                                position + 1,
-                                turns.len(),
-                                trace.tool_calls(),
-                                trace.source_count()
+                                "第 {} / {} 轮 · {} 次工具调用",
+                                current + 1,
+                                rounds.len(),
+                                round.tool_calls
                             )),
                     )
                     .child(
@@ -5753,7 +5769,7 @@ impl WorkspaceView {
                             .flex_1()
                             .min_w(px(0.))
                             .text_xs()
-                            .child(format!("问：{question}")),
+                            .child(format!("问：{}", round.question)),
                     )
                     .child(
                         Button::new("chat-context-prev")
@@ -5804,12 +5820,12 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(trace_body(&trace, theme)),
+                    .child(trace_timeline(round, theme)),
             )
             .into_any_element()
     }
 
-    /// Conversation view. Answers show citation chips that jump to the source.
+    /// Conversation view. Answers show citation chips that jump to the source.    /// Conversation view. Answers show citation chips that jump to the source.
     fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // 没有激活对话时给一句「点左边新建」，而不是 panic 或空白。
@@ -6027,7 +6043,7 @@ impl WorkspaceView {
                 )
             })
             .when(pane == ChatPane::Context, |this| {
-                this.child(Self::chat_context_view(context_turn, &messages, &theme, cx))
+                this.child(self.chat_context_view(context_turn, &theme, cx))
             })
             .into_any_element()
     }
@@ -7376,28 +7392,123 @@ fn pick_context_turn(requested: Option<usize>, turns: &[usize]) -> Option<usize>
     }
 }
 
-/// 「过程与上下文」展开后的内容。
+/// 轨迹里的一步。
+enum TraceStep {
+    /// 模型真正收到的输入（含【来源】）。
+    Input(String),
+    /// 模型的思考。
+    Thinking(String),
+    /// 一次工具调用：名称、参数、返回。
+    Tool {
+        name: String,
+        arguments: String,
+        result: String,
+    },
+    /// 最终回答。
+    Answer(String),
+}
+
+/// 一轮：提问 + 它的步骤。
+struct TraceRound {
+    question: String,
+    tool_calls: usize,
+    steps: Vec<TraceStep>,
+}
+
+/// 把库里一个会话的消息分组为「一轮一块」。
 ///
-/// 三段：思考 / 工具调用 / 发给模型的输入。长文本截断并标注——这里是为了看清
-/// 发生了什么，不是全文阅读器（原文在材料里）。
-fn trace_body(trace: &agent_loop::ChatTrace, theme: &gpui_kit::component::Theme) -> AnyElement {
+/// 分组规则：遇到 `user` 开始新的一轮；`input`（模型收到的输入）、`assistant`、
+/// `tool` 都归到当前轮。`tool` 结果按 `tool_call_id` 配回它那次调用。
+fn chat_rounds(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<TraceRound> {
+    let mut rounds: Vec<TraceRound> = Vec::new();
+    for msg in messages {
+        if msg.role == "user" {
+            rounds.push(TraceRound {
+                question: truncate(&msg.content, 60),
+                tool_calls: 0,
+                steps: Vec::new(),
+            });
+            continue;
+        }
+        let Some(round) = rounds.last_mut() else {
+            continue;
+        };
+        match msg.role.as_str() {
+            "input" => round.steps.push(TraceStep::Input(msg.content.clone())),
+            "assistant" => {
+                if let Some(reasoning) = msg.reasoning.as_deref()
+                    && !reasoning.trim().is_empty()
+                {
+                    round.steps.push(TraceStep::Thinking(reasoning.to_string()));
+                }
+                let calls: Vec<llm::ToolCall> = msg
+                    .tool_calls_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .unwrap_or_default();
+                if calls.is_empty() {
+                    if !msg.content.trim().is_empty() {
+                        round.steps.push(TraceStep::Answer(msg.content.clone()));
+                    }
+                    continue;
+                }
+                for call in calls {
+                    round.tool_calls += 1;
+                    let result = messages
+                        .iter()
+                        .find(|m| {
+                            m.role == "tool" && m.tool_call_id.as_deref() == Some(call.id.as_str())
+                        })
+                        .map(|m| m.content.clone())
+                        .unwrap_or_else(|| "（没有返回）".to_string());
+                    round.steps.push(TraceStep::Tool {
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                        result,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    rounds
+}
+
+/// 一轮的轨迹时间线：左侧一条竖线，每一步一个点。
+fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> AnyElement {
     const CAP: usize = 4000;
-    let mut body = v_flex()
+    let mut column = v_flex()
         .w_full()
         .gap_2()
-        .p_2()
-        .rounded(px(6.))
-        .bg(theme.sidebar)
-        .border_1()
+        .pl_3()
+        .border_l_1()
         .border_color(theme.border);
 
-    let block = |label: String, text: String, theme: &gpui_kit::component::Theme| {
-        let (text, cut) = if text.chars().count() > CAP {
-            (truncate(&text, CAP), true)
-        } else {
-            (text, false)
+    for step in &round.steps {
+        let (label, body, mono) = match step {
+            TraceStep::Input(text) => ("输入 · 模型收到的", text.clone(), true),
+            TraceStep::Thinking(text) => ("思考", text.clone(), false),
+            TraceStep::Tool {
+                name,
+                arguments,
+                result,
+            } => (
+                "工具调用",
+                format!(
+                    "{name}
+参数：{arguments}
+返回：{result}"
+                ),
+                true,
+            ),
+            TraceStep::Answer(text) => ("回答", text.clone(), false),
         };
-        v_flex()
+        let (body, cut) = if body.chars().count() > CAP {
+            (truncate(&body, CAP), true)
+        } else {
+            (body, false)
+        };
+        let mut block = v_flex()
             .w_full()
             .gap_0p5()
             .child(
@@ -7407,94 +7518,32 @@ fn trace_body(trace: &agent_loop::ChatTrace, theme: &gpui_kit::component::Theme)
                     .text_color(theme.text_muted())
                     .child(label),
             )
-            .child(div().text_xs().child(text))
-            .when(cut, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(format!("（已截断到 {CAP} 字）")),
-                )
-            })
-            .into_any_element()
-    };
-
-    // 1. 思考
-    let mut sections = 0usize;
-    let mut thinking = 0;
-    for msg in &trace.process {
-        if msg.role == llm::Role::Assistant
-            && let Some(reasoning) = msg.reasoning_content.as_deref()
-            && !reasoning.trim().is_empty()
-        {
-            thinking += 1;
-            sections += 1;
-            body = body.child(block(
-                format!("思考 {thinking}"),
-                reasoning.to_string(),
-                theme,
-            ));
+            .child(
+                div()
+                    .text_xs()
+                    .when(mono, |this| this.font_family("Menlo"))
+                    .child(body),
+            );
+        if cut {
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(format!("（已截断到 {CAP} 字）")),
+            );
         }
+        column = column.child(block);
     }
 
-    // 2. 工具调用（参数 + 返回）
-    for msg in &trace.process {
-        for call in &msg.tool_calls {
-            let result = trace
-                .process
-                .iter()
-                .find(|m| {
-                    m.role == llm::Role::Tool && m.tool_call_id.as_deref() == Some(call.id.as_str())
-                })
-                .and_then(|m| m.content.clone())
-                .unwrap_or_else(|| "（没有返回）".to_string());
-            sections += 1;
-            body = body.child(block(
-                format!("工具调用 · {}", call.name),
-                format!(
-                    "参数：{}\n返回：{result}",
-                    if call.arguments.trim().is_empty() {
-                        "（无）"
-                    } else {
-                        call.arguments.as_str()
-                    }
-                ),
-                theme,
-            ));
-        }
-    }
-
-    // 3. 发给模型的输入（system / 历史 / 带来源的提问）
-    for (ix, msg) in trace.input.iter().enumerate() {
-        let label = match msg.role {
-            llm::Role::System => "输入 · 系统提示".to_string(),
-            llm::Role::User if ix + 1 == trace.input.len() => {
-                "输入 · 提问（含【来源】）".to_string()
-            }
-            llm::Role::User => "输入 · 历史提问".to_string(),
-            llm::Role::Assistant => "输入 · 历史回答".to_string(),
-            llm::Role::Tool => "输入 · 工具结果".to_string(),
-        };
-        sections += 1;
-        body = body.child(block(label, msg.content.clone().unwrap_or_default(), theme));
-    }
-
-    if sections == 0 {
-        body = body.child(
+    if round.steps.is_empty() {
+        column = column.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child("这一轮没有留下过程记录"),
         );
     }
-
-    div()
-        .id("chat-trace-body")
-        .w_full()
-        .max_h(px(360.))
-        .overflow_y_scroll()
-        .child(body)
-        .into_any_element()
+    column.into_any_element()
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -8211,7 +8260,6 @@ mod ui_tests {
                         role: "user".into(),
                         content: "第一个对话".into(),
                         citations: Vec::new(),
-                        trace: None,
                     });
 
                 view.new_chat_tab(window, cx);
@@ -8245,6 +8293,63 @@ mod ui_tests {
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 轨迹分组：一轮一块，工具结果按 `tool_call_id` 配回它那次调用。
+    ///
+    /// 纯函数：喂几条库里形状的记录，验分组与配对——这是「读库的轨迹」最容易被
+    /// 做错的地方（消息是平的，轮次是推导出来的）。
+    #[test]
+    fn chat_rounds_group_flat_messages_into_turns() {
+        let record = |role: &str, content: &str, tool_call_id: Option<&str>| {
+            ueberneon_storage::store::ChatMessageRecord {
+                id: String::new(),
+                role: role.to_string(),
+                content: content.to_string(),
+                citations_json: "[]".to_string(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: tool_call_id.map(str::to_string),
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            }
+        };
+        let mut call = record("assistant", "", None);
+        call.reasoning = Some("先搜一下".into());
+        call.tool_calls_json = Some(
+            r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#
+                .into(),
+        );
+        let messages = vec![
+            record("user", "第一个问题", None),
+            record("input", "【来源】…", None),
+            call,
+            record("tool", "3 条结果", Some("c1")),
+            record("assistant", "答案一", None),
+            record("user", "第二个问题", None),
+            record("assistant", "答案二", None),
+        ];
+
+        let rounds = chat_rounds(&messages);
+        assert_eq!(rounds.len(), 2, "两条提问 = 两轮");
+        assert_eq!(rounds[0].tool_calls, 1);
+        assert_eq!(rounds[1].tool_calls, 0);
+        // 第一轮：输入 → 思考 → 工具（含返回）→ 回答。
+        assert_eq!(rounds[0].steps.len(), 4, "{:?}", rounds[0].steps.len());
+        match &rounds[0].steps[2] {
+            TraceStep::Tool {
+                name,
+                arguments,
+                result,
+            } => {
+                assert_eq!(name, "WebSearch");
+                assert_eq!(arguments, "{}");
+                assert_eq!(result, "3 条结果", "工具返回要配回那次调用");
+            }
+            _ => panic!("第三块应当是工具调用"),
+        }
+        // 没有工具轮次的回答直接是 Answer，不会被当成过程。
+        assert!(matches!(rounds[1].steps[0], TraceStep::Answer(_)));
     }
 
     /// 上下文是**一个视图**：切过去看过程，对话就不再渲染。

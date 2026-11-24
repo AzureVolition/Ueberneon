@@ -519,6 +519,57 @@ pub fn save_turn(store: &Store, session_id: &str, question: &str, reply: &ChatRe
     Ok(())
 }
 
+/// 保存一整轮：原始提问 + 过程（思考 / 工具调用 / 工具结果 / 最终回答）。
+///
+/// 为什么连过程一起写：**轨迹就存在消息里**（照老库 `messages` 表的做法），
+/// 「上下文」视图直接读这张表——重启之后还能回放，不需要第二份内存副本。
+/// 对话视图靠 role + `tool_calls` 过滤出人看的问答，过程行不会污染它。
+pub fn save_exchange(
+    store: &Store,
+    session_id: &str,
+    question: &str,
+    reply: &ChatReply,
+    process: &[llm::Message],
+    input_prompt: Option<&str>,
+) -> Result<()> {
+    store.append_message(session_id, "user", question, None)?;
+    // 模型**真正收到**的那段（含【来源】）单独存一行，role = "input"：
+    // 它不是对话气泡（对话只认 user/assistant），但轨迹视图要能看见。
+    if let Some(prompt) = input_prompt
+        && !prompt.trim().is_empty()
+    {
+        store.append_traced_message(session_id, "input", prompt, None, None, None, None, None)?;
+    }
+    let citations = serde_json::to_string(&reply.cited).context("序列化引用失败")?;
+    let last = process.len().saturating_sub(1);
+    for (ix, msg) in process.iter().enumerate() {
+        let role = match msg.role {
+            llm::Role::Assistant => "assistant",
+            llm::Role::Tool => "tool",
+            // system / user 不该出现在过程里（过程 = 本轮新增的往返）。
+            _ => continue,
+        };
+        let tool_calls = if msg.tool_calls.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&msg.tool_calls).context("序列化工具调用失败")?)
+        };
+        // 引用只挂在最后那条回答上。
+        let cites = (ix == last && role == "assistant").then_some(citations.as_str());
+        store.append_traced_message(
+            session_id,
+            role,
+            msg.content.as_deref().unwrap_or(""),
+            cites,
+            msg.reasoning_content.as_deref(),
+            tool_calls.as_deref(),
+            msg.tool_call_id.as_deref(),
+            msg.tool_name.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /// Extract search terms from a natural-language question.
@@ -1039,6 +1090,73 @@ mod tests {
 
         let other = f.store.get_or_create_session(None, "通用").unwrap();
         assert_ne!(a, other, "global session is separate");
+    }
+
+    /// 一轮落库：提问 + 模型收到的输入 + 过程（思考/工具）+ 回答，顺序与角色都对。
+    #[test]
+    fn saving_an_exchange_keeps_the_trajectory() {
+        let f = fixture();
+        let session = f.store.get_or_create_session(None, "新对话").unwrap();
+        let process = vec![
+            llm::Message {
+                role: llm::Role::Assistant,
+                reasoning_content: Some("先搜一下".into()),
+                tool_calls: vec![llm::ToolCall {
+                    id: "c1".into(),
+                    name: "WebSearch".into(),
+                    arguments: r#"{"query":"vector space"}"#.into(),
+                    diff: String::new(),
+                    added: 0,
+                    removed: 0,
+                }],
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::Tool,
+                content: Some("3 条结果".into()),
+                tool_call_id: Some("c1".into()),
+                tool_name: Some("WebSearch".into()),
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::Assistant,
+                content: Some("向量空间是…[1]".into()),
+                ..Default::default()
+            },
+        ];
+        let reply = ChatReply {
+            answer: "向量空间是…[1]".into(),
+            sources: Vec::new(),
+            cited: Vec::new(),
+            used_all_sources: 0,
+        };
+        save_exchange(
+            &f.store,
+            &session,
+            "什么是向量空间",
+            &reply,
+            &process,
+            Some("【来源】…\n\n【问题】\n什么是向量空间"),
+        )
+        .unwrap();
+
+        let rows = f.store.messages(&session).unwrap();
+        let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            vec!["user", "input", "assistant", "tool", "assistant"],
+            "顺序：提问 → 输入 → 工具轮 → 工具结果 → 回答"
+        );
+        assert_eq!(rows[2].reasoning.as_deref(), Some("先搜一下"));
+        assert!(
+            rows[2]
+                .tool_calls_json
+                .as_deref()
+                .unwrap()
+                .contains("WebSearch")
+        );
+        assert_eq!(rows[3].tool_call_id.as_deref(), Some("c1"));
+        assert!(!rows[4].citations_json.is_empty(), "引用挂在最后那条回答上");
     }
 
     #[test]

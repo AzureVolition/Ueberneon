@@ -1189,6 +1189,65 @@ mod tests {
         Store::open_in_memory().unwrap()
     }
 
+    /// 轨迹存在消息行里：思考 / 工具调用 / tool 配对 id 都要能读回来。
+    #[test]
+    fn traced_messages_round_trip_and_sessions_can_be_renamed() {
+        let s = store();
+        let session = s.get_or_create_session(None, "新对话").unwrap();
+        s.append_message(&session, "user", "什么是向量空间", None)
+            .unwrap();
+        s.append_traced_message(
+            &session,
+            "assistant",
+            "",
+            None,
+            Some("先看库里有没有相关页"),
+            Some(r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#),
+            None,
+            None,
+        )
+        .unwrap();
+        s.append_traced_message(
+            &session,
+            "tool",
+            "3 条结果",
+            None,
+            None,
+            None,
+            Some("c1"),
+            Some("WebSearch"),
+        )
+        .unwrap();
+
+        let rows = s.messages(&session).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].reasoning.as_deref(), Some("先看库里有没有相关页"));
+        assert!(
+            rows[1]
+                .tool_calls_json
+                .as_deref()
+                .unwrap()
+                .contains("WebSearch")
+        );
+        assert_eq!(rows[2].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(rows[2].tool_name.as_deref(), Some("WebSearch"));
+        // 普通消息没有轨迹字段。
+        assert!(rows[0].reasoning.is_none());
+
+        s.rename_session(&session, "向量空间").unwrap();
+        let title: String = s
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT title FROM agent_sessions WHERE id = ?1",
+                    [&session],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(title, "向量空间");
+    }
+
     /// Two writers must not both create "线性映射".
     ///
     /// `concepts.title` deliberately has no UNIQUE index (existing databases may
@@ -3630,6 +3689,12 @@ pub struct ChatMessageRecord {
     /// Sources this turn cites; stored as returned so chips stay clickable
     /// after a restart.
     pub citations_json: String,
+    /// 轨迹就存在消息行里（照老库 `messages` 的做法，不另开表）：
+    /// 思考、工具调用、以及 tool 结果与调用方的配对 id。
+    pub reasoning: Option<String>,
+    pub tool_calls_json: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
     pub created_at: Timestamp,
 }
 
@@ -3660,6 +3725,75 @@ impl Store {
         Ok(id)
     }
 
+    /// 写一条带轨迹的消息（思考 / 工具调用 / tool 结果）。
+    ///
+    /// 「上下文」视图直接读这张表，所以轨迹必须落在这里；不另开表，也不在内存里
+    /// 留第二份（两份会漂）。形制照老库 `messages` 表：每条消息自己带
+    /// `reasoning_content` 与 `tool_calls`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_traced_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        citations_json: Option<&str>,
+        reasoning: Option<&str>,
+        tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
+        tool_name: Option<&str>,
+    ) -> Result<ChatMessageRecord> {
+        let record = ChatMessageRecord {
+            id: new_id("msg"),
+            role: role.to_string(),
+            content: content.to_string(),
+            citations_json: citations_json.unwrap_or("[]").to_string(),
+            reasoning: reasoning.map(str::to_string),
+            tool_calls_json: tool_calls_json.map(str::to_string),
+            tool_call_id: tool_call_id.map(str::to_string),
+            tool_name: tool_name.map(str::to_string),
+            created_at: now(),
+        };
+        {
+            let conn = self.conn();
+            conn.execute(
+                "INSERT INTO agent_messages
+                   (id,session_id,role,content,citations_json,created_at,
+                    reasoning_content,tool_calls_json,tool_call_id,tool_name)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![
+                    record.id,
+                    session_id,
+                    record.role,
+                    record.content,
+                    record.citations_json,
+                    ts(record.created_at),
+                    record.reasoning,
+                    record.tool_calls_json,
+                    record.tool_call_id,
+                    record.tool_name,
+                ],
+            )?;
+            conn.execute(
+                "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
+                params![ts(now()), session_id],
+            )?;
+        }
+        Ok(record)
+    }
+
+    /// 会话改名（页签标题回写：不然库里一排「新对话」）。
+    pub fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(());
+        }
+        self.conn().execute(
+            "UPDATE agent_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, ts(now()), session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn append_message(
         &self,
         session_id: &str,
@@ -3672,6 +3806,10 @@ impl Store {
             role: role.to_string(),
             content: content.to_string(),
             citations_json: citations_json.unwrap_or("[]").to_string(),
+            reasoning: None,
+            tool_calls_json: None,
+            tool_call_id: None,
+            tool_name: None,
             created_at: now(),
         };
         let conn = self.conn();
@@ -3700,7 +3838,8 @@ impl Store {
     pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessageRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,role,content,citations_json,created_at
+            "SELECT id,role,content,citations_json,created_at,
+                    reasoning_content,tool_calls_json,tool_call_id,tool_name
              FROM agent_messages WHERE session_id = ?1 ORDER BY created_at, rowid",
         )?;
         let rows = stmt
@@ -3711,6 +3850,10 @@ impl Store {
                     content: row.get(2)?,
                     citations_json: row.get(3)?,
                     created_at: parse_ts(&row.get::<_, String>(4)?),
+                    reasoning: row.get(5)?,
+                    tool_calls_json: row.get(6)?,
+                    tool_call_id: row.get(7)?,
+                    tool_name: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -120,3 +120,39 @@ cargo test -p ueberneon-desktop     150 passed + capabilities_evidence + docs_hy
 
 教训记在这里：**"看得见"有两种语义**——一种是陪在旁边（行内展开），一种是换一个视角看
 （切换视图）。用户要的是后者，而我在 Q1 里把前者当成了唯一选项。
+
+## 9. 第三次改口（用户）：轨迹存消息表，上下文视图读库
+
+用户：
+
+> 如果对话入库的话，轨迹读库就好了啊，我记得老代码里是有库的，用那些代码就可以吧。
+
+查证：老库 `~/.ueberneon/data.db` 的 `messages` 表就是这么干的——
+一行一条消息，`reasoning_content` / `tool_calls` / `tool_call_id` / `tool_name` 各占一列
+（`src/db/mod.rs:129`、`src/db/metadata/message.rs:56`、`:230`）。**老代码里根本没有单独的
+"轨迹表"**：轨迹就是消息本身。
+
+于是照这个做法改：
+
+- 迁移 `0012_message_trace.sql`：给 `agent_messages` 加那四列（只追加）
+- `Store::append_traced_message` / `Store::rename_session`
+- `chat::save_exchange`：一轮写五行——`user`（原始提问）、`input`（模型真正收到的
+  那段，含【来源】）、`assistant`（思考 + 工具调用）、`tool`（返回）、`assistant`（回答）
+- 对话视图过滤：`user` 全留、`assistant` 只留**没有工具调用**的那条、`tool`/`input` 不进对话
+- 上下文视图改成**读库 + 时间线**：一轮一块，块内按序 输入 → 思考 → 工具调用（参数/返回）
+  → 回答；`←` `→` 翻轮次
+- 内存里的 `ChatTrace` 只用于落库，界面不再读它（两份会漂）
+
+### 代价 / 取舍
+
+- **不再单独保存**"system 提示"那一段：它每次都是同一份，存它等于把 prompt 存档。
+  真正会变的"模型收到的输入"（含检索到的来源）存了。
+- 迁移只加列，老行是 NULL，老对话点开上下文会是空的（没有轨迹可回放），符合预期。
+
+### 验证
+
+```
+cargo test -p ueberneon-storage    traced_messages_round_trip_and_sessions_can_be_renamed
+cargo test -p ueberneon-agent      saving_an_exchange_keeps_the_trajectory（顺序：user→input→assistant→tool→assistant）
+cargo test -p ueberneon-desktop    chat_rounds_group_flat_messages_into_turns（平消息分组 + 工具返回配对）
+```

@@ -74,6 +74,7 @@ pub struct ChatTrace {
     pub process: Vec<llm::Message>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl ChatTrace {
     /// 这一轮调了几次工具。
     pub fn tool_calls(&self) -> usize {
@@ -107,6 +108,9 @@ impl ChatTrace {
 }
 
 /// 一轮对话的结果：回答 + 它的过程。
+///
+/// `trace` 只用于**落库**（`chat::save_exchange`）；界面显示的轨迹一律从库里读，
+/// 免得内存里留第二份、两边漂。
 #[derive(Debug)]
 pub struct RunResult {
     pub reply: ChatReply,
