@@ -37,6 +37,7 @@ use ueberneon_math::{MathRenderer, MathjaxRenderer, NoopMath};
 use ueberneon_storage::Store;
 use ueberneon_verify::{SympyVerifier, Verifier};
 
+use crate::app::theme::DesignTokens as _;
 use crate::reader::{self, Pos, Selection};
 
 actions!(
@@ -763,6 +764,8 @@ pub struct WorkspaceView {
     /// 缓存是因为渲染每帧都会跑到；换材料时才重查一次。
     snapshot_blocks: Vec<ueberneon_domain::MaterialBlock>,
     snapshot_blocks_material: Option<String>,
+    /// 快照里被点中的那一段（高亮它，用来在长页面上找位置）。
+    snapshot_focus: Option<String>,
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
     /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
@@ -1150,6 +1153,7 @@ impl WorkspaceView {
             reader_pages_material: None,
             snapshot_blocks: Vec::new(),
             snapshot_blocks_material: None,
+            snapshot_focus: None,
             outline: Vec::new(),
             outline_collapsed: ui_prefs
                 .outline_collapsed
@@ -6360,12 +6364,22 @@ impl WorkspaceView {
                 continue;
             }
             let is_heading = block.block_type == "heading";
+            let block_id = block.id.clone();
+            let focused = self.snapshot_focus.as_deref() == Some(block.id.as_str());
             list = list.child(
                 h_flex()
+                    .id(SharedString::from(format!("snapshot-block-{block_id}")))
                     .w_full()
                     .gap_2()
+                    .px_2()
                     .py_0p5()
+                    .rounded(px(4.))
                     .items_start()
+                    .when(focused, |this| this.bg(theme.accent_soft()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.snapshot_focus = Some(block_id.clone());
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .w(px(28.))

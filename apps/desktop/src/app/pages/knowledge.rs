@@ -631,6 +631,13 @@ fn web_pick_view(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> A
                                         .iter()
                                         .position(|m| m.material.id == material_id)
                                     {
+                                        // 把人送到材料页时，顺手高亮要挂的那一段，
+                                        // 别让他自己在长页面里找。
+                                        this.snapshot_focus = this
+                                            .web_pick
+                                            .as_ref()
+                                            .and_then(|p| p.snapshot.as_ref())
+                                            .and_then(|s| s.checked.iter().next().cloned());
                                         this.open_material(ix, window, cx);
                                     }
                                 })),
