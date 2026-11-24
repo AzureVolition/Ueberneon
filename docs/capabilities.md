@@ -53,7 +53,7 @@
 |---|---|---|---|---|
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态三值（暂定 / 正式 / 废弃） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`new_concepts_start_provisional` | |
-| 概念的依据（`concept_evidence`） | 半通 | | `crates/storage/src/store.rs::add_concept_evidence`；`crates/storage/src/store.rs::concept_evidence`；`concept_evidence_rejects_an_unknown_block`；`apps/desktop/src/app/mod.rs::hang_picked_evidence`；`preselection_takes_the_paragraph_that_matches_the_query` | |
+| 概念的依据（`concept_evidence`） | 半通 | | `crates/storage/src/store.rs::add_concept_evidence`；`crates/storage/src/store.rs::concept_evidence`；`concept_evidence_rejects_an_unknown_block` | |
 | 概念转正式的人工闸门 | 半通 | | `crates/storage/src/store.rs::promote_concept_if_evidenced`；`promoting_without_evidence_is_refused`；`promoting_with_evidence_switches_to_active` | |
 | Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
 | 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
@@ -74,7 +74,7 @@
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
 | 非 PDF 材料（docx / epub / html / plain_text） | 偏移 | html 已经能进（网页快照，`HtmlParser`）；docx / epub / plain_text 仍被 `mime_for` 直接拒绝 | `crates/material/src/lib.rs::mime_for`；`crates/material/src/lib.rs::HtmlParser`；`non_pdf_is_refused_before_anything_is_written` | |
 | 网页快照作为材料 | 半通 | | `crates/material/src/lib.rs::HtmlParser`；`crates/material/src/lib.rs::import_web_snapshot`；`a_web_snapshot_becomes_a_material_with_paragraph_blocks`；`a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages` | |
-| 网页获取（DuckDuckGo / Brave Search 等 provider） | 半通 | | `crates/providers/src/websearch/mod.rs::WebSearchProvider`；`crates/providers/src/websearch/wikipedia.rs::WikipediaSearch`；`crates/providers/src/websearch/duckduckgo.rs::DuckDuckGo`；`crates/providers/src/websearch/brave.rs::BraveSearch`；`apps/desktop/src/app/websearch.rs::WebConfig`；`the_web_search_settings_are_persisted_to_their_own_file` | |
+| 网页获取（provider + Agent 工具 `web_search` / `web_fetch`） | 半通 | | `crates/providers/src/websearch/mod.rs::WebSearchProvider`；`crates/providers/src/websearch/wikipedia.rs::WikipediaSearch`；`crates/providers/src/websearch/duckduckgo.rs::DuckDuckGo`；`crates/providers/src/websearch/brave.rs::BraveSearch`；`crates/agent/src/web.rs::WebSearchTool`；`crates/agent/src/web.rs::WebFetchTool`；`apps/desktop/src/app/websearch.rs::WebConfig`；`the_tools_are_named_and_declare_their_side_effects` | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |

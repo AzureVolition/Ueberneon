@@ -19,7 +19,9 @@ blocked_by: ['WE-A1-concept-evidence.md']
 - 设置页新增「网页获取」分区：provider 列表（DuckDuckGo / Brave Search）+ token
   （0600、Debug 打码、不落 SQLite）
 - 抓取结果落成 `web_snapshot` 材料（快照原件文件 + URL + 抓取时间）
-- 从概念页发起「找依据」→ 选结果 → 存成材料 → 落成依据
+- ~~从概念页发起「找依据」→ 选结果 → 存成材料 → 落成依据~~
+  **2026-11-13 用户否决**：界面上的「找依据」与设想不同，撤掉；
+  搜索改为 **Agent 的工具**（`web_search` / `web_fetch`，见下）
 
 ## 已定（原 WE-A 合并票的设计，2026-11-13 归档时并入）
 
@@ -68,3 +70,26 @@ blocked_by: ['WE-A1-concept-evidence.md']
 - `可用` 只能由用户亲手填：跑一次
   `cd /Users/linjiageng/code/rust/ueberneon/.worktrees/we-a2 && scripts/dev-desktop.sh`
   然后建一个空概念 → 找依据 → 搜索 → 取回 → 勾一段 → 挂依据
+
+## 范围变更（2026-11-13，用户拍板）
+
+**撤掉**：概念页「找依据」面板、快照段落勾选与「挂 N 条依据」、桌面端的搜索/抓取封装。
+
+**改成工具**（`crates/agent/src/web.rs`）：
+
+| 工具 | 干什么 | 副作用 |
+|---|---|---|
+| `web_search` | 搜一次，返回标题 / URL / 摘要（JSON） | 无（`read_only() == true`） |
+| `web_fetch` | 抓一页 → 落成 `web_snapshot` 材料（原件留盘 + 派生段落）→ 返回材料 id 与前 40 段 | 往材料库写一份快照；**不写正式知识**（`AGENTS.md` §2.1） |
+
+- 工具实现 `llm::tool::ToolMeta`，`schemas()` 直接给出 `Request.tools` 要的形状
+- 唯一入口 `web::call(search, fetch, name, arguments)`：ReAct 循环拿到
+  `Chunk::ToolCallComplete` 后只调它；认不出的工具名报错（不返回空对象）
+- 落成材料而不是只回文本：材料是证据的载体，原件在磁盘上、可重新解析、可引用
+
+**为什么这么改**（用户原话「依据的部分暂时不要，这个和我设想的不同，只保留搜索作为
+agent 的 tool」）：谁是依据、哪一句支撑哪一句，应该由 Agent 在对话里判断并提议，
+而不是让用户在一张段落清单上手动勾选。
+
+**仍然缺的接线**：对话里还没有 ReAct 循环（ticket `WE-C`），所以今天没有任何代码
+调用这两个工具——工具与它的测试在，循环属于 C 票。

@@ -16,6 +16,7 @@ pub mod materials;
 pub mod plan;
 pub mod prompt;
 pub mod scan;
+pub mod web;
 use std::sync::Arc;
 
 use ueberneon_domain::{ChangeProposal, Concept, LearnerState, LearningEvidence, WikiPage};

@@ -434,70 +434,6 @@ pub struct ConceptRow {
     pub evidence_count: usize,
 }
 
-/// 「找依据」面板（A2）的全部状态：搜索 → 抓取 → 在快照段落里勾选 → 挂依据。
-///
-/// 抓到的页面**立刻**落成 `web_snapshot` 材料（原件在磁盘上），面板里显示的是它的
-/// 派生段落。所以中途关掉面板不会丢东西——材料还在材料库里，只是还没挂成依据。
-pub struct WebPick {
-    /// 该概念（面板标题与挂依据的目标）。
-    pub concept_id: String,
-    pub concept_title: String,
-    pub query: Entity<InputState>,
-    /// 正在搜索 / 正在抓取。
-    pub busy: bool,
-    /// 正在抓的那一条（`hits` 下标）。
-    pub pending: Option<usize>,
-    pub message: Option<String>,
-    pub error: Option<String>,
-    pub hits: Vec<ueberneon_providers::WebHit>,
-    /// 抓完的快照：材料 id、标题、原网页地址、按原文顺序的段落、勾选状态。
-    pub snapshot: Option<SnapshotPick>,
-}
-
-/// 一次抓取的结果与它的勾选状态。
-pub struct SnapshotPick {
-    pub material_id: String,
-    pub title: String,
-    /// 抓取、重定向之后的地址（`SourceLocator::Html.url` 存的就是它）。
-    pub url: String,
-    pub blocks: Vec<ueberneon_domain::MaterialBlock>,
-    /// 勾选要挂成依据的块。
-    pub checked: std::collections::BTreeSet<String>,
-    /// 已经挂在该概念上的块（显示「已挂」，不重复挂）。
-    pub already: std::collections::BTreeSet<String>,
-}
-
-/// 预勾选：命中查询词最多的一段。
-///
-/// 全都没命中就**一个也不勾**——硬猜一段挂上去，比让人自己挑更糟。
-/// 查询按空白切词，大小写无关；中文没有空格，整串就是一个词。
-pub fn preselect_block(blocks: &[ueberneon_domain::MaterialBlock], query: &str) -> Option<String> {
-    let terms: Vec<String> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .filter(|t| !t.is_empty())
-        .collect();
-    if terms.is_empty() {
-        return None;
-    }
-    let mut best: Option<(usize, &str)> = None;
-    for block in blocks {
-        let Some(text) = block.content.as_deref() else {
-            continue;
-        };
-        let lowered = text.to_lowercase();
-        let score: usize = terms.iter().map(|t| lowered.matches(t).count()).sum();
-        if score == 0 {
-            continue;
-        }
-        if best.is_none_or(|(top, _)| score > top) {
-            best = Some((score, block.id.as_str()));
-        }
-    }
-    best.map(|(_, id)| id.to_string())
-}
-
 /// A learning plan plus its derived progress.
 pub struct PlanRow {
     pub plan: ueberneon_domain::LearningPlan,
@@ -739,8 +675,6 @@ pub struct WorkspaceView {
     selected_evidence: Vec<ueberneon_storage::store::ConceptEvidenceRow>,
     /// 哪一行的行级菜单是打开的（存概念 id）。
     row_menu: Option<String>,
-    /// 「找依据」面板；`None` = 没打开。
-    web_pick: Option<WebPick>,
     /// 菜单弹出的窗口坐标：右键/「⋯」按下时的鼠标位置。
     row_menu_at: gpui::Point<gpui::Pixels>,
 
@@ -1139,7 +1073,6 @@ impl WorkspaceView {
             rows: Vec::new(),
             selected_evidence: Vec::new(),
             row_menu: None,
-            web_pick: None,
             row_menu_at: gpui::Point::default(),
             selected: None,
             materials: Vec::new(),
@@ -1610,269 +1543,6 @@ impl WorkspaceView {
             Err(e) => self.status = format!("不能转正式：{e}"),
         }
         self.row_menu = None;
-        cx.notify();
-    }
-
-    // ── 找依据（A2）────────────────────────────────────────────────────────
-
-    /// 打开面板。目标永远是**当前选中**的概念：面板标题写清是谁，避免挂错对象。
-    pub(crate) fn open_web_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.selected_row() else {
-            self.status = "先选一个概念，再去找依据".into();
-            cx.notify();
-            return;
-        };
-        let concept_id = row.concept.id.clone();
-        let concept_title = row.concept.title.clone();
-        let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(format!("{concept_title} 是什么")));
-        self.web_pick = Some(WebPick {
-            concept_id,
-            concept_title,
-            query,
-            busy: false,
-            pending: None,
-            message: None,
-            error: None,
-            hits: Vec::new(),
-            snapshot: None,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn close_web_pick(&mut self, cx: &mut Context<Self>) {
-        self.web_pick = None;
-        cx.notify();
-    }
-
-    /// 搜一次。搜索与抓取都跑在后台线程 + 自建 runtime 上（见 [`websearch`]）。
-    pub(crate) fn run_web_search(&mut self, cx: &mut Context<Self>) {
-        let Some(pick) = self.web_pick.as_ref() else {
-            return;
-        };
-        if pick.busy {
-            return;
-        }
-        let query = pick.query.read(cx).value().trim().to_string();
-        if query.is_empty() {
-            return;
-        }
-        let provider = self.web_provider.clone();
-        let token = self.web_saved_token.clone();
-        let label = self.web_source_label();
-        let missing_token = self.web_needs_token() && token.is_none();
-        if let Some(pick) = self.web_pick.as_mut() {
-            pick.hits.clear();
-            pick.snapshot = None;
-            pick.pending = None;
-            pick.error = None;
-            if missing_token {
-                pick.error = Some(format!(
-                    "{label} 需要 token，先到设置 → 模型 → 网页获取里填一个"
-                ));
-            } else {
-                pick.busy = true;
-                pick.message = Some(format!("正在用 {label} 搜索「{query}」…"));
-            }
-        }
-        cx.notify();
-        if missing_token {
-            return;
-        }
-
-        let searched = query.clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    websearch::search(&provider, token.as_deref(), &searched)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(pick) = this.web_pick.as_mut() else {
-                    return;
-                };
-                pick.busy = false;
-                match outcome {
-                    Ok(hits) if hits.is_empty() => {
-                        pick.message = Some(format!("「{query}」没有结果，换个说法试试"));
-                    }
-                    Ok(hits) => {
-                        pick.message = Some(format!("{} 条结果，选一条取回来", hits.len()));
-                        pick.hits = hits;
-                    }
-                    Err(e) => {
-                        pick.message = None;
-                        pick.error = Some(e);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 把第 `ix` 条结果抓回来：落成 `web_snapshot` 材料 → 列出段落 → 预勾选最相关的一段。
-    pub(crate) fn fetch_web_hit(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(pick) = self.web_pick.as_ref() else {
-            return;
-        };
-        if pick.busy {
-            return;
-        }
-        let Some(hit) = pick.hits.get(ix).cloned() else {
-            return;
-        };
-        let concept_id = pick.concept_id.clone();
-        let query = pick.query.read(cx).value().to_string();
-        let service = self.material.clone();
-        let knowledge = self.knowledge.clone();
-        if let Some(pick) = self.web_pick.as_mut() {
-            pick.busy = true;
-            pick.pending = Some(ix);
-            pick.error = None;
-            pick.message = Some(format!("正在取回「{}」…", hit.title));
-        }
-        cx.notify();
-
-        let hit_title = hit.title.clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    let page = websearch::fetch(&hit.url)?;
-                    let report = service
-                        .import_web_snapshot(&page.bytes, &page.final_url, Some(&hit_title))
-                        .map_err(|e| e.to_string())?;
-                    let blocks = service
-                        .blocks(&report.material.id)
-                        .map_err(|e| e.to_string())?;
-                    let warnings = report.warnings.clone();
-                    Ok::<_, String>((
-                        report.material.id,
-                        report.material.title,
-                        page.final_url,
-                        blocks,
-                        warnings,
-                        report.reused,
-                    ))
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.reload_materials(cx);
-                let Some(pick) = this.web_pick.as_mut() else {
-                    return;
-                };
-                pick.busy = false;
-                pick.pending = None;
-                match outcome {
-                    Ok((material_id, title, url, blocks, warnings, reused)) => {
-                        let already: std::collections::BTreeSet<String> = knowledge
-                            .concept_evidence(&concept_id)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|row| row.block_id)
-                            .collect();
-                        let mut checked = std::collections::BTreeSet::new();
-                        if let Some(block) = preselect_block(&blocks, &query) {
-                            if !already.contains(&block) {
-                                checked.insert(block);
-                            }
-                        }
-                        let mut message = if reused {
-                            format!("这份网页之前取过（{} 段），直接复用", blocks.len())
-                        } else {
-                            format!("已存成网页快照材料（{} 段）", blocks.len())
-                        };
-                        if let Some(warning) = warnings.first() {
-                            message = format!("{message}；{warning}");
-                        }
-                        pick.message = Some(message);
-                        pick.snapshot = Some(SnapshotPick {
-                            material_id,
-                            title,
-                            url,
-                            blocks,
-                            checked,
-                            already,
-                        });
-                    }
-                    Err(e) => {
-                        pick.message = None;
-                        pick.error = Some(e);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 勾 / 取消勾一段。
-    pub(crate) fn toggle_web_pick_block(&mut self, block_id: &str, cx: &mut Context<Self>) {
-        let Some(pick) = self.web_pick.as_mut() else {
-            return;
-        };
-        let Some(snapshot) = pick.snapshot.as_mut() else {
-            return;
-        };
-        if snapshot.already.contains(block_id) {
-            return;
-        }
-        if !snapshot.checked.remove(block_id) {
-            snapshot.checked.insert(block_id.to_string());
-        }
-        cx.notify();
-    }
-
-    /// 把勾选的段落挂成该概念的依据。一次挂多条，全部或部分成功都如实报数。
-    pub(crate) fn hang_picked_evidence(&mut self, cx: &mut Context<Self>) {
-        let Some(pick) = self.web_pick.as_ref() else {
-            return;
-        };
-        let concept_id = pick.concept_id.clone();
-        let ids: Vec<String> = pick
-            .snapshot
-            .as_ref()
-            .map(|s| s.checked.iter().cloned().collect())
-            .unwrap_or_default();
-        if ids.is_empty() {
-            return;
-        }
-        let mut hung = 0usize;
-        let mut last_error = None;
-        for id in &ids {
-            match self.knowledge.add_concept_evidence(&concept_id, id) {
-                Ok(()) => hung += 1,
-                Err(e) => last_error = Some(e.to_string()),
-            }
-        }
-
-        // 依据数只改这一行，不整表重载：重载会重新 load_into_editor，
-        // 把用户还没保存的正文草稿冲掉。
-        if let Some(ix) = self.rows.iter().position(|r| r.concept.id == concept_id) {
-            if let Ok(counts) = self.knowledge.concept_evidence_counts() {
-                self.rows[ix].evidence_count = counts.get(&concept_id).copied().unwrap_or(0);
-            }
-        }
-        self.selected_evidence = self
-            .knowledge
-            .concept_evidence(&concept_id)
-            .unwrap_or_default();
-
-        let title = self
-            .rows
-            .iter()
-            .find(|r| r.concept.id == concept_id)
-            .map(|r| r.concept.title.clone())
-            .unwrap_or_else(|| "该概念".to_string());
-        self.status = match last_error {
-            Some(e) if hung == 0 => format!("挂依据失败：{e}"),
-            Some(e) => format!("已挂 {hung} 条依据，另有失败：{e}"),
-            None => format!(
-                "「{title}」已挂 {hung} 条依据（共 {} 条）",
-                self.selected_evidence.len()
-            ),
-        };
-        self.web_pick = None;
         cx.notify();
     }
 
@@ -4858,6 +4528,7 @@ impl WorkspaceView {
     }
 
     /// 重新读盘（测试注入路径之后用）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn reload_web_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let loaded = match &self.web_path {
             Some(path) => websearch::load_at(Some(path)),
@@ -7373,27 +7044,6 @@ mod ui_tests {
         }
     }
 
-    /// 预勾选只挑命中最多的那一段；没命中就一个也不勾（硬猜比空着更糟）。
-    #[test]
-    fn preselection_takes_the_paragraph_that_matches_the_query() {
-        let blocks = vec![
-            block("b1", "Home | About | Contact", 0),
-            block(
-                "b2",
-                "A vector space over a field is a set closed under addition",
-                1,
-            ),
-            block("b3", "线性代数研究向量空间与线性映射", 2),
-        ];
-        assert_eq!(
-            preselect_block(&blocks, "vector space").as_deref(),
-            Some("b2")
-        );
-        assert_eq!(preselect_block(&blocks, "向量空间").as_deref(), Some("b3"));
-        assert_eq!(preselect_block(&blocks, ""), None, "空查询不猜");
-        assert_eq!(preselect_block(&blocks, "量子场论"), None, "没命中就不勾");
-    }
-
     /// 网页获取的配置：换来源立刻写盘，token 只写进文件、不回填到输入框。
     #[test]
     fn the_web_search_settings_are_persisted_to_their_own_file() {
@@ -7406,7 +7056,7 @@ mod ui_tests {
                 view.reload_web_config(window, cx);
                 assert_eq!(
                     view.web_provider,
-                    crate::app::websearch::default_provider_name(),
+                    ueberneon_providers::websearch::default_provider_name(),
                     "没有文件时是默认来源"
                 );
 

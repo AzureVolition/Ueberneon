@@ -1,4 +1,8 @@
-//! 网页获取：配置落在哪、怎么搜一次、怎么抓一页。
+//! 网页获取的**配置**：存哪、怎么读、怎么安全地写。
+//!
+//! 真正的搜索与抓取不在这里——那是 Agent 的工具（`ueberneon_agent::web`）。
+//! 2026-11-13 用户拍板：界面上的「找依据」面板撤掉，这条路只留给 Agent，
+//! 桌面端因此只剩「配置」这一件事。
 //!
 //! 与模型配置**分开一个文件**（`~/.ueberneon/web-search.json`，`llm.json` 照旧）：
 //! 一个回答「去哪取材料」，一个回答「用谁想」。混在一个文件里，改 token 会连带
@@ -10,30 +14,23 @@
 //! - **文件 0600**：同机器的其它进程看得见明文。
 //! - **`Debug` 打码**：`{:?}` 会进日志、panic 信息、测试失败输出。
 //! - **认不出的 provider 名字不静默替换**：存了什么就报什么，让它坏得看得见。
-//!
-//! 这一层也负责**在 GPUI 线程外发请求**：`reqwest` 需要 reactor，而 GPUI 的 executor
-//! 不是 tokio，所以每次调用自建一个 current-thread runtime（与 `model::list_models` 同款）。
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use ueberneon_providers::websearch::{self, FetchedPage, WebHit};
+use ueberneon_providers::websearch;
 
 /// 配置文件在 `$HOME` 下的相对位置。
 const CONFIG_RELATIVE: &str = ".ueberneon/web-search.json";
 
-/// 一次搜索 / 一次抓取的上限。超时即报错，不重试、不阻塞界面。
-const NET_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// 一次列几条结果。拍板值（见 `docs/changes/2026-11-13-we-a2-web-fetch.md` §7）。
+/// Agent 的 `web_search` 默认一次列几条。写在这里是因为设置页要如实告诉用户。
 pub const RESULT_LIMIT: usize = 10;
 
 /// 保存下来的网页获取配置。
 #[derive(Clone, PartialEq, Eq)]
 pub struct WebConfig {
-    /// provider 的稳定短名（`duckduckgo` / `brave`）。
+    /// provider 的稳定短名（`wikipedia` / `duckduckgo` / `brave`）。
     pub provider: String,
-    /// Brave 要它，DuckDuckGo 不用。空串与 `None` 等价。
+    /// Brave 要它，Wikipedia 与 DuckDuckGo 不用。空串与 `None` 等价。
     pub token: Option<String>,
 }
 
@@ -84,7 +81,7 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// 读配置。文件不存在 → 默认值（DuckDuckGo、无 token），这不是错误。
+/// 读配置。文件不存在 → 默认值（Wikipedia、无 token），这不是错误。
 pub fn load_at(path: Option<&Path>) -> Loaded {
     let Some(path) = path else {
         return Loaded {
@@ -117,11 +114,6 @@ pub fn load_at(path: Option<&Path>) -> Loaded {
             problem: Some(problem),
         },
     }
-}
-
-/// 默认来源的名。界面文案与测试都用它，不再各处写死字符串。
-pub fn default_provider_name() -> &'static str {
-    websearch::default_provider_name()
 }
 
 pub fn load() -> Loaded {
@@ -161,71 +153,6 @@ pub fn save_at(path: &Path, config: &WebConfig) -> Result<(), String> {
 /// 当前路径（用于写盘）。拿不到 `HOME` 就报错，不写别处。
 pub fn save_path() -> Result<PathBuf, String> {
     default_path(home_dir().as_deref()).ok_or_else(|| "无法定位 HOME，配置未保存".to_string())
-}
-
-/// 搜一次。整段跑在自建 runtime 上，调用方（界面）不需要是 async。
-pub fn search(provider: &str, token: Option<&str>, query: &str) -> Result<Vec<WebHit>, String> {
-    let provider = provider.to_string();
-    let token = token.map(str::to_string);
-    let query = query.trim().to_string();
-    run(async move { websearch::search(&provider, token.as_deref(), &query, RESULT_LIMIT).await })
-}
-
-/// 抓一页。返回的 `final_url` 是**重定向之后**的地址，必须用它当 locator。
-pub fn fetch(url: &str) -> Result<FetchedPage, String> {
-    let url = url.to_string();
-    run(async move { websearch::fetch::fetch_page(&url).await })
-}
-
-/// 用系统默认浏览器打开一个 http(s) 地址。
-///
-/// 逃生口的一半：派生文本永远不是唯一路径，抓回来的页面必须能回到原网页。
-/// 只放行 http(s)——这是「打开网页」，不是「执行任意参数」。
-pub fn open_in_browser(url: &str) -> Result<(), String> {
-    let url = url.trim();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(format!("只支持 http(s) 地址，收到：{url}"));
-    }
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut c = std::process::Command::new("open");
-        c.arg(url);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    };
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("打开浏览器失败：{e}"))
-}
-
-/// 建一个 current-thread runtime 跑完 `fut`，带超时。
-///
-/// 错误一律转成一句能给人看的中文：界面只负责显示，不再解释 HTTP。
-fn run<T, F>(fut: F) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, ueberneon_providers::ProviderError>>,
-{
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法启动网络运行时：{e}"))?;
-    match runtime.block_on(async { tokio::time::timeout(NET_TIMEOUT, fut).await }) {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err(format!("请求超时（>{} 秒）", NET_TIMEOUT.as_secs())),
-    }
 }
 
 #[cfg(test)]
@@ -318,42 +245,6 @@ mod tests {
         let config = parse(r#"{"provider":"  ","token":"   "}"#).unwrap();
         assert_eq!(config.provider, websearch::default_provider_name());
         assert_eq!(config.token, None);
-    }
-
-    #[test]
-    fn an_unknown_provider_is_reported_not_silently_replaced() {
-        let err = search("mojeek", None, "vector space").expect_err("未知来源必须报错");
-        assert!(
-            err.contains("未知的搜索来源"),
-            "错误里要说清是哪个来源：{err}"
-        );
-    }
-
-    #[test]
-    fn only_http_urls_can_be_opened_in_a_browser() {
-        // 不真的拉起浏览器：只验拒绝分支（非法地址必须在 spawn 之前就报错）。
-        assert!(open_in_browser("file:///etc/passwd").is_err());
-        assert!(open_in_browser("javascript:alert(1)").is_err());
-    }
-
-    /// 真连一次（平时跳过：`cargo test -- --ignored` 才跑）。
-    ///
-    /// 存在理由：默认来源必须**此刻**能用。DuckDuckGo 曾被反爬整页挡掉，
-    /// 而全部测试都是夹具，谁也没发现「默认配置一个结果都拿不到」。
-    #[test]
-    #[ignore = "需要网络"]
-    fn the_default_source_answers_a_query() {
-        let hits = search(websearch::default_provider_name(), None, "vector space")
-            .expect("默认搜索来源应当可用");
-        assert!(!hits.is_empty(), "默认来源返回了空结果");
-        assert!(
-            hits.iter().all(|h| h.url.starts_with("http")),
-            "每条结果都要是能直接 GET 的地址"
-        );
-        // 抓一页试试：搜索能用、抓取却挂掉，一样不算通。
-        let page = fetch(&hits[0].url).expect("第一条结果应当抓得下来");
-        assert!(!page.bytes.is_empty());
-        assert!(page.final_url.starts_with("http"));
     }
 
     #[test]

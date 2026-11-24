@@ -187,3 +187,17 @@ POST 同端点、加浏览器 UA 也一样 202；lite.duckduckgo.com 同样 202
 
 回归：`cargo test -p ueberneon-providers`（30 passed）、
 `cargo test -p ueberneon-desktop --bin ueberneon-desktop the_default_source -- --ignored`（真联网，passed）。
+
+## 10. 范围再变（2026-11-13，用户拍板）：界面撤掉，只留 Agent 工具
+
+「依据的部分暂时不要，这个和我设想的不同，只保留搜索作为 agent 的 tool。」
+
+- 删：`WebPick` / `SnapshotPick` / `open_web_pick` / `run_web_search` / `fetch_web_hit` /
+  `hang_picked_evidence` / `preselect_block`，`pages/knowledge.rs` 的面板与「找依据」按钮，
+  以及桌面端不再需要的同步网络封装（`websearch::{search,fetch,run,open_in_browser}`）
+- 加：`crates/agent/src/web.rs` 的 `WebSearchTool` / `WebFetchTool`（`ToolMeta`）、
+  `schemas()`、唯一入口 `call(...)`；5 条夹具测试 + 1 条 `#[ignore]` 联网端到端
+- 留：providers（三个来源）、`import_web_snapshot` / `HtmlParser`、材料页的快照段落视图
+  （网页快照是材料，材料必须能读）、设置页「网页获取」配置
+- 未接：对话里的 ReAct 循环（C 票）。今天这两个工具没有被任何代码调用，
+  这一点写在 ticket 的「范围变更」里，不假装能用

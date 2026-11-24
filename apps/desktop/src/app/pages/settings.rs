@@ -767,8 +767,9 @@ fn websearch_tab(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                             v_flex()
                                 .child(div().text_sm().font_semibold().child("搜索来源"))
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                    "概念缺依据时用它按需取一页网页。抓回来的是一片「网页快照」材料，\
-                                       原件留在 materials/originals/<id>/original.html。",
+                                    "Agent 需要时用它搜一次、取一页回来。抓回来的是一片「网页快照」\
+                                       材料，原件留在 materials/originals/<id>/original.html；\
+                                       界面上的「找依据」面板已撤掉（2026-11-13），这条路只给 Agent。",
                                 )),
                         )
                         .child(
