@@ -873,7 +873,8 @@ impl WorkspaceView {
             super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),
             super::CenterPane::Learner => self.go_to(WorkspacePage::Learner, window, cx),
             super::CenterPane::Proposals => self.go_to(WorkspacePage::Proposals, window, cx),
-            super::CenterPane::Chat => self.go_to(WorkspacePage::Chat, window, cx),
+            // 「跳到对话区」不等于「开一个新对话」：有就切过去，没有才开。
+            super::CenterPane::Chat => self.ensure_chat_tab(window, cx),
         }
     }
 

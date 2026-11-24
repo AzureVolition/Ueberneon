@@ -219,7 +219,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             true,
             |this, window, cx| {
                 this.agent_tab = super::super::shell::AgentPanelTab::Activity;
-                this.go_to(WorkspacePage::Chat, window, cx);
+                // 看失败列表不该顺手把你扔进一个新的空对话。
+                this.ensure_chat_tab(window, cx);
             },
             cx,
         ));
