@@ -49,16 +49,6 @@ pub struct InternalToolMeta {
 
 inventory::collect!(InternalToolMeta);
 
-/// 本 crate 与 `crates/agent-loop` 里的全部内置工具元信息，按名字去重排序。
-pub fn builtin_tool_meta() -> Vec<&'static InternalToolMeta> {
-    let mut out: Vec<&'static InternalToolMeta> =
-        inventory::iter::<InternalToolMeta>().into_iter().collect();
-    // agent-loop 里那份形状相同，但类型不同；统一成本地引用做不到，
-    // 所以调用方用 (name, description, read_only, schema) 四元组。
-    out.retain(|m| !m.name.is_empty());
-    out
-}
-
 /// 注册所有内置工具到给定的 Registry 中。
 /// `base_dir` 是工具的工作目录（即项目路径）。
 pub fn register_builtins(registry: &Registry, base_dir: &std::path::Path) {
@@ -153,8 +143,6 @@ pub fn register_builtins(registry: &Registry, base_dir: &std::path::Path) {
     // 技能加载工具
     registry.add(Box::new(LoadSkill::new(work_dir)));
 }
-
-pub use ueberneon_agent_loop::tools::register_web_tools;
 
 /// 注册书旁对话专用工具集（只读，控制上下文 token 占用）。
 pub fn register_book_tools(registry: &Registry) {

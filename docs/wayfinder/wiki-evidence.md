@@ -30,10 +30,11 @@ created: 2026-11-13
 - [A1 依据与状态闸门](tickets/WE-A1-concept-evidence.md)：概念依据表落地；新建默认暂定；
   转正式只有一个窗口（先数依据再改、同一事务）；晋升只复制依据不转正式；
   界面有状态徽标与「依据 N」，行级菜单在顶层浮层。用户已亲手验证，两行转 `可用`
-- [A2 网页获取](tickets/WE-A2-web-fetch.md)：provider（Wikipedia 为默认）+ 快照材料 +
-  配置分文件；**界面上的「找依据」按用户要求撤掉**，搜索改成 Agent 的工具
-  （`web_search` / `web_fetch`，`crates/agent/src/web.rs`）。
-  `网页获取`、`网页快照作为材料` 转 `半通`；工具接进对话属 C 票
+- [A2 网页获取](tickets/WE-A2-web-fetch.md)：provider（Wikipedia 为默认）+ 配置分文件；
+  **界面上的「找依据」按用户要求撤掉**，搜索做成 agent 工具；循环用老代码，已抽成
+  `crates/agent-loop`（`tools::WebSearch` / `tools::WebFetch`），桌面端
+  `apps/desktop/src/app/agent_loop.rs` 驱动它。`网页获取` 转 `半通`；
+  `网页快照作为材料` 是 `偏移`——解析与导入都在，但没有入口调用（对话只用 `WebFetch` 读文本）
 - [旧合并票 WE-A 归档](../archive/2026-11-13-we-a-evidence-chain.md)：它把依据链/网页/[n]/逃生口
   装在一张票里，已被 A1–A6 取代；仍有效的设计要点已并入 A2 / A3 / A4 三张票，
   `agent/we-a-evidence-chain` 不再按它实现

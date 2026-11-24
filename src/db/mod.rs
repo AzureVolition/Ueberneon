@@ -697,7 +697,7 @@ fn seed_default_tool_groups(conn: &rusqlite::Connection) -> rusqlite::Result<()>
             "grp-shell",
             &["Bash", "BashOutput", "KillShell", "ReadOnlyBash"],
         ),
-        ("grp-network", &["WebFetch"]),
+        ("grp-network", &["WebFetch", "WebSearch"]),
     ];
     let mut stmt = conn.prepare(
         "INSERT OR IGNORE INTO tool_group_items (group_id, tool_id, sort_order)
@@ -747,8 +747,55 @@ pub fn drop_all_tables() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// `HOME` 是进程级全局：改它的测试必须串行，否则两条测试会同时指向
+    /// 同一个临时目录，两条连接抢一把文件锁 → "database is locked"。
+    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn home_guard() -> std::sync::MutexGuard<'static, ()> {
+        HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 工具分组只能引用**确实存在**的工具。
+    ///
+    /// 这条是在修 bug 时补的：`inventory` 的提交带 `#[cfg(not(test))]`，测试构建里
+    /// 本 crate 的工具不在 `tools` 表里，而 `crates/agent-loop`（依赖，正常构建）
+    /// 的网络工具在。老实现直接把分组里的名字全插进关联表 → 撞外键、建库失败。
+    #[test]
+    fn tool_groups_only_reference_existing_tools() {
+        let _serial = home_guard();
+        let tmp = std::env::temp_dir().join(format!("ueberneon-groups-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let original_home = std::env::var("HOME").ok();
+        unsafe {
+            std::env::set_var("HOME", tmp.to_str().unwrap());
+        }
+
+        let conn = init_db().expect("init_db should succeed");
+        let orphans: Vec<String> = conn
+            .prepare(
+                "SELECT gi.tool_id FROM tool_group_items gi
+                 LEFT JOIN tools t ON t.id = gi.tool_id
+                 WHERE t.id IS NULL",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert!(orphans.is_empty(), "分组引用了不存在的工具：{orphans:?}");
+
+        unsafe {
+            match original_home {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn test_init_db_creates_file() {
+        let _serial = home_guard();
         // 使用临时目录测试
         let tmp = std::env::temp_dir().join(format!("ueberneon-db-test-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();

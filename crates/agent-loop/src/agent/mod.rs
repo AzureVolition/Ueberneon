@@ -20,21 +20,23 @@ pub use running::{AgentState, Executing, Running, StreamResult, Streaming};
 /// 而循环不该反过来依赖某个具体工具。所以循环只认这个函数指针，旧 App 在启动时注册。
 pub type RecordHook = fn(&mut crate::model::ToolCallRecord);
 
-static RECORD_HOOKS: std::sync::OnceLock<Vec<RecordHook>> = std::sync::OnceLock::new();
+/// 用 `LazyLock<Mutex<…>>` 而不是 `OnceLock<Vec<…>>`：
+/// 后者一旦 `get_or_init` 过，后面的 `set` 永远失败（早期版本就是这样，钩子
+/// 静默不生效，CiteBook 的书名再也不补）。锁只在注册与跑钩子时各拿一次。
+static RECORD_HOOKS: std::sync::LazyLock<std::sync::Mutex<Vec<RecordHook>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
-/// 注册一个记录钩子（重复调用会追加；进程内只初始化一次）。
+/// 注册一个记录钩子（重复调用会追加）。
 pub fn register_record_hook(hook: RecordHook) {
-    let mut hooks = RECORD_HOOKS.get_or_init(Vec::new).clone();
+    let mut hooks = RECORD_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
     hooks.push(hook);
-    let _ = RECORD_HOOKS.set(hooks);
 }
 
 /// 对一条已解析的工具记录跑全部钩子。
 pub(crate) fn prime_record_hooks(record: &mut crate::model::ToolCallRecord) {
-    if let Some(hooks) = RECORD_HOOKS.get() {
-        for hook in hooks {
-            hook(record);
-        }
+    let hooks = RECORD_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    for hook in hooks.iter() {
+        hook(record);
     }
 }
 
@@ -728,5 +730,36 @@ impl Agent<Static> {
         ctx.run(input, cancel_token, handler, approval_gate, on_event)
             .await?;
         Ok(ctx.take_agent().expect("agent must be restored after run"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 钩子必须**真的**被调用。早期用 `OnceLock<Vec<_>>` + `get_or_init` 再 `set`，
+    /// 结果永远 set 失败、钩子静默不生效（CiteBook 的书名再也不补）。
+    fn stamp_title(record: &mut crate::model::ToolCallRecord) {
+        record.result = Some("primed".to_string());
+    }
+
+    #[test]
+    fn a_registered_record_hook_actually_runs() {
+        register_record_hook(stamp_title);
+        let mut record = crate::model::ToolCallRecord {
+            id: "c1".into(),
+            tool_name: "CiteBook".into(),
+            args: serde_json::json!({}),
+            result: None,
+            status: crate::model::ToolCallStatus::Pending,
+            approval_reason: None,
+            resolved_book: None,
+        };
+        prime_record_hooks(&mut record);
+        assert_eq!(
+            record.result.as_deref(),
+            Some("primed"),
+            "注册过的钩子必须被执行——静默不生效就是这条要抓的 bug"
+        );
     }
 }

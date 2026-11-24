@@ -18,8 +18,6 @@ pub mod model;
 pub mod permission;
 pub mod tools;
 
-use std::sync::Arc;
-
 use llm::Message;
 
 pub use agent::{Agent, AgentCore, AgentHandler, InterruptState};
@@ -45,9 +43,4 @@ pub trait HistorySink: Send + Sync {
     fn mark_compressed_before(&self, _conversation_id: &str, _cutoff: &str) -> anyhow::Result<()> {
         Ok(())
     }
-}
-
-/// 把 `Arc<dyn HistorySink>` 收进 `AgentCore` 的便捷包装。
-pub fn history_sink(sink: Arc<dyn HistorySink>) -> Arc<dyn HistorySink> {
-    sink
 }

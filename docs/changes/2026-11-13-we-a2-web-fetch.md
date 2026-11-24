@@ -216,7 +216,9 @@ POST 同端点、加浏览器 UA 也一样 202；lite.duckduckgo.com 同样 202
   `src/tools/internal/web_search.rs`（老工具集里唯一的缺口：搜索）、
   `AgentCore::without_persistence()`（新桌面端不写旧库）
 - 复用：`src/state_agent/running.rs` 整个循环、`src/tools/internal/web_fetch.rs`
-- 影响：`apps/desktop` 依赖根 crate；增量编译 ~36s
+- ~~影响：`apps/desktop` 依赖根 crate；增量编译 ~36s~~
+  **已解决**：同日把循环抽成 `crates/agent-loop`，桌面端不再依赖根 crate
+  （见 `docs/changes/2026-11-13-agent-loop-crate.md`）
 
 验证：
 

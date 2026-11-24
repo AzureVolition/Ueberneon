@@ -59,10 +59,12 @@ blocked_by: ['WE-A1-concept-evidence.md']
 - 配置：`~/.ueberneon/web-search.json`，0600 + 原子写 + `Debug` 打码，与 `llm.json` 分开
 - 界面：设置页「网页获取」分区；概念页「找依据」= 搜索 → 取回 → 段落索引（段号 +
   命中 + 已挂）→ 预勾选一段 → 可改可多勾 → 一次挂多条；材料页按段落读快照
-- `capabilities.md`：`网页获取`、`网页快照作为材料` 两行从 `不存在` 转 `半通`；
-  `概念的依据` 补上正向入口的证据
+- `capabilities.md`：`网页获取` 从 `不存在` 转 `半通`（工具与来源都有，等亲手验证）；
+  `网页快照作为材料` 从 `不存在` 转 `偏移`（解析/导入在，但没有入口调用）
 
-**未做 / 明确的缺口**：
+**未做 / 明确的缺口**（2026-11-13 修订：界面已撤掉，下面第 3、4 条不再适用）：
+
+
 
 - 触发词高亮只到「命中」标记，不做行内着色（要富文本 span，A3 做 `[n]` 时一起）
 - 「用外部程序打开原件」还是没有入口 → A4
@@ -75,7 +77,8 @@ blocked_by: ['WE-A1-concept-evidence.md']
 
 **撤掉**：概念页「找依据」面板、快照段落勾选与「挂 N 条依据」、桌面端的搜索/抓取封装。
 
-**改成工具**（`crates/agent/src/web.rs`）：
+**改成工具**（当时落在 `crates/agent/src/web.rs`；下一轮已随循环整体搬进
+`crates/agent-loop/src/tools/`，见本票「范围再变」）：
 
 | 工具 | 干什么 | 副作用 |
 |---|---|---|
@@ -120,11 +123,24 @@ agent 的 tool」）：谁是依据、哪一句支撑哪一句，应该由 Agent
 | 手写循环 | **删除** | `crates/agent/src/chat.rs::ask_with_tools` 与 `crates/agent/src/web.rs` 全部删掉 |
 
 为了让「用老循环、但不用旧库」成立，在老代码里加了一个开关：
-`AgentCore::without_persistence()`（`src/state_agent/mod.rs`）。默认仍落旧库
-（老 App 行为不变），新桌面端关掉——否则新对话会顺手在 `~/.ueberneon/data.db`
-里建表并写一份历史，两套库各存一半。
+`AgentCore.history: Option<Arc<dyn HistorySink>>`（`crates/agent-loop/src/agent/mod.rs`）：
+默认 `None` = 只有内存历史，旧 App 用 `.with_history(Arc::new(SqliteHistorySink))` 接上旧库。
+新桌面端不接——否则新对话会顺手在 `~/.ueberneon/data.db` 里建表并写一份历史，两套库各存一半。
+（抽 crate 之前这里是 `persist_history: bool`，那个开关已经不存在了。）
 
 ~~代价：`apps/desktop` 依赖根 crate，链接进来整个老 App（dioxus / ort）。~~
 **已解决（同日，用户要求「现在就抽成 crate」）**：循环 + 工具集搬进
 `crates/agent-loop`，新旧两个 App 共用；`apps/desktop` 不再依赖根 crate。
 详见 `docs/changes/2026-11-13-agent-loop-crate.md`。
+
+## 现状修订（2026-11-13 晚，合入 main 前）
+
+上面「结论」一节写于界面还在的时候，已经不准了。**以这一节为准**：
+
+- 界面上的「找依据」面板、勾选段落、挂依据：**已删除**（用户要求）
+- 搜索：`crates/agent-loop/src/tools/web_search.rs` 的 `WebSearch`（只读）
+- 抓取：`crates/agent-loop/src/tools/web_fetch.rs` 的 `WebFetch`（老工具，只读，回文本不落材料）
+- 循环：老 `src/state_agent` 抽成 `crates/agent-loop`，桌面端 `agent_loop.rs` 驱动
+- 快照材料：`import_web_snapshot` / `HtmlParser` 与材料页段落视图都在，但**没有入口调用**，
+  所以 `docs/capabilities.md` 那一行是 `偏移` 而不是 `半通`
+- 亲手验证怎么做：对话框里问一个本地没有的问题，看它是否先 `WebSearch` 再回答

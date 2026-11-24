@@ -63,7 +63,9 @@
 
 ## 6. 风险 / 回滚
 
-- 风险：`crates/agent-loop` 现在依赖 `reqwest` / `ueberneon-providers`（因为网络工具搬进来了）。
+- 风险：`crates/agent-loop` 现在依赖 `reqwest` / `ueberneon-providers`（网络工具搬进来了）、
+  `ueberneon-macros`（工具的 `ToolMetaImpl` derive）、以及仍在 `src/llm` 里的 `llm`
+  （路径依赖，不随老 UI 一起删；将来 `llm` 也该搬成 crate）。
 - 回滚：`git revert` 这一串 commit；根 crate 侧只是重导出，退回原文件即可。
 
 ## 7. 验证命令
@@ -75,3 +77,11 @@ cargo test -p ueberneon-desktop           # 139 + 文档校验
 cargo test -p ueberneon-desktop --bin ueberneon-desktop -- --ignored   # 真联网
 cargo tree -p ueberneon-desktop | rg "dioxus"    # 空
 ```
+
+## 8. 合入前评审修掉的三处
+
+| 级别 | 问题 | 处理 |
+|---|---|---|
+| P1 | `register_record_hook` 用 `OnceLock` + `get_or_init` 再 `set`，`set` 永远失败 → 钩子静默不生效，CiteBook 书名不再补 | 改成 `LazyLock<Mutex<Vec<_>>>`，加一条「注册过的钩子必须被执行」的测试 |
+| P2 | `src/tools/mod.rs::builtin_tool_meta` 文档说合并了 agent-loop 的工具，实际没有，且没有调用方 | 删掉函数，合并逻辑留在 `src/db/mod.rs` 一处 |
+| P2 | `grp-network` 只列 `WebFetch`，新工具 `WebSearch` 不属于任何分组 | 加进 `grp-network`；补一条「分组只引用存在的工具」的测试（就是撞外键那个 bug 的形状） |
