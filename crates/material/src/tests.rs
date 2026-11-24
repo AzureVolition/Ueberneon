@@ -697,6 +697,15 @@ impl page_text::OcrPageProvider for FakeOcr {
 
 static FAKE: std::sync::OnceLock<std::sync::Arc<FakeOcr>> = std::sync::OnceLock::new();
 
+/// OCR provider 是**进程级**全局，而调用计数是共享的。两条用到它的测试并行跑时，
+/// 「有文字层时不该触发 OCR」会读到另一条测试加过的计数，随机变红。
+/// 所以它们串行执行——这不是掩盖问题，是承认这个全局只有一份。
+static OCR_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn ocr_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    OCR_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn install_fake_provider() -> std::sync::Arc<FakeOcr> {
     let fake = FAKE.get_or_init(|| {
         let fake = std::sync::Arc::new(FakeOcr {
@@ -711,6 +720,7 @@ fn install_fake_provider() -> std::sync::Arc<FakeOcr> {
 /// 有文字层的页面：直接用文字层，**不**调用 OCR。
 #[test]
 fn page_text_prefers_the_text_layer_without_calling_ocr() {
+    let _serial = ocr_test_guard();
     let fake = install_fake_provider();
     let (store, dir) = temp_store();
     let service = MaterialService::new(store.clone());
@@ -737,6 +747,7 @@ fn page_text_prefers_the_text_layer_without_calling_ocr() {
 /// 没有文字层的页面：走 OCR，并且结果被回填到页块（检索能命中）。
 #[test]
 fn page_text_falls_back_to_ocr_and_backfills_the_block() {
+    let _serial = ocr_test_guard();
     let fake = install_fake_provider();
     let (store, dir) = temp_store();
     let service = MaterialService::new(store.clone());
@@ -820,6 +831,53 @@ fn a_web_snapshot_becomes_a_material_with_paragraph_blocks() {
         html.to_vec(),
         "落盘的字节必须与抓到的字节一致"
     );
+}
+
+/// 段序必须和原文一致（评审 P1）：早先是「先所有标题、再所有段落」，
+/// 渲染出来段落顺序是错的，而界面承诺「段号 = 原文顺序」。
+#[test]
+fn html_blocks_keep_document_order() {
+    let html = "<html><body>\
+                <div><p>甲</p><h2>乙</h2></div>\
+                <p>丙</p>\
+                </body></html>";
+    let parsed = parse_html_document(html, "https://example.com/x");
+    let texts: Vec<String> = parsed
+        .blocks
+        .iter()
+        .map(|b| b.text.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(texts, vec!["甲", "乙", "丙"], "块序 = 原文顺序");
+}
+
+/// 选择器在**父节点内**数序号，并且每块不同（评审 P2）：
+/// 按全文计数会让嵌套页面里两块拿到同一个 selector，跳转会落到别处。
+#[test]
+fn html_block_selectors_are_unique_paths() {
+    let html = "<html><body>\
+                <div><p>甲</p></div>\
+                <div><p>乙</p></div>\
+                <p>丙</p>\
+                </body></html>";
+    let parsed = parse_html_document(html, "https://example.com/x");
+    let selectors: Vec<String> = parsed
+        .blocks
+        .iter()
+        .map(|b| match &b.locator {
+            SourceLocator::Html { selector, .. } => selector.clone().expect("每块都要有 selector"),
+            other => panic!("网页块的定位必须是 Html，得到 {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        selectors,
+        vec![
+            "body:nth-of-type(1) > div:nth-of-type(1) > p:nth-of-type(1)",
+            "body:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(1)",
+            "body:nth-of-type(1) > p:nth-of-type(1)",
+        ]
+    );
+    let unique: std::collections::HashSet<&String> = selectors.iter().collect();
+    assert_eq!(unique.len(), selectors.len(), "选择器不许撞车");
 }
 
 #[test]

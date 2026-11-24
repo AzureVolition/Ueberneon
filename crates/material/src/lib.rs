@@ -359,8 +359,9 @@ pub struct RawBlock {
 /// 网页快照的解析器：段落级切分，每块记住它在原文里的选择器。
 ///
 /// 和 PDF 一样只做"文本 + 定位"，不碰样式、图片、脚本。定位用
-/// `SourceLocator::Html { url, selector }`，`selector` 形如 `p:nth-of-type(3)`，
-/// 够 A3 的 `[n]` 跳转把读者送回去。
+/// `SourceLocator::Html { url, selector }`，`selector` 是从根到这块的完整路径
+/// （`body > div:nth-of-type(2) > p:nth-of-type(1)`），每段的 `n` 在**父节点内**数，
+/// 所以同一页里不会有两块拿到同一个选择器——A3 的 `[n]` 跳转要靠它。
 pub struct HtmlParser {
     /// 抓取时**重定向之后**的地址。存进 locator，跳转才不会跑偏。
     url: String,
@@ -413,44 +414,41 @@ pub fn parse_html_document(html: &str, url: &str) -> ParsedDocument {
         .find_map(|sel| document.select(&sel).next())
         .unwrap_or_else(|| document.root_element());
 
-    for tag in [
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "p",
-        "li",
-        "blockquote",
-        "pre",
-    ] {
-        let Ok(sel) = Selector::parse(tag) else {
-            continue;
+    // 一次选完所有块级标签：`select` 按**文档顺序**返回，块序就等于原文顺序。
+    // 逐个标签分别选会把「所有标题 → 所有段落」排出来，段落顺序就丢了。
+    let Ok(block_sel) = Selector::parse("h1, h2, h3, h4, h5, h6, p, li, blockquote, pre") else {
+        warnings.push("块级选择器不合法（不该发生）".to_string());
+        return ParsedDocument {
+            title,
+            blocks,
+            sections: Vec::new(),
+            warnings,
+            notes,
         };
-        for (index, node) in scope.select(&sel).enumerate() {
-            let text = node.text().collect::<String>();
-            let text = text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let block_type = match tag {
-                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => BlockType::Heading,
-                "li" => BlockType::List,
-                "blockquote" => BlockType::Quote,
-                "pre" => BlockType::Code,
-                _ => BlockType::Paragraph,
-            };
-            blocks.push(RawBlock {
-                block_type,
-                text: Some(text.to_string()),
-                locator: SourceLocator::Html {
-                    url: url.to_string(),
-                    selector: Some(format!("{tag}:nth-of-type({})", index + 1)),
-                },
-                order: blocks.len() as i64,
-            });
+    };
+
+    for node in scope.select(&block_sel) {
+        let text = node.text().collect::<String>();
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
         }
+        let block_type = match node.value().name() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => BlockType::Heading,
+            "li" => BlockType::List,
+            "blockquote" => BlockType::Quote,
+            "pre" => BlockType::Code,
+            _ => BlockType::Paragraph,
+        };
+        blocks.push(RawBlock {
+            block_type,
+            text: Some(text.to_string()),
+            locator: SourceLocator::Html {
+                url: url.to_string(),
+                selector: Some(css_path(node)),
+            },
+            order: blocks.len() as i64,
+        });
     }
 
     if blocks.is_empty() {
@@ -465,6 +463,41 @@ pub fn parse_html_document(html: &str, url: &str) -> ParsedDocument {
         warnings,
         notes,
     }
+}
+
+/// 从根到这一块的路径，每段 `tag:nth-of-type(n)`，段间用 ` > ` 连。
+///
+/// `nth-of-type` 在 CSS 里是**父节点内**同名兄弟的序号，不是全文里第几个同名标签。
+/// 早先按全文计数，嵌套页面里两块会拿到同一个选择器，跳转会落到别处。
+fn css_path(node: scraper::ElementRef<'_>) -> String {
+    let mut segments: Vec<String> = Vec::new();
+    let mut current = Some(node);
+    while let Some(element) = current {
+        let tag = element.value().name();
+        if tag == "html" {
+            break;
+        }
+        segments.push(format!("{tag}:nth-of-type({})", sibling_index(element)));
+        current = element.parent().and_then(scraper::ElementRef::wrap);
+    }
+    segments.reverse();
+    segments.join(" > ")
+}
+
+/// 同名兄弟里的序号（1-based）。
+fn sibling_index(node: scraper::ElementRef<'_>) -> usize {
+    let tag = node.value().name();
+    let mut index = 1;
+    let mut cursor = node.prev_sibling();
+    while let Some(prev) = cursor {
+        if let Some(element) = scraper::ElementRef::wrap(prev)
+            && element.value().name() == tag
+        {
+            index += 1;
+        }
+        cursor = prev.prev_sibling();
+    }
+    index
 }
 
 // ── PDF parser ─────────────────────────────────────────────────────────────
