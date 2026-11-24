@@ -122,6 +122,18 @@ pub(crate) async fn download_bytes_limited(
     url: &str,
     limit: u64,
 ) -> Result<Vec<u8>, ProviderError> {
+    Ok(download_bytes_with_final_url(client, url, limit).await?.1)
+}
+
+/// 同 [`download_bytes_limited`]，但把**重定向之后的最终地址**一起交出来。
+///
+/// 网页快照必须记最终地址：搜索结果是短链或地区跳转，存原地址会让「跳回原文」
+/// 落到别的地方。流式检查上限的逻辑只有这一份——两处各写一遍就会有一处忘记。
+pub(crate) async fn download_bytes_with_final_url(
+    client: &reqwest::Client,
+    url: &str,
+    limit: u64,
+) -> Result<(String, Vec<u8>), ProviderError> {
     let mut resp = client.get(url).send().await?;
     let status = resp.status();
     if !status.is_success() {
@@ -130,6 +142,7 @@ pub(crate) async fn download_bytes_limited(
             url: url.to_string(),
         });
     }
+    let final_url = resp.url().to_string();
     if let Some(len) = resp.content_length()
         && len > limit
     {
@@ -147,7 +160,7 @@ pub(crate) async fn download_bytes_limited(
         }
         out.extend_from_slice(&chunk);
     }
-    Ok(out)
+    Ok((final_url, out))
 }
 
 #[cfg(test)]

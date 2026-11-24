@@ -60,15 +60,30 @@ impl WebSearchProvider for DuckDuckGo {
             });
         }
         let body = response.text().await?;
-        let hits = parse_results(&body);
-        if hits.is_empty() {
-            // 端点还在、但结构已经不是我们认识的样子。
-            return Err(ProviderError::Parse(
-                "DuckDuckGo 没有返回可解析的结果（端点结构可能变了）".into(),
-            ));
-        }
-        Ok(hits.into_iter().take(limit).collect())
+        results_or_error(&body, limit)
     }
+}
+
+/// 空结果的两条路必须分开：**真没搜到**是 `Ok(vec![])`（界面说「没有结果」），
+/// **页面结构变了**是 `Err(Parse)`（界面说「端点可能变了」）。混成一个，
+/// 端点挂了会显示成「网上没有这个东西」。
+pub(crate) fn results_or_error(body: &str, limit: usize) -> Result<Vec<WebHit>, ProviderError> {
+    let hits = parse_results(body);
+    if hits.is_empty() {
+        if says_no_results(body) {
+            return Ok(Vec::new());
+        }
+        return Err(ProviderError::Parse(
+            "DuckDuckGo 没有返回可解析的结果（端点结构可能变了）".into(),
+        ));
+    }
+    Ok(hits.into_iter().take(limit).collect())
+}
+
+/// 端点在「确实没搜到」时会给出的字面标记。
+fn says_no_results(body: &str) -> bool {
+    let lowered = body.to_lowercase();
+    lowered.contains("no results") || lowered.contains("no-results") || body.contains("没有找到")
 }
 
 /// 把结果页解析成 hits。纯函数，夹具可测。
@@ -135,6 +150,23 @@ pub(crate) fn unwrap_redirect(href: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 端点还在但没搜到：空列表，不是错误。
+    #[test]
+    fn an_empty_but_well_formed_page_is_not_a_breakage() {
+        let body = "<html><body><div class=\"no-results\">No results found for that query</div></body></html>";
+        let hits = results_or_error(body, 10).expect("「没搜到」不是解析失败");
+        assert!(hits.is_empty());
+    }
+
+    /// 结构变了（连结果容器都没有，也没有「没搜到」的标记）：必须报错，
+    /// 否则「端点坏了」会显示成「网上没有」。
+    #[test]
+    fn a_page_we_cannot_read_is_an_error_not_an_empty_list() {
+        let err = results_or_error("<html><body><p>something else</p></body></html>", 10)
+            .expect_err("认不出的页面必须报错");
+        assert!(matches!(err, ProviderError::Parse(_)), "{err:?}");
+    }
 
     const FIXTURE: &str = r#"
     <html><body>
