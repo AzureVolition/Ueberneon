@@ -30,6 +30,9 @@ created: 2026-11-13
 - [A1 依据与状态闸门](tickets/WE-A1-concept-evidence.md)：概念依据表落地；新建默认暂定；
   转正式只有一个窗口（先数依据再改、同一事务）；晋升只复制依据不转正式；
   界面有状态徽标与「依据 N」，行级菜单在顶层浮层。用户已亲手验证，两行转 `可用`
+- [旧合并票 WE-A 归档](../archive/2026-11-13-we-a-evidence-chain.md)：它把依据链/网页/[n]/逃生口
+  装在一张票里，已被 A1–A6 取代；仍有效的设计要点已并入 A2 / A3 / A4 三张票，
+  `agent/we-a-evidence-chain` 不再按它实现
 
 ## Not yet specified
 

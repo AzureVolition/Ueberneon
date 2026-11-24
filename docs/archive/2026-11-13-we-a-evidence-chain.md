@@ -1,9 +1,16 @@
-# WE-A 依据链与材料入口
+# WE-A 依据链与材料入口（已归档）
 
 日期：2026-11-13
-来源 ticket：`docs/wayfinder/tickets/WE-A-evidence.md`
+来源 ticket：`docs/wayfinder/tickets/WE-A-evidence.md`（已拆掉）
 map：`docs/wayfinder/wiki-evidence.md`
 分支：`agent/we-a-evidence-chain` ｜ worktree：`.worktrees/we-a-evidence-chain`
+
+> **归档说明（2026-11-13）**：这张合并票被拆成 A1–A6（`docs/wayfinder/wiki-evidence.md`），
+> 本文件不再是实施依据。仍然有效的设计要点已并入:
+> `tickets/WE-A2-web-fetch.md`（快照元数据落点、网页段落视图、挂依据选段）、
+> `tickets/WE-A3-citation.md`（`[n]` 编号与 linkify 规则）、
+> `tickets/WE-A4-escape-hatch.md`（解析器收口、逃生口两个入口）。
+> 已落地的部分见 A1（依据表与状态闸门）与 `agent/we-a2` 的两个 commit。
 
 ## 0. 一句话
 
