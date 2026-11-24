@@ -79,6 +79,9 @@ fn main() {
         .with_line_number(true)
         .init();
 
+    // 循环只认函数指针：把「书内引用补书名」这条钩子挂回去（CiteBook 需要书库）。
+    ueberneon::state_agent::init();
+
     _print_tools_inventory();
 
     ui_launch::run();

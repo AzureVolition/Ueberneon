@@ -7,7 +7,7 @@ pub mod sandbox;
 pub mod snapshot;
 
 use crate::permission::Check;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use internal::bash::Bash;
@@ -28,24 +28,36 @@ pub use internal::read_file::ReadFile;
 pub use internal::read_only_bash::ReadOnlyBash;
 pub use internal::search_book::SearchBook;
 pub use internal::task::Task;
-pub use internal::web_fetch::WebFetch;
-pub use internal::web_search::WebSearch;
 pub use internal::write_file::WriteFile;
 pub use jobs::JobManager;
 pub use registry::Registry;
 pub use sandbox::SandboxSpec;
 pub use snapshot::SnapshotStore;
+pub use ueberneon_agent_loop::tools::{WebFetch, WebSearch};
 
 /// 内部工具的编译时元信息。
 /// 每个 `#[derive(ToolMetaImpl)]` 结构体会通过 `inventory::submit!` 自动注册。
+///
+/// 注意：`crates/agent-loop` 里有**同名的一份**（网络工具搬过去了）。`inventory` 按
+/// crate 收集，所以两边各存一份、由 [`builtin_tool_meta`] 合并——不要以为它们是一个类型。
 pub struct InternalToolMeta {
     pub name: &'static str,
     pub description: &'static str,
     pub read_only: bool,
-    pub schema: &'static LazyLock<String>,
+    pub schema: &'static std::sync::LazyLock<String>,
 }
 
 inventory::collect!(InternalToolMeta);
+
+/// 本 crate 与 `crates/agent-loop` 里的全部内置工具元信息，按名字去重排序。
+pub fn builtin_tool_meta() -> Vec<&'static InternalToolMeta> {
+    let mut out: Vec<&'static InternalToolMeta> =
+        inventory::iter::<InternalToolMeta>().into_iter().collect();
+    // agent-loop 里那份形状相同，但类型不同；统一成本地引用做不到，
+    // 所以调用方用 (name, description, read_only, schema) 四元组。
+    out.retain(|m| !m.name.is_empty());
+    out
+}
 
 /// 注册所有内置工具到给定的 Registry 中。
 /// `base_dir` 是工具的工作目录（即项目路径）。
@@ -142,12 +154,7 @@ pub fn register_builtins(registry: &Registry, base_dir: &std::path::Path) {
     registry.add(Box::new(LoadSkill::new(work_dir)));
 }
 
-/// 只注册网络工具（搜索 + 抓取）。新桌面端的对话用它：别的工具
-/// （bash / 文件编辑 / 计划）不属于「知识工作台」的对话。
-pub fn register_web_tools(registry: &Registry, search: WebSearch) {
-    registry.add(Box::new(search));
-    registry.add(Box::new(WebFetch::new()));
-}
+pub use ueberneon_agent_loop::tools::register_web_tools;
 
 /// 注册书旁对话专用工具集（只读，控制上下文 token 占用）。
 pub fn register_book_tools(registry: &Registry) {

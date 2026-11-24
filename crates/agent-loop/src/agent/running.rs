@@ -303,7 +303,7 @@ impl Agent<Running<Streaming>> {
                             resolved_book: None,
                         };
                         // 流式阶段解析 CiteBook 书名，避免渲染期访问 DB。
-                        crate::tools::internal::read_book::prime_citation_book(&mut rec);
+                        crate::agent::prime_record_hooks(&mut rec);
                         {
                             let mut segs = segments.lock().expect("segments lock poisoned");
                             segs.push(StreamSegment::ToolCall(rec));

@@ -190,7 +190,9 @@ impl AgentManager {
             cfg.context_window,
             cfg.agent_type.clone(),
             book_chat,
-        );
+        )
+        // 旧 App 的对话要落旧库：接上 SQLite sink（crate 本身不碰数据库）。
+        .with_history(std::sync::Arc::new(super::history::SqliteHistorySink));
         // 优先使用传入的 system_prompt，否则使用 DB 配置中的
         let template = {
             if book_chat {

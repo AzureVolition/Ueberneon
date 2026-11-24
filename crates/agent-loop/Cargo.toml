@@ -1,0 +1,23 @@
+[package]
+name = "ueberneon-agent-loop"
+version = "0.1.0"
+edition = "2024"
+description = "Agent loop: tools, state machine, approvals (shared by the legacy app and the desktop)"
+
+[dependencies]
+llm = { path = "../../src/llm" }
+ueberneon-macros = { workspace = true }
+ueberneon-providers = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { version = "1.2.1", features = ["chrono04"] }
+tokio = { workspace = true }
+tokio-util = "0.7"
+tracing = { workspace = true }
+inventory = "0.3"
+url = "2"

@@ -16,7 +16,7 @@ ueberneon-material = { path = "../../crates/material" }
 ueberneon-agent = { path = "../../crates/agent" }
 ueberneon-providers = { path = "../../crates/providers" }
 llm = { path = "../../src/llm" }
-ueberneon-legacy = { package = "ueberneon", path = "../.." }
+ueberneon-agent-loop = { workspace = true }
 # 连接测试要排空 provider 的流（`Provider` 只有 `stream()`，没有非流式接口）。
 futures = { workspace = true }
 tokio = { workspace = true }

@@ -627,18 +627,27 @@ fn sync_builtin_tools(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO tools (id, name, description, schema_json, read_only, source, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'builtin', ?6)",
     )?;
-    for meta in inventory::iter::<crate::tools::InternalToolMeta>().into_iter() {
-        let id = format!("tool-{}", meta.name);
+    // 本 crate 的工具 + `crates/agent-loop` 里搬过去的工具（inventory 按 crate 收集）。
+    let mut rows: Vec<(&str, &str, bool, &str)> =
+        inventory::iter::<crate::tools::InternalToolMeta>()
+            .into_iter()
+            .map(|m| (m.name, m.description, m.read_only, m.schema.as_str()))
+            .collect();
+    rows.extend(
+        ueberneon_agent_loop::tools::internal_tool_meta()
+            .into_iter()
+            .map(|m| (m.name, m.description, m.read_only, m.schema.as_str())),
+    );
+    rows.sort_by_key(|row| row.0);
+    rows.dedup_by_key(|row| row.0);
+    for (name, description, read_only, schema) in rows {
+        let id = format!("tool-{name}");
         stmt.execute(rusqlite::params![
             id,
-            meta.name,
-            meta.description,
-            if meta.schema.is_empty() {
-                "{}"
-            } else {
-                meta.schema
-            },
-            meta.read_only as i32,
+            name,
+            description,
+            if schema.is_empty() { "{}" } else { schema },
+            read_only as i32,
             &now,
         ])?;
     }
@@ -694,9 +703,20 @@ fn seed_default_tool_groups(conn: &rusqlite::Connection) -> rusqlite::Result<()>
         "INSERT OR IGNORE INTO tool_group_items (group_id, tool_id, sort_order)
          VALUES (?1, ?2, ?3)",
     )?;
+    // 只关联**确实存在**的工具：`inventory` 的提交带 `#[cfg(not(test))]`，
+    // 测试构建里本 crate 的工具不在表里（agent-loop 作为依赖则是正常构建，会进表）。
+    // 直接插全部名字会在测试里撞外键。
+    let existing: std::collections::HashSet<String> = conn
+        .prepare("SELECT id FROM tools")?
+        .query_map([], |r| r.get(0))?
+        .filter_map(|r| r.ok())
+        .collect();
     for (group_id, tool_names) in groups {
         for (i, name) in tool_names.iter().enumerate() {
             let tool_id = format!("tool-{}", name);
+            if !existing.contains(&tool_id) {
+                continue;
+            }
             stmt.execute(rusqlite::params![group_id, tool_id, i as i32])?;
         }
     }

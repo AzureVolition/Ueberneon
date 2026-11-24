@@ -9940,6 +9940,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "ueberneon-agent-loop",
  "ueberneon-macros",
  "ueberneon-math",
  "ueberneon-providers",
@@ -9969,6 +9970,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ueberneon-agent-loop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "inventory",
+ "llm",
+ "reqwest 0.12.28",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "ueberneon-macros",
+ "ueberneon-providers",
+ "url",
+]
+
+[[package]]
 name = "ueberneon-desktop"
 version = "0.1.0"
 dependencies = [
@@ -9984,8 +10007,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
- "ueberneon",
  "ueberneon-agent",
+ "ueberneon-agent-loop",
  "ueberneon-domain",
  "ueberneon-knowledge",
  "ueberneon-learner",

@@ -850,7 +850,7 @@ pub fn App() -> Element {
                                         // 2. 执行审批
                                         let ah = rt.read().get(&cid).and_then(|r| r.agent_handler.clone());
                                         if let Some(ref h) = ah {
-                                            if let Err(e) = h.approve_plan(&pid, &cid) {
+                                            if let Err(e) = crate::agent::approve_plan(&h, &pid, &cid) {
                                                 tracing::error!(target:"ui", error=%e, "approve_plan failed");
                                                 return;
                                             }

@@ -17,36 +17,6 @@ pub const SUMMARY_MAX_TOKENS: u32 = 1200;
 // ── Agent 配置态方法（跨轮，不依赖 Run）──────────────────────────────
 
 impl AgentCore {
-    /// 将 self.messages 转换为 DB 行（日后复用）
-    pub fn to_message_rows(&self) -> Vec<crate::db::metadata::message::MessageRow> {
-        self.messages
-            .iter()
-            .filter(|m| matches!(m.role, LlmRole::User | LlmRole::Assistant | LlmRole::Tool))
-            .map(|m| crate::db::metadata::message::MessageRow::from_llm(m, &self.conversation_id))
-            .collect()
-    }
-
-    /// 将单条 llm::Message 持久化到 messages 表（不删旧消息）。
-    pub fn save_message(
-        &self,
-        conn: &rusqlite::Connection,
-        msg: &llm::Message,
-    ) -> rusqlite::Result<()> {
-        use crate::db::metadata::message;
-        let row = message::MessageRow::from_llm(msg, &self.conversation_id);
-        message::create(conn, &self.conversation_id, &row)?;
-        Ok(())
-    }
-
-    /// 单独更新 conversations.updated_at 为当前时间。
-    pub fn touch_conversation(&self, conn: &rusqlite::Connection) -> rusqlite::Result<()> {
-        conn.execute(
-            "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
-            rusqlite::params![chrono::Local::now().to_rfc3339(), self.conversation_id],
-        )?;
-        Ok(())
-    }
-
     /// 构造 Request 并请求 LLM 流（accept_message 首轮 / execute 续跑共用，避免重复代码）。
     /// 书聊在请求前先执行历史压缩。
     pub async fn request_stream(&mut self) -> Result<llm::provider::ChunkStream, InterruptState> {
@@ -76,25 +46,12 @@ impl AgentCore {
             .unwrap_or_default()
     }
 
-    /// 持久化 token 用量到 conversations 表（每次 LLM 交互后调用）。
-    /// 落库逻辑收敛于此，流式/非流式路径复用，避免重复代码。
+    /// 持久化 token 用量。没接落盘出口就什么都不做（新桌面端）。
     pub fn persist_usage(&self, usage: &crate::model::TokenUsageRecord) {
-        if !self.persist_history {
-            return;
-        }
-        match crate::db::get_db().lock() {
-            Ok(guard) => {
-                if let Err(e) = crate::db::metadata::conversation::accumulate_usage(
-                    &guard,
-                    &self.conversation_id,
-                    usage,
-                ) {
-                    tracing::warn!(target: "dashboard", error = %e, "accumulate_usage failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(target: "dashboard", error = %e, "db lock failed for accumulate_usage");
-            }
+        if let Some(sink) = &self.history
+            && let Err(e) = sink.save_usage(&self.conversation_id, usage)
+        {
+            tracing::warn!(target: "agent-loop", error = %e, "persist usage failed");
         }
     }
 }
@@ -188,14 +145,11 @@ impl AgentCore {
         self.messages.drain(prefix..keep_from);
         self.messages.insert(prefix, summary_msg.clone());
 
-        if let Ok(guard) = crate::db::get_db().lock() {
-            let _ = crate::db::metadata::message::mark_compressed_before(
-                &guard,
-                &self.conversation_id,
-                &cutoff.to_rfc3339(),
-            );
-            let _ = self.save_message(&guard, &summary_msg);
-            let _ = self.touch_conversation(&guard);
+        if let Some(sink) = &self.history {
+            let cutoff = cutoff.to_rfc3339();
+            let _ = sink.mark_compressed_before(&self.conversation_id, &cutoff);
+            let _ = sink.save_message(&self.conversation_id, &summary_msg);
+            let _ = sink.touch_conversation(&self.conversation_id);
         }
         tracing::info!(
             target: "agent",
@@ -316,7 +270,7 @@ mod tests {
             agent_type: "SubAgent".into(),
             last_usage: None,
             book_chat: true,
-            persist_history: true,
+            history: None,
         };
         let keep_from = core.compression_keep_from().expect("should compress");
         let user_indices: Vec<usize> = core

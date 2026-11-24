@@ -32,11 +32,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use ueberneon_legacy::agent::{
+use ueberneon_agent_loop::agent::{
     Agent, AgentCore, AgentHandler, InterruptState, Running, StreamResult, Streaming,
     UserApprovalGate,
 };
-use ueberneon_legacy::tools::{Registry, WebSearch, register_web_tools};
+use ueberneon_agent_loop::tools::{Registry, WebSearch, register_web_tools};
 use ueberneon_storage::Store;
 
 use super::model;
@@ -123,9 +123,8 @@ pub async fn ask_with_provider(
         64_000,
         "desktop-chat".to_string(),
         false,
-    )
-    // 新桌面端有自己的库（`knowledge-os/`）：这轮对话不该再往旧库写一份。
-    .without_persistence();
+    );
+    // 不接 `HistorySink`：新桌面端有自己的库（`knowledge-os/`），这轮对话不写旧库。
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -231,12 +230,12 @@ mod tests {
 
     #[test]
     fn the_web_tools_do_not_need_approval() {
-        use ueberneon_legacy::agent::ApprovalGate as _;
+        use ueberneon_agent_loop::agent::ApprovalGate as _;
         let gate = UserApprovalGate;
         for name in ["WebSearch", "WebFetch"] {
             assert_eq!(
                 gate.decide(name, &serde_json::json!({}), true),
-                ueberneon_legacy::permission::Decision::Allow,
+                ueberneon_agent_loop::permission::Decision::Allow,
                 "{name} 是只读工具，不该弹审批"
             );
         }

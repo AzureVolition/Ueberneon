@@ -15,57 +15,14 @@
 //
 // 增减一个检查 = 在工具的 new() 中增减一行 `Box::new(SomeCheck)`。
 
-use std::fmt;
-
 pub mod bash_decompose;
 pub mod checks;
 pub mod gate;
 
 // ── Decision ─────────────────────────────────────────────────────────────────
 
-/// 权限决策结果。
-///
-/// 优先级（从高到低）：Deny > Ask > Allow
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    /// 允许执行。
-    Allow,
-    /// 需要询问用户（或委托给 Guardian 子代理）。
-    Ask,
-    /// 拒绝执行，携带拒绝原因。
-    Deny(String),
-}
-
-impl Decision {
-    /// 将两个决策按优先级合并：Deny > Ask > Allow
-    /// 用于同时有多个 subject 时（如 move_file 的 src + dst）。
-    pub fn combine(self, other: Decision) -> Decision {
-        match (self, other) {
-            (Decision::Deny(_), _) | (_, Decision::Deny(_)) => Decision::Deny("denied".into()),
-            (Decision::Ask, _) | (_, Decision::Ask) => Decision::Ask,
-            _ => Decision::Allow,
-        }
-    }
-}
-
-impl fmt::Display for Decision {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Decision::Allow => write!(f, "allow"),
-            Decision::Ask => write!(f, "ask"),
-            Decision::Deny(_) => write!(f, "deny"),
-        }
-    }
-}
-
-/// 将字符串解析为 Decision。未知/空输入默认为 Ask（保守的写操作 fallback）。
-pub fn parse_decision(s: &str) -> Decision {
-    match s.trim().to_lowercase().as_str() {
-        "allow" => Decision::Allow,
-        "deny" => Decision::Deny("denied".into()),
-        _ => Decision::Ask,
-    }
-}
+// 实体已搬进 `crates/agent-loop/src/permission/mod.rs`（循环与工具共享同一套决策）。
+pub use ueberneon_agent_loop::permission::{Decision, parse_decision};
 
 // ── Check trait ──────────────────────────────────────────────────────────────
 
