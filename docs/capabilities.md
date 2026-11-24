@@ -74,7 +74,7 @@
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
 | 非 PDF 材料（docx / epub / html / plain_text） | 偏移 | html 已经能进（网页快照，`HtmlParser`）；docx / epub / plain_text 仍被 `mime_for` 直接拒绝 | `crates/material/src/lib.rs::mime_for`；`crates/material/src/lib.rs::HtmlParser`；`non_pdf_is_refused_before_anything_is_written` | |
 | 网页快照作为材料 | 半通 | | `crates/material/src/lib.rs::HtmlParser`；`crates/material/src/lib.rs::import_web_snapshot`；`a_web_snapshot_becomes_a_material_with_paragraph_blocks`；`a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages` | |
-| 网页获取（provider + Agent 工具 `web_search` / `web_fetch`） | 半通 | | `crates/providers/src/websearch/mod.rs::WebSearchProvider`；`crates/providers/src/websearch/wikipedia.rs::WikipediaSearch`；`crates/providers/src/websearch/duckduckgo.rs::DuckDuckGo`；`crates/providers/src/websearch/brave.rs::BraveSearch`；`crates/agent/src/web.rs::WebSearchTool`；`crates/agent/src/web.rs::WebFetchTool`；`apps/desktop/src/app/websearch.rs::WebConfig`；`the_tools_are_named_and_declare_their_side_effects` | |
+| 网页获取（provider + Agent 工具 `web_search` / `web_fetch`） | 半通 | | `crates/providers/src/websearch/mod.rs::WebSearchProvider`；`crates/providers/src/websearch/wikipedia.rs::WikipediaSearch`；`crates/providers/src/websearch/duckduckgo.rs::DuckDuckGo`；`crates/providers/src/websearch/brave.rs::BraveSearch`；`crates/agent/src/web.rs::WebSearchTool`；`crates/agent/src/web.rs::WebFetchTool`；`crates/agent/src/chat.rs::run_tool_loop`；`apps/desktop/src/app/websearch.rs::WebConfig`；`the_tools_are_named_and_declare_their_side_effects` | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
@@ -103,7 +103,7 @@
 | 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 今天只有 Agent 的 payload 与批准拒绝两种动作 | `crates/storage/src/store.rs::apply_proposal` | |
 | 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
-| Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view` | |
+| Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view`；`crates/agent/src/chat.rs::ask_with_tools`；`a_failed_tool_call_goes_back_to_the_model_as_a_result` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
 | 行级右键菜单（与「⋯」按钮同一份菜单） | 可用 | | `apps/desktop/src/app/pages/knowledge.rs::row_menu_overlay`；`apps/desktop/src/app/mod.rs::open_row_menu`；`opening_the_row_menu_selects_that_row_and_reloads_the_editor` | 2026-11-13 我点：⋯/右键 → 菜单浮在鼠标位置不被行遮挡；点菜单外关闭；选中甲点乙行的⋯，菜单标题是乙 |
 | 待你拍板（聚合视图） | 不存在 | 提案、待确认关系、待晋升候选分散在三个界面 | `apps/desktop/src/app/mod.rs::ProposalSub` | |

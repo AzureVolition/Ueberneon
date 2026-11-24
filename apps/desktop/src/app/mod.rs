@@ -23,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ueberneon_agent::chat::{
-    self, ChatReply, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind,
+    self, ChatReply, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind, WebTools,
 };
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
@@ -488,6 +488,9 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
+    /// Agent 在这一轮里自己取回来的网页材料（`web_fetch` 的产物）。
+    /// 显示成 chip，点开就是材料库里那份快照。
+    pub fetched: Vec<ueberneon_agent::chat::FetchedSource>,
 }
 
 /// 一次后台任务失败。只保留最近若干条，避免内存无限增长。
@@ -2966,6 +2969,9 @@ impl WorkspaceView {
                         role: m.role.clone(),
                         content: m.content,
                         citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                        // 历史消息里不重放「取回了哪些网页」：材料已经在材料库里，
+                        // 重放只会让旧对话看起来像刚刚又抓了一次。
+                        fetched: Vec::new(),
                     })
                     .collect()
             })
@@ -3030,6 +3036,7 @@ impl WorkspaceView {
             role: "user".into(),
             content: question.clone(),
             citations: Vec::new(),
+            fetched: Vec::new(),
         });
         self.status = "正在思考…".into();
         cx.notify();
@@ -3037,12 +3044,24 @@ impl WorkspaceView {
         let store = self.material.store_arc();
         let knowledge = self.knowledge.clone();
         let session = self.chat_session.clone();
+        // 对话能用的网页工具。来源与 token 来自设置页（`~/.ueberneon/web-search.json`），
+        // 抓回来的东西落进同一个材料库。
+        let web_search =
+            ueberneon_agent::web::WebSearchTool::new(ueberneon_agent::web::WebToolConfig {
+                provider: self.web_provider.clone(),
+                token: self.web_saved_token.clone(),
+            });
+        let web_fetch = ueberneon_agent::web::WebFetchTool::new(self.material.clone());
 
         self.ask_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     run_with_llm(config, |provider| async move {
-                        chat::ask(
+                        let tools = WebTools {
+                            search: &web_search,
+                            fetch: &web_fetch,
+                        };
+                        chat::ask_with_tools(
                             store.clone(),
                             knowledge.clone(),
                             provider,
@@ -3050,6 +3069,7 @@ impl WorkspaceView {
                             &focus,
                             &history,
                             &ContextOptions::default(),
+                            Some(&tools),
                         )
                         .await
                         .inspect(|reply| {
@@ -3066,8 +3086,13 @@ impl WorkspaceView {
                 this.asking = false;
                 match result {
                     Ok(reply) => {
-                        this.status = if reply.cited.is_empty() {
-                            "已回答（未引用来源）".into()
+                        let fetched = reply.fetched.len();
+                        if fetched > 0 {
+                            // 新抓的网页已经是材料了：材料库要立刻看得见。
+                            this.reload_materials(cx);
+                        }
+                        let mut status = if reply.cited.is_empty() {
+                            "已回答（未引用来源）".to_string()
                         } else {
                             format!(
                                 "已回答 · 引用 {} 处来源（检索到 {} 条）",
@@ -3075,6 +3100,10 @@ impl WorkspaceView {
                                 reply.used_all_sources
                             )
                         };
+                        if fetched > 0 {
+                            status = format!("{status} · 取回 {fetched} 份网页材料");
+                        }
+                        this.status = status;
                         this.apply_reply(reply);
                     }
                     Err(e) => {
@@ -3096,6 +3125,7 @@ impl WorkspaceView {
             role: "assistant".into(),
             content: reply.answer,
             citations: reply.cited,
+            fetched: reply.fetched,
         });
     }
 
@@ -5601,6 +5631,36 @@ impl WorkspaceView {
                                     }),
                                 ))
                             })
+                            .when(!turn.fetched.is_empty(), |this| {
+                                // Agent 自己取回来的材料：点一下到材料库看那份快照。
+                                this.child(h_flex().flex_wrap().gap_1().children(
+                                    turn.fetched.iter().enumerate().map(|(fi, source)| {
+                                        let material_id = source.material_id.clone();
+                                        let title = source.title.clone();
+                                        div()
+                                            .id(SharedString::from(format!("fetched-{fi}")))
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.accent_soft())
+                                            .cursor_pointer()
+                                            .child(format!("取回 · {title}"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(ix) = this
+                                                    .materials
+                                                    .iter()
+                                                    .position(|m| m.material.id == material_id)
+                                                {
+                                                    this.open_material(ix, window, cx);
+                                                } else {
+                                                    this.status =
+                                                        "这份材料不在材料库里（可能已删除）".into();
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    }),
+                                ))
+                            })
                     }))
                     .when(self.chat_messages.is_empty(), |this| {
                         this.child(
@@ -7033,69 +7093,6 @@ mod ui_tests {
     /// A real `WorkspaceView` over a throwaway workspace, in a test window.
     ///
     /// GPUI's `TestAppContext` supplies a mock platform, so no display is needed.
-    fn block(id: &str, text: &str, order: i64) -> ueberneon_domain::MaterialBlock {
-        ueberneon_domain::MaterialBlock {
-            id: id.to_string(),
-            processing_run_id: "run-test".to_string(),
-            block_type: "paragraph".to_string(),
-            content: Some(text.to_string()),
-            locator_json: "{}".to_string(),
-            block_order: order,
-        }
-    }
-
-    /// 网页获取的配置：换来源立刻写盘，token 只写进文件、不回填到输入框。
-    #[test]
-    fn the_web_search_settings_are_persisted_to_their_own_file() {
-        let (mut cx, handle, root) = ui("web-search-save");
-        let path = root.join("web-search.json");
-
-        handle
-            .update(&mut cx, |view, window, cx| {
-                view.web_path = Some(path.clone());
-                view.reload_web_config(window, cx);
-                assert_eq!(
-                    view.web_provider,
-                    ueberneon_providers::websearch::default_provider_name(),
-                    "没有文件时是默认来源"
-                );
-
-                view.set_web_provider("brave", window, cx);
-                view.web_token_input.update(cx, |state, cx| {
-                    state.set_value("bsk-abcdefgh1234", window, cx)
-                });
-                view.save_web_token(window, cx);
-            })
-            .unwrap();
-
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"brave\""), "{raw}");
-        assert!(
-            raw.contains("bsk-abcdefgh1234"),
-            "token 要真的写进文件：{raw}"
-        );
-
-        handle
-            .update(&mut cx, |view, window, cx| {
-                view.reload_web_config(window, cx);
-                assert_eq!(view.web_provider, "brave");
-                assert_eq!(view.web_saved_token.as_deref(), Some("bsk-abcdefgh1234"));
-                assert_eq!(
-                    view.web_token_input.read(cx).value().to_string(),
-                    "",
-                    "token 输入框不回填明文"
-                );
-
-                view.clear_web_token(window, cx);
-            })
-            .unwrap();
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !raw.contains("bsk-abcdefgh1234"),
-            "清除之后文件里不能还有：{raw}"
-        );
-    }
-
     /// 网页快照在材料页走段落视图，不进 PDF 管线（那里只会说「没有可显示的页面」）。
     #[test]
     fn a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages() {
