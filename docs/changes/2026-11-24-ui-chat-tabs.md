@@ -131,6 +131,21 @@ scripts/dev-desktop.sh
 | D3 | 关页签不删会话 | 只丢 `ChatState`（含进行中的请求）；`agent_sessions` 行不动 |
 | D4 | 按钮在导航最上面 | `navigation.rs` 分组之前整行 `＋ 新建对话` |
 
+### 顺带修掉的一个老 bug（用户追问才发现的）
+
+用户问「为什么会有 当前: 园林设计」。查下来是状态栏的问题，不是数据的问题：
+
+- 状态栏的「当前：」按 plan → material → concept **跨页兜底**；
+- 而 `current_material` 在 `reload_materials` 里被设成 `Some(0)`（列表第一份材料）；
+- 于是站在对话页也会显示「当前：园林设计」——库里排第一的那份材料的标题。
+
+修法：`WorkspaceView::status_context()` 只按**当前页面**说话（计划页说计划、
+材料页说材料、知识页说概念，其它页不显示）。测试 `the_status_bar_only_names_what_you_are_actually_looking_at`
+在 bug 形状下会红（默认视图在对话页 → 必须是 `None`）。
+
+那份「园林设计」本身是一份 `web_snapshot` 材料，2026-11-24 11:12 由**已撤掉的
+「找依据」面板**抓回来的测试残留，不是这批改动产生的。
+
 ### 未做（这次不碰）
 
 - 左侧会话列表（复开旧对话）
