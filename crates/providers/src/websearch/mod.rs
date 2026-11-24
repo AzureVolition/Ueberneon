@@ -11,6 +11,7 @@
 pub mod brave;
 pub mod duckduckgo;
 pub mod fetch;
+pub mod wikipedia;
 
 use std::sync::Arc;
 
@@ -48,8 +49,13 @@ pub trait WebSearchProvider: Send + Sync {
 }
 
 /// 开箱可用的搜索 provider。顺序即展示顺序，第一个是默认。
+///
+/// 默认是 **wikipedia**，不是 duckduckgo：后者的 HTML 端点不是官方 API，
+/// 反爬一上就整页 202 挑战页，零配置用户一个结果都拿不到（2026-11 实测）。
+/// 维基百科走 MediaWiki 公开 API，不要 token，也不会给挑战页——代价是只搜百科。
 pub fn default_providers() -> Vec<Arc<dyn WebSearchProvider>> {
     vec![
+        Arc::new(wikipedia::WikipediaSearch::new()),
         Arc::new(duckduckgo::DuckDuckGo::new()),
         Arc::new(brave::BraveSearch::new()),
     ]
@@ -62,7 +68,7 @@ pub fn resolve(name: &str) -> Option<Arc<dyn WebSearchProvider>> {
 
 /// 默认 provider 的名（没有配置时用它）。
 pub fn default_provider_name() -> &'static str {
-    "duckduckgo"
+    "wikipedia"
 }
 
 /// 用指定 provider 搜一次。`name` 不认识时报错，不偷偷退回默认。
@@ -207,7 +213,7 @@ mod tests {
     #[test]
     fn the_registry_exposes_every_provider_with_a_stable_name() {
         let names: Vec<&str> = default_providers().iter().map(|p| p.name()).collect();
-        assert_eq!(names, vec!["duckduckgo", "brave"]);
+        assert_eq!(names, vec!["wikipedia", "duckduckgo", "brave"]);
         assert_eq!(default_provider_name(), names[0]);
         for name in names {
             assert!(resolve(name).is_some(), "{name} 必须能按名字取到");

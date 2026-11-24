@@ -53,6 +53,13 @@ impl WebSearchProvider for DuckDuckGo {
             .header(reqwest::header::USER_AGENT, "ueberneon/0.1")
             .send()
             .await?;
+        // 202 = 反爬挑战页。这不是「没搜到」，也不是解析失败：换来源才有用。
+        if response.status().as_u16() == 202 {
+            return Err(ProviderError::Blocked(
+                "DuckDuckGo 返回了反爬挑战页（HTTP 202）：换一个搜索来源（Wikipedia 或 Brave）"
+                    .into(),
+            ));
+        }
         if !response.status().is_success() {
             return Err(ProviderError::Http {
                 status: response.status().as_u16(),
@@ -60,6 +67,11 @@ impl WebSearchProvider for DuckDuckGo {
             });
         }
         let body = response.text().await?;
+        if body.contains("anomaly-modal") || body.contains("challenge-form") {
+            return Err(ProviderError::Blocked(
+                "DuckDuckGo 要人机验证：换一个搜索来源（Wikipedia 或 Brave）".into(),
+            ));
+        }
         results_or_error(&body, limit)
     }
 }

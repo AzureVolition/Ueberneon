@@ -327,6 +327,26 @@ mod tests {
         assert!(open_in_browser("javascript:alert(1)").is_err());
     }
 
+    /// 真连一次（平时跳过：`cargo test -- --ignored` 才跑）。
+    ///
+    /// 存在理由：默认来源必须**此刻**能用。DuckDuckGo 曾被反爬整页挡掉，
+    /// 而全部测试都是夹具，谁也没发现「默认配置一个结果都拿不到」。
+    #[test]
+    #[ignore = "需要网络"]
+    fn the_default_source_answers_a_query() {
+        let hits = search(websearch::default_provider_name(), None, "vector space")
+            .expect("默认搜索来源应当可用");
+        assert!(!hits.is_empty(), "默认来源返回了空结果");
+        assert!(
+            hits.iter().all(|h| h.url.starts_with("http")),
+            "每条结果都要是能直接 GET 的地址"
+        );
+        // 抓一页试试：搜索能用、抓取却挂掉，一样不算通。
+        let page = fetch(&hits[0].url).expect("第一条结果应当抓得下来");
+        assert!(!page.bytes.is_empty());
+        assert!(page.final_url.starts_with("http"));
+    }
+
     #[test]
     fn without_home_there_is_no_path() {
         assert!(default_path(None).is_none());

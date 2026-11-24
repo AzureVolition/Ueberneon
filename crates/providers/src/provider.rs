@@ -51,6 +51,9 @@ pub enum ProviderError {
     TooLarge(String),
     /// 调用方还没配好（缺 token、缺端点之类）。**不是网络问题**，重试没用。
     Config(String),
+    /// 来源拒绝了这次请求：反爬挑战页（DuckDuckGo 的 HTTP 202）、地区限制之类。
+    /// 换一个来源有用，重试同一个来源短期内没用。
+    Blocked(String),
 }
 
 impl fmt::Display for ProviderError {
@@ -63,6 +66,7 @@ impl fmt::Display for ProviderError {
             ProviderError::Parse(m) => write!(f, "响应解析失败：{m}"),
             ProviderError::TooLarge(m) => write!(f, "文件过大：{m}"),
             ProviderError::Config(m) => write!(f, "配置不完整：{m}"),
+            ProviderError::Blocked(m) => write!(f, "来源拒绝了请求：{m}"),
         }
     }
 }

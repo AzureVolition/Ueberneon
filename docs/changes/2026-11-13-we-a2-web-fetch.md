@@ -122,7 +122,9 @@ scripts/dev-desktop.sh
 
 **已拍板（2026-11-13）**：
 
-1. 默认 provider = **DuckDuckGo**（零配置可用，设置里可切 Brave + token）
+1. 默认 provider = ~~DuckDuckGo~~ → **Wikipedia**（2026-11-13 实测后改：
+   DuckDuckGo 的 HTML 端点整页 202 反爬挑战，零配置拿不到结果；Wikipedia 走 MediaWiki
+   公开 API，不要 token。DuckDuckGo 降为第二个来源，Brave 仍要 token）
 2. 一次列 **10** 条结果
 3. 挂依据不再是「自动选一段」，改成 **段落索引 + 预勾选 + 可多选**，原文顺序、命中词高亮
    （理由与代价见 ticket `WE-A2-web-fetch.md` 的「已定」；工作量反而省——材料页的快照阅读
@@ -162,3 +164,26 @@ scripts/dev-desktop.sh
 - 抓取：曾自己抄一份下载逻辑并先缓冲再查上限 → 复用 `download_bytes_with_final_url`
 - DuckDuckGo 空结果：曾把「没搜到」与「结构变了」都报成 Parse → 拆成两条路
 - 材料页快照段落补上点选高亮（票面要求，上一版漏了）
+
+## 9. 实测后的修正（2026-11-13，用户报错触发）
+
+用户跑起来报错，查到的根因不是代码 bug，是**来源本身不可用**：
+
+```
+curl -A "ueberneon/0.1" "https://html.duckduckgo.com/html/?q=vector+space"
+→ HTTP 202，15086 字节，页面里是 anomaly / challenge
+POST 同端点、加浏览器 UA 也一样 202；lite.duckduckgo.com 同样 202
+```
+
+于是：
+
+- 新增 `crates/providers/src/websearch/wikipedia.rs`（`list=search` 公开 API，
+  按查询里有无 CJK 决定 en / zh 站点），并**成为默认来源**
+- `ProviderError::Blocked` 新变体：202 与挑战页单独报「来源拒绝了请求：换一个来源」，
+  不再混进 `Http(202)` 或 `Parse`
+- 一条 `#[ignore]` 的联网测试 `the_default_source_answers_a_query`：搜一次 + 抓一页，
+  证明**此刻**默认来源真能用。夹具测试抓不到「默认配置一个结果都没有」这类问题
+- 教训写进 ticket：非官方端点的 provider 不能当默认值，默认值必须有联网守卫
+
+回归：`cargo test -p ueberneon-providers`（30 passed）、
+`cargo test -p ueberneon-desktop --bin ueberneon-desktop the_default_source -- --ignored`（真联网，passed）。

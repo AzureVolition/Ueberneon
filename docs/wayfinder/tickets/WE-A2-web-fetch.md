@@ -34,7 +34,12 @@ blocked_by: ['WE-A1-concept-evidence.md']
   （「用外部程序打开原件」归 A4，别在这里半做）
 - 「原页面」只能做到派生文本：`HtmlParser` 不保留 CSS / 图片 / 脚本，面板标题必须写
   「快照正文（派生文本）」，不许假装排版还原（`AGENTS.md` §2.2）
-- 默认 provider DuckDuckGo、一次列 10 条（2026-11-13 拍板）
+- 一次列 10 条（2026-11-13 拍板）
+- **默认来源改成 Wikipedia**（2026-11-13，用户实测后改口）：原定默认 DuckDuckGo，
+  实测它的 HTML 端点整页返回 HTTP 202 反爬挑战页（GET / POST 都一样），零配置用户
+  一个结果都拿不到。Wikipedia 走 MediaWiki 公开 API（`list=search`），不要 token、
+  不给挑战页，代价是**只搜百科**。DuckDuckGo 保留为第二个来源（换网络/地区可能可用），
+  它被挡时明确报「来源拒绝了请求：…换一个来源」，不再伪装成「没搜到」或解析失败
 
 ## 验收
 
