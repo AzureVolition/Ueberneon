@@ -102,3 +102,37 @@ cargo test -p ueberneon-desktop --test capabilities_evidence --test docs_hygiene
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-chat-tabs
 scripts/dev-desktop.sh
 ```
+
+## 9. 进度（收尾回填）
+
+| 计划步骤 | 实际 | 备注 |
+|---|---|---|
+| 1 对话状态按会话拆开 | `ChatState` + `chat_tabs: BTreeMap<session_id, ChatState>` + `active_chat` | 与第 2 步同一次提交：两者互相依赖，拆开中间态编不过 |
+| 2 `TabKind::Chat` | 换掉 `TabKind::Agent`；`pref` 存 `("chat", Some(session_id))`；`restore_tabs` 兼容旧 `"agent"` | — |
+| 3 左侧「新建对话」 | `navigation.rs` 分组之上一个整行按钮 → `WorkspaceView::new_chat_tab` | — |
+| 4 启动落对话 | `page: Agent`、`center: Chat`；`restore_tabs` 之后 `ensure_chat_tab` | — |
+| 5 文档 | 本文件 + `capabilities.md` 新增一行 | — |
+
+### 偏差 / 过程中发现的两件事
+
+1. **切回页签不能重读库**。第一版 `open_chat` 在「状态已存在」时也 `reload_chat`，
+   而库里只有**回答已落地**的轮次——切走再切回来，正在提问的那一轮就没了。
+   改成：状态已存在时不碰历史；只有新建状态时才从库读一次。
+2. **`ensure_chat_tab` 必须走 `activate_tab`**。只设 `center` 不设 `page`，
+   会出现「中间区是对话、页面还是知识」的错位（`ui_prefs_survive_a_new_window`
+   当场抓到）。走 `activate_tab → apply_tab → open_chat` 三者一起对上。
+
+### 决策落地（§7）
+
+| # | 拍板 | 落地 |
+|---|---|---|
+| D1 | 每次都落在对话 | `new()` 默认 `page: Agent` + `restore_tabs` 后 `ensure_chat_tab` |
+| D2 | 页签标题「新对话」 | 新页签标题就是「新对话」；「发第一句改成前 14 字」这次**没做**（见未做项） |
+| D3 | 关页签不删会话 | 只丢 `ChatState`（含进行中的请求）；`agent_sessions` 行不动 |
+| D4 | 按钮在导航最上面 | `navigation.rs` 分组之前整行 `＋ 新建对话` |
+
+### 未做（这次不碰）
+
+- 页签标题随第一句提问改名（D2 的后半句）
+- 左侧会话列表（复开旧对话）
+- 关闭页签时若正在请求，界面上没有提示「这次回答被取消了」
