@@ -16,9 +16,12 @@ ueberneon-material = { path = "../../crates/material" }
 ueberneon-agent = { path = "../../crates/agent" }
 ueberneon-providers = { path = "../../crates/providers" }
 llm = { path = "../../src/llm" }
+ueberneon-legacy = { package = "ueberneon", path = "../.." }
 # 连接测试要排空 provider 的流（`Provider` 只有 `stream()`，没有非流式接口）。
 futures = { workspace = true }
 tokio = { workspace = true }
+tokio-util = "0.7"
+async-trait = { workspace = true }
 ueberneon-pdf = { path = "../../crates/pdf" }
 serde = { workspace = true }
 serde_json = { workspace = true }

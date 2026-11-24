@@ -18,4 +18,5 @@ pub mod read_only_bash;
 pub mod search_book;
 pub mod task;
 pub mod web_fetch;
+pub mod web_search;
 pub mod write_file;

@@ -583,6 +583,12 @@ pub struct AgentCore {
     pub last_usage: Option<crate::model::TokenUsageRecord>,
     /// 书旁持久对话：启用上下文压缩，避免书聊历史无限膨胀。
     pub book_chat: bool,
+    /// 是否把消息历史写进**旧库**（`data.db` 的 messages 表）。
+    ///
+    /// 老 App 的对话必须落库，所以默认 `true`。新桌面端自带一套库
+    /// （`knowledge-os/`），它的对话不该再写一份进旧库 —— 那种情况下用
+    /// [`AgentCore::without_persistence`] 关掉，历史只在本轮的 `messages` 里。
+    pub persist_history: bool,
 }
 
 impl AgentCore {
@@ -614,11 +620,25 @@ impl AgentCore {
             agent_type,
             last_usage: None,
             book_chat,
+            persist_history: true,
         }
     }
 
+    /// 关掉旧库持久化：对话只在内存里跑。
+    ///
+    /// 给「用老循环、但不用旧库」的调用方（新桌面端的对话）。老 App 不要用它，
+    /// 一关历史就丢了。
+    pub fn without_persistence(mut self) -> Self {
+        self.persist_history = false;
+        self
+    }
+
     pub fn push_message(&mut self, msg: Message) -> anyhow::Result<()> {
-        if let Ok(guard) = crate::db::get_db().lock() {
+        // `without_persistence` 的调用方不碰旧库：连 `get_db()` 都不调用，
+        // 否则会在新桌面端里顺手建出/打开一张旧库。
+        if self.persist_history
+            && let Ok(guard) = crate::db::get_db().lock()
+        {
             self.save_message(&guard, &msg).context("save message")?;
             self.touch_conversation(&guard)
                 .context("touch conversation")?;

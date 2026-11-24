@@ -83,9 +83,7 @@ impl ReadingEnvSnapshot {
     /// 从 DB 组装快照：当前书、学习计划、计划引用的书籍。
     /// 页码/选区是发送时才写入的易变字段，这里置空。
     pub fn from_ids(book_id: &str, project_id: Option<&str>) -> Self {
-        let book = crate::db::with_db(|conn| {
-            crate::books::get(conn, book_id).ok().flatten()
-        });
+        let book = crate::db::with_db(|conn| crate::books::get(conn, book_id).ok().flatten());
         let (plan_name, plan_books) = match project_id {
             Some(pid) => {
                 let name = crate::db::with_db(|conn| {
@@ -107,10 +105,7 @@ impl ReadingEnvSnapshot {
             book_name: book.map(|b| b.name).unwrap_or_default(),
             plan_id: project_id.unwrap_or_default().to_string(),
             plan_name,
-            plan_books: plan_books
-                .into_iter()
-                .map(|b| (b.id, b.name))
-                .collect(),
+            plan_books: plan_books.into_iter().map(|b| (b.id, b.name)).collect(),
             page: None,
             selection: None,
         }
@@ -195,8 +190,8 @@ impl ReadingEnvState {
 /// 获取某本书的书聊 conversation；不存在则创建（含 book_chats 映射）。
 pub fn ensure_conversation(book_id: &str) -> Result<String, String> {
     crate::db::with_db_result(|conn| -> Result<String, String> {
-        if let Some(row) = crate::db::metadata::book_chat::get_by_book(conn, book_id)
-            .map_err(|e| e.to_string())?
+        if let Some(row) =
+            crate::db::metadata::book_chat::get_by_book(conn, book_id).map_err(|e| e.to_string())?
         {
             return Ok(row.conversation_id);
         }
@@ -346,7 +341,11 @@ mod tests {
         assert!(msg.contains("已截断"), "超长选区应标注截断");
         assert!(!msg.contains(&long), "不应把完整长文塞进环境消息");
         // 截断保留的字符数不超过上限 + 少量标题/标记开销。
-        assert!(msg.chars().count() <= MAX_SELECTION_CHARS + 200, "{}", msg.chars().count());
+        assert!(
+            msg.chars().count() <= MAX_SELECTION_CHARS + 200,
+            "{}",
+            msg.chars().count()
+        );
     }
 
     #[test]

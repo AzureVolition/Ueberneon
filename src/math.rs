@@ -83,7 +83,10 @@ fn find_closing(chars: &[char], mut pos: usize, token: &str) -> Option<usize> {
 pub fn latex_to_mathml(latex: &str) -> String {
     let chars: Vec<char> = latex.chars().collect();
     let mut i = 0usize;
-    format!("<math xmlns=\"http://www.w3.org/1998/Math/MathML\">{}</math>", parse_sequence(&chars, &mut i, false))
+    format!(
+        "<math xmlns=\"http://www.w3.org/1998/Math/MathML\">{}</math>",
+        parse_sequence(&chars, &mut i, false)
+    )
 }
 
 fn parse_sequence(chars: &[char], i: &mut usize, in_group: bool) -> String {

@@ -14,10 +14,10 @@ use base64::Engine as _;
 use dioxus::desktop::use_window;
 use dioxus::prelude::*;
 
-use crate::formula_ocr::SingleSlotCache;
 use crate::agent::{ActionMode, AgentMode};
 use crate::db::metadata::agent_config::AgentConfigRow;
 use crate::db::metadata::conversation::ConversationRow;
+use crate::formula_ocr::SingleSlotCache;
 use crate::model::{
     BookCitation, ChatMessage, CitationPreviewRequest, CitationRect, Role, UiMessage,
 };
@@ -1719,8 +1719,8 @@ fn scan_word_boundary(text: &str, depth: &mut usize, next: Option<&str>) -> bool
 fn trim_closing_delims(mut text: &str) -> &str {
     loop {
         match text.chars().last() {
-            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"')
-            | Some('\'') | Some('»') | Some('›') => {
+            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"') | Some('\'')
+            | Some('»') | Some('›') => {
                 let last = text.len() - text.chars().last().unwrap().len_utf8();
                 text = &text[..last];
             }
@@ -4107,8 +4107,7 @@ fn begin_panel_transition(
     };
     anchor.set(snap);
     if let Some(inner) = session.write_unchecked().as_mut() {
-        inner.jump_lock_until =
-            std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        inner.jump_lock_until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
     }
 }
 
@@ -4517,9 +4516,8 @@ pub fn ReaderPanel(
     let chat_active_conv = use_signal(String::new);
     let mut chat_streaming = use_signal(|| false);
     let chat_streaming_projects = use_signal(Vec::<String>::new);
-    let chat_approval_tx = use_signal(|| {
-        HashMap::<String, tokio::sync::mpsc::Sender<(String, bool)>>::new()
-    });
+    let chat_approval_tx =
+        use_signal(|| HashMap::<String, tokio::sync::mpsc::Sender<(String, bool)>>::new());
     let chat_streaming_states: Arc<Mutex<HashMap<String, UiMessage>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let chat_action_mode = use_signal(|| ActionMode::Regular);
@@ -4549,11 +4547,7 @@ pub fn ReaderPanel(
     let mut panel_layout = use_signal(|| (false, false, true));
     let desktop_panel = desktop.clone();
     use_effect(move || {
-        let now = (
-            *chat_open.read(),
-            *search_open.read(),
-            *toc_open.read(),
-        );
+        let now = (*chat_open.read(), *search_open.read(), *toc_open.read());
         if *panel_layout.read() == now {
             return;
         }
@@ -4589,8 +4583,9 @@ pub fn ReaderPanel(
     };
 
     // 书旁对话不再与书绑定：列出来源学习计划的对话，由用户选择。
-    let source_project =
-        project_id.clone().unwrap_or_else(|| crate::db::DEFAULT_PROJECT_ID.to_string());
+    let source_project = project_id
+        .clone()
+        .unwrap_or_else(|| crate::db::DEFAULT_PROJECT_ID.to_string());
     let source_project_init = source_project.clone();
     let mut chat_init_ran = use_signal(|| false);
     let chat_streaming_states_init = chat_streaming_states.clone();
@@ -4688,12 +4683,7 @@ pub fn ReaderPanel(
             return;
         }
         cid_sig.set(cid.clone());
-        crate::ui::components::app::ensure_conv_loaded(
-            &cid,
-            runtimes,
-            ss,
-            reader_markdown_to_html,
-        );
+        crate::ui::components::app::ensure_conv_loaded(&cid, runtimes, ss, reader_markdown_to_html);
         let cfg_id = row.agent_config_id.clone().unwrap_or_default();
         ac_id_sig.set(cfg_id.clone());
         let cfg_rows = if cfg_id.is_empty() {
@@ -4818,8 +4808,9 @@ pub fn ReaderPanel(
         if is_first {
             let title = crate::model::title_from_messages(&[user_msg.clone()]);
             crate::db::try_with_db(|conn| {
-                if let Some(mut row) =
-                    crate::db::metadata::conversation::get(conn, &cid).ok().flatten()
+                if let Some(mut row) = crate::db::metadata::conversation::get(conn, &cid)
+                    .ok()
+                    .flatten()
                 {
                     row.title = title.clone();
                     let _ = crate::db::metadata::conversation::update(conn, &row);
@@ -5054,12 +5045,7 @@ pub fn ReaderPanel(
         let should = citation_popup
             .read()
             .as_ref()
-            .map(|s| {
-                !s.loading
-                    && s.image
-                        .as_ref()
-                        .map_or(false, |i| !i.highlights.is_empty())
-            })
+            .map(|s| !s.loading && s.image.as_ref().map_or(false, |i| !i.highlights.is_empty()))
             .unwrap_or(false);
         if !should {
             return;
@@ -5100,10 +5086,13 @@ pub fn ReaderPanel(
                 let pdf_path = crate::layout::book_pdf_path(&book_dir);
                 let doc = pdfium::open(&pdf_path).map_err(|e| format!("{e:#}"))?;
                 let page_count = doc.page_count();
-                let saved_page =
-                    crate::reading_position::load(&book_dir).unwrap_or(1).clamp(1, page_count);
-                let citation_page =
-                    initial_citation_start.as_ref().map(|c| c.page).unwrap_or(saved_page);
+                let saved_page = crate::reading_position::load(&book_dir)
+                    .unwrap_or(1)
+                    .clamp(1, page_count);
+                let citation_page = initial_citation_start
+                    .as_ref()
+                    .map(|c| c.page)
+                    .unwrap_or(saved_page);
                 let start_page = citation_page.clamp(1, page_count);
                 crate::pdf::prepare_page_cache(&book_dir);
                 let _ = crate::pdf::calibration::ensure_for_book(&book_id, &book_dir, &doc);
@@ -6587,11 +6576,9 @@ fn run_book_search(
     spawn(async move {
         let q2 = q.clone();
         let dir2 = dir.clone();
-        let out = tokio::task::spawn_blocking(move || {
-            search_book_pages(&dir2, &q2, 50, 12_000)
-        })
-        .await
-        .unwrap_or_default();
+        let out = tokio::task::spawn_blocking(move || search_book_pages(&dir2, &q2, 50, 12_000))
+            .await
+            .unwrap_or_default();
         if search_gen() != g {
             return;
         }
@@ -6698,7 +6685,6 @@ fn citation_rects_to_selection(rects: &[CitationRect]) -> Vec<SelectionRect> {
         .collect()
 }
 
-
 /// 点击引用 chip：跳转到目标页并等待渲染完成后高亮原文。
 fn open_citation(
     mut session: Signal<Option<ReaderSession>>,
@@ -6750,9 +6736,8 @@ fn render_citation_preview_image(
         .map_err(|e| format!("查询书失败:{e}"))?
         .ok_or_else(|| format!("书不存在:{book_id}"))?;
     let book_dir = std::path::Path::new(&book.path);
-    let doc =
-        crate::pdf::pdfium::open(&crate::layout::book_pdf_path(book_dir))
-            .map_err(|e| format!("打开 PDF 失败:{e:#}"))?;
+    let doc = crate::pdf::pdfium::open(&crate::layout::book_pdf_path(book_dir))
+        .map_err(|e| format!("打开 PDF 失败:{e:#}"))?;
     let rendered = render_page_with_overlay(&doc, book_dir, page - 1)?;
     let highlights = if rects.is_empty() {
         citation_highlights(&rendered, page, quote)
@@ -7685,7 +7670,10 @@ mod tests {
         assert!(!js.contains("NaN"));
         // 用 ResizeObserver 落位，且同时观察容器与锚点页元素。
         assert!(js.contains("ResizeObserver"), "{js}");
-        assert!(js.contains("ro.observe(s)") && js.contains("ro.observe(el)"), "{js}");
+        assert!(
+            js.contains("ro.observe(s)") && js.contains("ro.observe(el)"),
+            "{js}"
+        );
         // 少量定时补正，覆盖迟到稳定、observer 不再触发的几何变化。
         assert!(js.contains("forEach"), "{js}");
         assert!(!js.contains("setTimeout(tick"), "不应轮询强制布局");

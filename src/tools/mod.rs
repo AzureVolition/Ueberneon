@@ -29,6 +29,7 @@ pub use internal::read_only_bash::ReadOnlyBash;
 pub use internal::search_book::SearchBook;
 pub use internal::task::Task;
 pub use internal::web_fetch::WebFetch;
+pub use internal::web_search::WebSearch;
 pub use internal::write_file::WriteFile;
 pub use jobs::JobManager;
 pub use registry::Registry;
@@ -116,7 +117,8 @@ pub fn register_builtins(registry: &Registry, base_dir: &std::path::Path) {
     registry.add(Box::new(Glob::new(work_dir.clone())));
     registry.add(Box::new(CodeIndex::new(work_dir.clone())));
 
-    // 网络工具
+    // 网络工具：先搜再取。搜索来源没配时用默认来源（零配置可用）。
+    registry.add(Box::new(WebSearch::defaults()));
     registry.add(Box::new(WebFetch::new()));
 
     // 读书工具(全局书库,只读)
@@ -138,6 +140,13 @@ pub fn register_builtins(registry: &Registry, base_dir: &std::path::Path) {
 
     // 技能加载工具
     registry.add(Box::new(LoadSkill::new(work_dir)));
+}
+
+/// 只注册网络工具（搜索 + 抓取）。新桌面端的对话用它：别的工具
+/// （bash / 文件编辑 / 计划）不属于「知识工作台」的对话。
+pub fn register_web_tools(registry: &Registry, search: WebSearch) {
+    registry.add(Box::new(search));
+    registry.add(Box::new(WebFetch::new()));
 }
 
 /// 注册书旁对话专用工具集（只读，控制上下文 token 占用）。

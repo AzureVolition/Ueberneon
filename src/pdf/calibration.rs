@@ -304,8 +304,8 @@ fn line_ends_sentence(text: &str) -> bool {
     let mut t = text.trim_end();
     loop {
         match t.chars().last() {
-            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"')
-            | Some('\'') | Some('»') | Some('›') => {
+            Some(')') | Some(']') | Some('}') | Some('”') | Some('’') | Some('"') | Some('\'')
+            | Some('»') | Some('›') => {
                 t = &t[..t.len() - t.chars().last().unwrap().len_utf8()];
             }
             _ => break,

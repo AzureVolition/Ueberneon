@@ -79,6 +79,9 @@ impl AgentCore {
     /// 持久化 token 用量到 conversations 表（每次 LLM 交互后调用）。
     /// 落库逻辑收敛于此，流式/非流式路径复用，避免重复代码。
     pub fn persist_usage(&self, usage: &crate::model::TokenUsageRecord) {
+        if !self.persist_history {
+            return;
+        }
         match crate::db::get_db().lock() {
             Ok(guard) => {
                 if let Err(e) = crate::db::metadata::conversation::accumulate_usage(
@@ -213,7 +216,9 @@ impl AgentCore {
                 match m.role {
                     LlmRole::User => format!("用户: {content}"),
                     LlmRole::Assistant => format!("助手: {content}"),
-                    LlmRole::Tool => format!("工具({}): {content}", m.tool_name.as_deref().unwrap_or("?")),
+                    LlmRole::Tool => {
+                        format!("工具({}): {content}", m.tool_name.as_deref().unwrap_or("?"))
+                    }
                     LlmRole::System => content.to_string(),
                 }
             })
@@ -234,7 +239,9 @@ impl AgentCore {
                 },
                 llm::Message {
                     role: LlmRole::User,
-                    content: Some(format!("以下是待压缩的书聊历史：\n\n{rendered}\n\n请输出压缩摘要。")),
+                    content: Some(format!(
+                        "以下是待压缩的书聊历史：\n\n{rendered}\n\n请输出压缩摘要。"
+                    )),
                     ..Default::default()
                 },
             ],
@@ -261,7 +268,11 @@ impl AgentCore {
     fn test_messages(count: usize) -> Vec<llm::Message> {
         (0..count)
             .map(|i| llm::Message {
-                role: if i % 2 == 0 { LlmRole::User } else { LlmRole::Assistant },
+                role: if i % 2 == 0 {
+                    LlmRole::User
+                } else {
+                    LlmRole::Assistant
+                },
                 content: Some(format!("第 {i} 轮问题与回答内容").repeat(20)),
                 timestamp: Some(chrono::Utc::now()),
                 ..Default::default()
@@ -305,6 +316,7 @@ mod tests {
             agent_type: "SubAgent".into(),
             last_usage: None,
             book_chat: true,
+            persist_history: true,
         };
         let keep_from = core.compression_keep_from().expect("should compress");
         let user_indices: Vec<usize> = core
@@ -314,7 +326,10 @@ mod tests {
             .filter(|(_, m)| m.role == LlmRole::User)
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(user_indices[user_indices.len() - KEEP_RAW_EXCHANGES], keep_from);
+        assert_eq!(
+            user_indices[user_indices.len() - KEEP_RAW_EXCHANGES],
+            keep_from
+        );
     }
 
     #[test]

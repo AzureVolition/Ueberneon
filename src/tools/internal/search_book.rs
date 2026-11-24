@@ -33,11 +33,17 @@ pub struct SearchBookParams {
     pub query: String,
     /// 最大返回条数（默认 40）。
     #[serde(default = "default_max_results")]
-    #[schemars(range(min = 1, max = 100), description = "Max result lines to return (default 40)")]
+    #[schemars(
+        range(min = 1, max = 100),
+        description = "Max result lines to return (default 40)"
+    )]
     pub max_results: usize,
     /// 返回内容上限（字符数，默认 6000）。
     #[serde(default = "default_max_chars")]
-    #[schemars(range(min = 200, max = 20000), description = "Max characters to return (default 6000)")]
+    #[schemars(
+        range(min = 200, max = 20000),
+        description = "Max characters to return (default 6000)"
+    )]
     pub max_chars: usize,
 }
 

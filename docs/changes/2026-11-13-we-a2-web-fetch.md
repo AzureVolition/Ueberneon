@@ -205,3 +205,24 @@ POST 同端点、加浏览器 UA 也一样 202；lite.duckduckgo.com 同样 202
 **同日再补（接线）**：`chat::ask_with_tools` —— 对话带两个工具往返，
 `MAX_TOOL_ROUNDS = 3`，工具错误回灌给模型，取回的材料进 `reply.fetched` 并在对话框里
 显示成 chip。三条测试：失败的调用回灌、轮数上限、真联网搜一次（`--ignored`）。
+
+## 11. 再变：用老 agent 循环（用户拍板）
+
+「agent 循环老代码不是有吗，我想用那个。」
+
+- 删：`crates/agent/src/web.rs`、`chat::ask_with_tools` / `run_tool_loop` / `stream_once` /
+  `WebTools` / `MAX_TOOL_ROUNDS`、`ChatReply.fetched` 与对话里的「取回」chip
+- 加：`apps/desktop/src/app/agent_loop.rs`（驱动老状态机）、
+  `src/tools/internal/web_search.rs`（老工具集里唯一的缺口：搜索）、
+  `AgentCore::without_persistence()`（新桌面端不写旧库）
+- 复用：`src/state_agent/running.rs` 整个循环、`src/tools/internal/web_fetch.rs`
+- 影响：`apps/desktop` 依赖根 crate；增量编译 ~36s
+
+验证：
+
+```
+cargo test -p ueberneon                      618 passed（老 App 不回归）
+cargo test -p ueberneon-desktop              139 passed + 文档校验
+cargo test ... --ignored (desktop agent_loop) 真联网：WebSearch 执行 → 结果回灌 → 第二轮答案
+cargo test -p ueberneon --lib web_search -- --ignored  真联网搜索，通过
+```

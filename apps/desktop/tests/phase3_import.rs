@@ -304,7 +304,6 @@ fn chat_turns_persist_with_clickable_citations() {
         sources: sources.clone(),
         cited: cited.clone(),
         used_all_sources: sources.len(),
-        fetched: Vec::new(),
     };
     save_turn(&store, &session, "这页讲了什么", &reply).unwrap();
 

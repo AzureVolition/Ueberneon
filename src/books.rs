@@ -192,8 +192,8 @@ fn delete_at(conn: &Connection, id: &str, root: &Path) -> Result<()> {
     let Some(book) = get(conn, id)? else {
         return Err(anyhow!("book not found: {id}"));
     };
-    let chat_conv_id = crate::db::metadata::book_chat::get_by_book(conn, id)?
-        .map(|r| r.conversation_id);
+    let chat_conv_id =
+        crate::db::metadata::book_chat::get_by_book(conn, id)?.map(|r| r.conversation_id);
 
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM project_books WHERE book_id = ?1", params![id])?;

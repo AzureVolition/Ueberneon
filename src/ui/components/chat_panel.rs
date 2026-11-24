@@ -288,20 +288,12 @@ fn render_segments(
     for seg in segments {
         match seg {
             StreamSegment::Text(t) => {
-                flush_citations(
-                    &mut items,
-                    &mut citation_buf,
-                    citation_preview_handler,
-                );
+                flush_citations(&mut items, &mut citation_buf, citation_preview_handler);
                 flush(&mut buf, &mut items);
                 items.push(rsx! { div { class: "message-content", dangerous_inner_html: markdown_to_html(t) } });
             }
             StreamSegment::Reasoning(text) => {
-                flush_citations(
-                    &mut items,
-                    &mut citation_buf,
-                    citation_preview_handler,
-                );
+                flush_citations(&mut items, &mut citation_buf, citation_preview_handler);
                 let html = markdown_to_html(text);
                 buf.push(rsx! { div { class: "thinking-content", dangerous_inner_html: html } });
             }
@@ -314,15 +306,13 @@ fn render_segments(
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let page = call
-                        .args
-                        .get("page")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as u32;
+                    let page = call.args.get("page").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     let result_quote = call.result.as_deref().and_then(|r| {
                         serde_json::from_str::<serde_json::Value>(r)
                             .ok()
-                            .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(str::to_string))
+                            .and_then(|v| {
+                                v.get("quote").and_then(|q| q.as_str()).map(str::to_string)
+                            })
                     });
                     let quote = result_quote
                         .filter(|s| !s.trim().is_empty())
@@ -351,11 +341,7 @@ fn render_segments(
                     tc_idx += 1;
                     continue;
                 }
-                flush_citations(
-                    &mut items,
-                    &mut citation_buf,
-                    citation_preview_handler,
-                );
+                flush_citations(&mut items, &mut citation_buf, citation_preview_handler);
                 let sc = status_class(&call.status);
                 let status_text = match &call.status {
                     ToolCallStatus::Running => "running",
@@ -452,11 +438,7 @@ fn render_segments(
             }
         }
     }
-    flush_citations(
-        &mut items,
-        &mut citation_buf,
-        citation_preview_handler,
-    );
+    flush_citations(&mut items, &mut citation_buf, citation_preview_handler);
     flush(&mut buf, &mut items);
     items
 }

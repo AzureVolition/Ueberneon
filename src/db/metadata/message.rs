@@ -252,7 +252,11 @@ pub fn delete_by_conversation(conn: &Connection, conversation_id: &str) -> Resul
 
 /// 把某对话 timestamp < cutoff 的 user/assistant/tool 消息标记为 compressed。
 /// system 消息（初始提示 + 摘要）始终保留。
-pub fn mark_compressed_before(conn: &Connection, conversation_id: &str, cutoff: &str) -> Result<usize> {
+pub fn mark_compressed_before(
+    conn: &Connection,
+    conversation_id: &str,
+    cutoff: &str,
+) -> Result<usize> {
     conn.execute(
         "UPDATE messages SET active='compressed'
          WHERE conversation_id = ?1 AND active = 'active'
@@ -517,7 +521,11 @@ mod tests {
         // 写入新环境消息前先降活旧环境消息。
         deactivate_env_messages(&conn, &cid, prefix).unwrap();
         let active = list_by_conversation(&conn, &cid).unwrap();
-        assert_eq!(active.len(), 1, "旧环境消息应被降活，非环境 system 消息保留");
+        assert_eq!(
+            active.len(),
+            1,
+            "旧环境消息应被降活，非环境 system 消息保留"
+        );
         assert_eq!(active[0].content.as_deref(), Some("其他 system 消息"));
 
         // 新的环境消息进来后，active 里只多这一条。
@@ -533,11 +541,16 @@ mod tests {
         let conn = test_conn();
         let pid = project::create(&conn, "p", "/p").unwrap();
         let cid = conversation::create(&conn, &pid, "c", None, None).unwrap();
-        assert_eq!(latest_env_message(&conn, &cid, "【阅读环境】").unwrap(), None);
+        assert_eq!(
+            latest_env_message(&conn, &cid, "【阅读环境】").unwrap(),
+            None
+        );
 
         create_test_msg(&conn, &cid, LlmRole::System, "【阅读环境】第 1 页");
         create_test_msg(&conn, &cid, LlmRole::System, "【阅读环境】第 2 页");
-        let latest = latest_env_message(&conn, &cid, "【阅读环境】").unwrap().unwrap();
+        let latest = latest_env_message(&conn, &cid, "【阅读环境】")
+            .unwrap()
+            .unwrap();
         assert!(latest.contains("第 2 页"), "{latest}");
     }
 
@@ -613,10 +626,7 @@ mod tests {
             statuses,
             vec![
                 (Some("old user".to_string()), MessageStatus::Compressed),
-                (
-                    Some("old assistant".to_string()),
-                    MessageStatus::Compressed
-                ),
+                (Some("old assistant".to_string()), MessageStatus::Compressed),
                 (Some("summary".to_string()), MessageStatus::Active),
                 (Some("new user".to_string()), MessageStatus::Active),
             ]

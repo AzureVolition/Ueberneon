@@ -459,32 +459,12 @@ pub struct ChatReply {
     pub sources: Vec<ContextSource>,
     pub cited: Vec<ContextSource>,
     pub used_all_sources: usize,
-    /// 这次对话里 Agent 自己取回来的网页材料（`web_fetch` 的产物）。
-    /// 界面据此提示「已取回 N 份」，并且材料库确实多了一份东西。
-    pub fetched: Vec<FetchedSource>,
 }
-
-/// 工具取回来的一份材料。只带「哪份、叫什么、从哪来」，正文在材料库里。
-#[derive(Debug, Clone, PartialEq)]
-pub struct FetchedSource {
-    pub material_id: String,
-    pub title: String,
-    pub url: String,
-}
-
-/// 对话里能用的网页工具。`None` = 这次对话不带工具（纯本地问答）。
-pub struct WebTools<'a> {
-    pub search: &'a crate::web::WebSearchTool,
-    pub fetch: &'a crate::web::WebFetchTool,
-}
-
-/// 一次回答里允许的「调工具 → 再问模型」往返次数。
-///
-/// 3 次够走完「搜 → 取一页 → 回答」；再多的循环只会烧 token，
-/// 而模型通常在第二轮就会自己收尾。
-pub const MAX_TOOL_ROUNDS: usize = 3;
 
 /// Ask the model, with context assembled from the store. No tools.
+///
+/// 带工具的对话不走这里：桌面端用**老 agent 循环**（`ueberneon::state_agent`）驱动，
+/// 见 `apps/desktop/src/app/agent_loop.rs`。这个函数只做「没有工具的一次问答」。
 pub async fn ask(
     store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
@@ -494,148 +474,20 @@ pub async fn ask(
     history: &[HistoryTurn],
     options: &ContextOptions,
 ) -> Result<ChatReply> {
-    ask_with_tools(
-        store, knowledge, provider, question, focus, history, options, None,
-    )
-    .await
-}
-
-/// 同 [`ask`]，但允许模型在回答前**调网页工具**（搜索 / 取一页）。
-///
-/// 循环很短，且边界明确（`AGENTS.md` §2.1）：
-///
-/// - 能做的只有 `web_search`（只读）与 `web_fetch`（往材料库加一份快照）；
-/// - 工具**不能**写 `concepts` / `wiki_pages`，所以这里没有「批准」这一步；
-/// - 取回的材料出现在 `reply.fetched` 里，界面会提示，材料库里也真有一份。
-///
-/// 工具调用失败不中断对话：把错误当成工具结果交给模型，让它自己决定换个查询
-/// 还是老实说不知道。中断反而更糟——用户会看到「对话失败」，而模型本来能收尾。
-pub async fn ask_with_tools(
-    store: Arc<Store>,
-    knowledge: Arc<dyn KnowledgeService>,
-    provider: Arc<dyn llm::Provider>,
-    question: &str,
-    focus: &Focus,
-    history: &[HistoryTurn],
-    options: &ContextOptions,
-    web: Option<&WebTools<'_>>,
-) -> Result<ChatReply> {
     if question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
     let sources = build_context(&store, knowledge.as_ref(), question, focus, options)?;
     let request = build_chat_request(question, &sources, history, 2000);
-
-    let mut fetched: Vec<FetchedSource> = Vec::new();
-    let answer = match web {
-        None => complete(provider.as_ref(), &request).await?,
-        Some(tools) => run_tool_loop(provider.as_ref(), request, tools, &mut fetched).await?,
-    };
-
-    // 没有本地来源时不要假装引用过：引用表按 sources 编号，空表就是空表。
+    let answer = complete(provider.as_ref(), &request).await?;
+    let used_all_sources = sources.len();
     let cited = cited_sources(&answer, &sources);
     Ok(ChatReply {
-        used_all_sources: sources.len(),
         answer,
         sources,
         cited,
-        fetched,
+        used_all_sources,
     })
-}
-
-/// 带工具的往返：模型要调工具就执行，把结果塞回去再问，直到它给出文字答案
-/// 或到达 [`MAX_TOOL_ROUNDS`]。
-async fn run_tool_loop(
-    provider: &dyn llm::Provider,
-    mut request: llm::Request,
-    web: &WebTools<'_>,
-    fetched: &mut Vec<FetchedSource>,
-) -> Result<String> {
-    request.tools = crate::web::schemas(web.search, web.fetch);
-
-    let mut last_text = String::new();
-    for round in 0..=MAX_TOOL_ROUNDS {
-        let (text, calls) = stream_once(provider, &request).await?;
-        if !text.trim().is_empty() {
-            last_text = text.clone();
-        }
-        if calls.is_empty() {
-            if last_text.trim().is_empty() {
-                return Err(anyhow!("模型返回了空内容"));
-            }
-            return Ok(last_text);
-        }
-        // 最后一轮还要求调工具：不再执行，直接用它已有的文字收尾（哪怕为空）。
-        if round == MAX_TOOL_ROUNDS {
-            break;
-        }
-
-        request.messages.push(llm::Message {
-            role: llm::Role::Assistant,
-            content: Some(text.clone()),
-            tool_calls: calls.clone(),
-            ..Default::default()
-        });
-
-        for call in &calls {
-            let arguments: serde_json::Value =
-                serde_json::from_str(&call.arguments).unwrap_or_else(|_| serde_json::json!({}));
-            let result = crate::web::call(web.search, web.fetch, &call.name, &arguments).await;
-            let payload = match result {
-                Ok(value) => {
-                    if call.name == crate::web::FETCH_TOOL {
-                        if let (Some(id), Some(title), Some(url)) = (
-                            value.get("material_id").and_then(|v| v.as_str()),
-                            value.get("title").and_then(|v| v.as_str()),
-                            value.get("url").and_then(|v| v.as_str()),
-                        ) {
-                            fetched.push(FetchedSource {
-                                material_id: id.to_string(),
-                                title: title.to_string(),
-                                url: url.to_string(),
-                            });
-                        }
-                    }
-                    value.to_string()
-                }
-                Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
-            };
-            request.messages.push(llm::Message {
-                role: llm::Role::Tool,
-                content: Some(payload),
-                tool_call_id: Some(call.id.clone()),
-                tool_name: Some(call.name.clone()),
-                ..Default::default()
-            });
-        }
-    }
-
-    if last_text.trim().is_empty() {
-        return Err(anyhow!("模型只要求调工具，没有给出回答"));
-    }
-    Ok(last_text)
-}
-
-/// 跑一次请求，收下文字与完整的工具调用。
-async fn stream_once(
-    provider: &dyn llm::Provider,
-    request: &llm::Request,
-) -> Result<(String, Vec<llm::ToolCall>)> {
-    use futures::StreamExt;
-    let mut stream = provider
-        .stream(request)
-        .await
-        .map_err(|e| anyhow!("模型请求失败: {e}"))?;
-    let mut text = String::new();
-    let mut calls = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        match chunk.map_err(|e| anyhow!("模型返回错误: {e}"))? {
-            llm::Chunk::Text(t) => text.push_str(&t),
-            llm::Chunk::ToolCallComplete(call) => calls.push(call),
-            _ => {}
-        }
-    }
-    Ok((text, calls))
 }
 
 async fn complete(provider: &dyn llm::Provider, request: &llm::Request) -> Result<String> {
@@ -1207,7 +1059,6 @@ mod tests {
                 concept_id: None,
             }],
             used_all_sources: 1,
-            fetched: Vec::new(),
         };
         save_turn(&f.store, &session, "什么是特征值？", &reply).unwrap();
 
@@ -1245,220 +1096,6 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.to_string().contains("问题是空的"));
-    }
-
-    // ── 工具循环 ───────────────────────────────────────────────────────────
-
-    /// 按剧本回话的假 provider：每轮吐一批 chunk，并把收到的请求记下来。
-    struct ScriptedProvider {
-        script: std::sync::Mutex<std::collections::VecDeque<Vec<llm::Chunk>>>,
-        seen: std::sync::Mutex<Vec<llm::Request>>,
-    }
-
-    impl ScriptedProvider {
-        fn new(script: Vec<Vec<llm::Chunk>>) -> Self {
-            Self {
-                script: std::sync::Mutex::new(script.into()),
-                seen: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-
-        fn seen(&self) -> Vec<llm::Request> {
-            self.seen.lock().unwrap().clone()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl llm::Provider for ScriptedProvider {
-        fn name(&self) -> &str {
-            "scripted"
-        }
-        async fn stream(
-            &self,
-            req: &llm::Request,
-        ) -> Result<llm::provider::ChunkStream, llm::ProviderError> {
-            self.seen.lock().unwrap().push(req.clone());
-            let next = self
-                .script
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| vec![llm::Chunk::Text("（没有更多剧本）".into())]);
-            Ok(Box::pin(futures::stream::iter(next.into_iter().map(Ok))))
-        }
-    }
-
-    fn web_tools(store: Arc<Store>) -> (crate::web::WebSearchTool, crate::web::WebFetchTool) {
-        (
-            crate::web::WebSearchTool::new(crate::web::WebToolConfig::default()),
-            crate::web::WebFetchTool::new(Arc::new(ueberneon_material::MaterialService::new(
-                store,
-            ))),
-        )
-    }
-
-    fn a_tool_call(id: &str, name: &str, arguments: &str) -> llm::Chunk {
-        llm::Chunk::ToolCallComplete(llm::ToolCall {
-            id: id.to_string(),
-            name: name.to_string(),
-            arguments: arguments.to_string(),
-            diff: String::new(),
-            added: 0,
-            removed: 0,
-        })
-    }
-
-    /// 工具往返的骨架：第一轮要工具 → 执行 → 结果回给模型 → 第二轮给答案。
-    ///
-    /// 这里用一个**注定失败**的工具调用（缺 query），所以不碰网络也能验循环：
-    /// 失败的调用同样要以工具结果的形式回到模型手里。
-    #[test]
-    fn a_failed_tool_call_goes_back_to_the_model_as_a_result() {
-        let f = fixture();
-        let provider = Arc::new(ScriptedProvider::new(vec![
-            vec![a_tool_call("c1", "web_search", "{}")],
-            vec![llm::Chunk::Text("我不知道。".into())],
-        ]));
-        let (search, fetch) = web_tools(f.store.clone());
-        let tools = WebTools {
-            search: &search,
-            fetch: &fetch,
-        };
-
-        let reply = futures::executor::block_on(ask_with_tools(
-            f.store.clone(),
-            f.knowledge.clone(),
-            provider.clone(),
-            "什么是特征值？",
-            &Focus::default(),
-            &[],
-            &ContextOptions::default(),
-            Some(&tools),
-        ))
-        .unwrap();
-
-        assert_eq!(reply.answer, "我不知道。");
-        assert!(reply.fetched.is_empty(), "没取到材料就不该报取到");
-
-        let seen = provider.seen();
-        assert_eq!(seen.len(), 2, "一轮工具 + 一轮回答");
-        assert_eq!(seen[0].tools.len(), 2, "第一次请求要带上两个网页工具");
-        assert!(
-            seen[0].tools.iter().any(|t| t.name == "web_search")
-                && seen[0].tools.iter().any(|t| t.name == "web_fetch"),
-            "工具清单不对：{:?}",
-            seen[0].tools.iter().map(|t| &t.name).collect::<Vec<_>>()
-        );
-        let tool_message = seen[1]
-            .messages
-            .iter()
-            .find(|m| m.role == llm::Role::Tool)
-            .expect("工具结果必须回到模型手里");
-        assert!(
-            tool_message
-                .content
-                .as_deref()
-                .unwrap_or_default()
-                .contains("query"),
-            "错误要原样交给模型，让它自己改：{:?}",
-            tool_message.content
-        );
-        assert_eq!(
-            tool_message.tool_call_id.as_deref(),
-            Some("c1"),
-            "tool_call_id 对不上，模型会把结果当成别人的"
-        );
-    }
-
-    /// 真联网走一遍：模型要搜索 → 真的搜到 → 结果回到模型手里。
-    ///
-    /// 夹具测试证明不了「来源此刻能用」，这条补上（`--ignored` 才跑）。
-    #[test]
-    #[ignore = "需要网络"]
-    fn a_real_search_call_reaches_the_provider_and_returns_results() {
-        let f = fixture();
-        let provider = Arc::new(ScriptedProvider::new(vec![
-            vec![a_tool_call(
-                "c1",
-                "web_search",
-                r#"{"query":"vector space","limit":3}"#,
-            )],
-            vec![llm::Chunk::Text("已经查到了。".into())],
-        ]));
-        let (search, fetch) = web_tools(f.store.clone());
-
-        // reqwest 要 tokio reactor：自带 runtime。
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let tools = WebTools {
-            search: &search,
-            fetch: &fetch,
-        };
-        let reply = runtime
-            .block_on(ask_with_tools(
-                f.store.clone(),
-                f.knowledge.clone(),
-                provider.clone(),
-                "什么是向量空间？",
-                &Focus::default(),
-                &[],
-                &ContextOptions::default(),
-                Some(&tools),
-            ))
-            .expect("带工具的对话应当走完");
-        assert_eq!(reply.answer, "已经查到了。");
-
-        let seen = provider.seen();
-        let tool_message = seen[1]
-            .messages
-            .iter()
-            .find(|m| m.role == llm::Role::Tool)
-            .expect("工具结果要回给模型");
-        let payload = tool_message.content.clone().unwrap_or_default();
-        assert!(
-            payload.contains("\"results\""),
-            "搜索结果要以 JSON 回去：{payload}"
-        );
-        assert!(
-            !payload.contains("\"error\""),
-            "默认来源此刻应当可用：{payload}"
-        );
-    }
-
-    /// 模型一直要工具就停不下来：循环有上限，超了要么用它已有的文字收尾，
-    /// 要么明确报错——不能无限烧 token。
-    #[test]
-    fn the_tool_loop_gives_up_after_the_round_limit() {
-        let f = fixture();
-        let script: Vec<Vec<llm::Chunk>> = (0..=MAX_TOOL_ROUNDS)
-            .map(|i| vec![a_tool_call(&format!("c{i}"), "web_search", "{}")])
-            .collect();
-        let provider = Arc::new(ScriptedProvider::new(script));
-        let (search, fetch) = web_tools(f.store.clone());
-        let tools = WebTools {
-            search: &search,
-            fetch: &fetch,
-        };
-
-        let err = futures::executor::block_on(ask_with_tools(
-            f.store.clone(),
-            f.knowledge.clone(),
-            provider.clone(),
-            "什么是特征值？",
-            &Focus::default(),
-            &[],
-            &ContextOptions::default(),
-            Some(&tools),
-        ))
-        .expect_err("一直要工具必须报错收尾");
-        assert!(err.to_string().contains("没有给出回答"), "{err}");
-        assert_eq!(
-            provider.seen().len(),
-            MAX_TOOL_ROUNDS + 1,
-            "轮数是上限 + 1（最后一轮只用来收尾）"
-        );
     }
 
     struct NeverProvider;

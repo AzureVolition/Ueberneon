@@ -98,3 +98,31 @@ agent 的 tool」）：谁是依据、哪一句支撑哪一句，应该由 Agent
 - 工具报错不中断对话：错误当成工具结果交回去，让它自己换查询或承认不知道
 - `reply.fetched` 带上这次取回的材料；对话框里显示成「取回 · 标题」chip，点开到材料库
 - 取回后立刻刷新材料库（不然材料是有了，界面看不见）
+
+## 范围再变（2026-11-13 夜，用户拍板）：用**老 agent 循环**，不另写一套
+
+用户原话：「agent 循环老代码不是有吗，我想用那个。」
+
+查证结果：老循环在 `src/state_agent/`（`AgentCore` + `Running<Streaming>` /
+`Running<Executing>` 状态机，约 2k 行），**`running.rs` 里没有任何 `crate::db` 调用**，
+所以它本身不绑旧库；绑旧库的只有 `AgentCore::push_message` / `persist_usage`。
+老工具集里**已经有 `WebFetch`**（`src/tools/internal/web_fetch.rs`，带 SSRF 防护），
+缺的只有「去哪找 URL」那一步。
+
+于是这一批的最终形状：
+
+| 部分 | 落点 | 说明 |
+|---|---|---|
+| 循环 | `src/state_agent/`（不新增） | `apps/desktop/src/app/agent_loop.rs` 只做驱动：塞消息、注册工具、推到 Done |
+| 搜索工具 | `src/tools/internal/web_search.rs`（新） | `WebSearch`，只读；来源与 token 由调用方注入 |
+| 抓取工具 | `src/tools/internal/web_fetch.rs`（复用） | 老工具原样用，一行为没改 |
+| 配置 | `apps/desktop/src/app/websearch.rs`（保留） | `~/.ueberneon/web-search.json`，0600 + 打码 |
+| 手写循环 | **删除** | `crates/agent/src/chat.rs::ask_with_tools` 与 `crates/agent/src/web.rs` 全部删掉 |
+
+为了让「用老循环、但不用旧库」成立，在老代码里加了一个开关：
+`AgentCore::without_persistence()`（`src/state_agent/mod.rs`）。默认仍落旧库
+（老 App 行为不变），新桌面端关掉——否则新对话会顺手在 `~/.ueberneon/data.db`
+里建表并写一份历史，两套库各存一半。
+
+代价：`apps/desktop` 现在依赖根 crate，链接进来的是整个老 App（dioxus / ort 等）。
+增量编译实测 ~36s，可接受；等老 UI 下线再把它抽成 crate。

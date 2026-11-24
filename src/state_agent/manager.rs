@@ -196,12 +196,9 @@ impl AgentManager {
             if book_chat {
                 let book = crate::db::with_db(|conn| {
                     if let Some(mapping) =
-                        crate::db::metadata::book_chat::get_by_conversation(
-                            conn,
-                            &conversation_id,
-                        )
-                        .ok()
-                        .flatten()
+                        crate::db::metadata::book_chat::get_by_conversation(conn, &conversation_id)
+                            .ok()
+                            .flatten()
                     {
                         return crate::books::get(conn, &mapping.book_id).ok().flatten();
                     }
@@ -423,9 +420,7 @@ impl AgentManager {
                 .as_ref()
                 .map(|p| p.base_url.clone())
                 .unwrap_or_default();
-            let kind = prov
-                .map(|p| p.kind)
-                .unwrap_or_else(|| "openai".to_string());
+            let kind = prov.map(|p| p.kind).unwrap_or_else(|| "openai".to_string());
             let decoded_key = if !raw_key.is_empty() {
                 use base64::Engine;
                 base64::engine::general_purpose::STANDARD

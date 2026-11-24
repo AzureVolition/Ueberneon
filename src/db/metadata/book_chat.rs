@@ -32,7 +32,10 @@ pub fn get_by_book(conn: &Connection, book_id: &str) -> Result<Option<BookChatRo
 }
 
 /// 按对话 ID 查询（用于构建 Agent 时识别书聊并启用压缩）
-pub fn get_by_conversation(conn: &Connection, conversation_id: &str) -> Result<Option<BookChatRow>> {
+pub fn get_by_conversation(
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<Option<BookChatRow>> {
     let mut stmt = conn.prepare(
         "SELECT book_id, conversation_id, created_at FROM book_chats WHERE conversation_id = ?1",
     )?;
@@ -61,7 +64,10 @@ pub fn create(conn: &Connection, book_id: &str, conversation_id: &str) -> Result
 
 /// 按书删除映射
 pub fn delete_by_book(conn: &Connection, book_id: &str) -> Result<()> {
-    conn.execute("DELETE FROM book_chats WHERE book_id = ?1", params![book_id])?;
+    conn.execute(
+        "DELETE FROM book_chats WHERE book_id = ?1",
+        params![book_id],
+    )?;
     Ok(())
 }
 

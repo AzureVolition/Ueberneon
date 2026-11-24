@@ -10,15 +10,11 @@ use std::path::Path;
 use crate::ui::components::error::{ErrorInfo, ErrorSeverity, ErrorSignal, ErrorSource};
 
 #[component]
-pub fn PlanContentsPanel(
-    project_id: String,
-    error_signal: Signal<ErrorSignal>,
-) -> Element {
+pub fn PlanContentsPanel(project_id: String, error_signal: Signal<ErrorSignal>) -> Element {
     let project_id_toggle = project_id.clone();
     let project_id_import = project_id.clone();
-    let books_list = use_signal(|| {
-        crate::db::with_db(|conn| crate::books::list(conn).unwrap_or_default())
-    });
+    let books_list =
+        use_signal(|| crate::db::with_db(|conn| crate::books::list(conn).unwrap_or_default()));
     let mut selected_books = use_signal(HashSet::<String>::new);
     let mut books_dialog = use_signal(|| false);
     let importing = use_signal(|| Option::<String>::None);
@@ -114,9 +110,8 @@ pub fn PlanContentsPanel(
                     }
                 };
                 if let Some(id) = book_id {
-                    let _ = crate::db::with_db(|conn| {
-                        crate::books::add_to_project(conn, &pid, &id)
-                    });
+                    let _ =
+                        crate::db::with_db(|conn| crate::books::add_to_project(conn, &pid, &id));
                     selected.write().insert(id.clone());
                     imported.push(id);
                 }
@@ -124,8 +119,8 @@ pub fn PlanContentsPanel(
             importing.set(None);
             for book_id in imported {
                 let parse_id = book_id.clone();
-                let _ = tokio::task::spawn_blocking(move || crate::pdf::parse_book(&parse_id))
-                    .await;
+                let _ =
+                    tokio::task::spawn_blocking(move || crate::pdf::parse_book(&parse_id)).await;
                 crate::page_ocr::manager().ensure_started(&book_id);
             }
             books_list.set(crate::db::with_db(|conn| {

@@ -234,9 +234,7 @@ impl ReadBook {
                 .collect::<Vec<_>>()
                 .join("\n");
             let ids = line_word_ids(dir, hit.page, hit.line);
-            let id_part = ids
-                .map(|(s, e)| format!(" [{s}-{e}]"))
-                .unwrap_or_default();
+            let id_part = ids.map(|(s, e)| format!(" [{s}-{e}]")).unwrap_or_default();
             let block = format!("[{book_id}] 第 {} 页{id_part}:\n{ctx}", hit.page);
             total += block.chars().count() + 1;
             out.push(block);
@@ -455,14 +453,25 @@ fn truncate(text: &str, max_chars: usize) -> String {
 // ── 评分式搜索辅助 ──────────────────────────────────────────────────────────
 
 const SEARCH_STOPWORDS: &[&str] = &[
-    "the", "of", "a", "an", "and", "or", "in", "on", "for", "to", "with", "is", "are",
-    "was", "were", "be", "by", "at", "as", "that", "this", "it", "its", "from", "which",
-    "的", "是", "一个", "一", "和", "与", "或", "在", "对", "于", "被", "把", "为",
+    "the", "of", "a", "an", "and", "or", "in", "on", "for", "to", "with", "is", "are", "was",
+    "were", "be", "by", "at", "as", "that", "this", "it", "its", "from", "which", "的", "是",
+    "一个", "一", "和", "与", "或", "在", "对", "于", "被", "把", "为",
 ];
 
 const DEFINITION_KEYWORDS: &[&str] = &[
-    "definition", "define", "defined", "axiom", "theorem", "lemma", "proposition",
-    "定义", "公理", "定理", "命题", "group", "群",
+    "definition",
+    "define",
+    "defined",
+    "axiom",
+    "theorem",
+    "lemma",
+    "proposition",
+    "定义",
+    "公理",
+    "定理",
+    "命题",
+    "group",
+    "群",
 ];
 
 fn collapse_whitespace(s: &str) -> String {
@@ -489,10 +498,7 @@ fn tokenize_query(query: &str) -> (Vec<String>, String) {
 }
 
 fn definition_bonus(page_nospace: &str) -> i32 {
-    if DEFINITION_KEYWORDS
-        .iter()
-        .any(|k| page_nospace.contains(k))
-    {
+    if DEFINITION_KEYWORDS.iter().any(|k| page_nospace.contains(k)) {
         8
     } else {
         0

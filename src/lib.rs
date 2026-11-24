@@ -8,8 +8,8 @@ pub mod agent {
     pub use crate::state_agent::*;
 }
 
-pub mod books;
 pub mod book_chat;
+pub mod books;
 pub mod db;
 pub mod explain;
 pub mod formula_ocr;

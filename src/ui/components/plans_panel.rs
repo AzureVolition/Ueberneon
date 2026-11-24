@@ -20,9 +20,8 @@ pub fn PlansPanel(
 ) -> Element {
     // ── 书籍引入弹窗状态 ──
     let mut books_dialog = use_signal(|| Option::<String>::None);
-    let books_list = use_signal(|| {
-        crate::db::with_db(|conn| crate::books::list(conn).unwrap_or_default())
-    });
+    let books_list =
+        use_signal(|| crate::db::with_db(|conn| crate::books::list(conn).unwrap_or_default()));
     let mut selected_books = use_signal(HashSet::<String>::new);
     let importing = use_signal(|| Option::<String>::None);
     let mut new_project_form = use_signal(|| false);
@@ -124,9 +123,8 @@ pub fn PlansPanel(
                 };
                 if let Some(id) = book_id {
                     let pid2 = pid.clone();
-                    let _ = crate::db::with_db(|conn| {
-                        crate::books::add_to_project(conn, &pid2, &id)
-                    });
+                    let _ =
+                        crate::db::with_db(|conn| crate::books::add_to_project(conn, &pid2, &id));
                     selected.write().insert(id.clone());
                     imported.push(id);
                 }
@@ -134,8 +132,8 @@ pub fn PlansPanel(
             importing.set(None);
             for book_id in imported {
                 let parse_id = book_id.clone();
-                let _ = tokio::task::spawn_blocking(move || crate::pdf::parse_book(&parse_id))
-                    .await;
+                let _ =
+                    tokio::task::spawn_blocking(move || crate::pdf::parse_book(&parse_id)).await;
                 crate::page_ocr::manager().ensure_started(&book_id);
             }
             books_list.set(crate::db::with_db(|conn| {

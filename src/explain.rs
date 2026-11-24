@@ -54,7 +54,14 @@ mod tests {
 
     #[test]
     fn build_prompt_includes_source_book_and_page() {
-        let prompt = build_prompt("E = mc²\n\n定义……", "相对论", "book-123", 42, Some(3), Some(7));
+        let prompt = build_prompt(
+            "E = mc²\n\n定义……",
+            "相对论",
+            "book-123",
+            42,
+            Some(3),
+            Some(7),
+        );
         assert!(prompt.contains("相对论"), "{prompt}");
         assert!(prompt.contains("book-123"), "{prompt}");
         assert!(prompt.contains("第 42 页"), "{prompt}");
