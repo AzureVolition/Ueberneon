@@ -7,6 +7,11 @@ ticket：`docs/wayfinder/tickets/WE-A2-web-fetch.md`
 
 ## 0. 现状（每句带 `path:line`，写入前已 `rg` 核过）
 
+> **这张表是计划时的现状（提交 `e5c0ea5`，2026-11-13）**，行号会随之后的提交漂移
+> （评审已核出两处：`create_material(..., "pdf", ...)` 已到 `:906`、`mime_for` 已到 `:1191`；
+> `provider.rs` 的三个常量/函数到 `:91`/`:98`/`:132`）。判断现在怎么样，以代码为准，
+> 不要拿这张表当索引。
+
 | 事实 | 证据 |
 |---|---|
 | 已有 HTTP 客户端与"最多 N 字节"的下载助手 | `crates/providers/src/provider.rs:88`（`MAX_DOWNLOAD_BYTES`）、`:95`（`http_client`）、`:113`（`download_bytes_limited`） |
@@ -88,7 +93,7 @@ ticket：`docs/wayfinder/tickets/WE-A2-web-fetch.md`
 
 | 风险 | 应对 |
 |---|---|
-| 新增 `scraper` 拖慢首次编译 | 一次性成本；只在 `crates/providers` 用。若不可接受，退路是手写 tokenizer + 明确标注"只支持简单页面" |
+| 新增 `scraper` 拖慢首次编译 | 一次性成本；`providers`（搜结果）与 `material`（切正文）各加一次，同一版本号。若不可接受，退路是手写 tokenizer + 明确标注"只支持简单页面" |
 | 搜索端点是公开但**非官方 API**（DuckDuckGo HTML） | 解析失败必须报错并用结果数=0 区分"没结果"；Brave 是官方 API，优先推荐 Brave |
 | 抓页面可能很大（>256MB 上限） | 复用 `download_bytes_limited`；超限报错，不截断后假装完整 |
 | 抓到的页面需要登录/是 SPA | 解析出的块为空 → 明确警告"未解析到正文"，不落一条空依据 |
@@ -136,7 +141,7 @@ scripts/dev-desktop.sh
 
 | 计划步骤 | 实际 | 验证 |
 |---|---|---|
-| ① 搜索与抓取 | `crates/providers/src/websearch/{mod,duckduckgo,brave,fetch}.rs`，`scraper` 只加进 providers | `cargo test -p ueberneon-providers` 23 passed |
+| ① 搜索与抓取 | `crates/providers/src/websearch/{mod,duckduckgo,brave,fetch}.rs`，`scraper` 进 `providers` 与 `material` 两个 crate | `cargo test -p ueberneon-providers` 23 passed |
 | ① 快照导入 + HTML 解析 | `HtmlParser` / `parse_html_document` / `import_web_snapshot`，`parser_name` 参数化 | `cargo test -p ueberneon-material` 23 passed |
 | ② 配置读写 | `apps/desktop/src/app/websearch.rs`（0600、原子写、打码、坏文件退回默认值） | 8 条单测 |
 | ② 设置页分区 | `ModelTab::WebSearch` + `websearch_tab` | 1 条 UI 测试（写盘 + 清除 + 不回填明文） |
@@ -149,3 +154,11 @@ scripts/dev-desktop.sh
 - 原计划没料到的：材料页对非 PDF 材料会落进 PDF 管线报「没有可显示的页面」，
   所以补了快照段落视图（也就顺带完成了票面验收里「点开能读」那一半）
 - 面板里「打开原件文件」没做，归 A4（解析器收口与逃生口是同一件事，拆开做会做两遍）
+
+**评审后修正（同日，`e12c4ff` / `dbe4a29` / `b42ab36`）**：
+
+- 段序：原来按标签分批选，块序不是原文顺序 → 改成一条合并选择器（`select` 本身按文档序）
+- 选择器：全文计数的 `nth-of-type` 会在嵌套页面撞车 → 改成从根到块的完整路径
+- 抓取：曾自己抄一份下载逻辑并先缓冲再查上限 → 复用 `download_bytes_with_final_url`
+- DuckDuckGo 空结果：曾把「没搜到」与「结构变了」都报成 Parse → 拆成两条路
+- 材料页快照段落补上点选高亮（票面要求，上一版漏了）

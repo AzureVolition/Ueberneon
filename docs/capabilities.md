@@ -72,7 +72,7 @@
 | 章节树与段落归属 | 半通 | | `outline_becomes_a_section_tree_and_blocks_are_assigned`；`pdf_outline_produces_nested_sections` | |
 | 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
-| 非 PDF 材料（docx / epub / html / plain_text） | 不存在 | 导入直接拒绝非 PDF；定位方式的枚举有变体，但没有解析实现 | `crates/material/src/lib.rs::mime_for`；`non_pdf_is_refused_before_anything_is_written` | |
+| 非 PDF 材料（docx / epub / html / plain_text） | 偏移 | html 已经能进（网页快照，`HtmlParser`）；docx / epub / plain_text 仍被 `mime_for` 直接拒绝 | `crates/material/src/lib.rs::mime_for`；`crates/material/src/lib.rs::HtmlParser`；`non_pdf_is_refused_before_anything_is_written` | |
 | 网页快照作为材料 | 半通 | | `crates/material/src/lib.rs::HtmlParser`；`crates/material/src/lib.rs::import_web_snapshot`；`a_web_snapshot_becomes_a_material_with_paragraph_blocks`；`a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages` | |
 | 网页获取（DuckDuckGo / Brave Search 等 provider） | 半通 | | `crates/providers/src/websearch/mod.rs::WebSearchProvider`；`crates/providers/src/websearch/duckduckgo.rs::DuckDuckGo`；`crates/providers/src/websearch/brave.rs::BraveSearch`；`apps/desktop/src/app/websearch.rs::WebConfig`；`the_web_search_settings_are_persisted_to_their_own_file` | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
