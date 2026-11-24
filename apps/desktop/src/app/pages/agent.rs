@@ -104,7 +104,7 @@ fn task_rows(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElemen
         ("知识扫描", view.scanning, "提取候选概念与关系"),
         ("按章深化", view.deepening, "为当前章节生成结构化知识"),
         ("计划生成", view.planning, "研究主题并拆解学习路径"),
-        ("对话请求", view.asking, "结合上下文回答当前问题"),
+        ("对话请求", view.chat_busy(), "结合上下文回答当前问题"),
     ];
 
     v_flex()

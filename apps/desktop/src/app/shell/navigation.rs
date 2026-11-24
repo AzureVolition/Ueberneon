@@ -3,7 +3,9 @@
 //! 规范要求「知识」和「学习者」在视觉上同等重要，因此两者放在同一组、同样
 //! 的字号与缩进，不做主次区分。分组标题只是路标，不是可点击项。
 
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -44,6 +46,15 @@ pub(super) fn navigation(
                         .text_color(theme.text_muted())
                         .child("个人知识工作台"),
                 ),
+        )
+        .child(
+            // 新建对话放在分组之上：它是「开始一件事」，不是某个空间里的条目。
+            v_flex().px_2().pb_2().child(
+                Button::new("nav-new-chat")
+                    .small()
+                    .label("＋ 新建对话")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
+            ),
         )
         .child(
             v_flex()

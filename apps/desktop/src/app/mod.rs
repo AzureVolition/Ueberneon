@@ -97,11 +97,20 @@ pub enum CenterPane {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TabKind {
     Overview,
-    Knowledge { concept_id: Option<String> },
-    Material { material_id: Option<String> },
-    Learning { plan_id: Option<String> },
+    Knowledge {
+        concept_id: Option<String>,
+    },
+    Material {
+        material_id: Option<String>,
+    },
+    Learning {
+        plan_id: Option<String>,
+    },
     Learner,
-    Agent,
+    /// 一个对话页签。一个页签对应一个会话，各开各的。
+    Chat {
+        session_id: String,
+    },
     Proposals,
     Settings,
 }
@@ -118,7 +127,7 @@ impl TabKind {
             Self::Material { .. } => WorkspacePage::Materials,
             Self::Learning { .. } => WorkspacePage::Learning,
             Self::Learner => WorkspacePage::Learner,
-            Self::Agent => WorkspacePage::Agent,
+            Self::Chat { .. } => WorkspacePage::Agent,
             Self::Proposals => WorkspacePage::Proposals,
             Self::Settings => WorkspacePage::Settings,
         }
@@ -164,7 +173,7 @@ impl DocTab {
             TabKind::Material { material_id } => ("material", material_id.clone()),
             TabKind::Learning { plan_id } => ("learning", plan_id.clone()),
             TabKind::Learner => ("learner", None),
-            TabKind::Agent => ("agent", None),
+            TabKind::Chat { session_id } => ("chat", Some(session_id.clone())),
             TabKind::Proposals => ("proposals", None),
             TabKind::Settings => ("settings", None),
         };
@@ -491,6 +500,20 @@ pub struct RenderedTurn {
     pub citations: Vec<ContextSource>,
 }
 
+/// 一个对话页签的状态。
+///
+/// 属于**会话**，不属于工作区：两个对话页签各有各的输入框、问答记录与进行中的
+/// 请求。早先这些字段挂在工作区上，所以「一个页签一个对话」会串话。
+pub struct ChatState {
+    pub messages: Vec<RenderedTurn>,
+    pub input: Entity<InputState>,
+    pub asking: bool,
+    /// 进行中的请求。关掉页签时随状态一起丢弃（GPUI 的 `Task` 一 drop 就取消）。
+    pub task: Option<gpui::Task<()>>,
+    /// 从选区/材料带过来的预设提示；发出去就清空。
+    pub preset: Option<String>,
+}
+
 /// 一次后台任务失败。只保留最近若干条，避免内存无限增长。
 ///
 /// 失败不能只写进状态栏：状态栏下一帧就被新消息覆盖，用户会以为重试成功了。
@@ -739,8 +762,6 @@ pub struct WorkspaceView {
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>>,
     /// Text of the current selection, cached for the toolbar and the Agent.
     selection_text: String,
-    /// Selection attached to that drafted question.
-    chat_preset_selection: Option<String>,
 
     /// LaTeX recognized from the current selection, if the user asked for it.
     formula_latex: Option<String>,
@@ -833,17 +854,15 @@ pub struct WorkspaceView {
     /// Relations the Agent proposed and the user has not judged yet.
     pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
 
-    /// Conversation for the current material.
-    chat_messages: Vec<RenderedTurn>,
-    chat_input: Entity<InputState>,
-    chat_session: Option<String>,
-    asking: bool,
+    /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
+    chat_tabs: std::collections::BTreeMap<String, ChatState>,
+    /// 当前激活的会话 id（= 激活页签那个）。
+    active_chat: Option<String>,
     /// Dashboard snapshot for the Learner tab.
     learner_overview: Option<ueberneon_storage::store::LearnerOverview>,
     /// Pending evidence draft (type + text) for the selected concept.
     evidence_kind: ueberneon_domain::EvidenceType,
     evidence_input: Entity<InputState>,
-    ask_task: Option<gpui::Task<()>>,
     /// True while a scan request is in flight.
     scanning: bool,
     /// Keeps the background task alive for Level 1 scan / Level 2 deepen.
@@ -991,7 +1010,6 @@ impl WorkspaceView {
         let global_search = cx.new(|cx| InputState::new(window, cx));
         let palette_query = cx.new(|cx| InputState::new(window, cx));
         let page_jump = cx.new(|cx| InputState::new(window, cx));
-        let chat_input = cx.new(|cx| InputState::new(window, cx));
         let evidence_input = cx.new(|cx| InputState::new(window, cx));
         let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
         let plan_material_query = cx.new(|cx| InputState::new(window, cx));
@@ -1108,7 +1126,6 @@ impl WorkspaceView {
             sel_anchor: None,
             page_bounds: Default::default(),
             selection_text: String::new(),
-            chat_preset_selection: None,
             formula_latex: None,
             recognizing: false,
             ocr_task: None,
@@ -1155,14 +1172,11 @@ impl WorkspaceView {
             sections: Vec::new(),
             candidates: Vec::new(),
             pending_relations: Vec::new(),
-            chat_messages: Vec::new(),
-            chat_input,
-            chat_session: None,
-            asking: false,
+            chat_tabs: std::collections::BTreeMap::new(),
+            active_chat: None,
             learner_overview: None,
             evidence_kind: ueberneon_domain::EvidenceType::SelfAssessment,
             evidence_input,
-            ask_task: None,
             scanning: false,
             scan_task: None,
             plan_task: None,
@@ -1206,14 +1220,16 @@ impl WorkspaceView {
             llm_models_dropped: 0,
             llm_models_error: None,
             models_task: None,
-            center: CenterPane::Wiki,
+            // 打开就在对话里：中间区默认是对话，不是 Wiki 正文。
+            center: CenterPane::Chat,
             // Reading is the default: the Wiki is mostly written by the Agent and
             // approved by the user, so the common visit is "read what is here".
             page_mode: match ui_prefs.reading {
                 prefs::ReadingMode::Read => PageMode::Read,
                 prefs::ReadingMode::Edit => PageMode::Edit,
             },
-            page: WorkspacePage::Overview,
+            // 打开就在对话里（2026-11-24 用户拍板）：概览不再是默认落点。
+            page: WorkspacePage::Agent,
             tabs: vec![DocTab::new(TabKind::Overview, "概览")],
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
@@ -1365,17 +1381,6 @@ impl WorkspaceView {
         .detach();
 
         cx.subscribe_in(
-            &view.chat_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.ask(cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
             &view.material_search,
             window,
             |this, _, event: &InputEvent, _, cx| {
@@ -1398,6 +1403,8 @@ impl WorkspaceView {
         // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
         view.reload_proposals(cx);
         view.restore_tabs(&ui_prefs, window, cx);
+        // 恢复完页签后仍然落在对话：有对话页签就切过去，没有就开一个。
+        view.ensure_chat_tab(window, cx);
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
@@ -2934,52 +2941,133 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn reload_chat(&mut self, cx: &mut Context<Self>) {
-        let session = match self.current_material {
-            Some(ix) => {
-                let Some(row) = self.materials.get(ix) else {
-                    return;
-                };
-                match self
-                    .material
-                    .store()
-                    .get_or_create_session(Some(&row.material.id), &row.material.title)
-                {
-                    Ok(id) => Some(id),
-                    Err(e) => {
-                        self.status = format!("打开会话失败: {e}");
-                        None
-                    }
-                }
-            }
-            None => None,
-        };
+    /// 当前对话是否正在等回答（状态栏、Agent 面板、按钮禁用都用它）。
+    pub(crate) fn chat_busy(&self) -> bool {
+        self.chat().is_some_and(|c| c.asking)
+    }
 
-        self.chat_session = session;
-        self.chat_messages = self
-            .chat_session
-            .as_deref()
-            .and_then(|id| self.material.store().messages(id).ok())
-            .map(|messages| {
-                messages
-                    .into_iter()
-                    .map(|m| RenderedTurn {
-                        role: m.role.clone(),
-                        content: m.content,
-                        citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// 当前激活的那个对话。
+    pub(crate) fn chat(&self) -> Option<&ChatState> {
+        self.chat_tabs.get(self.active_chat.as_deref()?)
+    }
+
+    pub(crate) fn chat_mut(&mut self) -> Option<&mut ChatState> {
+        let id = self.active_chat.clone()?;
+        self.chat_tabs.get_mut(&id)
+    }
+
+    /// 确保某个会话有对话状态（输入框 + 记录），返回它的 id。
+    ///
+    /// 打开页签、恢复偏好、点「新建对话」都走这里：状态只建一次，切回来还是同一份。
+    fn open_chat(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.active_chat = Some(session_id.to_string());
+        self.center = CenterPane::Chat;
+        if self.chat_tabs.contains_key(session_id) {
+            // 已经建过：**不重读库**。库里只反映「回答落地」的轮次，重读会把
+            // 还没落库的那一轮（提问中 / 正在思考）抹掉——切走再切回来就丢了。
+            cx.notify();
+            return false;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx));
+        // 回车即发送：订阅挂在**这个会话的**输入框上，不会串到别的对话。
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.ask(cx);
+            }
+        })
+        .detach();
+        let messages = self.chat_history(session_id);
+        self.chat_tabs.insert(
+            session_id.to_string(),
+            ChatState {
+                messages,
+                input,
+                asking: false,
+                task: None,
+                preset: None,
+            },
+        );
         cx.notify();
+        true
+    }
+
+    /// 从库里读某个会话的历史。
+    fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
+        self.material
+            .store()
+            .messages(session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| RenderedTurn {
+                role: m.role.clone(),
+                content: m.content,
+                citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// 确保有一个对话页签并切过去；已经有就切过去，不新开会话。
+    ///
+    /// 启动落点、以及「选区 → 问 Agent」这类旁路入口用它，避免点一次生一个空会话。
+    pub(crate) fn ensure_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 已经站在某个对话页签上：只要中间区还在对话。
+        let on_active_chat = self.tabs.iter().any(|tab| {
+            matches!(&tab.kind, TabKind::Chat { session_id }
+                if self.active_chat.as_deref() == Some(session_id.as_str()))
+        });
+        if on_active_chat {
+            self.center = CenterPane::Chat;
+            cx.notify();
+            return;
+        }
+        // 有别的对话页签（从偏好恢复的）：切过去。`activate_tab` 会走
+        // `apply_tab` → `open_chat`，page/center/激活会话一起对上。
+        if let Some(pos) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab.kind, TabKind::Chat { .. }))
+        {
+            self.activate_tab(pos, window, cx);
+            return;
+        }
+        self.new_chat_tab(window, cx);
+    }
+
+    /// 开一个新对话：新会话 + 新页签 + 切过去。输入框是空的。
+    pub(crate) fn new_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = match self.material.store().get_or_create_session(None, "新对话") {
+            Ok(id) => id,
+            Err(e) => {
+                self.status = format!("新建对话失败: {e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.open_chat(&session, window, cx);
+        self.open_tab(
+            DocTab::new(
+                TabKind::Chat {
+                    session_id: session.clone(),
+                },
+                "新对话",
+            ),
+            window,
+            cx,
+        );
     }
 
     /// Ask the Agent about the current material, with the open page as focus.
     fn ask(&mut self, cx: &mut Context<Self>) {
-        if self.asking {
+        if self.chat_busy() {
             return;
         }
-        let question = self.chat_input.read(cx).value().trim().to_string();
+        let Some(session_id) = self.active_chat.clone() else {
+            return;
+        };
+        let question = match self.chat() {
+            Some(chat) => chat.input.read(cx).value().trim().to_string(),
+            None => return,
+        };
         if question.is_empty() {
             return;
         }
@@ -3000,8 +3088,8 @@ impl WorkspaceView {
             page: (self.center == CenterPane::Material).then(|| self.page_index + 1),
             // A real selection, when there is one, beats "the whole page".
             selection: self
-                .chat_preset_selection
-                .clone()
+                .chat()
+                .and_then(|c| c.preset.clone())
                 .filter(|s| !s.trim().is_empty()),
             // Anchor the answer to the plan the user is studying, if any.
             learning_context: self.open_plan.and_then(|ix| self.plans.get(ix)).map(|row| {
@@ -3015,35 +3103,42 @@ impl WorkspaceView {
         };
 
         let history: Vec<HistoryTurn> = self
-            .chat_messages
-            .iter()
-            .map(|t| HistoryTurn {
-                role: t.role.clone(),
-                content: t.content.clone(),
+            .chat()
+            .map(|c| {
+                c.messages
+                    .iter()
+                    .map(|t| HistoryTurn {
+                        role: t.role.clone(),
+                        content: t.content.clone(),
+                    })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
 
-        self.asking = true;
+        if let Some(chat) = self.chat_mut() {
+            chat.asking = true;
+            chat.preset = None;
+            // 先把问题显示出来；回答落地才落库。
+            chat.messages.push(RenderedTurn {
+                role: "user".into(),
+                content: question.clone(),
+                citations: Vec::new(),
+            });
+        }
         self.center = CenterPane::Chat;
-        self.chat_preset_selection = None;
-        // Show the question immediately; it is not persisted until the reply lands.
-        self.chat_messages.push(RenderedTurn {
-            role: "user".into(),
-            content: question.clone(),
-            citations: Vec::new(),
-        });
         self.status = "正在思考…".into();
         cx.notify();
 
         let store = self.material.store_arc();
         let knowledge = self.knowledge.clone();
-        let session = self.chat_session.clone();
+        let session = Some(session_id.clone());
+        let asked_in = session_id.clone();
         let work_dir = PathBuf::from(&self.workspace_root);
         // 搜索来源与 token 来自设置页（`~/.ueberneon/web-search.json`）。
         let search_provider = self.web_provider.clone();
         let search_token = self.web_saved_token.clone();
 
-        self.ask_task = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     // 老循环的 `execute` 会 `tokio::spawn`，所以这里必须自带 runtime。
@@ -3074,7 +3169,10 @@ impl WorkspaceView {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.asking = false;
+                // 结果回到**发起提问的那个会话**，哪怕用户已经切了页签。
+                if let Some(chat) = this.chat_tabs.get_mut(&asked_in) {
+                    chat.asking = false;
+                }
                 match result {
                     Ok(reply) => {
                         this.status = if reply.cited.is_empty() {
@@ -3086,28 +3184,33 @@ impl WorkspaceView {
                                 reply.used_all_sources
                             )
                         };
-                        this.apply_reply(reply);
+                        this.apply_reply(&asked_in, reply);
                     }
                     Err(e) => {
                         // Roll back the optimistic user turn so the transcript
                         // never contains a question that has no answer.
-                        this.chat_messages.pop();
+                        if let Some(chat) = this.chat_tabs.get_mut(&asked_in) {
+                            chat.messages.pop();
+                        }
                         this.record_failure("Agent 对话", e.to_string());
                     }
                 }
                 cx.notify();
             });
-        }));
+        });
+        if let Some(chat) = self.chat_tabs.get_mut(&session_id) {
+            chat.task = Some(task);
+        }
     }
 
-    fn apply_reply(&mut self, reply: ChatReply) {
-        // Replace the optimistic turn's placeholder with the persisted pair by
-        // rebuilding from the store on the next reload; here we append the answer.
-        self.chat_messages.push(RenderedTurn {
-            role: "assistant".into(),
-            content: reply.answer,
-            citations: reply.cited,
-        });
+    fn apply_reply(&mut self, session_id: &str, reply: ChatReply) {
+        if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+            chat.messages.push(RenderedTurn {
+                role: "assistant".into(),
+                content: reply.answer,
+                citations: reply.cited,
+            });
+        }
     }
 
     fn reload_pending_relations(&mut self, cx: &mut Context<Self>) {
@@ -3788,10 +3891,18 @@ impl WorkspaceView {
             "解释这段内容，并指出它在本章中的位置与作用。如果涉及前置知识，请点明。\n\n「{}」",
             truncate(&text, 400)
         );
-        // 问题直接填进 Agent 输入框，用户能看到、能改，再自己发送。
-        self.chat_input
-            .update(cx, |state, cx| state.set_value(&asked, window, cx));
-        self.chat_preset_selection = Some(text);
+        // 问题直接填进**当前对话**的输入框，用户能看到、能改，再自己发送；
+        // 还没有对话就先开一个（默认落点就是对话）。
+        if self.active_chat.is_none() {
+            self.ensure_chat_tab(window, cx);
+        }
+        let input = self.chat().map(|c| c.input.clone());
+        if let Some(input) = input {
+            input.update(cx, |state, cx| state.set_value(&asked, window, cx));
+        }
+        if let Some(chat) = self.chat_mut() {
+            chat.preset = Some(text);
+        }
         self.agent_tab = AgentPanelTab::Chat;
         self.set_agent_visible(true, cx);
         self.status = "已把选中内容带到 Agent 输入框，确认后发送".into();
@@ -5494,6 +5605,30 @@ impl WorkspaceView {
     /// Conversation view. Answers show citation chips that jump to the source.
     fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        // 没有激活对话时给一句「点左边新建」，而不是 panic 或空白。
+        let Some(chat) = self.chat() else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有对话"),
+                )
+                .child(
+                    Button::new("chat-empty-new")
+                        .small()
+                        .label("＋ 新建对话")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
+                )
+                .into_any_element();
+        };
+        let input = chat.input.clone();
+        let messages = chat.messages.clone();
+        let asking = chat.asking;
         let material_name = self
             .current_material
             .and_then(|ix| self.materials.get(ix))
@@ -5529,7 +5664,7 @@ impl WorkspaceView {
                     .overflow_y_scroll()
                     .p_3()
                     .gap_3()
-                    .children(self.chat_messages.iter().map(|turn| {
+                    .children(messages.iter().map(|turn| {
                         let is_user = turn.role == "user";
                         v_flex()
                             .w_full()
@@ -5613,7 +5748,7 @@ impl WorkspaceView {
                                 ))
                             })
                     }))
-                    .when(self.chat_messages.is_empty(), |this| {
+                    .when(messages.is_empty(), |this| {
                         this.child(
                             div()
                                 .p_3()
@@ -5625,7 +5760,7 @@ impl WorkspaceView {
                                 ),
                         )
                     })
-                    .when(self.asking, |this| {
+                    .when(asking, |this| {
                         this.child(
                             div()
                                 .text_xs()
@@ -5640,7 +5775,7 @@ impl WorkspaceView {
                     .gap_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().child(Input::new(&self.chat_input).small()))
+                    .child(div().flex_1().child(Input::new(&input).small()))
                     .child(
                         Button::new("send")
                             .small()
@@ -7667,6 +7802,113 @@ mod ui_tests {
         (plan.id, vec![read.id, exercise.id])
     }
 
+    /// 打开就在对话里（2026-11-24 用户拍板）。
+    #[test]
+    fn the_app_lands_on_a_chat_tab() {
+        let (mut cx, handle, dir) = ui("landing-chat");
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert_eq!(view.page, WorkspacePage::Agent, "默认落在对话");
+                assert_eq!(view.center, CenterPane::Chat);
+                assert!(view.active_chat.is_some(), "要有一个激活的会话");
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Chat { .. })),
+                    "标签栏里要有一个对话页签"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一个页签一个对话：新建出来的对话不继承上一个的消息，切回去还在。
+    #[test]
+    fn each_chat_tab_keeps_its_own_messages() {
+        let (mut cx, handle, dir) = ui("chat-tabs");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let first = view.active_chat.clone().expect("启动就有一个对话");
+                view.chat_mut()
+                    .expect("激活的对话")
+                    .messages
+                    .push(RenderedTurn {
+                        role: "user".into(),
+                        content: "第一个对话".into(),
+                        citations: Vec::new(),
+                    });
+
+                view.new_chat_tab(window, cx);
+                let second = view.active_chat.clone().expect("新对话已激活");
+                assert_ne!(first, second, "新建对话 = 新会话");
+                assert!(
+                    view.chat().expect("新对话状态").messages.is_empty(),
+                    "新对话不能继承上一个对话的消息"
+                );
+                assert_eq!(view.page, WorkspacePage::Agent);
+                assert!(matches!(
+                    view.tabs[view.active_tab].kind,
+                    TabKind::Chat { .. }
+                ));
+
+                // 切回第一个：它的消息还在，且激活会话跟着页签走。
+                let pos = view
+                    .tabs
+                    .iter()
+                    .position(
+                        |t| matches!(&t.kind, TabKind::Chat { session_id } if session_id == &first),
+                    )
+                    .expect("第一个对话页签还在");
+                view.activate_tab(pos, window, cx);
+                assert_eq!(view.active_chat.as_deref(), Some(first.as_str()));
+                assert_eq!(
+                    view.chat().expect("第一个对话状态").messages.len(),
+                    1,
+                    "切回来消息还在"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旧偏好里的 `agent` 页签（工作区单例时代）要能读成对话页签。
+    #[test]
+    fn an_old_agent_tab_preference_restores_as_a_chat_tab() {
+        let (mut cx, _handle, dir) = ui("agent-pref");
+        let mut old = prefs::UiPrefs::default();
+        old.tabs = vec![
+            prefs::TabPref {
+                kind: "overview".into(),
+                id: None,
+                page: None,
+                sub: None,
+            },
+            prefs::TabPref {
+                kind: "agent".into(),
+                id: None,
+                page: None,
+                sub: None,
+            },
+        ];
+        prefs::save(dir.to_str().unwrap(), &old);
+
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let services = Services::at(ws, None).unwrap();
+        let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+        reopened
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Chat { .. })),
+                    "旧的 agent 页签要变成对话页签，不能丢"
+                );
+                assert_eq!(view.page, WorkspacePage::Agent);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 学习计划页：三栏布局、页头统计、下一步区，以及默认收起的上下文栏。
     #[test]
     fn learning_page_renders_three_columns_and_headers() {
@@ -7677,7 +7919,9 @@ mod ui_tests {
                 seed_plan(view);
                 view.reload_plans(cx);
                 assert_eq!(view.plans.len(), 1, "计划列表由 reload_plans 填充");
-                assert_eq!(view.page, WorkspacePage::Overview);
+                // 2026-11-24：打开就在对话里，概览不再是默认落点。
+                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.center, CenterPane::Chat);
 
                 view.open_plan(0, window, cx);
                 assert_eq!(view.page, WorkspacePage::Learning);
@@ -7841,8 +8085,14 @@ mod ui_tests {
 
         let prefs = prefs::load(dir.to_str().unwrap());
         assert!(prefs.plan_context, "上下文栏的展开状态要写进偏好");
+        // 页签顺序里有对话页签，位置不写死：按 kind 找。
+        let plan_tab = prefs
+            .tabs
+            .iter()
+            .find(|t| t.kind == "learning")
+            .expect("计划页签要落盘");
         assert_eq!(
-            prefs.tabs[1].sub.as_deref(),
+            plan_tab.sub.as_deref(),
             Some("sessions"),
             "计划标签记住自己的子页"
         );
@@ -7851,8 +8101,15 @@ mod ui_tests {
         let services = Services::at(ws, None).unwrap();
         let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
         reopened
-            .update(&mut cx, |view, _window, cx| {
-                assert_eq!(view.page, WorkspacePage::Learning, "恢复到计划标签");
+            .update(&mut cx, |view, window, cx| {
+                // 启动落在对话；切回计划页签再验「子页跨重启保留」这件事。
+                let ix = view
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t.kind, TabKind::Learning { .. }))
+                    .expect("计划页签应当被恢复");
+                view.activate_tab(ix, window, cx);
+                assert_eq!(view.page, WorkspacePage::Learning);
                 assert_eq!(view.plan_sub, PlanSub::Sessions, "子页跨重启保留");
                 assert!(view.plan_context, "上下文栏展开状态跨重启保留");
                 assert_eq!(view.open_plan, Some(0), "计划详情由标签 id 重载");
@@ -7895,27 +8152,32 @@ mod ui_tests {
         assert!(!prefs.nav_visible);
         assert_eq!(prefs.reading, prefs::ReadingMode::Edit);
         assert!(prefs.agent_visible, "untouched panels keep their default");
-        assert_eq!(prefs.tabs.len(), 2, "overview + the open concept");
-        assert_eq!(prefs.active_tab, 1);
-        assert_eq!(prefs.tabs[1].kind, "knowledge");
+        assert_eq!(prefs.tabs.len(), 3, "overview + 对话 + the open concept");
+        assert_eq!(prefs.tabs[prefs.active_tab].kind, "knowledge");
 
         let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
         let services = Services::at(ws, None).unwrap();
         let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
         reopened
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 assert!(!view.nav_visible, "collapsed nav must survive a restart");
                 assert_eq!(view.page_mode, PageMode::Edit);
                 assert!(view.agent_visible);
-                assert_eq!(view.tabs.len(), 2, "tabs are restored, not just layout");
+                assert_eq!(view.tabs.len(), 3, "tabs are restored, not just layout");
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
-                assert_eq!(view.tabs[1].title, "向量空间");
+                // 落在对话（2026-11-24 拍板），恢复的知识页签在标签栏里。
+                assert_eq!(view.page, WorkspacePage::Agent);
                 assert!(matches!(
                     view.tabs[view.active_tab].kind,
-                    TabKind::Knowledge {
-                        concept_id: Some(_)
-                    }
+                    TabKind::Chat { .. }
                 ));
+                let concept_tab = view
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t.kind, TabKind::Knowledge { .. }))
+                    .expect("知识页签应当被恢复");
+                assert_eq!(view.tabs[concept_tab].title, "向量空间");
+                view.activate_tab(concept_tab, window, cx);
                 assert_eq!(view.page, WorkspacePage::Knowledge);
                 assert!(
                     view.editor.read(cx).value().contains("向量空间"),
@@ -7934,9 +8196,16 @@ mod ui_tests {
 
         handle
             .update(&mut cx, |view, window, cx| {
-                assert_eq!(view.page, WorkspacePage::Overview);
-                assert_eq!(view.tabs.len(), 1);
+                // 2026-11-24：打开就在对话里（概览仍在标签栏最左侧）。
+                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.center, CenterPane::Chat);
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Chat { .. })),
+                    "启动时至少有一个对话页签"
+                );
 
                 view.go_to(WorkspacePage::Knowledge, window, cx);
                 assert_eq!(view.page, WorkspacePage::Knowledge);
@@ -8040,7 +8309,7 @@ mod ui_tests {
                 view.open_concept(1, window, cx);
                 let b_tab = view.active_tab;
                 assert_ne!(a_tab, b_tab, "different concepts are different tabs");
-                assert_eq!(view.tabs.len(), 3, "overview + two concepts");
+                assert_eq!(view.tabs.len(), 4, "overview + 对话 + two concepts");
                 assert!(!view.dirty, "the second concept is clean");
                 assert_ne!(
                     view.editor.read(cx).value().to_string(),
@@ -8461,7 +8730,7 @@ mod ui_tests {
                 view.open_concept(0, window, cx);
                 view.open_concept(1, window, cx);
                 let active = view.active_tab;
-                assert_eq!(view.tabs.len(), 3);
+                assert_eq!(view.tabs.len(), 4, "overview + 对话 + 两个概念");
 
                 view.close_other_tabs(active, window, cx);
                 assert_eq!(view.tabs.len(), 2, "overview + the active tab");
@@ -8522,7 +8791,11 @@ mod ui_tests {
                     "tear-off failed: {}",
                     view.status
                 );
-                assert_eq!(view.tabs.len(), 1, "source window keeps only overview");
+                assert_eq!(
+                    view.tabs.len(),
+                    2,
+                    "source window keeps overview + the chat tab"
+                );
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
             })
             .unwrap();
@@ -8546,12 +8819,12 @@ mod ui_tests {
                 }
                 view.open_concept(0, window, cx);
                 view.open_concept(1, window, cx);
-                assert_eq!(view.tabs.len(), 3);
+                assert_eq!(view.tabs.len(), 4, "overview + 对话 + 两个概念");
 
                 let active_kind = view.tabs[view.active_tab].kind.clone();
                 // 把最后一个标签拖到第 1 位（概览固定在 0）。
-                view.move_tab(2, 1, cx);
-                assert_eq!(view.tabs.len(), 3);
+                view.move_tab(3, 1, cx);
+                assert_eq!(view.tabs.len(), 4);
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
                 assert_eq!(
                     view.tabs[view.active_tab].kind, active_kind,
@@ -9455,8 +9728,13 @@ mod ui_tests {
 
         let prefs = prefs::load(dir.to_str().unwrap());
         assert!(prefs.proposal_context, "依据栏展开状态要写进偏好");
+        let proposal_tab = prefs
+            .tabs
+            .iter()
+            .find(|t| t.kind == "proposals")
+            .expect("提案页签要落盘");
         assert_eq!(
-            prefs.tabs[1].sub.as_deref(),
+            proposal_tab.sub.as_deref(),
             Some("rejected"),
             "提案标签记住自己的筛选"
         );
@@ -9465,8 +9743,14 @@ mod ui_tests {
         let services = Services::at(ws, None).unwrap();
         let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
         reopened
-            .update(&mut cx, |view, _window, cx| {
-                assert_eq!(view.page, WorkspacePage::Proposals, "恢复到提案标签");
+            .update(&mut cx, |view, window, cx| {
+                let ix = view
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t.kind, TabKind::Proposals))
+                    .expect("提案页签应当被恢复");
+                view.activate_tab(ix, window, cx);
+                assert_eq!(view.page, WorkspacePage::Proposals);
                 assert_eq!(view.proposal_sub, ProposalSub::Rejected, "筛选跨重启保留");
                 assert!(view.proposal_context, "依据栏状态跨重启保留");
                 assert_eq!(

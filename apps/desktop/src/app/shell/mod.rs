@@ -146,9 +146,8 @@ impl WorkspaceView {
             WorkspacePage::Learner => {
                 self.open_kind(super::TabKind::Learner, "学习者空间", window, cx)
             }
-            WorkspacePage::Agent => {
-                self.open_kind(super::TabKind::Agent, "Agent 工作区", window, cx)
-            }
+            // 点「Agent」不再是「打开一个工作区单例」，而是**新开一个对话**。
+            WorkspacePage::Agent => self.new_chat_tab(window, cx),
             WorkspacePage::Proposals => {
                 self.open_kind(super::TabKind::Proposals, "提案审核", window, cx)
             }
@@ -332,7 +331,23 @@ impl WorkspaceView {
                     )),
                 },
                 "learner" => Some(super::DocTab::new(super::TabKind::Learner, "学习者空间")),
-                "agent" => Some(super::DocTab::new(super::TabKind::Agent, "Agent 工作区")),
+                // 旧偏好里存的是 cast 成工作区单例的 "agent" 页签：换成对话页签，
+                // 沿用里面记的会话 id（没有就现在建一个）。
+                "agent" => {
+                    let id = p.id.clone().unwrap_or_else(|| {
+                        self.material
+                            .store()
+                            .get_or_create_session(None, "对话")
+                            .unwrap_or_default()
+                    });
+                    (!id.is_empty()).then(|| {
+                        super::DocTab::new(super::TabKind::Chat { session_id: id }, "对话")
+                    })
+                }
+                "chat" => p
+                    .id
+                    .clone()
+                    .map(|id| super::DocTab::new(super::TabKind::Chat { session_id: id }, "对话")),
                 "proposals" => Some(super::DocTab::new(super::TabKind::Proposals, "提案审核")),
                 "settings" => Some(super::DocTab::new(super::TabKind::Settings, "设置")),
                 _ => None,
@@ -791,9 +806,9 @@ impl WorkspaceView {
                 self.center = super::CenterPane::Learner;
                 self.reload_learner(cx);
             }
-            super::TabKind::Agent => {
-                self.center = super::CenterPane::Chat;
-                self.reload_chat(cx);
+            super::TabKind::Chat { session_id } => {
+                let session_id = session_id.clone();
+                self.open_chat(&session_id, window, cx);
             }
             super::TabKind::Proposals => {
                 self.center = super::CenterPane::Proposals;

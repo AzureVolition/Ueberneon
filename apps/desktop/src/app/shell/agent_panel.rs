@@ -15,7 +15,7 @@ use crate::app::theme::DesignTokens as _;
 
 pub(super) fn agent_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let busy = view.asking || view.scanning || view.planning || view.deepening;
+    let busy = view.chat_busy() || view.scanning || view.planning || view.deepening;
     let status = if busy { "工作中" } else { "就绪" };
 
     let content = match view.agent_tab {
@@ -157,7 +157,7 @@ fn context_box(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElem
         .child(context_line("当前任务", task, theme.muted_foreground))
         .child(context_line("材料", material, theme.muted_foreground))
         .child(context_line("概念", concept, theme.muted_foreground))
-        .when_some(view.chat_preset_selection.clone(), |this, text| {
+        .when_some(view.chat().and_then(|c| c.preset.clone()), |this, text| {
             this.child(
                 div()
                     .text_xs()
@@ -344,7 +344,7 @@ fn activity(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
         ("知识扫描", view.scanning),
         ("按章深化", view.deepening),
         ("计划生成", view.planning),
-        ("对话请求", view.asking),
+        ("对话请求", view.chat_busy()),
     ];
 
     v_flex()

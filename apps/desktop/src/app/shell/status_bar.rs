@@ -16,7 +16,7 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
         (view.importing, "导入"),
         (view.scanning, "分析"),
         (view.planning, "规划"),
-        (view.asking, "思考"),
+        (view.chat_busy(), "思考"),
         (view.deepening, "整理"),
     ]
     .iter()
