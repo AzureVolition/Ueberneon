@@ -308,6 +308,7 @@ ueberneon/
 │   ├── knowledge/         # KnowledgeService
 │   ├── learner/           # LearnerService
 │   ├── material/          # DocumentBlock / SourceLocator / DocumentParser
+│   ├── agent-loop/        # agent 循环：工具集 + 流式/执行状态机 + 审批（新旧 App 共用）
 │   ├── agent/             # AgentTools / ProposalService / CurationPolicy / 各层 workflow
 │   ├── pdf/               # PDFium FFI（渲染 + 字符盒）
 │   ├── ocr/               # UniMERNet ONNX 公式识别

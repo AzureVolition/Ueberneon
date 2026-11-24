@@ -124,5 +124,7 @@ agent 的 tool」）：谁是依据、哪一句支撑哪一句，应该由 Agent
 （老 App 行为不变），新桌面端关掉——否则新对话会顺手在 `~/.ueberneon/data.db`
 里建表并写一份历史，两套库各存一半。
 
-代价：`apps/desktop` 现在依赖根 crate，链接进来的是整个老 App（dioxus / ort 等）。
-增量编译实测 ~36s，可接受；等老 UI 下线再把它抽成 crate。
+~~代价：`apps/desktop` 依赖根 crate，链接进来整个老 App（dioxus / ort）。~~
+**已解决（同日，用户要求「现在就抽成 crate」）**：循环 + 工具集搬进
+`crates/agent-loop`，新旧两个 App 共用；`apps/desktop` 不再依赖根 crate。
+详见 `docs/changes/2026-11-13-agent-loop-crate.md`。
