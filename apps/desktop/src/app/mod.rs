@@ -53,6 +53,7 @@ pub mod pages;
 pub mod prefs;
 pub mod shell;
 pub mod theme;
+pub mod websearch;
 
 use shell::{AgentPanelTab, WorkspacePage};
 

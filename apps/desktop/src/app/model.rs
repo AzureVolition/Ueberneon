@@ -645,7 +645,7 @@ static TMP_SEQ: AtomicU32 = AtomicU32::new(0);
 /// 原子写：临时文件（pid + 序号）→ `sync_all` → rename → fsync 父目录。
 ///
 /// 失败时目标文件保持原内容；临时文件一律删掉。
-fn write_atomic(path: &Path, body: &str) -> Result<(), WriteError> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), WriteError> {
     let Some(dir) = path.parent() else {
         return Err(WriteError::at("保存", path, "配置路径没有父目录"));
     };
@@ -740,24 +740,24 @@ pub fn merge_provider_form(form: &FormValues, stored: &Provider) -> Provider {
 }
 
 #[cfg(unix)]
-fn restrict_file(path: &Path) {
+pub(crate) fn restrict_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
 #[cfg(not(unix))]
-fn restrict_file(_path: &Path) {
+pub(crate) fn restrict_file(_path: &Path) {
     // 没有权限位可设；不假装修好（见变更文档 §9）。
 }
 
 #[cfg(unix)]
-fn restrict_dir(path: &Path) {
+pub(crate) fn restrict_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
 }
 
 #[cfg(not(unix))]
-fn restrict_dir(_path: &Path) {}
+pub(crate) fn restrict_dir(_path: &Path) {}
 
 // ── v3：provider / model / 任务路由 ─────────────────────────────────────────
 //
