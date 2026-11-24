@@ -14,7 +14,7 @@ use super::{WorkspacePage, WorkspaceView};
 use crate::app::CenterPane;
 use crate::app::theme::{self, DesignTokens as _};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaletteCmd {
     Page(WorkspacePage),
     ToggleTheme,
@@ -22,6 +22,12 @@ pub(crate) enum PaletteCmd {
     ToggleFocus,
     NewConcept,
     ImportMaterial,
+    /// 新开一个对话页签（没有「智能体工作区」页面了）。
+    NewChat,
+    /// 直落知识页的候选知识子页。
+    Candidates,
+    /// 直落知识页的关系审核子页。
+    Relations,
 }
 
 impl PaletteCmd {
@@ -33,6 +39,9 @@ impl PaletteCmd {
             Self::ToggleFocus => "切换专注模式".into(),
             Self::NewConcept => "新建知识概念".into(),
             Self::ImportMaterial => "导入材料".into(),
+            Self::NewChat => "新建对话".into(),
+            Self::Candidates => "打开 候选知识".into(),
+            Self::Relations => "打开 关系审核".into(),
         }
     }
 
@@ -43,12 +52,14 @@ impl PaletteCmd {
             Self::Page(WorkspacePage::Learner) => "知识",
             Self::Page(WorkspacePage::Materials) => "资源",
             Self::Page(WorkspacePage::Learning) => "学习",
-            Self::Page(WorkspacePage::Agent) => "智能体",
+            Self::Page(WorkspacePage::Chat) => "对话",
             Self::Page(WorkspacePage::Proposals) => "系统",
             Self::Page(WorkspacePage::Settings) => "系统",
             Self::ToggleTheme | Self::ToggleAgent | Self::ToggleFocus => "界面",
             Self::NewConcept => "知识",
             Self::ImportMaterial => "资源",
+            Self::NewChat => "对话",
+            Self::Candidates | Self::Relations => "知识",
         }
     }
 
@@ -59,7 +70,7 @@ impl PaletteCmd {
             Self::Page(WorkspacePage::Learner) => "learner 学习者 能力 证据",
             Self::Page(WorkspacePage::Materials) => "materials 材料 pdf 书",
             Self::Page(WorkspacePage::Learning) => "learning 学习 计划 任务",
-            Self::Page(WorkspacePage::Agent) => "agent 智能体 对话",
+            Self::Page(WorkspacePage::Chat) => "chat 对话 问答",
             Self::Page(WorkspacePage::Proposals) => "proposals 提案 审核 变更",
             Self::Page(WorkspacePage::Settings) => "settings 设置 偏好 主题",
             Self::ToggleTheme => "theme dark light 主题 深色 浅色",
@@ -67,17 +78,22 @@ impl PaletteCmd {
             Self::ToggleFocus => "focus 专注 阅读",
             Self::NewConcept => "new concept 新建 概念",
             Self::ImportMaterial => "import 导入 pdf",
+            Self::NewChat => "new chat 新建 对话 提问",
+            Self::Candidates => "candidates 候选 知识 待晋升",
+            Self::Relations => "relations 关系 审核 前置",
         }
     }
 }
 
-const COMMANDS: [PaletteCmd; 13] = [
+const COMMANDS: [PaletteCmd; 15] = [
     PaletteCmd::Page(WorkspacePage::Overview),
     PaletteCmd::Page(WorkspacePage::Knowledge),
     PaletteCmd::Page(WorkspacePage::Learner),
     PaletteCmd::Page(WorkspacePage::Materials),
     PaletteCmd::Page(WorkspacePage::Learning),
-    PaletteCmd::Page(WorkspacePage::Agent),
+    PaletteCmd::NewChat,
+    PaletteCmd::Candidates,
+    PaletteCmd::Relations,
     PaletteCmd::Page(WorkspacePage::Proposals),
     PaletteCmd::Page(WorkspacePage::Settings),
     PaletteCmd::ToggleTheme,
@@ -279,6 +295,9 @@ impl WorkspaceView {
         self.close_palette(window, cx);
         match cmd {
             PaletteCmd::Page(page) => self.go_to(page, window, cx),
+            PaletteCmd::NewChat => self.new_chat_tab(window, cx),
+            PaletteCmd::Candidates => self.show_center(CenterPane::Candidates, window, cx),
+            PaletteCmd::Relations => self.show_center(CenterPane::Relations, window, cx),
             PaletteCmd::ToggleTheme => {
                 let dark = theme::toggle(cx);
                 self.status = if dark {
@@ -306,5 +325,41 @@ impl WorkspaceView {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 这两个文件都 `use gpui_kit::*;`，它带来的 `test` 宏会盖住内建的
+    // `#[test]`（无限展开）。显式 import 优先级高于 glob，于是 `#[test]` 又是真的。
+    use std::prelude::v1::test;
+
+    /// 「智能体工作区」页面已经删了，命令面板里不能还留着一条打开它的命令。
+    #[test]
+    fn the_palette_no_longer_offers_a_workspace_page() {
+        assert!(
+            !COMMANDS
+                .iter()
+                .any(|c| matches!(c, PaletteCmd::Page(WorkspacePage::Chat))),
+            "对话不是页面，一律走「新建对话」"
+        );
+        for cmd in [
+            PaletteCmd::NewChat,
+            PaletteCmd::Candidates,
+            PaletteCmd::Relations,
+        ] {
+            assert!(COMMANDS.contains(&cmd), "{cmd:?} 应当出现在命令面板里");
+        }
+    }
+
+    /// 键盘用户要能用中文关键词找到新命令。
+    #[test]
+    fn the_new_commands_are_searchable() {
+        assert!(matches(PaletteCmd::NewChat, "新建"));
+        assert!(matches(PaletteCmd::NewChat, "对话"));
+        assert!(matches(PaletteCmd::Candidates, "候选"));
+        assert!(matches(PaletteCmd::Relations, "关系"));
     }
 }

@@ -127,7 +127,7 @@ impl TabKind {
             Self::Material { .. } => WorkspacePage::Materials,
             Self::Learning { .. } => WorkspacePage::Learning,
             Self::Learner => WorkspacePage::Learner,
-            Self::Chat { .. } => WorkspacePage::Agent,
+            Self::Chat { .. } => WorkspacePage::Chat,
             Self::Proposals => WorkspacePage::Proposals,
             Self::Settings => WorkspacePage::Settings,
         }
@@ -854,6 +854,8 @@ pub struct WorkspaceView {
     /// Relations the Agent proposed and the user has not judged yet.
     pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
 
+    /// 全库待处理候选数（导航徽标用）。`candidates` 是按材料读的，不能当徽标。
+    candidate_count: usize,
     /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
     chat_tabs: std::collections::BTreeMap<String, ChatState>,
     /// 当前激活的会话 id（= 激活页签那个）。
@@ -1172,6 +1174,7 @@ impl WorkspaceView {
             sections: Vec::new(),
             candidates: Vec::new(),
             pending_relations: Vec::new(),
+            candidate_count: 0,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
             learner_overview: None,
@@ -1229,7 +1232,7 @@ impl WorkspaceView {
                 prefs::ReadingMode::Edit => PageMode::Edit,
             },
             // 打开就在对话里（2026-11-24 用户拍板）：概览不再是默认落点。
-            page: WorkspacePage::Agent,
+            page: WorkspacePage::Chat,
             tabs: vec![DocTab::new(TabKind::Overview, "概览")],
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
@@ -1398,6 +1401,7 @@ impl WorkspaceView {
 
         view.reload_materials(cx);
         view.reload_pending_relations(cx);
+        view.reload_candidate_count();
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
         // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
@@ -1878,15 +1882,23 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 只读计数（导航徽标用）：全库待处理的候选，不加载列表。
+    fn reload_candidate_count(&mut self) {
+        if let Ok(count) = self.material.store().candidate_count() {
+            self.candidate_count = count.max(0) as usize;
+        }
+    }
+
     fn reload_candidates(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
             self.candidates.clear();
             return;
         };
-        let Some(row) = self.materials.get(ix) else {
+        let Some(material_id) = self.materials.get(ix).map(|row| row.material.id.clone()) else {
             return;
         };
-        match self.material.store().list_candidates(&row.material.id) {
+        self.reload_candidate_count();
+        match self.material.store().list_candidates(&material_id) {
             Ok(rows) => self.candidates = rows,
             Err(e) => {
                 self.candidates.clear();
@@ -7833,7 +7845,7 @@ mod ui_tests {
         let (mut cx, handle, dir) = ui("landing-chat");
         handle
             .update(&mut cx, |view, _window, _cx| {
-                assert_eq!(view.page, WorkspacePage::Agent, "默认落在对话");
+                assert_eq!(view.page, WorkspacePage::Chat, "默认落在对话");
                 assert_eq!(view.center, CenterPane::Chat);
                 assert!(view.active_chat.is_some(), "要有一个激活的会话");
                 assert!(
@@ -7870,7 +7882,7 @@ mod ui_tests {
                     view.chat().expect("新对话状态").messages.is_empty(),
                     "新对话不能继承上一个对话的消息"
                 );
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
                 assert!(matches!(
                     view.tabs[view.active_tab].kind,
                     TabKind::Chat { .. }
@@ -7906,7 +7918,7 @@ mod ui_tests {
         let (mut cx, handle, dir) = ui("status-context");
         handle
             .update(&mut cx, |view, window, cx| {
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
                 assert_eq!(
                     view.status_context(),
                     None,
@@ -7992,7 +8004,7 @@ mod ui_tests {
                         .any(|t| matches!(t.kind, TabKind::Chat { .. })),
                     "旧的 agent 页签要变成对话页签，不能丢"
                 );
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -8009,7 +8021,7 @@ mod ui_tests {
                 view.reload_plans(cx);
                 assert_eq!(view.plans.len(), 1, "计划列表由 reload_plans 填充");
                 // 2026-11-24：打开就在对话里，概览不再是默认落点。
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
                 assert_eq!(view.center, CenterPane::Chat);
 
                 view.open_plan(0, window, cx);
@@ -8255,7 +8267,7 @@ mod ui_tests {
                 assert_eq!(view.tabs.len(), 3, "tabs are restored, not just layout");
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
                 // 落在对话（2026-11-24 拍板），恢复的知识页签在标签栏里。
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
                 assert!(matches!(
                     view.tabs[view.active_tab].kind,
                     TabKind::Chat { .. }
@@ -8286,7 +8298,7 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 // 2026-11-24：打开就在对话里（概览仍在标签栏最左侧）。
-                assert_eq!(view.page, WorkspacePage::Agent);
+                assert_eq!(view.page, WorkspacePage::Chat);
                 assert_eq!(view.center, CenterPane::Chat);
                 assert!(matches!(view.tabs[0].kind, TabKind::Overview));
                 assert!(
@@ -8343,7 +8355,7 @@ mod ui_tests {
                     WorkspacePage::Learner,
                     WorkspacePage::Materials,
                     WorkspacePage::Learning,
-                    WorkspacePage::Agent,
+                    WorkspacePage::Chat,
                     WorkspacePage::Proposals,
                     WorkspacePage::Settings,
                 ] {

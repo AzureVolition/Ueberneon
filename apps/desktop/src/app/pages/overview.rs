@@ -219,7 +219,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             true,
             |this, window, cx| {
                 this.agent_tab = super::super::shell::AgentPanelTab::Activity;
-                this.go_to(WorkspacePage::Agent, window, cx);
+                this.go_to(WorkspacePage::Chat, window, cx);
             },
             cx,
         ));

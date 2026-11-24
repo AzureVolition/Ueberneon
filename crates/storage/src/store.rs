@@ -3207,6 +3207,21 @@ impl Store {
         Ok(())
     }
 
+    /// 全库「还没处理」的候选知识条数（`status = 'extracted'`）。
+    ///
+    /// 导航徽标要用一个**全局**数字：`list_candidates` 是按材料的，拿它当徽标
+    /// 会只数当前这份书里的候选。这是一条 COUNT，走 `idx_candidates_material`
+    /// 的 status 列；数据量在这个产品里始终是几千行级别。
+    pub fn candidate_count(&self) -> Result<i64> {
+        let conn = self.conn();
+        let count = conn.query_row(
+            "SELECT COUNT(*) FROM knowledge_candidates WHERE status = 'extracted'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// Candidates of a material, open ones first, best-confidence first.
     pub fn list_candidates(&self, material_id: &str) -> Result<Vec<CandidateRow>> {
         let rows = {
@@ -4757,6 +4772,59 @@ mod proposal_tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    /// 全局待处理候选数：只数 `extracted`（还没人的决定的）。
+    ///
+    /// 一旦被「沉淀到 Wiki」（→ proposed）或拒绝（→ rejected），它就不再是待办，
+    /// 所以徽标不该把它算进去。
+    #[test]
+    fn candidate_count_only_counts_undecided_ones() {
+        let s = store();
+        let material_id = Store::next_id("material");
+        let (material, version) = s
+            .create_material(
+                &material_id,
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/m/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "cc1",
+                },
+            )
+            .unwrap();
+        let run = s.start_processing_run(&version.id, "test", None).unwrap();
+        assert_eq!(s.candidate_count().unwrap(), 0);
+
+        let (kept, _) = s
+            .upsert_candidate(
+                &material.id,
+                &run,
+                "concept",
+                "向量空间",
+                None,
+                Some(0.9),
+                None,
+            )
+            .unwrap();
+        s.upsert_candidate(
+            &material.id,
+            &run,
+            "concept",
+            "线性映射",
+            None,
+            Some(0.9),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.candidate_count().unwrap(), 2, "两条都还没人管");
+
+        s.set_candidate_status(&kept.id, CandidateStatus::Rejected, None)
+            .unwrap();
+        assert_eq!(s.candidate_count().unwrap(), 1, "拒掉的不算待办");
     }
 
     fn page_with_concept(store: &Store) -> (String, String) {

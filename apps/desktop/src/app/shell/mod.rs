@@ -27,7 +27,9 @@ pub enum WorkspacePage {
     Learner,
     Materials,
     Learning,
-    Agent,
+    /// 对话。它不是一个"空间"，只是你开的那几张纸里的某一张（见
+    /// `docs/decisions/0004-chat-as-tabs.md`）。
+    Chat,
     Proposals,
     Settings,
 }
@@ -40,7 +42,7 @@ impl WorkspacePage {
             Self::Learner => "学习者空间",
             Self::Materials => "材料",
             Self::Learning => "学习计划",
-            Self::Agent => "Agent 工作区",
+            Self::Chat => "对话",
             Self::Proposals => "提案审核",
             Self::Settings => "设置",
         }
@@ -54,7 +56,7 @@ impl WorkspacePage {
             Self::Learner => "learner",
             Self::Materials => "materials",
             Self::Learning => "learning",
-            Self::Agent => "agent",
+            Self::Chat => "chat",
             Self::Proposals => "proposals",
             Self::Settings => "settings",
         }
@@ -146,8 +148,8 @@ impl WorkspaceView {
             WorkspacePage::Learner => {
                 self.open_kind(super::TabKind::Learner, "学习者空间", window, cx)
             }
-            // 点「Agent」不再是「打开一个工作区单例」，而是**新开一个对话**。
-            WorkspacePage::Agent => self.new_chat_tab(window, cx),
+            // 没有「Agent 工作区」这个页面：选「对话」= 新开一个对话页签。
+            WorkspacePage::Chat => self.new_chat_tab(window, cx),
             WorkspacePage::Proposals => {
                 self.open_kind(super::TabKind::Proposals, "提案审核", window, cx)
             }
@@ -871,7 +873,7 @@ impl WorkspaceView {
             super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),
             super::CenterPane::Learner => self.go_to(WorkspacePage::Learner, window, cx),
             super::CenterPane::Proposals => self.go_to(WorkspacePage::Proposals, window, cx),
-            super::CenterPane::Chat => self.go_to(WorkspacePage::Agent, window, cx),
+            super::CenterPane::Chat => self.go_to(WorkspacePage::Chat, window, cx),
         }
     }
 
@@ -1080,7 +1082,7 @@ impl WorkspaceView {
             WorkspacePage::Learner => super::pages::learner::render(self, cx),
             WorkspacePage::Learning => super::pages::learning::render(self, cx),
             WorkspacePage::Proposals => super::pages::proposals::render(self, cx),
-            WorkspacePage::Agent => self.agent_workspace(cx),
+            WorkspacePage::Chat => self.chat_view(cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),
         }
     }
@@ -1108,10 +1110,6 @@ impl WorkspaceView {
 
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         status_bar::status_bar(self, cx)
-    }
-
-    pub(super) fn agent_workspace(&self, cx: &mut Context<Self>) -> AnyElement {
-        super::pages::agent::agent_workspace(self, cx)
     }
 
     pub(super) fn command_palette(
