@@ -90,3 +90,29 @@ cargo test -p ueberneon-storage          # candidate_count 的测试在这里
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-chat-tabs
 scripts/dev-desktop.sh
 ```
+
+## 7. 进度（收尾回填）
+
+| 计划步骤 | 实际 |
+|---|---|
+| 2 对话只是页签 | 枚举改名 + 删 `pages/agent.rs` + shell 分派改成 `chat_view` |
+| 3 候选/关系进导航 | `NavItem.focus` + 选中谓词 + 徽标（新增 `Store::candidate_count`，只数 `extracted`） |
+| 4 命令面板 | 删「智能体」页命令，加「新建对话 / 候选知识 / 关系审核」（13 → 15 条） |
+| 5 文档 | ADR `0004-chat-as-tabs.md`；GLOSSARY 删「待你拍板」加「对话 (Chat)」；capabilities 删那一行；WE-D / retro / T4 三处标注已舍弃；本文件回填 |
+
+### 偏差
+
+- **「概念」这一条也必须带 `focus: Some(Wiki)`**。第一版给它 `None`（"不看子页"），
+  结果站在候选知识子页时「概念」也亮——测试 `the_three_knowledge_items_are_distinguishable`
+  当场抓到。`None` 只留给"这一页没有子页概念"的条目（材料、计划、设置）。
+- 候选知识徽标顺带暴露了一个真问题：`reload_candidates` 是**按当前材料**读的，
+  拿它的长度当全局徽标只会数一本书。所以加了 `Store::candidate_count()` 与一条
+  「只数未处理的」测试。
+
+### 验证
+
+```
+cargo test -p ueberneon-storage      79 passed（含 candidate_count 那条）
+cargo test -p ueberneon-desktop      148 passed + capabilities_evidence + docs_hygiene
+cargo build -p ueberneon-desktop     零 warning
+```
