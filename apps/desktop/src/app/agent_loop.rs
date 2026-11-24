@@ -62,6 +62,57 @@ pub struct RunInput {
     pub work_dir: PathBuf,
 }
 
+/// 一轮对话真正发出去、收回来的东西。
+///
+/// 只活在内存里：它是调试视图，不是产品数据（消息本身已经落库了，再存一份
+/// prompt 等于把库变成 prompt 存档）。
+#[derive(Debug)]
+pub struct ChatTrace {
+    /// 发出去的消息：system + 历史 + 带【来源】的提问。
+    pub input: Vec<llm::Message>,
+    /// 模型与工具之间的往返：assistant（content / reasoning / tool_calls）与 tool 结果。
+    pub process: Vec<llm::Message>,
+}
+
+impl ChatTrace {
+    /// 这一轮调了几次工具。
+    pub fn tool_calls(&self) -> usize {
+        self.process
+            .iter()
+            .filter(|m| !m.tool_calls.is_empty())
+            .map(|m| m.tool_calls.len())
+            .sum()
+    }
+
+    /// 输入里那条用户消息带了几条来源（`【来源】` 段里的 `[n]`）。
+    pub fn source_count(&self) -> usize {
+        self.input
+            .iter()
+            .filter(|m| m.role == llm::Role::User)
+            .filter_map(|m| m.content.as_deref())
+            .last()
+            .map(|text| {
+                text.split("\n\n【问题】")
+                    .next()
+                    .unwrap_or("")
+                    .lines()
+                    .filter(|line| {
+                        let t = line.trim_start();
+                        t.starts_with('[') && t.contains("] ")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+}
+
+/// 一轮对话的结果：回答 + 它的过程。
+#[derive(Debug)]
+pub struct RunResult {
+    pub reply: ChatReply,
+    pub trace: ChatTrace,
+}
+
 /// 跑完一轮对话，返回最后那段回答与它引用的本地来源。
 ///
 /// 必须在 tokio runtime 里调用：老循环的 `execute` 会 `tokio::spawn` 审批管道线程。
@@ -70,7 +121,7 @@ pub async fn ask(
     store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
     input: RunInput,
-) -> Result<ChatReply> {
+) -> Result<RunResult> {
     if input.question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
@@ -84,7 +135,7 @@ pub async fn ask_with_provider(
     store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
     input: RunInput,
-) -> Result<ChatReply> {
+) -> Result<RunResult> {
     if input.question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
@@ -125,6 +176,8 @@ pub async fn ask_with_provider(
         false,
     );
     // 不接 `HistorySink`：新桌面端有自己的库（`knowledge-os/`），这轮对话不写旧库。
+    // 发出去的那份先留一份：它就是「上下文」面板要显示的输入。
+    let sent = request.messages.clone();
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -136,11 +189,19 @@ pub async fn ask_with_provider(
 
     let cited = chat::cited_sources(&answer, &sources);
     let used_all_sources = sources.len();
-    Ok(ChatReply {
-        answer,
-        sources,
-        cited,
-        used_all_sources,
+    // 过程 = 跑完之后多出来的那些消息（assistant 轮 + tool 结果）。
+    let process = core.messages[sent.len().min(core.messages.len())..].to_vec();
+    Ok(RunResult {
+        reply: ChatReply {
+            answer,
+            sources,
+            cited,
+            used_all_sources,
+        },
+        trace: ChatTrace {
+            input: sent,
+            process,
+        },
     })
 }
 
@@ -287,6 +348,51 @@ mod tests {
         (store, knowledge, dir)
     }
 
+    /// 过程记录：发出去的输入与收回来的往返都要留下，工具调用/来源计数要对得上。
+    ///
+    /// 不打网络：脚本 provider 只回一段文字。
+    #[test]
+    fn a_run_keeps_what_was_sent_and_what_came_back() {
+        let (store, knowledge, dir) = workspace_fixture("trace");
+        let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text(
+            "你好，有什么想一起看的？".into(),
+        )]]));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = runtime
+            .block_on(ask_with_provider(
+                Box::new(SharedProvider(provider)),
+                store,
+                knowledge,
+                RunInput {
+                    question: "你好".into(),
+                    focus: Focus::default(),
+                    history: Vec::new(),
+                    options: ContextOptions::default(),
+                    search_provider: "wikipedia".into(),
+                    search_token: None,
+                    work_dir: dir,
+                },
+            ))
+            .expect("应当跑通");
+
+        assert_eq!(run.reply.answer, "你好，有什么想一起看的？");
+        // 输入：system + 带【来源】的提问。
+        assert_eq!(run.trace.input.len(), 2, "{:?}", run.trace.input);
+        assert_eq!(run.trace.input[0].role, llm::Role::System);
+        let question = run.trace.input[1].content.clone().unwrap_or_default();
+        assert!(question.contains("【来源】"), "{question}");
+        assert!(question.contains("【问题】"), "{question}");
+        // 过程：模型这一轮的回答。
+        assert_eq!(run.trace.process.len(), 1, "{:?}", run.trace.process);
+        assert_eq!(run.trace.process[0].role, llm::Role::Assistant);
+        assert_eq!(run.trace.tool_calls(), 0);
+        assert_eq!(run.trace.source_count(), 0, "空库不该有来源");
+    }
+
     /// 真走一遍老循环：模型要 WebSearch → 循环执行工具 → 结果回灌 → 第二轮给答案。
     ///
     /// 需要网络（搜索真的发出去），`--ignored` 才跑。
@@ -327,7 +433,7 @@ mod tests {
             ))
             .expect("老循环应当跑通");
 
-        assert_eq!(reply.answer, "向量空间是…");
+        assert_eq!(reply.reply.answer, "向量空间是…");
         let seen = provider.seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "一轮工具 + 一轮回答");
         assert!(

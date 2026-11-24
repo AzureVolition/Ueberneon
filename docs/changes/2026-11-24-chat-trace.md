@@ -1,0 +1,103 @@
+# 对话里的「过程与上下文」——可展开、默认关闭
+
+日期：2026-11-24
+分支：`agent/ui-chat-tabs`（叠在同一分支）
+worktree：`.worktrees/ui-chat-tabs`
+来源：用户反馈「输入你好，Agent 回答成材料里只有一页扫描…我想要一个测试模式可以看对话里的所有上下文」
+
+## 0. 一句话
+
+**每条回答下面一行可点的「过程与上下文」，点开才看得见：思考内容、每次工具调用的参数与返回、真正发给模型的那份输入（system + 来源 + 历史 + 问题）。默认关闭，不落库。**
+
+## 1. 为什么会问出这个问题（现状，逐条核过）
+
+| # | 事实 | 位置 |
+|---|---|---|
+| S1 | 每轮都先做本地检索，再把结果拼进 prompt：`【来源】\n…\n\n【问题】\n…` | `crates/agent/src/chat.rs:348`（`build_chat_request`）、`:375` |
+| S2 | 检索有两条：概念（按关键词）+ **全库**块级全文检索 | `chat.rs:156`（概念）、`chat.rs:191`（`search_block_hits(question, …)`） |
+| S3 | 系统提示要求"优先使用给定的【来源】、每条结论标引用" | `chat.rs:308`（`CHAT_SYSTEM` 第 1、2 条） |
+| S4 | 对话页签也会带上材料 focus（`current_material` 启动时被设成 `Some(0)`） | `apps/desktop/src/app/mod.rs:1656`；`mod.rs` 的 `ask()` 里构造 `Focus` |
+| S5 | 老循环跑完之后，`AgentCore.messages` 里就是全部往返（assistant 的 content/reasoning/tool_calls + tool 结果） | `crates/agent-loop/src/agent/running.rs:351-370` |
+
+所以「你好」被回答成材料内容，不是幻觉，是**检索 + 系统提示把它引过去了**：库里的样例材料确实含中文，`FTS` 用问题原文去查就命中了那一页。
+
+## 2. 拍板（Q1–Q3）
+
+| # | 问题 | 拍板 |
+|---|---|---|
+| Q1 | 上下文入口放哪 | **对话里、每条回答下方**：一行可点条目，默认关闭，点开才展开 |
+| Q1' | 展开后显示什么 | 思考内容（reasoning）、每次工具调用的名称/参数/返回、发给模型的输入（system + 来源 + 历史 + 问题） |
+| Q2 | 存不存 | **只在内存**，不落库，关掉 App 就没了 |
+| Q3 | 「你好」要不要顺手修 | 修两处：① 对话页签不再带材料 focus；② 系统提示补一句"问候/寒暄直接回答，不要描述来源"。**不做**寒暄词表检测 |
+
+## 3. 范围
+
+**做**：
+
+1. `ChatTrace { input: Vec<llm::Message>, process: Vec<llm::Message> }`：
+   跑之前记住发出去的消息，跑完把 `core.messages` 的增量当作过程
+2. `RenderedTurn.trace: Option<Arc<ChatTrace>>` + `expanded: bool`；历史消息（从库读回的）没有 trace
+3. 对话框里：assistant 轮下方一行 `▸ 过程与上下文（N 次工具调用 · M 条来源）`，点开渲染两块
+4. 材料 focus 只在 `center == Material` 时注入
+5. `CHAT_SYSTEM` 补第八条：问候/寒暄直接回答，不要描述来源
+
+**不做**：
+
+- 落库、搜索上下文、导出
+- 寒暄检测（词表一定会误伤真问题）
+- 把 trace 塞进 `messages` 表（那会让库变成 prompt 存档）
+
+## 4. 计划步骤
+
+| 步 | commit | 内容 | 验证 |
+|---|---|---|---|
+| 1 | `docs(scope)` | 本文件 | — |
+| 2 | `feat(desktop): 对话保留过程与上下文` | `ChatTrace` + agent_loop 返回 + `RenderedTurn.trace` + 展开 UI | `cargo test -p ueberneon-desktop` |
+| 3 | `fix(agent): 对话页签不再带材料 focus + 问候不被引向来源` | `ask()` 的 Focus 构造；`CHAT_SYSTEM` 第 8 条 | 同上 + `cargo test -p ueberneon-agent` |
+
+## 5. 风险 / 回滚
+
+| 风险 | 应对 |
+|---|---|
+| trace 里是完整材料原文，内存占用随对话增长 | 只保留最近若干轮？先不裁剪，但展开时才渲染（默认一行），并把长文本限高滚动 |
+| 展开状态存在 `RenderedTurn` 上，历史消息没有 trace → 老对话点不开 | 符合预期（老对话的请求已经不存在了），UI 只对新回答显示那一行 |
+| 改 `CHAT_SYSTEM` 影响所有对话 | 只加一条"问候直接回答"，不动引用规则 |
+
+## 6. 验证命令
+
+```bash
+cargo test -p ueberneon-desktop
+cargo test -p ueberneon-agent
+cargo test -p ueberneon-desktop --test capabilities_evidence --test docs_hygiene
+```
+
+手动（两行）：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-chat-tabs
+scripts/dev-desktop.sh
+```
+
+## 7. 进度（收尾回填）
+
+| 计划步骤 | 实际 |
+|---|---|
+| 2 保留过程与上下文 | `agent_loop::ChatTrace { input, process }` + `RunResult`；`RenderedTurn.trace/expanded`；对话框里一行「▸ 过程与上下文（N 次工具调用 · M 条来源）」，点开三段：思考 / 工具调用（参数+返回）/ 发给模型的输入 |
+| 3 不再带材料 focus + 问候不被引向来源 | `WorkspaceView::chat_focus()`：只有 `center == Material` 才带材料；`CHAT_SYSTEM` 补第 7、8 条（问候直接回答、用不上的来源不引用） |
+
+### 偏差
+
+- `trace` 的「来源条数」直接从输入里那行 `[n] (kind) 标题` 数，不另存结构化来源——
+  结构化来源已经在 `ChatReply.sources` 里（引用 chip 用那份），trace 只负责"当时发了什么"。
+
+### 验证
+
+```
+cargo test -p ueberneon-agent       81 passed（CHAT_SYSTEM 改动不破既有契约）
+cargo test -p ueberneon-desktop     150 passed + capabilities_evidence + docs_hygiene
+```
+
+### 未做
+
+- 展开痕迹不落库：重启后老对话点不开「过程与上下文」（请求本身已经不在了）
+- 没有"总开关"：每条回答各自折叠，互不影响

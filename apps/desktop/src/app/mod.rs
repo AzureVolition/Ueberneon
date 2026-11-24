@@ -22,9 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ueberneon_agent::chat::{
-    self, ChatReply, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind,
-};
+use ueberneon_agent::chat::{self, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind};
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
@@ -498,6 +496,11 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
+    /// 这一轮真正发出去/收回来的东西。只有**本次运行**产生的回答才有；从库里
+    /// 读回来的历史没有（那些请求已经不存在了）。
+    pub trace: Option<std::sync::Arc<agent_loop::ChatTrace>>,
+    /// 「过程与上下文」是否展开。默认关闭。
+    pub expanded: bool,
 }
 
 /// 一个对话页签的状态。
@@ -2971,6 +2974,36 @@ impl WorkspaceView {
         }
     }
 
+    /// 这一轮对话的焦点：**只有真的在看材料**时才带材料。
+    ///
+    /// `current_material` 在启动时被设成 `Some(0)`（列表第一份），拿它当
+    /// 「当前材料」会让对话页签在问「你好」时也收到一页材料原文。
+    pub(crate) fn chat_focus(&self) -> Focus {
+        let on_material = self.center == CenterPane::Material;
+        let material = on_material
+            .then(|| self.current_material.and_then(|ix| self.materials.get(ix)))
+            .flatten();
+        Focus {
+            material_id: material.map(|m| m.material.id.clone()),
+            material_title: material.map(|m| m.material.title.clone()),
+            page: on_material.then(|| self.page_index + 1),
+            // A real selection, when there is one, beats "the whole page".
+            selection: self
+                .chat()
+                .and_then(|c| c.preset.clone())
+                .filter(|s| !s.trim().is_empty()),
+            // Anchor the answer to the plan the user is studying, if any.
+            learning_context: self.open_plan.and_then(|ix| self.plans.get(ix)).map(|row| {
+                let topic = row.plan.goal.topic.trim();
+                if topic.is_empty() {
+                    format!("学习计划「{}」", row.plan.title)
+                } else {
+                    format!("学习计划「{}」（{}）", row.plan.title, topic)
+                }
+            }),
+        }
+    }
+
     /// 当前对话是否正在等回答（状态栏、Agent 面板、按钮禁用都用它）。
     pub(crate) fn chat_busy(&self) -> bool {
         self.chat().is_some_and(|c| c.asking)
@@ -3032,6 +3065,8 @@ impl WorkspaceView {
                 role: m.role.clone(),
                 content: m.content,
                 citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                trace: None,
+                expanded: false,
             })
             .collect()
     }
@@ -3106,31 +3141,7 @@ impl WorkspaceView {
             None => return,
         };
 
-        let focus = Focus {
-            material_id: self
-                .current_material
-                .and_then(|ix| self.materials.get(ix))
-                .map(|m| m.material.id.clone()),
-            material_title: self
-                .current_material
-                .and_then(|ix| self.materials.get(ix))
-                .map(|m| m.material.title.clone()),
-            page: (self.center == CenterPane::Material).then(|| self.page_index + 1),
-            // A real selection, when there is one, beats "the whole page".
-            selection: self
-                .chat()
-                .and_then(|c| c.preset.clone())
-                .filter(|s| !s.trim().is_empty()),
-            // Anchor the answer to the plan the user is studying, if any.
-            learning_context: self.open_plan.and_then(|ix| self.plans.get(ix)).map(|row| {
-                let topic = row.plan.goal.topic.trim();
-                if topic.is_empty() {
-                    format!("学习计划「{}」", row.plan.title)
-                } else {
-                    format!("学习计划「{}」（{}）", row.plan.title, topic)
-                }
-            }),
-        };
+        let focus = self.chat_focus();
 
         let history: Vec<HistoryTurn> = self
             .chat()
@@ -3153,6 +3164,8 @@ impl WorkspaceView {
                 role: "user".into(),
                 content: question.clone(),
                 citations: Vec::new(),
+                trace: None,
+                expanded: false,
             });
         }
         // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
@@ -3191,7 +3204,7 @@ impl WorkspaceView {
                         search_token,
                         work_dir,
                     };
-                    let reply = runtime.block_on(agent_loop::ask(
+                    let run = runtime.block_on(agent_loop::ask(
                         config,
                         store.clone(),
                         knowledge.clone(),
@@ -3199,9 +3212,9 @@ impl WorkspaceView {
                     ))?;
                     // 成功之后才落库，失败的对话不留痕。
                     if let Some(session) = &session {
-                        let _ = chat::save_turn(&store, session, &question, &reply);
+                        let _ = chat::save_turn(&store, session, &question, &run.reply);
                     }
-                    Ok::<_, anyhow::Error>(reply)
+                    Ok::<_, anyhow::Error>(run)
                 })
                 .await;
 
@@ -3211,17 +3224,17 @@ impl WorkspaceView {
                     chat.asking = false;
                 }
                 match result {
-                    Ok(reply) => {
-                        this.status = if reply.cited.is_empty() {
+                    Ok(run) => {
+                        this.status = if run.reply.cited.is_empty() {
                             "已回答（未引用来源）".into()
                         } else {
                             format!(
                                 "已回答 · 引用 {} 处来源（检索到 {} 条）",
-                                reply.cited.len(),
-                                reply.used_all_sources
+                                run.reply.cited.len(),
+                                run.reply.used_all_sources
                             )
                         };
-                        this.apply_reply(&asked_in, reply);
+                        this.apply_reply(&asked_in, run);
                     }
                     Err(e) => {
                         // Roll back the optimistic user turn so the transcript
@@ -3240,12 +3253,14 @@ impl WorkspaceView {
         }
     }
 
-    fn apply_reply(&mut self, session_id: &str, reply: ChatReply) {
+    fn apply_reply(&mut self, session_id: &str, run: agent_loop::RunResult) {
         if let Some(chat) = self.chat_tabs.get_mut(session_id) {
             chat.messages.push(RenderedTurn {
                 role: "assistant".into(),
-                content: reply.answer,
-                citations: reply.cited,
+                content: run.reply.answer,
+                citations: run.reply.cited,
+                trace: Some(std::sync::Arc::new(run.trace)),
+                expanded: false,
             });
         }
     }
@@ -5639,6 +5654,55 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// 「过程与上下文」：默认关、点一下开的一行。
+    ///
+    /// 里面是这一轮**真正**发给模型的东西与收回来的东西：思考、每次工具调用的
+    /// 参数与返回、输入（system + 来源 + 历史 + 问题）。它不是产品内容，所以默认
+    /// 折叠，也不落库。
+    fn trace_section(
+        turn_ix: usize,
+        expanded: bool,
+        trace: &std::sync::Arc<agent_loop::ChatTrace>,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = h_flex()
+            .id(SharedString::from(format!("trace-toggle-{turn_ix}")))
+            .w_full()
+            .gap_1()
+            .cursor_pointer()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .hover(|style| style.bg(theme.surface_hover()))
+            .child(div().child(if expanded { "▾" } else { "▸" }))
+            .child(div().child(format!(
+                "过程与上下文（{} 次工具调用 · {} 条来源）",
+                trace.tool_calls(),
+                trace.source_count()
+            )))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(chat) = this.chat_mut()
+                    && let Some(turn) = chat.messages.get_mut(turn_ix)
+                {
+                    turn.expanded = !turn.expanded;
+                }
+                cx.notify();
+            }));
+
+        let body = if expanded {
+            trace_body(trace, theme)
+        } else {
+            div().into_any_element()
+        };
+
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
     /// Conversation view. Answers show citation chips that jump to the source.
     fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -5701,7 +5765,7 @@ impl WorkspaceView {
                     .overflow_y_scroll()
                     .p_3()
                     .gap_3()
-                    .children(messages.iter().map(|turn| {
+                    .children(messages.iter().enumerate().map(|(turn_ix, turn)| {
                         let is_user = turn.role == "user";
                         v_flex()
                             .w_full()
@@ -5782,6 +5846,15 @@ impl WorkspaceView {
                                                 }
                                             }))
                                     }),
+                                ))
+                            })
+                            .when_some(turn.trace.clone(), |this, trace| {
+                                this.child(Self::trace_section(
+                                    turn_ix,
+                                    turn.expanded,
+                                    &trace,
+                                    &theme,
+                                    cx,
                                 ))
                             })
                     }))
@@ -7159,6 +7232,127 @@ fn candidate_badge(
     }
 }
 
+/// 「过程与上下文」展开后的内容。
+///
+/// 三段：思考 / 工具调用 / 发给模型的输入。长文本截断并标注——这里是为了看清
+/// 发生了什么，不是全文阅读器（原文在材料里）。
+fn trace_body(trace: &agent_loop::ChatTrace, theme: &gpui_kit::component::Theme) -> AnyElement {
+    const CAP: usize = 4000;
+    let mut body = v_flex()
+        .w_full()
+        .gap_2()
+        .p_2()
+        .rounded(px(6.))
+        .bg(theme.sidebar)
+        .border_1()
+        .border_color(theme.border);
+
+    let block = |label: String, text: String, theme: &gpui_kit::component::Theme| {
+        let (text, cut) = if text.chars().count() > CAP {
+            (truncate(&text, CAP), true)
+        } else {
+            (text, false)
+        };
+        v_flex()
+            .w_full()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font_semibold()
+                    .text_color(theme.text_muted())
+                    .child(label),
+            )
+            .child(div().text_xs().child(text))
+            .when(cut, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(format!("（已截断到 {CAP} 字）")),
+                )
+            })
+            .into_any_element()
+    };
+
+    // 1. 思考
+    let mut sections = 0usize;
+    let mut thinking = 0;
+    for msg in &trace.process {
+        if msg.role == llm::Role::Assistant
+            && let Some(reasoning) = msg.reasoning_content.as_deref()
+            && !reasoning.trim().is_empty()
+        {
+            thinking += 1;
+            sections += 1;
+            body = body.child(block(
+                format!("思考 {thinking}"),
+                reasoning.to_string(),
+                theme,
+            ));
+        }
+    }
+
+    // 2. 工具调用（参数 + 返回）
+    for msg in &trace.process {
+        for call in &msg.tool_calls {
+            let result = trace
+                .process
+                .iter()
+                .find(|m| {
+                    m.role == llm::Role::Tool && m.tool_call_id.as_deref() == Some(call.id.as_str())
+                })
+                .and_then(|m| m.content.clone())
+                .unwrap_or_else(|| "（没有返回）".to_string());
+            sections += 1;
+            body = body.child(block(
+                format!("工具调用 · {}", call.name),
+                format!(
+                    "参数：{}\n返回：{result}",
+                    if call.arguments.trim().is_empty() {
+                        "（无）"
+                    } else {
+                        call.arguments.as_str()
+                    }
+                ),
+                theme,
+            ));
+        }
+    }
+
+    // 3. 发给模型的输入（system / 历史 / 带来源的提问）
+    for (ix, msg) in trace.input.iter().enumerate() {
+        let label = match msg.role {
+            llm::Role::System => "输入 · 系统提示".to_string(),
+            llm::Role::User if ix + 1 == trace.input.len() => {
+                "输入 · 提问（含【来源】）".to_string()
+            }
+            llm::Role::User => "输入 · 历史提问".to_string(),
+            llm::Role::Assistant => "输入 · 历史回答".to_string(),
+            llm::Role::Tool => "输入 · 工具结果".to_string(),
+        };
+        sections += 1;
+        body = body.child(block(label, msg.content.clone().unwrap_or_default(), theme));
+    }
+
+    if sections == 0 {
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("这一轮没有留下过程记录"),
+        );
+    }
+
+    div()
+        .id("chat-trace-body")
+        .w_full()
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .child(body)
+        .into_any_element()
+}
+
 fn truncate(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
@@ -7873,6 +8067,8 @@ mod ui_tests {
                         role: "user".into(),
                         content: "第一个对话".into(),
                         citations: Vec::new(),
+                        trace: None,
+                        expanded: false,
                     });
 
                 view.new_chat_tab(window, cx);
@@ -7902,6 +8098,36 @@ mod ui_tests {
                     view.chat().expect("第一个对话状态").messages.len(),
                     1,
                     "切回来消息还在"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 对话页签不该把「列表第一份材料」当成上下文。
+    ///
+    /// bug 形状：`current_material` 启动时是 `Some(0)`，老代码无条件把它塞进
+    /// `Focus.material_id`，于是问「你好」也会被喂一页材料原文，模型就回答
+    /// 「材料里只有一页扫描…」。
+    #[test]
+    fn a_chat_tab_does_not_carry_material_context() {
+        let (mut cx, handle, dir) = ui("chat-focus");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                assert_eq!(view.center, CenterPane::Chat);
+                let focus = view.chat_focus();
+                assert_eq!(focus.material_id, None, "对话页签不该带材料");
+                assert_eq!(focus.material_title, None);
+                assert_eq!(focus.page, None);
+
+                // 站到材料页才带。
+                view.go_to(WorkspacePage::Materials, window, cx);
+                view.center = CenterPane::Material;
+                let focus = view.chat_focus();
+                assert_eq!(
+                    focus.material_id.is_some(),
+                    !view.materials.is_empty(),
+                    "在看材料时就该带上（空库除外）"
                 );
             })
             .unwrap();
