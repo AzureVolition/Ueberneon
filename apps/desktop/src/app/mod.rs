@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
-    h_flex, input::Input, input::InputEvent, input::InputState, input::Textarea,
-    input::TextareaState, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button,
+    button::ButtonVariants as _, h_flex, input::Input, input::InputEvent, input::InputState,
+    input::Textarea, input::TextareaState, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -499,8 +499,6 @@ pub struct RenderedTurn {
     /// 这一轮真正发出去/收回来的东西。只有**本次运行**产生的回答才有；从库里
     /// 读回来的历史没有（那些请求已经不存在了）。
     pub trace: Option<std::sync::Arc<agent_loop::ChatTrace>>,
-    /// 「过程与上下文」是否展开。默认关闭。
-    pub expanded: bool,
 }
 
 /// 一个对话页签的状态。
@@ -515,6 +513,29 @@ pub struct ChatState {
     pub task: Option<gpui::Task<()>>,
     /// 从选区/材料带过来的预设提示；发出去就清空。
     pub preset: Option<String>,
+    /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
+    pub pane: ChatPane,
+    /// 上下文视图正在看哪一轮（`messages` 的下标）；`None` = 最近有记录的那一轮。
+    pub context_turn: Option<usize>,
+}
+
+/// 一个对话页签的两种视图。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ChatPane {
+    /// 问答记录 + 输入框。
+    #[default]
+    Conversation,
+    /// 这一轮真正发出去/收回来的东西。切换过来之后**不再显示对话**。
+    Context,
+}
+
+impl ChatPane {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Conversation => "对话",
+            Self::Context => "上下文",
+        }
+    }
 }
 
 /// 一次后台任务失败。只保留最近若干条，避免内存无限增长。
@@ -3048,6 +3069,8 @@ impl WorkspaceView {
                 asking: false,
                 task: None,
                 preset: None,
+                pane: ChatPane::Conversation,
+                context_turn: None,
             },
         );
         cx.notify();
@@ -3066,7 +3089,6 @@ impl WorkspaceView {
                 content: m.content,
                 citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
                 trace: None,
-                expanded: false,
             })
             .collect()
     }
@@ -3165,7 +3187,6 @@ impl WorkspaceView {
                 content: question.clone(),
                 citations: Vec::new(),
                 trace: None,
-                expanded: false,
             });
         }
         // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
@@ -3260,7 +3281,6 @@ impl WorkspaceView {
                 content: run.reply.answer,
                 citations: run.reply.cited,
                 trace: Some(std::sync::Arc::new(run.trace)),
-                expanded: false,
             });
         }
     }
@@ -5654,52 +5674,138 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// 「过程与上下文」：默认关、点一下开的一行。
+    /// 上下文视图：这一轮真正发出去 / 收回来的东西。
     ///
-    /// 里面是这一轮**真正**发给模型的东西与收回来的东西：思考、每次工具调用的
-    /// 参数与返回、输入（system + 来源 + 历史 + 问题）。它不是产品内容，所以默认
-    /// 折叠，也不落库。
-    fn trace_section(
-        turn_ix: usize,
-        expanded: bool,
-        trace: &std::sync::Arc<agent_loop::ChatTrace>,
+    /// 它**替换**对话区，而不是叠在回答下面——用户要的是"切过去看一眼",
+    /// 不是让对话越滚越长。默认看最近一轮；有记录才轮得到上一轮/下一轮。
+    fn chat_context_view(
+        context_turn: Option<usize>,
+        messages: &[RenderedTurn],
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let header = h_flex()
-            .id(SharedString::from(format!("trace-toggle-{turn_ix}")))
-            .w_full()
-            .gap_1()
-            .cursor_pointer()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .hover(|style| style.bg(theme.surface_hover()))
-            .child(div().child(if expanded { "▾" } else { "▸" }))
-            .child(div().child(format!(
-                "过程与上下文（{} 次工具调用 · {} 条来源）",
-                trace.tool_calls(),
-                trace.source_count()
-            )))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(chat) = this.chat_mut()
-                    && let Some(turn) = chat.messages.get_mut(turn_ix)
-                {
-                    turn.expanded = !turn.expanded;
-                }
-                cx.notify();
-            }));
+        // 有过程记录的轮次（只有本次运行产生的回答才有）。
+        let turns: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| turn.trace.is_some())
+            .map(|(ix, _)| ix)
+            .collect();
+        if turns.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("这个对话还没有可看的过程记录"),
+                )
+                .child(div().text_xs().text_color(theme.text_muted()).child(
+                    "「上下文」记录的是每一轮真正发给模型的东西：思考、工具调用、输入。\
+                         从库里读回来的旧对话没有这些（那些请求已经不存在了）。",
+                ))
+                .into_any_element();
+        }
 
-        let body = if expanded {
-            trace_body(trace, theme)
-        } else {
-            div().into_any_element()
-        };
+        let current = pick_context_turn(context_turn, &turns).expect("turns 非空");
+        let position = turns.iter().position(|ix| *ix == current).unwrap_or(0);
+        let trace = messages[current].trace.clone().expect("turns 里都有 trace");
+        // 这一轮的提问：往前找最近的一条 user 消息。
+        let question = messages[..current]
+            .iter()
+            .rev()
+            .find(|turn| turn.role == "user")
+            .map(|turn| truncate(&turn.content, 60))
+            .unwrap_or_else(|| "（没有提问）".to_string());
+
+        let prev = position.checked_sub(1).and_then(|i| turns.get(i)).copied();
+        let next = turns.get(position + 1).copied();
 
         v_flex()
+            .flex_1()
+            .min_h(px(0.))
             .w_full()
-            .gap_1()
-            .child(header)
-            .child(body)
+            .gap_2()
+            .p_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "第 {} / {} 轮 · {} 次工具调用 · {} 条来源",
+                                position + 1,
+                                turns.len(),
+                                trace.tool_calls(),
+                                trace.source_count()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_xs()
+                            .child(format!("问：{question}")),
+                    )
+                    .child(
+                        Button::new("chat-context-prev")
+                            .xsmall()
+                            .outline()
+                            .label("←")
+                            .disabled(prev.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut()
+                                    && let Some(ix) = prev
+                                {
+                                    chat.context_turn = Some(ix);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("chat-context-next")
+                            .xsmall()
+                            .outline()
+                            .label("→")
+                            .disabled(next.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut()
+                                    && let Some(ix) = next
+                                {
+                                    chat.context_turn = Some(ix);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("chat-context-back")
+                            .xsmall()
+                            .outline()
+                            .label("回到对话")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Conversation;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("chat-context-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(trace_body(&trace, theme)),
+            )
             .into_any_element()
     }
 
@@ -5730,6 +5836,8 @@ impl WorkspaceView {
         let input = chat.input.clone();
         let messages = chat.messages.clone();
         let asking = chat.asking;
+        let pane = chat.pane;
+        let context_turn = chat.context_turn;
         let material_name = self
             .current_material
             .and_then(|ix| self.materials.get(ix))
@@ -5756,143 +5864,171 @@ impl WorkspaceView {
                             .ml_auto()
                             .text_color(theme.muted_foreground)
                             .child(self.llm_fast.describe()),
+                    )
+                    // 切换视图：对话 / 上下文。上下文视图里**不显示对话**。
+                    .child(
+                        Button::new("chat-pane-conversation")
+                            .xsmall()
+                            .outline()
+                            .label(ChatPane::Conversation.label())
+                            .when(pane == ChatPane::Conversation, |b| b.primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Conversation;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("chat-pane-context")
+                            .xsmall()
+                            .outline()
+                            .label(ChatPane::Context.label())
+                            .when(pane == ChatPane::Context, |b| b.primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Context;
+                                    chat.context_turn = None;
+                                }
+                                cx.notify();
+                            })),
                     ),
             )
-            .child(
-                v_flex()
-                    .id("chat-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_3()
-                    .gap_3()
-                    .children(messages.iter().enumerate().map(|(turn_ix, turn)| {
-                        let is_user = turn.role == "user";
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(
+            .when(pane == ChatPane::Conversation, |this| {
+                this.child(
+                    v_flex()
+                        .id("chat-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .p_3()
+                        .gap_3()
+                        .children(messages.iter().map(|turn| {
+                            let is_user = turn.role == "user";
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(if is_user { "你" } else { "Agent" }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p_2()
+                                        .rounded(px(6.))
+                                        .bg(if is_user {
+                                            theme.muted
+                                        } else {
+                                            theme.background
+                                        })
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_sm()
+                                        .child(turn.content.clone()),
+                                )
+                                .when(!turn.citations.is_empty(), |this| {
+                                    this.child(h_flex().flex_wrap().gap_1().children(
+                                        turn.citations.iter().enumerate().map(|(ci, source)| {
+                                            let label = match source.kind {
+                                                SourceKind::MaterialPage => format!(
+                                                    "[{}] 材料 p.{}",
+                                                    source.index,
+                                                    source.page.unwrap_or(0)
+                                                ),
+                                                SourceKind::WikiConcept => format!(
+                                                    "[{}] Wiki · {}",
+                                                    source.index, source.title
+                                                ),
+                                                SourceKind::LearnerState => {
+                                                    format!("[{}] 学习者档案", source.index)
+                                                }
+                                                SourceKind::LearningContext => {
+                                                    format!("[{}] 学习计划", source.index)
+                                                }
+                                            };
+                                            let material_id = source.material_id.clone();
+                                            let page = source.page;
+                                            let concept_id = source.concept_id.clone();
+                                            div()
+                                                .id(format!("cite-{}-{}", turn.content.len(), ci))
+                                                .text_xs()
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .bg(theme.muted)
+                                                .cursor_pointer()
+                                                .child(label)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        if let (Some(mid), Some(page)) =
+                                                            (&material_id, page)
+                                                        {
+                                                            this.open_evidence(mid, page, cx);
+                                                        } else if let Some(cid) = &concept_id
+                                                            && let Ok(Some(concept)) =
+                                                                this.knowledge.get_concept(cid)
+                                                        {
+                                                            this.status = format!(
+                                                                "回答引用了 Wiki 概念「{}」",
+                                                                concept.title
+                                                            );
+                                                            if let Some(ix) =
+                                                                this.rows.iter().position(|r| {
+                                                                    r.concept.id == concept.id
+                                                                })
+                                                            {
+                                                                this.open_concept(ix, window, cx);
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
+                                        }),
+                                    ))
+                                })
+                        }))
+                        .when(messages.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .p_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        "还没有对话。在下方提问，Agent 会结合当前页、\
+                                         Wiki 概念与你的学习档案回答，并用 [1][2] 标注来源。",
+                                    ),
+                            )
+                        })
+                        .when(asking, |this| {
+                            this.child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(if is_user { "你" } else { "Agent" }),
+                                    .child("正在思考…"),
                             )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .p_2()
-                                    .rounded(px(6.))
-                                    .bg(if is_user {
-                                        theme.muted
-                                    } else {
-                                        theme.background
-                                    })
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_sm()
-                                    .child(turn.content.clone()),
-                            )
-                            .when(!turn.citations.is_empty(), |this| {
-                                this.child(h_flex().flex_wrap().gap_1().children(
-                                    turn.citations.iter().enumerate().map(|(ci, source)| {
-                                        let label = match source.kind {
-                                            SourceKind::MaterialPage => format!(
-                                                "[{}] 材料 p.{}",
-                                                source.index,
-                                                source.page.unwrap_or(0)
-                                            ),
-                                            SourceKind::WikiConcept => format!(
-                                                "[{}] Wiki · {}",
-                                                source.index, source.title
-                                            ),
-                                            SourceKind::LearnerState => {
-                                                format!("[{}] 学习者档案", source.index)
-                                            }
-                                            SourceKind::LearningContext => {
-                                                format!("[{}] 学习计划", source.index)
-                                            }
-                                        };
-                                        let material_id = source.material_id.clone();
-                                        let page = source.page;
-                                        let concept_id = source.concept_id.clone();
-                                        div()
-                                            .id(format!("cite-{}-{}", turn.content.len(), ci))
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(theme.muted)
-                                            .cursor_pointer()
-                                            .child(label)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let (Some(mid), Some(page)) =
-                                                    (&material_id, page)
-                                                {
-                                                    this.open_evidence(mid, page, cx);
-                                                } else if let Some(cid) = &concept_id
-                                                    && let Ok(Some(concept)) =
-                                                        this.knowledge.get_concept(cid)
-                                                {
-                                                    this.status = format!(
-                                                        "回答引用了 Wiki 概念「{}」",
-                                                        concept.title
-                                                    );
-                                                    if let Some(ix) = this
-                                                        .rows
-                                                        .iter()
-                                                        .position(|r| r.concept.id == concept.id)
-                                                    {
-                                                        this.open_concept(ix, window, cx);
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    }),
-                                ))
-                            })
-                            .when_some(turn.trace.clone(), |this, trace| {
-                                this.child(Self::trace_section(
-                                    turn_ix,
-                                    turn.expanded,
-                                    &trace,
-                                    &theme,
-                                    cx,
-                                ))
-                            })
-                    }))
-                    .when(messages.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(
-                                    "还没有对话。在下方提问，Agent 会结合当前页、\
-                                     Wiki 概念与你的学习档案回答，并用 [1][2] 标注来源。",
-                                ),
-                        )
-                    })
-                    .when(asking, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("正在思考…"),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().child(Input::new(&input).small()))
-                    .child(
-                        Button::new("send")
-                            .small()
-                            .label("发送")
-                            .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
-                    ),
-            )
+                        }),
+                )
+            })
+            .when(pane == ChatPane::Conversation, |this| {
+                this.child(
+                    h_flex()
+                        .p_2()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(div().flex_1().child(Input::new(&input).small()))
+                        .child(
+                            Button::new("send")
+                                .small()
+                                .label("发送")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
+                        ),
+                )
+            })
+            .when(pane == ChatPane::Context, |this| {
+                this.child(Self::chat_context_view(context_turn, &messages, &theme, cx))
+            })
             .into_any_element()
     }
 
@@ -7232,6 +7368,14 @@ fn candidate_badge(
     }
 }
 
+/// 上下文视图该显示哪一轮：请求的那一轮有效就用它，否则用最近一轮。
+fn pick_context_turn(requested: Option<usize>, turns: &[usize]) -> Option<usize> {
+    match requested {
+        Some(ix) if turns.contains(&ix) => Some(ix),
+        _ => turns.last().copied(),
+    }
+}
+
 /// 「过程与上下文」展开后的内容。
 ///
 /// 三段：思考 / 工具调用 / 发给模型的输入。长文本截断并标注——这里是为了看清
@@ -8068,7 +8212,6 @@ mod ui_tests {
                         content: "第一个对话".into(),
                         citations: Vec::new(),
                         trace: None,
-                        expanded: false,
                     });
 
                 view.new_chat_tab(window, cx);
@@ -8102,6 +8245,41 @@ mod ui_tests {
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 上下文是**一个视图**：切过去看过程，对话就不再渲染。
+    #[test]
+    fn switching_to_the_context_pane_replaces_the_conversation() {
+        let (mut cx, handle, dir) = ui("chat-context-pane");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                assert_eq!(
+                    view.chat().unwrap().pane,
+                    ChatPane::Conversation,
+                    "默认看对话"
+                );
+                view.chat_mut().unwrap().pane = ChatPane::Context;
+                // 切换不丢消息：切回来还在。
+                assert_eq!(view.chat().unwrap().pane, ChatPane::Context);
+                view.chat_mut().unwrap().pane = ChatPane::Conversation;
+                assert_eq!(view.chat().unwrap().pane, ChatPane::Conversation);
+                cx.notify();
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 上下文视图默认看最近一轮；请求的那一轮不存在（比如老对话被裁剪）时也退回最近一轮。
+    #[test]
+    fn the_context_pane_defaults_to_the_latest_turn() {
+        assert_eq!(pick_context_turn(None, &[1, 4, 7]), Some(7));
+        assert_eq!(pick_context_turn(Some(4), &[1, 4, 7]), Some(4));
+        assert_eq!(
+            pick_context_turn(Some(9), &[1, 4, 7]),
+            Some(7),
+            "无效下标退回最近"
+        );
+        assert_eq!(pick_context_turn(None, &[]), None);
     }
 
     /// 对话页签不该把「列表第一份材料」当成上下文。
