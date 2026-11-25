@@ -911,3 +911,140 @@ fn a_page_without_body_text_records_a_warning_instead_of_pretending() {
         report.warnings
     );
 }
+
+// ── 引用区间 → 行区间 · 只读读页 · 覆盖度 ──────────────────────────────────
+
+fn geo(text: &str, y: f32) -> LineBox {
+    LineBox {
+        rect: Rect {
+            x: 0.0,
+            y,
+            width: 200.0,
+            height: 12.0,
+        },
+        text: text.to_string(),
+    }
+}
+
+/// 造一份材料：页块可以是 `None`（扫描页，`content` 为 NULL）。
+fn material_with_pages(store: &Store, title: &str, pages: &[Option<&str>]) -> String {
+    let id = Store::next_id("mat");
+    let (_material, version) = store
+        .create_material(
+            &id,
+            title,
+            "pdf",
+            ueberneon_storage::store::MaterialVersionInput {
+                original_path: "materials/originals/x.pdf",
+                file_name: "x.pdf",
+                mime_type: Some("application/pdf"),
+                file_size: 1,
+                // 标题与指纹都唯一：迁移 0009 给两者都加了唯一索引。
+                sha256: &id,
+            },
+        )
+        .unwrap();
+    let run = store
+        .start_processing_run(&version.id, "pdf", Some("test-1"))
+        .unwrap();
+    for (index, content) in pages.iter().enumerate() {
+        let page = index as u32 + 1;
+        let locator = match content {
+            Some(text) => SourceLocator::pdf_page_with_lines(page, vec![geo(text, 10.0)]),
+            None => SourceLocator::pdf_page(page),
+        };
+        store
+            .add_block(
+                &run,
+                BlockType::Page.as_str(),
+                *content,
+                &serde_json::to_string(&locator).unwrap(),
+                index as i64,
+            )
+            .unwrap();
+    }
+    store
+        .finish_processing_run(&run, ProcessingStatus::Partial, None)
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_char_span_maps_to_the_lines_it_covers() {
+    // 正文来自 PDFium 的 page_text（这里多一个空行），行几何来自字形重排：
+    // 两份文本在空白上不同，字符序一致，所以仍然对得上。
+    let text = "线性 无关 的\n\n两组向量";
+    let lines = vec![geo("线性 无关 的", 10.0), geo("两组向量", 30.0)];
+    // 下标：线0 性1 空2 无3 关4 空5 的6 \n7 \n8 两9 组10 向11 量12
+    assert_eq!(map_span_to_lines(text, &lines, 9, 13).unwrap(), 1..=1);
+    assert_eq!(map_span_to_lines(text, &lines, 0, 7).unwrap(), 0..=0);
+
+    // 跨行：第一行2 → 第二行6（含）
+    let text = "第一行\n第二行";
+    let lines = vec![geo("第一行", 10.0), geo("第二行", 30.0)];
+    assert_eq!(map_span_to_lines(text, &lines, 2, 7).unwrap(), 0..=1);
+}
+
+#[test]
+fn spans_that_cannot_be_mapped_are_errors_not_guesses() {
+    let lines = vec![geo("甲乙", 10.0), geo("丙丁", 30.0)];
+    assert_eq!(
+        map_span_to_lines("甲乙丙丁", &lines, 2, 2),
+        Err(SpanError::Empty),
+        "空区间不是引用"
+    );
+    assert_eq!(
+        map_span_to_lines("甲乙丙丁", &lines, 0, 9),
+        Err(SpanError::OutOfRange { chars: 4 }),
+        "越界要报出真实长度，让调用方自纠"
+    );
+    assert_eq!(
+        map_span_to_lines("甲乙丙丁", &[], 0, 2),
+        Err(SpanError::NoLines),
+        "没有行几何要说清楚，不能假装整页"
+    );
+    // 正文与行几何不是同一次解析的产物：字符序本身就不一样。
+    let scrambled = vec![geo("甲丙", 10.0), geo("乙丁", 30.0)];
+    assert_eq!(
+        map_span_to_lines("甲乙丙丁", &scrambled, 1, 3),
+        Err(SpanError::OutsideLines),
+        "对不上就报错，绝不 clamp 到最近的行"
+    );
+}
+
+#[test]
+fn parsed_page_reads_what_was_parsed_and_never_backfills() {
+    let (store, _dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+
+    let id = material_with_pages(
+        &store,
+        "有字的书",
+        &[Some("第一页正文"), Some("第二页正文")],
+    );
+    let page = service.parsed_page(&id, 2).unwrap().expect("第 2 页有正文");
+    assert_eq!(page.text, "第二页正文");
+    assert_eq!(page.lines.len(), 1, "行几何要跟着正文一起交出来");
+    assert!(!page.block_id.is_empty(), "引用要能指向具体的块");
+
+    let scan = material_with_pages(&store, "扫描件", &[None]);
+    assert!(
+        service.parsed_page(&scan, 1).unwrap().is_none(),
+        "NULL 正文不是空串：没有文字层就得说没有"
+    );
+    let before = store.blocks_in_page(&scan, 1).unwrap();
+    let _ = service.parsed_page(&scan, 1).unwrap();
+    let after = store.blocks_in_page(&scan, 1).unwrap();
+    assert!(after[0].content.is_none(), "读页工具不许回填、不许触发 OCR");
+    assert_eq!(before, after);
+}
+
+#[test]
+fn coverage_counts_scanned_pages_separately_from_parsed_ones() {
+    let (store, _dir) = temp_store();
+    let id = material_with_pages(&store, "覆盖度", &[Some("甲"), None, Some("丙")]);
+    let coverage = store.material_coverage(&id).unwrap();
+    assert_eq!(coverage.page_blocks, 3);
+    assert_eq!(coverage.pages_with_text, 2, "NULL 页不算有正文");
+    assert_eq!(coverage.last_run_status.as_deref(), Some("partial"));
+}

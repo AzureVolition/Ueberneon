@@ -305,6 +305,97 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
+// ── 字符区间 → 行区间 ───────────────────────────────────────────────────────
+
+/// 为什么区间对不上。每一条都能直接变成给模型看的一句话。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanError {
+    /// `start >= end`：空区间不是引用。
+    Empty,
+    /// `end` 超过块正文的字符数。
+    OutOfRange { chars: usize },
+    /// 这份材料没有行几何（老导入或扫描页）。
+    NoLines,
+    /// 区间落在行覆盖之外：正文与行几何对不上，通常是材料被重新解析过。
+    OutsideLines,
+}
+
+/// 把「块正文里的字符区间」对齐到「行几何里的行区间」。
+///
+/// `start`/`end` 是**块正文**（`document_blocks.content`）里的字符下标，半开区间：
+/// `start` 含、`end` 不含。返回值是 `locator.lines` 上的闭区间。
+///
+/// 正文来自 PDFium 的 `page_text`，行几何来自字形重排＋补空格（`page_lines`），
+/// 两份字符串在空白上并不相同——所以这里**不比较文本位置，只数非空白字符**：
+/// 两侧去掉空白后的字符序是一致的，位置就能对上。对不上（正文与行几何来自
+/// 不同版本的解析）就报错，绝不 clamp 到最近的行——老世界那次静默 clamp 的
+/// 代价是引用指到别处却不报错。
+pub fn map_span_to_lines(
+    text: &str,
+    lines: &[LineBox],
+    start: usize,
+    end: usize,
+) -> Result<std::ops::RangeInclusive<usize>, SpanError> {
+    if start >= end {
+        return Err(SpanError::Empty);
+    }
+    let total = text.chars().count();
+    if end > total {
+        return Err(SpanError::OutOfRange { chars: total });
+    }
+    if lines.is_empty() {
+        return Err(SpanError::NoLines);
+    }
+
+    // 正文里 [start, end) 这一段去掉空白后的字符数，就是它在「无空白字符序」里的位置。
+    let needle: String = text
+        .chars()
+        .skip(start)
+        .take(end - start)
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if needle.is_empty() {
+        return Err(SpanError::Empty);
+    }
+    let norm_start = text
+        .chars()
+        .take(start)
+        .filter(|ch| !ch.is_whitespace())
+        .count();
+    let norm_end = norm_start + needle.chars().count();
+
+    // 逐行累积无空白偏移，同时拼出与正文同构的那串字符用于核对。
+    let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(lines.len());
+    let mut joined: Vec<char> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if chars.is_empty() {
+            continue;
+        }
+        let from = joined.len();
+        joined.extend(chars);
+        spans.push((index, from, joined.len()));
+    }
+    if joined.get(norm_start..norm_end) != Some(needle.chars().collect::<Vec<_>>().as_slice()) {
+        // 位置算出来了，但那里的字不是要引的字：两份文本不是同一次解析的产物。
+        return Err(SpanError::OutsideLines);
+    }
+
+    let first = spans
+        .iter()
+        .find(|(_, from, to)| *from <= norm_start && norm_start < *to)
+        .map(|(index, _, _)| *index)
+        .ok_or(SpanError::OutsideLines)?;
+    let last_char = norm_end - 1;
+    let last = spans
+        .iter()
+        .rev()
+        .find(|(_, from, to)| *from <= last_char && last_char < *to)
+        .map(|(index, _, _)| *index)
+        .ok_or(SpanError::OutsideLines)?;
+    Ok(first..=last)
+}
+
 // ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
 
 /// Progress of a long parse: `done` units out of `total`.
@@ -658,6 +749,17 @@ impl ImportReport {
 
 // ── Service ────────────────────────────────────────────────────────────────
 
+/// 一页的已解析快照：正文 + 块标识 + 行几何。
+///
+/// 引用要落回原文时靠的就是这三样：`block_id` 说明引的是哪个块，
+/// `text` 是字符下标的坐标系，`lines` 把区间对回页面几何。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPage {
+    pub block_id: String,
+    pub text: String,
+    pub lines: Vec<LineBox>,
+}
+
 #[derive(Clone)]
 pub struct MaterialService {
     store: Arc<Store>,
@@ -775,6 +877,36 @@ impl MaterialService {
             source: PageTextSource::Ocr,
             ..ocr
         }))
+    }
+
+    /// 已解析的一页的**只读快照**：不调 OCR、不写库。
+    ///
+    /// 与 `page_text` 的分工：`page_text` 是「给人看的一页」（文字层 → 宿主
+    /// 注入的 OCR → 回填块），会花钱、会写库；这里是「Agent 读一页」，只读
+    /// 已经落库的派生结果。两个入口各自命名显式，把「要不要花钱」放到调用点
+    /// 上——若合成一个入口，Agent 每读一页扫描件都可能触发一次 OCR。
+    ///
+    /// `None` 表示这一页没有可读正文（页块 `content` 为 `NULL`，通常是扫描页），
+    /// 这与「页不存在」不同：调用方要看 `page_count` 才能区分两者。
+    pub fn parsed_page(&self, material_id: &str, page_1based: u32) -> Result<Option<StoredPage>> {
+        let blocks = self.store.blocks_in_page(material_id, page_1based)?;
+        for block in blocks {
+            if block.block_type != BlockType::Page.as_str() {
+                continue;
+            }
+            let Some(text) = block.content.clone().filter(|text| !text.trim().is_empty()) else {
+                continue;
+            };
+            let lines = serde_json::from_str::<SourceLocator>(&block.locator_json)
+                .map(|locator| locator.lines().to_vec())
+                .unwrap_or_default();
+            return Ok(Some(StoredPage {
+                block_id: block.id,
+                text,
+                lines,
+            }));
+        }
+        Ok(None)
     }
 
     pub fn store(&self) -> &Store {

@@ -2042,6 +2042,41 @@ impl Store {
         self.page_count_inner(material_id)
     }
 
+    /// 一份材料的覆盖度：页块数、其中有正文的页数、最近一次解析的状态。
+    ///
+    /// 「有正文」按 `content IS NOT NULL AND TRIM(content) <> ''` 算——扫描页导入时
+    /// 是 `NULL`，而空白页可能存成空串，两者都不是可读正文（`NULL ≠ 0` 的同一
+    /// 条规矩落在材料层）。
+    pub fn material_coverage(&self, material_id: &str) -> Result<MaterialCoverage> {
+        let conn = self.conn();
+        let (page_blocks, pages_with_text): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN b.content IS NOT NULL AND TRIM(b.content) <> ''
+                                      THEN 1 ELSE 0 END), 0)
+               FROM document_blocks b
+               JOIN processing_runs r ON r.id = b.processing_run_id
+               JOIN material_versions v ON v.id = r.material_version_id
+              WHERE v.material_id = ?1 AND b.block_type = 'page'",
+            params![material_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let last_run_status: Option<String> = conn
+            .query_row(
+                "SELECT r.status FROM processing_runs r
+                 JOIN material_versions v ON v.id = r.material_version_id
+                 WHERE v.material_id = ?1
+                 ORDER BY r.started_at DESC LIMIT 1",
+                params![material_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(MaterialCoverage {
+            page_blocks: page_blocks as u32,
+            pages_with_text: pages_with_text as u32,
+            last_run_status,
+        })
+    }
+
     /// Latest original file for a material.
     pub fn latest_version(&self, material_id: &str) -> Result<Option<MaterialVersion>> {
         let conn = self.conn();
@@ -2676,6 +2711,18 @@ pub struct BlockHit {
     /// BM25 score (lower is better); `None` for the LIKE fallback.
     pub score: Option<f64>,
     pub matched_by: SearchMode,
+}
+
+/// 一份材料解析到什么程度。
+///
+/// 三个数放在一起才有意义：`page_blocks` 是「这轮解析产出多少页」，
+/// `pages_with_text` 是「其中多少页真的有字」（扫描页是 `NULL`），
+/// `last_run_status` 是「上次解析的整体结论」（`partial` 表示有阶段失败但产物可用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialCoverage {
+    pub page_blocks: u32,
+    pub pages_with_text: u32,
+    pub last_run_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
