@@ -106,7 +106,35 @@ scripts/dev-desktop.sh
 
 看三件事：问一个会思考的问题，思考先逐字出现、随后自己折起来、正文接着流；工具调用那一行在思考之后出现；答完后回答上方仍有一个收起的「思考过程」，点开能看全文。
 
-## 8. 需要你拍板的点
+## 8. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| 纯函数 | `LiveBlock`（`Thinking{collapsed}` / `Text` / `Tool`）、`live_blocks`、`tool_status_label` |
+| 流式视图 | `live_block` 改走 `live_blocks`：思考实时文字（展开、max_h 240 内置滚动）、工具一行、正文流式 |
+| 落地视图 | `RenderedTurn.reasoning`（空串归 `None`）、回答上方折叠块、`chat_thinking_open` + `toggle_thinking` |
+| 文档 | `capabilities.md` 新增「思考过程：流式可见、结束自动折叠、答完仍可展开」 |
+
+**偏差**：无。D1..D7 全部按计划落地；`agent-loop` 一行没改。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-desktop` → 168 passed（+5：4 条 `live_blocks` + 1 条思考落地）
+- `capabilities_evidence` / `docs_hygiene` 通过
+- `cargo check -p ueberneon-desktop` 无 warning
+
+**仍未验证**：真机上"思考先逐字出现 → 自己折起 → 正文接着流"的观感，只有用户能确认；
+所以能力表停在 `半通`，`可用` 等留痕。
+
+**未做 / 留待以后**：
+
+- 流式期间手动展开已折叠的思考段（自动折叠后只看得到标题；要回看就等答完点开）
+- 思考内容的搜索 / 导出
+- 折叠标题里显示工具调用数量（信息在轨迹视图）
+
+## 9. 需要你拍板的点
 
 D1..D7 是照着这次的一句话要求 + 老项目做法定的。特别说明两处可能与你的想象不同：
 

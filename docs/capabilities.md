@@ -104,6 +104,7 @@
 | 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view`；`apps/desktop/src/app/agent_loop.rs::drive`；`clearing_the_box_empties_the_input`；`the_conversation_registers_exactly_the_two_web_tools` | |
+| 思考过程：流式可见、结束自动折叠、答完仍可展开 | 半通 | | `apps/desktop/src/app/mod.rs::live_blocks`；`apps/desktop/src/app/mod.rs::live_block`；`apps/desktop/src/app/mod.rs::toggle_thinking`；`live_blocks_split_thinking_at_text_and_tools`；`live_blocks_keep_the_last_thought_open`；`chat_history_keeps_the_thinking_of_an_answer` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
 | 行级右键菜单（与「⋯」按钮同一份菜单） | 可用 | | `apps/desktop/src/app/pages/knowledge.rs::row_menu_overlay`；`apps/desktop/src/app/mod.rs::open_row_menu`；`opening_the_row_menu_selects_that_row_and_reloads_the_editor` | 2026-11-13 我点：⋯/右键 → 菜单浮在鼠标位置不被行遮挡；点菜单外关闭；选中甲点乙行的⋯，菜单标题是乙 |
 | 多对话页签（每页签一个独立会话） | 半通 | | `apps/desktop/src/app/mod.rs::new_chat_tab`；`apps/desktop/src/app/mod.rs::ensure_chat_tab`；`apps/desktop/src/app/mod.rs::open_chat_session`；`each_chat_tab_keeps_its_own_messages`；`the_app_lands_on_a_chat_tab`；`the_session_list_opens_an_existing_conversation` | |
