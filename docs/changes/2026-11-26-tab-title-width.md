@@ -113,7 +113,7 @@ cargo check -p ueberneon
 |---|---|---|
 | ① | `long_tab_titles_stop_at_the_width_cap` | 约 40 字标题的标签，`debug_bounds("workspace-tab-label-1")` 宽度 ≤ `TAB_TITLE_MAX_W + 1px`；无上限时必红 |
 | ② | `short_tab_titles_keep_their_own_width` | 「概览」这类短标题宽度明显小于上限（不被撑满） |
-| ③ | `the_tab_menu_button_stays_inside_the_window` | 开足够多标签导致溢出后，`debug_bounds` 里 `⋯` 按钮仍在窗口可视区内 |
+| ③ | `the_tab_menu_button_stays_inside_the_window` | 开 12 个长标题标签导致溢出后，`debug_bounds("workspace-tabs-menu")` 仍在窗口可视区内 |
 | ④ | 人工 | 开 9 个以上标签 → 新开的那个自己滚进可视区 |
 
 手动验证（用户）：
@@ -136,20 +136,69 @@ scripts/dev-desktop.sh
 | 三条 UI 测试写成恒真断言（仓库出过这种事故） | 每条测试都先确认「实现改回去会红」；红的证据贴进 §9 |
 | 回滚 | 一个文件的主体改动，按步 revert 对应 commit 即可；`capabilities.md` 那行同步删 |
 
-## 9. 收尾（实现后补）
+## 9. 收尾
 
-**实现摘要**：（待实现）
+**四个 commit**：
 
-**偏差**：（待实现）
+| commit | 内容 |
+|---|---|
+| `docs(scope)` | 本文件（重写 grill 后的定稿） |
+| `feat(desktop): 标签标题限宽加省略号，悬停看完整书名` | `TAB_TITLE_MAX_W` + `tab_title()` + `Tooltip`；测试 ①② |
+| `refactor(desktop): 标签栏删掉右端四句能力文案` | 删 S5 那一块 |
+| `feat(desktop): 标签栏拆出不滚的右侧簇，菜单改浮层，新标签滚进可视区` | 结构拆分 + `tab_menu_overlay` + `tab_scroll`；测试 ③ |
+| `docs` | `capabilities.md` 两行 + 本节 |
 
-**验证结果**：（待实现）
+**实现摘要**：
 
-**仍未验证（只能人做）**：（待实现）
+| 位置 | 内容 |
+|---|---|
+| `tabs.rs::TAB_TITLE_MAX_W` | 180px，注释写明是「text_sm 下约 12 个汉字」 |
+| `tabs.rs::tab_title()` | 标题显示盒：`flex_none + max_w + min_w_0 + overflow_hidden + whitespace_nowrap + text_ellipsis`。标签与拖拽浮标共用它，避免两份样式抄写 |
+| `tabs.rs::tab_item()` | 标题外包一层 `tooltip(Tooltip::new(完整标题))`（默认显示延迟，D5） |
+| `tabs.rs::workspace_tabs()` | 外层不滚 / 内层 `workspace-tabs-strip`（`flex_1 + min_w_0 + overflow_x_scroll + track_scroll`）/ 右侧固定簇只有 `⋯` |
+| `tabs.rs::tab_menu_overlay()` | 浮层：`absolute` 铺满 + 捕获层点外面关 + 菜单盒贴右上（`top(34) right(8)`），动作后关闭 |
+| `shell/mod.rs::reveal_tab()` | `tab_scroll.scroll_to_item(ix)`；`open_tab` 与 `activate_tab` 各调一次 |
+| `mod.rs` | 新增 `tab_scroll: gpui::ScrollHandle` 字段 |
+
+**偏差**（实现与文档不一致的地方）：
+
+1. **测试索引打错过**：默认工作区不只「概览」一张，还有「新对话」，长标题那张排第 3。第一版断言打在 `-1`（「新对话」，3 个字 = 26px）上，于是「没上限也通过」——正是仓库里那条事故的形状。改对索引后才有下面那条红。失败证据：
+   - ① 无上限：`标题宽 311.0px，超过上限 180px`
+   - ③ 未拆结构：`菜单按钮在窗口外：Bounds { origin: Point { x: 2951px, y: 52.5px } }，窗口宽 1920px`
+2. **抽出 `tab_title()`**（文档没写）：标签与拖拽浮标共用一份限宽样式。
+3. **菜单浮层挂在 shell 根上**（`shell/mod.rs` 的 overlay 那一串），不是在标签行里——与 `session_menu_overlay` 同一层，才不会被任何容器裁掉。文档只写了「抄 navigation 那套」。
+4. **新增 `reveal_tab()` 包一层**：`open_tab` 与 `activate_tab` 两处都要滚，写成一个方法而不是两处直接调。
+5. **菜单按钮位置语义变了**：以前靠 `ml_auto()` 挂在标签行末尾（会被滚出去），现在固定在最右簇——位置不再随标签数量移动。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-desktop` → 179 passed（含三条新测试）、1 ignored
+- `cargo test -p ueberneon-desktop --test capabilities_evidence` / `--test docs_hygiene` → 通过
+- `cargo check -p ueberneon-desktop` → 通过
+- `cargo fmt -p ueberneon-desktop` → 无其它文件被动
+
+**仍未验证（只能人做）**：
+
+1. **省略号视觉**：`text_ellipsis` 在真机上是否真的画出 `…`、`×` 是否仍可点（测试只量宽度，看不见字形）。
+2. **悬停与拖拽互不干扰**：tooltip 与 `.on_drag` 在同一元素上，真机上拖拽是否仍然好使（§8 第一条风险的验证）。
+3. **`scroll_to_item` 是否真的生效**：测试没覆盖；不成就退回「滚到最右」。
+4. **菜单浮层的位置与遮挡**：`top(34) right(8)` 在真机上的观感、以及点外面是否稳定关闭。
+
+手动验证：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/tab-title-width
+scripts/dev-desktop.sh
+```
+
+打开一本长书名材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
+
+**未做**：常显横向滚动条、右边缘渐隐、溢出时压缩标签（D10）；任何菜单的 `Escape`（已记进 `capabilities.md` 的 `不存在` 行）；能力文案搬去状态栏（用户直接删）。
 
 **`rg` 证据**（对应 §2 的 S6 / S9 / S16）：
 
 ```
-$ rg -n "track_scroll|scroll_to_item|ScrollHandle" apps/desktop/src
+$ rg -n "track_scroll|scroll_to_item|ScrollHandle" apps/desktop/src   # 改动前
 apps/desktop/src/app/mod.rs:876:    reader_scroll: gpui_kit::component::VirtualListScrollHandle,
 apps/desktop/src/app/mod.rs:1265:            reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
 
