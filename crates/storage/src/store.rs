@@ -1189,33 +1189,38 @@ mod tests {
         Store::open_in_memory().unwrap()
     }
 
-    /// 删一轮：tool 配对整体消失，另一轮不受影响。
+    /// 从某一轮分叉：只复制到该轮结束，tool 配对整体带过去，原会话一字不动。
     #[test]
-    fn deleting_a_round_takes_its_request_and_tool_pairs() {
+    fn forking_at_a_round_copies_up_to_that_round_only() {
         let s = store();
         let session = s.get_or_create_session(None, "测试").unwrap();
         // 第一轮：request → user → assistant(tool_calls) → tool → assistant
-        let r1 = s.append_message(&session, "request", "{}", None).unwrap();
+        s.append_message(&session, "request", "{}", None).unwrap();
         let u1 = s.append_message(&session, "user", "问题一", None).unwrap();
-        let a1 = s
-            .append_traced_message(
-                &session,
-                "assistant",
-                "",
-                None,
-                None,
-                Some(
-                    r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#,
-                ),
-                None,
-                None,
-            )
-            .unwrap();
-        let t1 = s
-            .append_traced_message(
-                &session, "tool", "结果", None, None, None, Some("c1"), Some("WebSearch"),
-            )
-            .unwrap();
+        s.append_traced_message(
+            &session,
+            "assistant",
+            "",
+            None,
+            None,
+            Some(
+                r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#,
+            ),
+            None,
+            None,
+        )
+        .unwrap();
+        s.append_traced_message(
+            &session,
+            "tool",
+            "结果",
+            None,
+            None,
+            None,
+            Some("c1"),
+            Some("WebSearch"),
+        )
+        .unwrap();
         s.append_message(&session, "assistant", "回答一", None)
             .unwrap();
         // 第二轮
@@ -1223,24 +1228,104 @@ mod tests {
         s.append_message(&session, "user", "问题二", None).unwrap();
         s.append_message(&session, "assistant", "回答二", None)
             .unwrap();
-
         assert_eq!(s.messages(&session).unwrap().len(), 8);
-        // 用第一轮里的 tool 结果当锚点：它属于第一轮，整轮都该没。
-        let deleted = s.delete_round(&session, &t1.id).unwrap();
-        assert_eq!(deleted, 5, "request+user+assistant+tool+assistant 一起走");
 
-        let left = s.messages(&session).unwrap();
-        let roles: Vec<&str> = left.iter().map(|r| r.role.as_str()).collect();
-        assert_eq!(roles, vec!["request", "user", "assistant"], "{roles:?}");
-        assert_eq!(left[1].content, "问题二");
-        assert!(
-            !left.iter().any(|r| r.tool_call_id.is_some()),
-            "tool 配对不能留半截"
+        let fork = s
+            .fork_session_at(&session, &u1.id)
+            .unwrap()
+            .expect("有轮次就该分得出来");
+        let source = s.messages(&session).unwrap();
+        let copied = s.messages(&fork).unwrap();
+
+        assert_eq!(source.len(), 8, "分叉不能动原会话");
+        let roles: Vec<&str> = copied.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            vec!["request", "user", "assistant", "tool", "assistant"],
+            "request+user+assistant+tool+assistant 一起走，第二轮的不要"
         );
-        // 锚点不存在 → 删 0 行，不报错。
-        assert_eq!(s.delete_round(&session, "nope").unwrap(), 0);
-        // 锚点是第一轮里的 user 也应当能找到同一轮。
-        let _ = (r1.id, u1.id, a1.id);
+        assert_eq!(copied[1].content, "问题一");
+        assert!(
+            copied.iter().all(|m| source.iter().all(|o| o.id != m.id)),
+            "新行要新 id"
+        );
+        let stamps: Vec<_> = copied.iter().map(|m| m.created_at).collect();
+        let origin: Vec<_> = source[..5].iter().map(|m| m.created_at).collect();
+        assert_eq!(stamps, origin, "时间戳照抄，顺序才靠得住");
+        assert!(
+            copied[2]
+                .tool_calls_json
+                .as_deref()
+                .is_some_and(|j| j.contains("c1")),
+            "tool 调用要进分支"
+        );
+        assert_eq!(
+            copied[3].tool_call_id.as_deref(),
+            Some("c1"),
+            "配对整体搬过去"
+        );
+
+        let title: String = s.with_conn(|conn| {
+            conn.query_row(
+                "SELECT title FROM agent_sessions WHERE id = ?1",
+                [&fork],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        assert_eq!(title, "测试 · 分支");
+        let rows = s.list_agent_sessions(10).unwrap();
+        assert_eq!(rows[0].id, fork, "分支的 updated_at 是现在，排最前");
+        assert_eq!(rows[0].messages, 5);
+    }
+
+    /// 锚点不存在 / 会话还没轮次：不分叉，也不多出空会话。
+    #[test]
+    fn forking_without_a_round_creates_nothing() {
+        let s = store();
+        let empty = s.get_or_create_session(None, "空对话").unwrap();
+        assert!(s.fork_session_at(&empty, "msg-nope").unwrap().is_none());
+        assert_eq!(s.list_agent_sessions(10).unwrap().len(), 1);
+
+        // 只有提问、没有 request 行也能分叉（老数据与测试里常见的形状）。
+        let user = s.append_message(&empty, "user", "问", None).unwrap();
+        let fork = s
+            .fork_session_at(&empty, &user.id)
+            .unwrap()
+            .expect("一条提问就是一轮");
+        assert_eq!(s.messages(&fork).unwrap().len(), 1);
+    }
+
+    /// 删整个会话：它的消息一起走（CASCADE），别的会话不受影响。
+    #[test]
+    fn deleting_a_session_takes_its_messages_with_it() {
+        let s = store();
+        let doomed = s.get_or_create_session(None, "要删的").unwrap();
+        s.append_message(&doomed, "user", "问题", None).unwrap();
+        s.append_message(&doomed, "assistant", "回答", None)
+            .unwrap();
+        let kept = s.get_or_create_session(None, "留着的").unwrap();
+        s.append_message(&kept, "user", "别的问题", None).unwrap();
+
+        assert_eq!(
+            s.delete_session(&doomed).unwrap(),
+            2,
+            "返回值是连带删掉的消息数"
+        );
+        assert!(s.messages(&doomed).unwrap().is_empty());
+        assert!(
+            s.list_agent_sessions(10)
+                .unwrap()
+                .iter()
+                .all(|r| r.id != doomed),
+            "会话行也要没"
+        );
+        assert_eq!(s.messages(&kept).unwrap().len(), 1, "别的会话不受影响");
+        assert_eq!(
+            s.delete_session("session-nope").unwrap(),
+            0,
+            "不存在的会话删 0 行"
+        );
     }
 
     /// 会话列表：最近更新的在前，带消息数（空会话也列出来）。
@@ -3952,16 +4037,44 @@ impl Store {
         Ok(record)
     }
 
-    /// 删掉**一轮**：从这一轮的开始（`request` / `user`）到下一个 `user` 之前。
+    /// 删掉**整个会话**：会话行 + 它的全部消息。
     ///
-    /// `anchor` 可以是这一轮里任意一行的 id（提问、回答、工具结果都行）——
-    /// 先回退到该轮的 `user`，再往前带上紧邻的 `request`。
+    /// 消息靠 `agent_messages.session_id` 的 `ON DELETE CASCADE` 一起走——连接上
+    /// 开了 `PRAGMA foreign_keys=ON`（见 `crate::sqlite`），所以不必手动删两遍。
+    ///
+    /// 返回连带删掉的消息行数；会话不存在返回 0。**硬删，不可撤销。**
+    pub fn delete_session(&self, session_id: &str) -> Result<usize> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let messages: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+        )?;
+        tx.commit()?;
+        Ok(if removed == 0 { 0 } else { messages as usize })
+    }
+
+    /// 从**某一轮**分叉：把会话开头到该轮结束的那一段复制进一个新会话。
+    ///
+    /// `anchor` 是该轮里任意一行的 id（对话里传提问那条）。轮次边界只定义一次
+    /// （见 `round_bounds`）：回退到该轮的 `user`、往前带上紧邻的 `request`，
+    /// 切点在本轮结束、下一轮开始之前。
     ///
     /// 为什么按轮而不是按条：assistant 的 `tool_calls` 与 `tool` 结果是**配对**的，
-    /// 删掉一半会留下 provider 会拒的形状（见 `llm::repair::sanitize_tool_pairing`）。
-    /// 返回删掉的行数；找不到锚点返回 0。
-    pub fn delete_round(&self, session_id: &str, anchor: &str) -> Result<usize> {
-        let rows: Vec<(String, String)> = {
+    /// 切在配对的中间会留下 provider 会拒的形状（见 `llm::repair::sanitize_tool_pairing`）。
+    /// 原会话**一字不动**——分叉的用处就是"保留这段历史、从这儿另开一条线"。
+    ///
+    /// 消息按原 `created_at` 复制（顺序靠它排序），新会话的 `updated_at` 取当前时间，
+    /// 所以分支在会话列表里排在最前。标题是 `原标题 · 分支`。
+    ///
+    /// 锚点不存在、或会话里没有可归的轮次时返回 `None`（不建空会话）。
+    pub fn fork_session_at(&self, session_id: &str, anchor: &str) -> Result<Option<Id>> {
+        let rows: Vec<(Id, String)> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT id, role FROM agent_messages
@@ -3970,44 +4083,55 @@ impl Store {
             stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let Some(pos) = rows.iter().position(|(id, _)| id == anchor) else {
-            return Ok(0);
+        let Some((start, end)) = round_bounds(&rows, anchor) else {
+            return Ok(None);
+        };
+        let copied_ids: Vec<&str> = rows[start..end].iter().map(|(id, _)| id.as_str()).collect();
+
+        let source_title: Option<String> = {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT title FROM agent_sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        let Some(source_title) = source_title else {
+            return Ok(None);
+        };
+        let source_title = source_title.trim();
+        let title = if source_title.is_empty() {
+            "新对话 · 分支".to_string()
+        } else {
+            format!("{source_title} · 分支")
         };
 
-        // 回退到该轮的 user 行。
-        let mut user_pos = pos;
-        while user_pos > 0 && rows[user_pos].1 != "user" {
-            user_pos -= 1;
-        }
-        if rows[user_pos].1 != "user" {
-            return Ok(0);
-        }
-        // 再往前带上紧邻的 request 行（它是"这一轮发了什么"的日志）。
-        let mut start = user_pos;
-        if start > 0 && rows[start - 1].1 == "request" {
-            start -= 1;
-        }
-        // 到下一轮的起点之前为止（下一轮可能以 request 或 user 开头）。
-        let mut end = rows.len();
-        for (ix, (_, role)) in rows.iter().enumerate().skip(user_pos + 1) {
-            if role == "user" || role == "request" {
-                end = ix;
-                break;
+        let fork_id = new_id("session");
+        let at = now();
+        {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            // `material_id` 留空：一份材料只有一个会话（唯一索引），分支是另一条线。
+            tx.execute(
+                "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
+                 VALUES (?1,NULL,?2,?3,?3)",
+                params![fork_id, title, ts(at)],
+            )?;
+            for source_id in copied_ids {
+                tx.execute(
+                    "INSERT INTO agent_messages
+                       (id,session_id,role,content,citations_json,created_at,
+                        reasoning_content,tool_calls_json,tool_call_id,tool_name)
+                     SELECT ?1,?2,role,content,citations_json,created_at,
+                            reasoning_content,tool_calls_json,tool_call_id,tool_name
+                       FROM agent_messages WHERE id = ?3",
+                    params![new_id("msg"), fork_id, source_id],
+                )?;
             }
+            tx.commit()?;
         }
-
-        let ids: Vec<&str> = rows[start..end].iter().map(|(id, _)| id.as_str()).collect();
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        for id in &ids {
-            tx.execute("DELETE FROM agent_messages WHERE id = ?1", params![id])?;
-        }
-        tx.execute(
-            "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
-            params![ts(now()), session_id],
-        )?;
-        tx.commit()?;
-        Ok(ids.len())
+        Ok(Some(fork_id))
     }
 
     /// 会话列表：最近更新的在前。
@@ -4077,6 +4201,43 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// 锚点所在那一轮的边界：`[start, end)`，两端的 `request`/`user` 行都算在内。
+///
+/// 一轮 = `user` 行（前面紧跟 `request` 行时一起带上）到下一个 `user` / `request` 之前。
+/// 锚点可以落在这一轮的任何一行上；落在 `request` 上的锚点属于它**下面**那一轮。
+///
+/// 只写一遍：以后再有"按轮做点什么"的需求也走它，两份实现迟早会漂成两种切法。
+fn round_bounds(rows: &[(Id, String)], anchor: &str) -> Option<(usize, usize)> {
+    let roles: Vec<&str> = rows.iter().map(|(_, role)| role.as_str()).collect();
+    let pos = rows.iter().position(|(id, _)| id == anchor)?;
+    // 往回找最近的轮次开头（`request` 或 `user`）。
+    let mut head = pos;
+    while head > 0 && roles[head] != "user" && roles[head] != "request" {
+        head -= 1;
+    }
+    // 落在 `request` 上的锚点属于它下面那一轮。
+    let user_pos = if roles[head] == "request" {
+        (head..roles.len()).find(|&ix| roles[ix] == "user")?
+    } else {
+        head
+    };
+    if roles[user_pos] != "user" {
+        return None;
+    }
+    let mut start = user_pos;
+    if start > 0 && roles[start - 1] == "request" {
+        start -= 1;
+    }
+    let mut end = roles.len();
+    for (ix, role) in roles.iter().enumerate().skip(user_pos + 1) {
+        if *role == "user" || *role == "request" {
+            end = ix;
+            break;
+        }
+    }
+    Some((start, end))
 }
 
 /// Input for recording evidence.
