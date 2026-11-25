@@ -156,3 +156,25 @@ cargo test -p ueberneon-storage    traced_messages_round_trip_and_sessions_can_b
 cargo test -p ueberneon-agent      saving_an_exchange_keeps_the_trajectory（顺序：user→input→assistant→tool→assistant）
 cargo test -p ueberneon-desktop    chat_rounds_group_flat_messages_into_turns（平消息分组 + 工具返回配对）
 ```
+
+## 10. 第四次更正（用户）：库里要存**全部**交互信息
+
+用户：
+
+> 数据库存的不是所有的交互信息吗
+
+对——按第三次的做法**并不是**。那一版只存了"变了才写"的系统提示与拼好的提问，
+每轮重发的历史轮次没有留档，等于把"这次请求到底长什么样"交给重建去猜。
+
+改成：**一次 LLM 调用存一整份请求的原文**。
+
+- `save_exchange(store, session, question, reply, process, request)`：
+  1. `request` 行：`content` = 这次请求的 `Vec<llm::Message>` JSON
+     （system 提示 + 这次带上的历史 + 带【来源】的提问）
+  2. `user` 行：原始提问（对话气泡用；请求里那份带来源，不适合当气泡）
+  3. 过程行：`assistant`（思考 + 工具调用）/ `tool`（返回）/ `assistant`（回答）
+- 上下文视图解析 `request` 行：系统提示 → 历史 · 你 / 历史 · Agent → 提问（含来源）
+  → 思考 → 工具调用（参数/返回）→ 回答
+- 不再"变了才存"、不再拼装：**存的就是发出去的原文**
+
+代价：每轮请求里的历史会重复存一份（最近 6 轮）。这是"可回放"的价格，接受。

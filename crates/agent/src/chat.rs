@@ -530,16 +530,18 @@ pub fn save_exchange(
     question: &str,
     reply: &ChatReply,
     process: &[llm::Message],
-    input_prompt: Option<&str>,
+    request: &[llm::Message],
 ) -> Result<()> {
-    store.append_message(session_id, "user", question, None)?;
-    // 模型**真正收到**的那段（含【来源】）单独存一行，role = "input"：
-    // 它不是对话气泡（对话只认 user/assistant），但轨迹视图要能看见。
-    if let Some(prompt) = input_prompt
-        && !prompt.trim().is_empty()
-    {
-        store.append_traced_message(session_id, "input", prompt, None, None, None, None, None)?;
+    // 1. 这次 LLM 调用**收到了什么**：整份请求原样存一行
+    //    （system 提示 + 这次带上的历史轮次 + 带【来源】的提问）。
+    //    不拆、不省、也不"变了才存"——要的就是可回放的交互记录；重建一定会漂。
+    if !request.is_empty() {
+        let json = serde_json::to_string(request).context("序列化请求失败")?;
+        store.append_traced_message(session_id, "request", &json, None, None, None, None, None)?;
     }
+    // 2. 你问的那一句：对话气泡用这一份（`request` 里那份带着【来源】，不适合当气泡）。
+    store.append_message(session_id, "user", question, None)?;
+    // 3. 这次 LLM 调用**回了什么**：思考 / 工具调用 / 工具结果 / 最终回答。
     let citations = serde_json::to_string(&reply.cited).context("序列化引用失败")?;
     let last = process.len().saturating_sub(1);
     for (ix, msg) in process.iter().enumerate() {
@@ -1130,13 +1132,25 @@ mod tests {
             cited: Vec::new(),
             used_all_sources: 0,
         };
+        let request = vec![
+            llm::Message {
+                role: llm::Role::System,
+                content: Some("你是学习助手".into()),
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::User,
+                content: Some("【来源】…\n\n【问题】\n什么是向量空间".into()),
+                ..Default::default()
+            },
+        ];
         save_exchange(
             &f.store,
             &session,
             "什么是向量空间",
             &reply,
             &process,
-            Some("【来源】…\n\n【问题】\n什么是向量空间"),
+            &request,
         )
         .unwrap();
 
@@ -1144,8 +1158,15 @@ mod tests {
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
         assert_eq!(
             roles,
-            vec!["user", "input", "assistant", "tool", "assistant"],
-            "顺序：提问 → 输入 → 工具轮 → 工具结果 → 回答"
+            vec!["request", "user", "assistant", "tool", "assistant"],
+            "顺序：整份请求 → 提问 → 工具轮 → 工具结果 → 回答"
+        );
+        let req: serde_json::Value = serde_json::from_str(&rows[0].content).unwrap();
+        assert_eq!(
+            req.as_array().map(|a| a.len()),
+            Some(2),
+            "请求里要有 system 与提问：{}",
+            rows[0].content
         );
         assert_eq!(rows[2].reasoning.as_deref(), Some("先搜一下"));
         assert!(

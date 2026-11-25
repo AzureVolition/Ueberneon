@@ -3254,20 +3254,13 @@ impl WorkspaceView {
                     // 成功之后才落库，失败的对话不留痕。
                     // 过程与「模型真正收到的输入」一起写：轨迹读库，不靠内存。
                     if let Some(session) = &session {
-                        let input_prompt = run
-                            .trace
-                            .input
-                            .iter()
-                            .filter(|m| m.role == llm::Role::User)
-                            .filter_map(|m| m.content.as_deref())
-                            .last();
                         let _ = chat::save_exchange(
                             &store,
                             session,
                             &question,
                             &run.reply,
                             &run.trace.process,
-                            input_prompt,
+                            &run.trace.input,
                         );
                         // 页签标题回写：不然库里一排「新对话」。
                         let _ = store.rename_session(session, &truncate(&question, 60));
@@ -7394,6 +7387,10 @@ fn pick_context_turn(requested: Option<usize>, turns: &[usize]) -> Option<usize>
 
 /// 轨迹里的一步。
 enum TraceStep {
+    /// 系统提示（一次 LLM 交互的第一段）。
+    System(String),
+    /// 这次请求里带着的历史轮次。
+    History(&'static str, String),
     /// 模型真正收到的输入（含【来源】）。
     Input(String),
     /// 模型的思考。
@@ -7421,12 +7418,31 @@ struct TraceRound {
 /// `tool` 都归到当前轮。`tool` 结果按 `tool_call_id` 配回它那次调用。
 fn chat_rounds(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<TraceRound> {
     let mut rounds: Vec<TraceRound> = Vec::new();
+    // 请求（以及旧版的 system/input 行）写在提问**之前**，属于下一轮。
+    let mut pending: Vec<TraceStep> = Vec::new();
     for msg in messages {
+        if msg.role == "request" {
+            pending = steps_from_request(&msg.content);
+            continue;
+        }
+        if msg.role == "system" {
+            pending.push(TraceStep::System(msg.content.clone()));
+            continue;
+        }
+        if msg.role == "input" {
+            // 旧版写法：input 行在提问**之后**。
+            match rounds.last_mut() {
+                Some(round) => round.steps.push(TraceStep::Input(msg.content.clone())),
+                None => pending.push(TraceStep::Input(msg.content.clone())),
+            }
+            continue;
+        }
         if msg.role == "user" {
+            let steps = std::mem::take(&mut pending);
             rounds.push(TraceRound {
                 question: truncate(&msg.content, 60),
                 tool_calls: 0,
-                steps: Vec::new(),
+                steps,
             });
             continue;
         }
@@ -7474,6 +7490,33 @@ fn chat_rounds(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<
     rounds
 }
 
+/// 把「整份请求」的 JSON 拆成可读的步骤。
+///
+/// 请求里的消息是平的一段：system → 历史轮次 → 本次提问。这里按角色标出来，
+/// 最后一条 user 才是"这次真正问的"（它带着【来源】），前面的是历史。
+fn steps_from_request(json: &str) -> Vec<TraceStep> {
+    let messages: Vec<llm::Message> = serde_json::from_str(json).unwrap_or_default();
+    let last_user = messages.iter().rposition(|m| m.role == llm::Role::User);
+    let mut steps = Vec::new();
+    for (ix, msg) in messages.iter().enumerate() {
+        let Some(content) = msg.content.as_deref() else {
+            continue;
+        };
+        match msg.role {
+            llm::Role::System => steps.push(TraceStep::System(content.to_string())),
+            llm::Role::User if Some(ix) == last_user => {
+                steps.push(TraceStep::Input(content.to_string()))
+            }
+            llm::Role::User => steps.push(TraceStep::History("历史 · 你", content.to_string())),
+            llm::Role::Assistant => {
+                steps.push(TraceStep::History("历史 · Agent", content.to_string()))
+            }
+            llm::Role::Tool => {}
+        }
+    }
+    steps
+}
+
 /// 一轮的轨迹时间线：左侧一条竖线，每一步一个点。
 fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> AnyElement {
     const CAP: usize = 4000;
@@ -7486,6 +7529,8 @@ fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> Any
 
     for step in &round.steps {
         let (label, body, mono) = match step {
+            TraceStep::System(text) => ("系统提示", text.clone(), false),
+            TraceStep::History(who, text) => (*who, text.clone(), false),
             TraceStep::Input(text) => ("输入 · 模型收到的", text.clone(), true),
             TraceStep::Thinking(text) => ("思考", text.clone(), false),
             TraceStep::Tool {
@@ -8314,6 +8359,30 @@ mod ui_tests {
                 created_at: chrono::Utc::now(),
             }
         };
+        // 一次请求：system + 一条历史 + 这次带来源的提问。
+        let request = serde_json::to_string(&vec![
+            llm::Message {
+                role: llm::Role::System,
+                content: Some("你是学习助手".into()),
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::User,
+                content: Some("上一轮的提问".into()),
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::Assistant,
+                content: Some("上一轮的回答".into()),
+                ..Default::default()
+            },
+            llm::Message {
+                role: llm::Role::User,
+                content: Some("【来源】…\n\n【问题】\n第一个问题".into()),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
         let mut call = record("assistant", "", None);
         call.reasoning = Some("先搜一下".into());
         call.tool_calls_json = Some(
@@ -8321,22 +8390,23 @@ mod ui_tests {
                 .into(),
         );
         let messages = vec![
+            record("request", &request, None),
             record("user", "第一个问题", None),
-            record("input", "【来源】…", None),
             call,
             record("tool", "3 条结果", Some("c1")),
             record("assistant", "答案一", None),
-            record("user", "第二个问题", None),
-            record("assistant", "答案二", None),
         ];
 
         let rounds = chat_rounds(&messages);
-        assert_eq!(rounds.len(), 2, "两条提问 = 两轮");
+        assert_eq!(rounds.len(), 1, "一条提问 = 一轮");
         assert_eq!(rounds[0].tool_calls, 1);
-        assert_eq!(rounds[1].tool_calls, 0);
-        // 第一轮：输入 → 思考 → 工具（含返回）→ 回答。
-        assert_eq!(rounds[0].steps.len(), 4, "{:?}", rounds[0].steps.len());
-        match &rounds[0].steps[2] {
+        // 系统提示 → 历史 · 你 → 历史 · Agent → 提问（含来源）→ 思考 → 工具 → 回答
+        assert_eq!(rounds[0].steps.len(), 7, "{}", rounds[0].steps.len());
+        assert!(matches!(rounds[0].steps[0], TraceStep::System(_)));
+        assert!(matches!(rounds[0].steps[1], TraceStep::History(..)));
+        assert!(matches!(rounds[0].steps[3], TraceStep::Input(_)));
+        assert!(matches!(rounds[0].steps[4], TraceStep::Thinking(_)));
+        match &rounds[0].steps[5] {
             TraceStep::Tool {
                 name,
                 arguments,
@@ -8346,10 +8416,9 @@ mod ui_tests {
                 assert_eq!(arguments, "{}");
                 assert_eq!(result, "3 条结果", "工具返回要配回那次调用");
             }
-            _ => panic!("第三块应当是工具调用"),
+            _ => panic!("第五块应当是工具调用"),
         }
-        // 没有工具轮次的回答直接是 Answer，不会被当成过程。
-        assert!(matches!(rounds[1].steps[0], TraceStep::Answer(_)));
+        assert!(matches!(rounds[0].steps[6], TraceStep::Answer(_)));
     }
 
     /// 上下文是**一个视图**：切过去看过程，对话就不再渲染。
