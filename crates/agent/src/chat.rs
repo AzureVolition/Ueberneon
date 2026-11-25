@@ -109,9 +109,13 @@ impl Default for ContextOptions {
 
 /// Assemble numbered sources for a question.
 ///
+/// **只有确定性的东西进这里**：学习计划、当前页/选区、wiki 概念、学习者档案。
+/// 材料内容**故意不在这里**——按用户原话做全文检索跨不了语言（中文问英文书
+/// 永远 0 命中），而模型自己能选词、能换语言，所以「读材料」这件事属于
+/// `SearchMaterial` 工具调用，不属于预检索（`docs/decisions/0005`）。
+///
 /// Ordering matters: the focused page first (the user is looking at it), then
-/// wiki concepts, then material hits. If the budget fills up, the least relevant
-/// material hits are what get dropped.
+/// wiki concepts, then learner state.
 pub fn build_context(
     store: &Store,
     knowledge: &dyn KnowledgeService,
@@ -215,41 +219,7 @@ pub fn build_context(
         }
     }
 
-    // 3. Material hits from full-text search.
-    let hits = store.search_block_hits(question, options.max_sources)?;
-    for hit in hits {
-        if sources.len() >= options.max_sources {
-            break;
-        }
-        let (Some(page), Some(material_id)) = (hit.page, material_of_block(store, &hit.block.id)?)
-        else {
-            continue;
-        };
-        if sources
-            .iter()
-            .any(|s| s.page == Some(page) && s.material_id.as_deref() == Some(&material_id))
-        {
-            continue;
-        }
-        sources.push(ContextSource {
-            index: sources.len() + 1,
-            kind: SourceKind::MaterialPage,
-            title: match &hit.section_title {
-                Some(section) => format!("第 {} 页 · {}", page, section),
-                None => format!("第 {} 页", page),
-            },
-            snippet: truncate_chars(
-                hit.block.content.as_deref().unwrap_or(&hit.snippet),
-                options.max_snippet_chars,
-            ),
-            material_id: Some(material_id),
-            page: Some(page),
-            concept_id: None,
-            span: None,
-        });
-    }
-
-    // 4. Learner state for the concepts we are about to talk about — this is
+    // 3. Learner state for the concepts we are about to talk about — this is
     //    what makes the answer personal rather than generic.
     for concept_id in sources
         .iter()
@@ -299,22 +269,6 @@ pub fn build_context(
     }
 
     Ok(sources)
-}
-
-fn material_of_block(store: &Store, block_id: &str) -> Result<Option<String>> {
-    let material = store.with_conn(|conn| {
-        conn.query_row(
-            "SELECT v.material_id
-             FROM document_blocks b
-             JOIN processing_runs r ON r.id = b.processing_run_id
-             JOIN material_versions v ON v.id = r.material_version_id
-             WHERE b.id = ?1",
-            [block_id],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-    });
-    Ok(material)
 }
 
 fn status_label(status: LearnerStatus) -> &'static str {
@@ -1320,6 +1274,42 @@ mod tests {
             sources.is_empty(),
             "should not fabricate context: {:?}",
             sources.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
+    }
+
+    /// 预检索不碰材料正文：按用户原话做全文检索跳不了语言（中文问英文书永远 0
+    /// 命中），而模型自己能选词、能换语言。所以材料命中只由 `SearchMaterial` 产生，
+    /// 当前页是「用户在看什么」而不是「检索」，仍然进候选（decision 0005）。
+    #[test]
+    fn the_first_round_carries_no_material_hits() {
+        let f = fixture();
+        let sources = build_context(
+            &f.store,
+            f.knowledge.as_ref(),
+            "特征向量", // 材料块里确实有这四个字
+            &Focus::default(),
+            &ContextOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            !sources.iter().any(|s| s.kind == SourceKind::MaterialPage),
+            "材料命中只该由模型自己检索：{:?}",
+            sources.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
+
+        let with_focus = build_context(
+            &f.store,
+            f.knowledge.as_ref(),
+            "特征向量",
+            &focus_on(&f, 125),
+            &ContextOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            with_focus
+                .iter()
+                .any(|s| s.kind == SourceKind::MaterialPage && s.page == Some(125)),
+            "当前阅读页仍然要带上"
         );
     }
 
