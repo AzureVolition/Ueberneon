@@ -78,7 +78,9 @@ pub(super) fn workspace_tabs(
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover()))
                     .child("⋯")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // 菜单浮在点击处：位置只能在这一刻拿到。
+                        this.tab_menu_at = window.mouse_position();
                         this.tab_menu_open = !this.tab_menu_open;
                         cx.notify();
                     })),

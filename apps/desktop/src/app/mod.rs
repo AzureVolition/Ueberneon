@@ -8726,28 +8726,30 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 标签菜单浮在**点击处**：D12 要求「按点击点定位、靠边翻转」，
-    /// 固定 `top/right` 会把菜单盖在顶栏与标签栏上。
+    /// 标签菜单浮在**点击处**：真的去点 `⋯`，再看菜单落在哪。
+    ///
+    /// 不能手工塞 `tab_menu_at`——那样「点击时忘了记位置」这种 bug 照样是绿的。
     #[test]
     fn the_tab_menu_opens_at_the_click_point() {
         let (mut cx, handle, dir) = ui("tab-menu-anchor");
-        handle
-            .update(&mut cx, |view, _window, cx| {
-                view.tab_menu_open = true;
-                view.tab_menu_at = gpui::point(gpui::px(600.), gpui::px(300.));
-                cx.notify();
-            })
-            .unwrap();
         paint(handle, &mut cx);
 
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
-        let bounds = visual
+        let button = visual
+            .debug_bounds("workspace-tabs-menu")
+            .expect("菜单按钮要带 debug_selector");
+        let click = button.center();
+        visual.simulate_click(click, gpui::Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let menu = visual
             .debug_bounds("tab-menu")
-            .expect("菜单盒要带 debug_selector");
-        let top = f32::from(bounds.top());
+            .expect("点了 ⋯ 之后菜单该出现");
+        let top = f32::from(menu.top());
         assert!(
-            (top - 300.0).abs() <= 2.0,
-            "菜单该浮在点击处 y=300，实际 y={top:.1}"
+            (top - f32::from(click.y)).abs() <= 2.0,
+            "菜单该浮在点击处 y={:.1}，实际 y={top:.1}",
+            f32::from(click.y)
         );
 
         let _ = std::fs::remove_dir_all(&dir);

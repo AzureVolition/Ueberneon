@@ -42,8 +42,13 @@ S8/S10/S11/S12/S13 逐条核对成立；以下是不成立或需处理的部分�
 | 菜单浮层定位（S-2 / P-1） | 新增 `tab_menu_at: Point<Pixels>`，点 `⋯` 时记 `window.mouse_position()`；浮层照 `session_menu_overlay` 用点击点定位 + 靠边向内翻（菜单 232×~96） | 新测试 `the_tab_menu_opens_at_the_click_point`（固定 `top` 时红：y 不跟点击点） |
 | 菜单项 hover 色（S-3） | `menu_action` 收一个 `hover_bg: Hsla`，两处传 `theme.surface_hover()` | 深色主题下 hover 可辨（需人眼看） |
 | 术语（P-2） | 注释与留痕里的「书名」→「标题」 | `rg 书名` 只剩用户原话、D1 规则句、测试夹具字符串三处 |
+| 菜单出在左上角（人工复验抓到） | 点击 handler 里**没记** `tab_menu_at`（一次 `str.replace` 静默没匹配上，也没断言），于是浮层拿到默认 `(0,0)`，被 `max(EDGE)` 夹到左上角。补上 `window.mouse_position()`；测试从「手工塞 `tab_menu_at`」改成**真的去点 `⋯`** | 反向验证：删掉那行 → `菜单该浮在点击处 y=62.2，实际 y=4.0`，与用户看到的现象一致 |
 | 三处浮层抽公共件（S-4） | 新增 `apps/desktop/src/app/shell/overlay.rs::AnchoredMenu`（满屏捕获层 + 菜单盒样式 + 靠边翻转的夹取）；三处调用点只留锚点、尺寸、关闭动作、内容。原先每份手算的 `宽+8 / 高+12` 收成 `FLIP_PAD_X` / `FLIP_PAD_Y`；行/会话/标签三处净减 53 行 | `cargo test -p ueberneon-desktop` → 180 passed（行菜单、会话菜单、标签菜单三条既有测试全绿） |
 | 文档（P-3 … P-7） | §2 快照说明、§7 测试表、§9 commit 清单与 `rg` 命令、本文件 | `docs_hygiene` / `capabilities_evidence` 通过 |
+
+**教训**：`the_tab_menu_opens_at_the_click_point` 最初手工注入 `tab_menu_at` 再断言——
+它测的是「定位逻辑」而不是「点击是否记下位置」，于是实现漏了半截照样绿。凡是「A 之后 B 应该发生」
+的断言，要真的触发 A（`simulate_click`），不要直接把 A 的结果塞进去。
 
 **仍未做**：`knowledgegraph.html` 是否进 `.gitignore`（S-6，等用户定）。
 
