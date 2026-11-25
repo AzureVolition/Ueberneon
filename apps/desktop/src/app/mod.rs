@@ -5984,14 +5984,69 @@ impl WorkspaceView {
                         .gap_3()
                         .children(messages.iter().map(|turn| {
                             let is_user = turn.role == "user";
+                            let turn_id = turn.id.clone();
+                            let armed = self.chat_delete_armed.as_deref() == Some(turn.id.as_str());
+                            let session_for_delete = self.active_chat.clone();
                             v_flex()
                                 .w_full()
                                 .gap_1()
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if is_user { "你" } else { "Agent" }),
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(if is_user { "你" } else { "Agent" }),
+                                        )
+                                        // 删的粒度是**一整轮**（提问 + 思考 + 工具 + 回答）：
+                                        // 单条删会毁掉 tool 配对。入口挂在提问那一行。
+                                        .when(is_user && !turn.id.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "delete-round-{turn_id}"
+                                                    )))
+                                                    .ml_auto()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .text_color(if armed {
+                                                        theme.danger
+                                                    } else {
+                                                        theme.text_muted()
+                                                    })
+                                                    .hover(|style| style.bg(theme.surface_hover()))
+                                                    .child(if armed {
+                                                        "再点一次确认删除"
+                                                    } else {
+                                                        "删除这一轮"
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let Some(session) =
+                                                                session_for_delete.clone()
+                                                            else {
+                                                                return;
+                                                            };
+                                                            if this.chat_delete_armed.as_deref()
+                                                                == Some(turn_id.as_str())
+                                                            {
+                                                                this.delete_chat_round(
+                                                                    &session, &turn_id, cx,
+                                                                );
+                                                            } else {
+                                                                this.chat_delete_armed =
+                                                                    Some(turn_id.clone());
+                                                                this.status =
+                                                                    "再点一次就删掉这一整轮".into();
+                                                                cx.notify();
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
