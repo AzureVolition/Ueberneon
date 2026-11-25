@@ -25,12 +25,13 @@ worktree：`.worktrees/ui-chat-tabs`
 
 | # | 问题 | 决定 | 理由 |
 |---|---|---|---|
-| D1 | 展示单位 | **一条 message 一块**：`request` 行展开成它包含的每条 message（系统提示 / 历史 · 你 / 历史 · Agent / 输入），`assistant`、`tool`、`user` 行各一块 | 用户明确要"和 LLM 交互的 message"；`request` 行本来就是"这次发了哪些 message"，拆开才是逐条 |
+| D1 | 展示单位 | **一条 message 一块，直接读库里真实的 message 行**：`user` / `assistant` / `tool`（旧的 `input` 行也当一条）。**`request` 行不进列表** | 用户 2026-11-25 追加：「用数据库的内容，要的是 message 记录，而不是每次的 request」。`request` 是"这次请求发了什么"的日志，每次都带整段历史，列出来就是重复 |
 | D2 | 默认状态 | 全部**收起**，只留一行：`标签 · 预览（≤60 字，单行）· HH:MM:SS` | 用户要求；一屏能扫过整条会话 |
 | D3 | 谁可以展开 | 每行点标题展开该条的**全文**；展开状态存 `ChatState.context_open: HashSet<String>`（key = 消息 id 或 `{request_id}-m{ix}`） | 与对话里的过程块同一套手感，不落偏好 |
 | D4 | 正文怎么渲染 | 回答正文走 Markdown（公式照旧）；思考 / 模型收到的输入 / 工具参数与返回**围栏成代码块**（`fenced_markdown`）；用户提问按 Markdown | 与上一轮刚定的规则一致：记录类内容原样，文章类内容排版 |
 | D5 | 轮次导航 | **删掉** `←` / `→` / 「第 N / M 轮」，头部只留「共 N 条 · 点一行展开」+「回到对话」 | 平铺之后没有"当前轮"，留着就是死交互 |
-| D6 | 随之删除的东西 | `chat_rounds` / `TraceRound` / `TraceStep` / `trace_timeline` / `trace_body_markdown` / `pick_context_turn` / `ChatState.context_turn` 及只服务它们的测试 | 全部变成孤儿；留着就是第二个真相源 |
+| D5b | 每行的时间 | 显示 `HH:MM:SS`（本地时区） | 平铺之后时间线感更强；消息本来就有 `created_at` |
+| D6 | 随之删除的东西 | `chat_rounds` / `TraceRound` / `TraceStep` / `trace_timeline` / `trace_body_markdown` / `steps_from_request` / `pick_context_turn` / `ChatState.context_turn` 及只服务它们的测试 | 全部变成孤儿；留着就是第二个真相源 |
 | D7 | 长会话 | 不做虚拟化：默认收起时每条只有一行，量级可接受；真到几百条再说 | 与"先能用"一致，记进未做 |
 
 ## 3. 范围
@@ -39,8 +40,7 @@ worktree：`.worktrees/ui-chat-tabs`
 
 1. `ContextEntry { key, label, preview, body, with_math, at }` + `context_entries(messages) -> Vec<ContextEntry>`（纯函数）
 2. `chat_context_view` 改成"头部 + 滚动列表"，每块一行标题 + 按需展开正文
-3. `steps_from_request` 改成产出 `ContextEntry`（保留"哪条是本次输入"的判定）
-4. 删掉 D6 列的东西；`fenced_markdown` 继续用
+3. 删掉 D6 列的东西；`fenced_markdown` 继续用（思考 / 输入 / 工具返回 / 工具参数）
 5. 测试：分组、预览单行截断、思考围栏、answer 才带公式、展开状态
 
 **不做**：
@@ -94,9 +94,7 @@ cargo check -p ueberneon-desktop
 
 手动验证（用户）：`scripts/dev-desktop.sh` —— 上下文里每条 message 一行，点哪条展开哪条。
 
-## 8. 需要你拍板的点
+## 8. 已定（用户 2026-11-25 回复）
 
-1. **`request` 要不要拆成它里面的每条 message**（D1 选"拆"）。拆了会看到同一段历史在每次请求里重复出现——这是事实，也可以只在展开时展示（收起时一行 `请求 #3 · 12 条消息`）。你更想要哪种？
-   - 拆：一条 message 一行，重复出现；
-   - 不拆：一次请求一行，展开后才是它内部的 message 列表。
-2. 每行要不要显示时间（`HH:MM:SS`）。
+- **只显示库里的 message 记录，不显示每次的 `request`**（D1 按此改）。
+- 时间是 D5b：显示 `HH:MM:SS`。
