@@ -315,8 +315,16 @@ pub struct SearchMaterialParams {
     /// 材料 id 或标题。
     #[schemars(description = "Material id or title")]
     pub material: String,
-    /// 关键词。两字中文也能命中（检索会回落到 LIKE）。
-    #[schemars(description = "Keyword. Two-character CJK queries work (falls back to LIKE)")]
+    /// 关键词。**必须用材料原文的语言和术语**：中文问英文书时传英文词
+    /// （「中心法则」→ `central dogma`），否则子串匹配不可能命中。
+    /// 两字中文也能命中（检索会回落到 LIKE）。
+    #[schemars(
+        description = "Keyword(s) in the material's own language and terminology. \
+                       Asked in Chinese about an English book, pass the English term \
+                       (e.g. 'central dogma'). Two-character CJK queries work too \
+                       (falls back to LIKE). One miss is not evidence — retry with \
+                       synonyms, another language, or a shorter term."
+    )]
     pub query: String,
     /// 最多返回几条（默认 40）。
     #[serde(default = "default_max_results")]
@@ -362,7 +370,12 @@ impl SearchMaterial {
             .map_err(|error| format!("检索失败：{error}"))?;
         let coverage = coverage_line(&self.store, &material);
         if hits.is_empty() {
-            return Ok(format!("{coverage}\n「{query}」没有匹配内容"));
+            // 一次没命中不是结论。这句话就写在工具返回的第一行附近，
+            // 模型最容易把它当「材料里没有」。
+            return Ok(format!(
+                "{coverage}\n「{query}」没有匹配内容（换个词、换个语言或更短的词再试；\
+                 一次没命中不等于材料里没有）"
+            ));
         }
 
         let mut out = vec![coverage];
@@ -436,7 +449,8 @@ impl llm::tool::ToolMeta for SearchMaterial {
     }
     fn description(&self) -> &str {
         "在一份材料里搜关键词，返回命中块、页码与**块内字符区间**（可直接填进 CiteMaterial）。\
-         只读。区间给不出时会明说，不要自己数字符。"
+         只读。关键词要用**材料原文的语言**（中文问英文书就传英文术语）；一次没命中不是\
+         「材料里没有」，换同义词/换语言/换更短的词再搜。区间给不出时会明说，不要自己数字符。"
     }
     fn schema_str_str(&self) -> &str {
         SEARCH_SCHEMA.as_str()
@@ -729,6 +743,39 @@ mod tests {
 
         // 精确标题仍然可用。
         assert!(read(&store, "代数 第一卷", 1).is_ok());
+    }
+
+    /// 中文词搜英文材料必然 0 命中。此时返回必须说「换词再试」，
+    /// 否则模型会把它读成「材料里没有」。
+    #[test]
+    fn a_miss_asks_for_another_term_instead_of_concluding_absence() {
+        let store = temp_store();
+        let id = material(
+            &store,
+            "English",
+            &[Some(&["the central dogma", "transcription"])],
+        );
+        let out = search(&store, &id, "中心法则").unwrap();
+        assert!(out.contains("没有匹配内容"), "{out}");
+        assert!(
+            out.contains("一次没命中不等于材料里没有"),
+            "一次没命中不能变成「材料里没有」：{out}"
+        );
+    }
+
+    /// schema 是模型唯一能看到的工具说明书：跨语言的说法必须在里面。
+    #[test]
+    fn the_search_schema_tells_the_model_to_match_the_material_language() {
+        let schema: serde_json::Value =
+            serde_json::from_str(&schema_of::<SearchMaterialParams>()).unwrap();
+        let query = schema
+            .get("properties")
+            .and_then(|p| p.get("query"))
+            .and_then(|q| q.get("description"))
+            .and_then(|d| d.as_str())
+            .unwrap_or_default();
+        assert!(query.contains("material's own language"), "{query}");
+        assert!(query.contains("central dogma"), "{query}");
     }
 
     #[test]
