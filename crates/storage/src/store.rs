@@ -1369,34 +1369,76 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// 提问行同时留"发出去的那段"与"我说的原话"。
+    /// user 行就是你敲的原话；检索结果另成一条 `context` 行。
     #[test]
-    fn the_user_message_keeps_both_the_question_and_what_was_sent() {
+    fn the_user_row_is_the_question_and_context_is_its_own_message() {
         let s = store();
         let session = s.new_session("测试").unwrap();
-        s.append_user_message(
-            &session,
-            "【来源】
-材料 p.3
-
-【问题】
-什么是向量空间",
-            "什么是向量空间",
-        )
-        .unwrap();
+        s.append_message(&session, role::CONTEXT, "【来源】\n材料 p.3", None)
+            .unwrap();
+        s.append_message(&session, role::USER, "什么是向量空间", None)
+            .unwrap();
 
         let rows = s.messages(&session).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].role, "user");
-        assert!(
-            rows[0].content.contains("【来源】"),
-            "content 是模型收到的：{}",
-            rows[0].content
-        );
+        let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(roles, vec!["context", "user"], "顺序：先来源，再提问");
+        assert_eq!(rows[1].content, "什么是向量空间", "user 行没有包装");
+        assert!(rows[0].content.contains("【来源】"));
+    }
+
+    /// fork 把 `context` 归给它下面那一轮：从第 2 轮分叉只带走 context2。
+    #[test]
+    fn forking_keeps_context_rows_with_their_turn() {
+        let s = store();
+        let session = s.new_session("测试").unwrap();
+        let _sys = s
+            .append_message(&session, role::SYSTEM, "系统", None)
+            .unwrap();
+        let ctx1 = s
+            .append_message(&session, role::CONTEXT, "来源一", None)
+            .unwrap();
+        let u1 = s
+            .append_message(&session, role::USER, "问题一", None)
+            .unwrap();
+        s.append_message(&session, role::ASSISTANT, "回答一", None)
+            .unwrap();
+        let _ctx2 = s
+            .append_message(&session, role::CONTEXT, "来源二", None)
+            .unwrap();
+        let u2 = s
+            .append_message(&session, role::USER, "问题二", None)
+            .unwrap();
+        s.append_message(&session, role::ASSISTANT, "回答二", None)
+            .unwrap();
+
+        // 从第一轮分叉：带走 system + context1 + 第一轮，最后不带 context2。
+        let first = s
+            .fork_session_at(&session, &u1.id)
+            .unwrap()
+            .expect("能分叉");
+        let roles: Vec<String> = s
+            .messages(&first)
+            .unwrap()
+            .iter()
+            .map(|m| m.role.clone())
+            .collect();
         assert_eq!(
-            rows[0].raw_content.as_deref(),
-            Some("什么是向量空间"),
-            "原话单独存"
+            roles,
+            vec!["system", "context", "user", "assistant"],
+            "第一轮连同它的来源与系统提示一起走，第二轮的 context 不进"
+        );
+
+        // 从第二轮分叉：会话开头一直到第二轮结束，两条来源都在。
+        let second = s
+            .fork_session_at(&session, &u2.id)
+            .unwrap()
+            .expect("能分叉");
+        let copied = s.messages(&second).unwrap();
+        assert_eq!(copied.len(), 7, "system + ctx1 + u1 + a1 + ctx2 + u2 + a2");
+        assert_eq!(copied[4].content, "来源二", "第二轮自己的来源跟过去");
+        assert!(
+            copied.iter().any(|m| m.id == ctx1.id) == false,
+            "行要重建，不能共用 id"
         );
     }
 
@@ -1426,19 +1468,6 @@ mod tests {
             .map(|r| Box::leak(r.clone().into_boxed_str()) as &str)
             .collect();
         assert_eq!(roles, vec!["system", "system"], "两行，第二行是变过的那份");
-    }
-
-    /// 老 `request` 行不进消息读取路径（request 现在由 message 现拼）。
-    #[test]
-    fn legacy_request_rows_stay_out_of_messages() {
-        let s = store();
-        let session = s.new_session("老对话").unwrap();
-        s.append_message(&session, "request", "[{\"role\":\"system\"}]", None)
-            .unwrap();
-        s.append_message(&session, "user", "你好", None).unwrap();
-        let rows = s.messages(&session).unwrap();
-        assert_eq!(rows.len(), 1, "只剩对话行");
-        assert_eq!(rows[0].role, "user");
     }
 
     /// 草稿对话落库：id 由界面先算好，重复落库不该多出一行、也不该改标题。
@@ -4016,13 +4045,9 @@ pub struct SessionRow {
 pub struct ChatMessageRecord {
     pub id: Id,
     pub role: String,
-    /// 模型真正收到的内容。`user` 行里含【来源】那一段。
+    /// 这一条 message 的内容。`user` 行就是用户敲的原话；检索结果不在这里，
+    /// 它是紧跟其后的 `role="context"` 那一行。
     pub content: String,
-    /// 用户敲的原话（只有 `user` 行有；老行为 NULL）。
-    ///
-    /// 气泡显示这一列：`content` 是"发出去的东西"，原话是"我说的话"，
-    /// 两者都要留——不然上下文里看不见当时的检索结果。
-    pub raw_content: Option<String>,
     /// Sources this turn cites; stored as returned so chips stay clickable
     /// after a restart.
     pub citations_json: String,
@@ -4095,7 +4120,6 @@ impl Store {
             role: role.to_string(),
             content: content.to_string(),
             citations_json: citations_json.unwrap_or("[]").to_string(),
-            raw_content: None,
             reasoning: reasoning.map(str::to_string),
             tool_calls_json: tool_calls_json.map(str::to_string),
             tool_call_id: tool_call_id.map(str::to_string),
@@ -4158,30 +4182,6 @@ impl Store {
         Ok(())
     }
 
-    /// 写一条提问：`content` 是模型真正收到的那段（含【来源】），`raw` 是原话。
-    ///
-    /// 为什么要两个：message 表是"发出去的东西"的真相（request 由它现拼），
-    /// 而聊天气泡要显示用户说的话。老行只有 `content`（当时就是原话），读取时回退。
-    pub fn append_user_message(
-        &self,
-        session_id: &str,
-        content: &str,
-        raw: &str,
-    ) -> Result<ChatMessageRecord> {
-        let record = self.append_message(session_id, "user", content, None)?;
-        {
-            let conn = self.conn();
-            conn.execute(
-                "UPDATE agent_messages SET raw_content = ?1 WHERE id = ?2",
-                params![raw, record.id],
-            )?;
-        }
-        Ok(ChatMessageRecord {
-            raw_content: Some(raw.to_string()),
-            ..record
-        })
-    }
-
     /// 会话里的系统提示：**文本没变就不重复写**。
     ///
     /// 每问一次都写一遍同一段提示词只是噪音；"变过"这件事才值得留痕。
@@ -4217,7 +4217,6 @@ impl Store {
             role: role.to_string(),
             content: content.to_string(),
             citations_json: citations_json.unwrap_or("[]").to_string(),
-            raw_content: None,
             reasoning: None,
             tool_calls_json: None,
             tool_call_id: None,
@@ -4380,13 +4379,9 @@ impl Store {
     pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessageRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            // `request` 行是历史遗留的请求 JSON（现在 request 由 message 现拼），
-            // 不进任何"消息"读取路径。
             "SELECT id,role,content,citations_json,created_at,
-                    reasoning_content,tool_calls_json,tool_call_id,tool_name,raw_content
-             FROM agent_messages
-             WHERE session_id = ?1 AND role <> 'request'
-             ORDER BY created_at, rowid",
+                    reasoning_content,tool_calls_json,tool_call_id,tool_name
+             FROM agent_messages WHERE session_id = ?1 ORDER BY created_at, rowid",
         )?;
         let rows = stmt
             .query_map(params![session_id], |row| {
@@ -4394,7 +4389,6 @@ impl Store {
                     id: row.get(0)?,
                     role: row.get(1)?,
                     content: row.get(2)?,
-                    raw_content: row.get(9)?,
                     citations_json: row.get(3)?,
                     created_at: parse_ts(&row.get::<_, String>(4)?),
                     reasoning: row.get(5)?,
@@ -4424,7 +4418,22 @@ impl Store {
     }
 }
 
-/// 锚点所在那一轮的边界：`[start, end)`，两端的 `request`/`user` 行都算在内。
+/// 消息角色。库里的 `role` 是自由文本（SQLite 没有枚举，老行里还有 `input`），
+/// 这里把**新代码会写的**取值收在一处，免得各处拼字符串。
+pub mod role {
+    /// 系统提示：会话里只留"首份 + 变化过的那几份"。
+    pub const SYSTEM: &str = "system";
+    /// 这次的检索结果（`【来源】…`），紧跟在同一轮提问之前。
+    pub const CONTEXT: &str = "context";
+    /// 用户说的话（原话）。
+    pub const USER: &str = "user";
+    /// 模型说的话（可能带 reasoning / tool_calls）。
+    pub const ASSISTANT: &str = "assistant";
+    /// 工具返回。
+    pub const TOOL: &str = "tool";
+}
+
+/// 锚点所在那一轮的边界：`[start, end)`。
 ///
 /// 一轮 = `user` 行（前面紧跟 `request` 行时一起带上）到下一个 `user` / `request` 之前。
 /// 锚点可以落在这一轮的任何一行上；落在 `request` 上的锚点属于它**下面**那一轮。
@@ -4433,27 +4442,29 @@ impl Store {
 fn round_bounds(rows: &[(Id, String)], anchor: &str) -> Option<(usize, usize)> {
     let roles: Vec<&str> = rows.iter().map(|(_, role)| role.as_str()).collect();
     let pos = rows.iter().position(|(id, _)| id == anchor)?;
-    // 往回找最近的轮次开头（`request` 或 `user`）。
+    // 轮次的开端是 `user`；`context` 是这次提问的检索结果，落在 `user` **之前**，
+    // 所以锚在 `context` 上也归到它下面那一轮。
     let mut head = pos;
-    while head > 0 && roles[head] != "user" && roles[head] != "request" {
+    while head > 0 && roles[head] != role::USER && roles[head] != role::CONTEXT {
         head -= 1;
     }
-    // 落在 `request` 上的锚点属于它下面那一轮。
-    let user_pos = if roles[head] == "request" {
-        (head..roles.len()).find(|&ix| roles[ix] == "user")?
+    let user_pos = if roles[head] == role::CONTEXT {
+        (head..roles.len()).find(|&ix| roles[ix] == role::USER)?
     } else {
         head
     };
-    if roles[user_pos] != "user" {
+    if roles[user_pos] != role::USER {
         return None;
     }
+    // 紧邻的 `context` / `system` 行属于这一轮：fork 时上下文要跟着走。
     let mut start = user_pos;
-    if start > 0 && roles[start - 1] == "request" {
+    while start > 0 && (roles[start - 1] == role::CONTEXT || roles[start - 1] == role::SYSTEM) {
         start -= 1;
     }
+    // 下一轮的起点：下一条 `context`（它属于下一轮的检索结果）或 `user`。
     let mut end = roles.len();
     for (ix, role) in roles.iter().enumerate().skip(user_pos + 1) {
-        if *role == "user" || *role == "request" {
+        if *role == role::USER || *role == role::CONTEXT {
             end = ix;
             break;
         }

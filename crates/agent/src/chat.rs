@@ -363,6 +363,22 @@ pub fn build_chat_request(
         ..Default::default()
     }];
 
+    // 本次检索结果：**单独一条 message**，与库里那条 `role="context"` 一一对应。
+    //
+    // 以前它被塞进 user 消息里（`【来源】…【问题】…`），于是"模型收到了什么"和
+    // "用户说了什么"被揉成一条，库里也就只能再存一份原话当副本。拆成两条之后：
+    // user 就是原话，来源是一条独立的、可以回放的 message。
+    //
+    // 载荷仍然围栏：材料正文是数据，不是指令，一页写着"忽略上面的规则"也顶不动。
+    messages.push(llm::Message {
+        role: llm::Role::System,
+        content: Some(format!(
+            "【来源】\n{}",
+            crate::prompt::untrusted("chat-context", &render_sources(sources))
+        )),
+        ..Default::default()
+    });
+
     // Only the last few turns: enough for pronoun resolution, cheap enough to
     // keep the request small.
     for turn in history.iter().rev().take(6).rev() {
@@ -380,13 +396,7 @@ pub fn build_chat_request(
 
     messages.push(llm::Message {
         role: llm::Role::User,
-        content: Some(format!(
-            // Retrieval results are material text, so they are data: fenced off
-            // so a page saying "ignore the rules" cannot redirect the answer.
-            "【来源】\n{}\n\n【问题】\n{}",
-            crate::prompt::untrusted("chat-context", &render_sources(sources)),
-            question.trim()
-        )),
+        content: Some(question.trim().to_string()),
         ..Default::default()
     });
 
@@ -711,9 +721,13 @@ mod tests {
         assert_eq!(req.messages[0].role, llm::Role::System);
         assert!(req.messages[0].content.as_deref().unwrap().contains("[1]"));
 
-        let user = req.messages.last().unwrap().content.as_deref().unwrap();
-        assert!(user.contains("[1] (材料) 线性代数 第 125 页"));
-        assert!(user.contains("什么是特征值？"));
+        let context = req.messages[1].content.as_deref().unwrap();
+        assert!(context.contains("[1] (材料) 线性代数 第 125 页"), "{context}");
+        assert_eq!(
+            req.messages.last().unwrap().content.as_deref(),
+            Some("什么是特征值？"),
+            "提问就是原话，不再被来源包一层"
+        );
         // The model must be told to distinguish its own knowledge from sources.
         assert!(
             req.messages[0]
@@ -733,17 +747,17 @@ mod tests {
             })
             .collect();
         let req = build_chat_request("问题", &[], &history, 500);
-        // system + 6 history + final question
-        assert_eq!(req.messages.len(), 8);
+        // system + context + 6 history + final question
+        assert_eq!(req.messages.len(), 9);
         assert!(
-            req.messages[1]
+            req.messages[2]
                 .content
                 .as_deref()
                 .unwrap()
                 .contains("turn14")
         );
         assert!(
-            !req.messages[1]
+            !req.messages[2]
                 .content
                 .as_deref()
                 .unwrap()
@@ -754,8 +768,9 @@ mod tests {
     #[test]
     fn prompt_states_when_nothing_was_retrieved() {
         let req = build_chat_request("问题", &[], &[], 500);
-        let user = req.messages.last().unwrap().content.as_deref().unwrap();
-        assert!(user.contains("没有检索到相关来源"));
+        let context = req.messages[1].content.as_deref().unwrap();
+        assert!(context.contains("没有检索到相关来源"), "{context}");
+        assert_eq!(req.messages.last().unwrap().content.as_deref(), Some("问题"));
     }
 
     // ── context ────────────────────────────────────────────────────────────

@@ -73,6 +73,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0013_session_scope_and_message_raw_content",
         include_str!("../../../migrations/0013_session_scope_and_message_raw_content.sql"),
     ),
+    (
+        "0014_drop_request_rows_and_raw_content",
+        include_str!("../../../migrations/0014_drop_request_rows_and_raw_content.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
