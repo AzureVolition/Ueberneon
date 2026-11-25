@@ -68,7 +68,9 @@ grilling 期间定下的，逐条可追溯。
 | D11 | 引用的几何 | 工具结果里带 `rects`（页面 pt、原点左上），与 `HitHighlight` 同一单位 | 老世界也是 cite 时把 rects 算好塞进结果里（S19），这样渲染期不碰数据库——`src/ui/components/chat_panel.rs:326`–`:333` 的教训 |
 | D12 | 老工具处置 | `src/` 里三个老工具**不动** | AGENTS §3：没有明确要求不删不重写遗留系统 |
 | D13 | 段落 | 不落盘。引用粒度是「块 + 字符区间」，段落仍按需推算 | 老世界的「段落」也只是阅读器现算的行区间（`src/ui/components/reader_panel.rs:2268`–`:2296`），两边本来就一致；把段落变成持久结构要动 `parser_version` 并重扫 |
-| D14 | 术语 | 工具名用「材料」不用「书」；`GLOSSARY.md` 的「依据」那条要改（见 §8） | `GLOSSARY.md` 的领域词是「材料 (Material)」，`_Avoid_: 资源, 文档, 文献`；材料已不只 PDF（`crates/material/src/lib.rs:100`–`:126`） |
+| D14 | 术语 | 工具名用「材料」不用「书」；`GLOSSARY.md` 的「依据」那条要改（已改） | `GLOSSARY.md` 的领域词是「材料 (Material)」，`_Avoid_: 资源, 文档, 文献`；材料已不只 PDF（`crates/material/src/lib.rs:100`–`:126`） |
+| D15 | 正文还要不要 `[n]` | **不要**（用户拍板 P1）。`cited_sources` 只留给无工具的 `chat::ask` | 老世界的引用与正文编号无关（S19）；两套指针会互相打架 |
+| D16 | chip 编号顺序 | 按 `CiteMaterial` 的调用顺序 1..n（用户拍板 P3） | 它反映模型实际的论证顺序，且与老世界一致 |
 
 ## 3. 范围
 
@@ -192,13 +194,13 @@ cargo check -p ueberneon
 | 两字中文 | `SearchMaterial("空间")` 走 LIKE 也能命中（trigram 做不到） |
 | 引用派生 | 一轮里有 `CiteMaterial` 调用 → `ChatReply.cited` 有序、`rects` 与块 locator 一致 |
 
-## 8. 待用户拍板
+## 8. 已拍板（用户「按推荐」）
 
-| # | 问题 | 我的推荐 |
+| # | 问题 | 决定 |
 |---|---|---|
-| P1 | 正文里还要不要 `[n]`？按 D10 老世界语义是没有的，但 S17 的提示词现在强制要求，删掉会改变现有回答的观感 | 删。引用改由 chip 承载，正文干净；`[n]` 解析留给无工具的 `chat::ask` |
-| P2 | `GLOSSARY.md` 的「依据 (Evidence)」怎么改？现在写「可以是块级，也可以是页级（原文尚未解析）」，而 PDF 上「页块即块」 | 改成：块是材料派生的最小可引用单位；PDF 一页一块（Level 1）；段落是按需推算的行区间，不是块 |
-| P3 | chip 的排序与编号：按 `CiteMaterial` 调用顺序 1..n，还是按块在页内的顺序？ | 按调用顺序——它反映模型实际的论证顺序，且与老世界一致 |
+| P1 | 正文里还要不要 `[n]` | 删——引用由 chip 承载；`[n]` 解析只留给无工具的 `chat::ask`（D15） |
+| P2 | `GLOSSARY.md` 的「依据」 | 改成：块是材料派生的最小可引用单位；PDF 一页一块（Level 1）；段落是按需推算的行区间，不是块 |
+| P3 | chip 编号顺序 | 按 `CiteMaterial` 调用顺序 1..n（D16） |
 
 ## 9. 风险与回滚
 
@@ -210,4 +212,40 @@ cargo check -p ueberneon
 | 改提示词影响既有回答风格 | 单独一个 commit，可单独 revert |
 | 越界报错让模型卡在重试 | 报错文案里给可用的区间范围（`本块正文共 M 字`），模型能自纠 |
 
-回滚：六个 commit 全部在 `agent/material-tools` 分支上，未合并前不动 `main`。
+回滚：全部 commit 都在 `agent/material-tools` 分支上，未合并前不动 `main`。
+
+## 10. 实际改动（与计划的偏差）
+
+| # | 计划 | 实际 | 为什么 |
+|---|---|---|---|
+| 1 | `CiteMaterial` 校验用 `blocks_in_page` 按 id 过滤 | 新增 `Store::block(id) -> OwnedBlock`（块 + 材料 id + 页） | 按 id 过滤得先知道页；而「这个块属于哪份材料」只能由 SQL 回答，不能让调用方猜 |
+| 2 | `ContextSource` 直接加 `block_id`/`start`/`end`/`rects` 四个字段 | 加**一个** `span: Option<MaterialSpan>` | 四个字段会散布在 9 处构造点上，且它们是一件事：精确位置。`span` 为 `None` 就表示「只到页」，语义更清楚 |
+| 3 | `SearchMaterial` 每条 `[block: …] 第 42 页 [120-148]:` | `[block: …] #1 第 42 页 [11-13]` | 命中编号对模型有用（回答里说「第 2 条命中」），块 id 仍是最先出现的那一段 |
+| 4 | 未提 | 新增 `ueberneon_material::find_span`（命中片段 → 字符区间） | 检索只给片段，模型要的是区间；把它做成纯函数，能单独测 |
+| 5 | 未提 | 新增 `Store::material_coverage` | 覆盖度要一次 SQL 答完（页块数 / 有正文页数 / 最近 run 状态），不能把 800 页的正文全拉进内存 |
+| 6 | 未提 | `tool_names()` 改成接收 `Arc<Store>`；测试改名 `the_conversation_registers_web_and_material_tools_only` | 材料工具需要库；能力表的证据必须指向真实存在的测试名 |
+
+## 11. 结论
+
+**做了什么**（六个 commit）：
+
+1. `docs(scope)` —— 本文件
+2. `feat(material)` —— `map_span_to_lines` + `find_span` + `MaterialService::parsed_page` + `Store::material_coverage`
+3. `feat(agent)` —— `ReadMaterial` / `SearchMaterial` / `CiteMaterial` + `register_material_tools`
+4. `feat(agent)` —— `citations_from_messages` + `ContextSource::span` + 提示词改写
+5. `feat(desktop)` —— 注册三个工具 + chip 高亮 + 能力表/GLOSSARY
+
+**测试**：`ueberneon-material` 30 通过、`ueberneon-storage` 91 通过、`ueberneon-agent` 88 通过、
+`ueberneon-desktop` 185 通过（含 `capabilities_evidence`、`docs_hygiene`）；`cargo check --workspace` 通过。
+
+**未做**：
+
+- 段落没有落成 `paragraph` 块（D13）。引用粒度是「块 + 字符区间」，段落仍按需推算。
+- `ReadMaterial` 不直接给「可引用的字符锚点」：模型要先 `SearchMaterial` 才能拿到区间。
+  这是保守选择——给出锚点等于替模型决定引哪一段，而那段判断本来就该它做。
+- 老工具 `src/tools/internal/{read_book,search_book,cite_book}` 原样保留（D12）。
+
+**未验证**（要人来）：UI 上的真实问答——模型会不会在合适的时机调 `CiteMaterial`、
+chip 高亮是否落在正确的那几行。能力表那行因此是 `半通`。
+
+**质量闸门**：`crapper` / `dryer` / `mutator` **未验证**（未安装，`docs/decisions/0003-process.md:49`）。
