@@ -8299,56 +8299,49 @@ fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> 
                 at,
             }),
             "assistant" => {
+                // 一条 assistant message 里可能同时有思考、工具调用、正文。
+                // 揉成一块读不出层次（用户：思考和正文怎么在一个块里了），
+                // 所以拆成子条目——仍然隶属于**同一条 message**，key 带后缀。
                 let reasoning = m
                     .reasoning
                     .as_deref()
                     .filter(|text| !text.trim().is_empty());
+                if let Some(reasoning) = reasoning {
+                    entries.push(ContextEntry {
+                        key: format!("{}-think", m.id),
+                        label: format!("思考 · {} 字", reasoning.chars().count()),
+                        preview: preview_line(reasoning),
+                        body: fenced_markdown(reasoning),
+                        with_math: false,
+                        at: at.clone(),
+                    });
+                }
                 let calls: Vec<llm::ToolCall> = m
                     .tool_calls_json
                     .as_deref()
                     .and_then(|json| serde_json::from_str(json).ok())
                     .unwrap_or_default();
-                let mut body = String::new();
-                if let Some(reasoning) = reasoning {
-                    body.push_str(&fenced_markdown(reasoning));
-                    body.push_str("\n\n");
-                }
-                for call in &calls {
-                    body.push_str(&fenced_markdown(&format!(
-                        "{}\n参数：{}",
-                        call.name, call.arguments
-                    )));
-                    body.push_str("\n\n");
+                for (ix, call) in calls.iter().enumerate() {
+                    entries.push(ContextEntry {
+                        key: format!("{}-tool-{ix}", m.id),
+                        label: format!("工具调用 · {}", call.name),
+                        preview: preview_line(&call.arguments),
+                        body: fenced_markdown(&format!("{}\n参数：{}", call.name, call.arguments)),
+                        with_math: false,
+                        at: at.clone(),
+                    });
                 }
                 if !m.content.trim().is_empty() {
-                    body.push_str(&m.content);
+                    entries.push(ContextEntry {
+                        key: m.id.clone(),
+                        label: "Agent".into(),
+                        preview: preview_line(&m.content),
+                        body: m.content.clone(),
+                        // 只有正文（回答）可能带公式。
+                        with_math: true,
+                        at: at.clone(),
+                    });
                 }
-                let mut label = String::from("Agent");
-                if let Some(reasoning) = reasoning {
-                    label.push_str(&format!(" · 思考 {} 字", reasoning.chars().count()));
-                }
-                if !calls.is_empty() {
-                    label.push_str(&format!(" · {} 次工具", calls.len()));
-                }
-                let preview = if !m.content.trim().is_empty() {
-                    preview_line(&m.content)
-                } else if let Some(reasoning) = reasoning {
-                    preview_line(reasoning)
-                } else {
-                    calls
-                        .first()
-                        .map(|call| call.name.clone())
-                        .unwrap_or_else(|| "（空回合）".into())
-                };
-                entries.push(ContextEntry {
-                    key: m.id.clone(),
-                    label,
-                    preview,
-                    body,
-                    // 只有正文（回答）可能带公式；纯思考/工具回合没有正文可排。
-                    with_math: !m.content.trim().is_empty(),
-                    at,
-                });
             }
             "tool" => {
                 let name = m.tool_name.clone().unwrap_or_else(|| "工具".into());
@@ -9788,7 +9781,7 @@ mod ui_tests {
         );
     }
 
-    /// 上下文一条 message 一块：`request` 行不进列表。
+    /// 上下文按 message 排：一条 assistant 的思考/工具/正文拆成子条目。
     #[test]
     fn context_entries_list_one_block_per_message() {
         let record = |role: &str, content: &str, reasoning: Option<&str>, calls: Option<&str>| {
@@ -9824,18 +9817,24 @@ mod ui_tests {
             labels,
             vec![
                 "你",
-                "Agent · 思考 4 字 · 1 次工具",
+                "思考 · 4 字",
+                "工具调用 · WebSearch",
                 "工具返回 · 工具",
                 "Agent"
             ],
-            "request 不进列表，其余一条一块"
+            "一条 assistant 的思考/工具/正文各自成条；request 不进列表"
         );
         assert_eq!(entries[0].preview, "向量空间是什么");
-        assert!(
-            entries[1].body.starts_with("```"),
-            "思考与工具参数要围栏：{}",
-            entries[1].body
-        );
+        assert!(entries[1].body.starts_with("```"), "思考要围栏");
+        assert!(entries[2].body.starts_with("```"), "工具参数要围栏");
+        assert_eq!(entries[4].body, "向量空间是…", "正文不围栏");
+        assert!(entries[4].with_math, "只有正文跑公式");
+        // 子条目的 key 带后缀，和别的消息、彼此的展开状态都不串。
+        assert!(entries[1].key.ends_with("-think"), "{}", entries[1].key);
+        assert!(entries[2].key.ends_with("-tool-0"), "{}", entries[2].key);
+        let unique: std::collections::HashSet<&str> =
+            entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(unique.len(), entries.len(), "每条一个唯一 key");
     }
 
     /// 预览只露一行、最多 60 字。
