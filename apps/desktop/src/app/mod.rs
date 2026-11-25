@@ -499,6 +499,11 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
+    /// 这条回答的思考过程（库里 `reasoning_content`）；空思考就是 `None`。
+    ///
+    /// 对话里默认收起：想完了的那几段不该一直占屏（老项目是 `think-watch` 的
+    /// `details`，展开状态同样只在内存里）。完整轨迹在「上下文」视图。
+    pub reasoning: Option<String>,
 }
 
 /// 一个对话页签的状态。
@@ -888,6 +893,9 @@ pub struct WorkspaceView {
 
     /// 左侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
+    /// 对话里点开了思考过程的那些消息 id。只为手感存在，不落偏好：
+    /// 重启后全收起才是想要的默认（老项目同样只在内存里记）。
+    chat_thinking_open: std::collections::HashSet<String>,
     /// 会话行菜单开着的那一条（右键或「⋯」唤出）。同一时刻只有一个。
     chat_menu: Option<String>,
     /// 菜单弹出的鼠标位置（窗口坐标）。
@@ -1215,6 +1223,7 @@ impl WorkspaceView {
             candidates: Vec::new(),
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
+            chat_thinking_open: std::collections::HashSet::new(),
             chat_menu: None,
             chat_menu_at: gpui::Point::default(),
             chat_delete_armed: None,
@@ -3134,6 +3143,7 @@ impl WorkspaceView {
                 role: m.role.clone(),
                 content: m.content,
                 citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                reasoning: m.reasoning.filter(|r| !r.trim().is_empty()),
             })
             .collect()
     }
@@ -3461,6 +3471,14 @@ impl WorkspaceView {
         );
     }
 
+    /// 展开/收起某条回答的思考过程。状态只在内存里，不落偏好。
+    fn toggle_thinking(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if !self.chat_thinking_open.remove(message_id) {
+            self.chat_thinking_open.insert(message_id.to_string());
+        }
+        cx.notify();
+    }
+
     /// 清空对话输入框。**只在确定要发出去之后**调。
     ///
     /// 读值与清空分开，是因为模型配置检查夹在中间：配置缺失时提前返回，
@@ -3524,6 +3542,7 @@ impl WorkspaceView {
                 role: "user".into(),
                 content: question.clone(),
                 citations: Vec::new(),
+                reasoning: None,
             });
         }
         // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
@@ -6352,6 +6371,7 @@ impl WorkspaceView {
                             let is_user = turn.role == "user";
                             let turn_id = turn.id.clone();
                             let session_for_fork = self.active_chat.clone();
+                            let thinking_open = self.chat_thinking_open.contains(&turn.id);
                             v_flex()
                                 .w_full()
                                 .gap_1()
@@ -6399,6 +6419,51 @@ impl WorkspaceView {
                                             )
                                         }),
                                 )
+                                // 回答的思考过程：默认收起，点标题展开（D4/D5）。
+                                // 想完了的推理不该一直占屏——要看全文就点一下。
+                                .when_some(turn.reasoning.clone(), |this, thinking| {
+                                    let key = turn.id.clone();
+                                    let body_key = format!("thinking-body-{key}");
+                                    let chars = thinking.chars().count();
+                                    let mut block = v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("thinking-{key}")))
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .cursor_pointer()
+                                                .text_color(theme.text_muted())
+                                                .hover(|style| style.bg(theme.surface_hover()))
+                                                .child(if thinking_open {
+                                                    format!("▾ 思考过程 · {chars} 字")
+                                                } else {
+                                                    format!("▸ 思考过程 · {chars} 字")
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_thinking(&key, cx);
+                                                })),
+                                        );
+                                    if thinking_open {
+                                        block = block.child(
+                                            div()
+                                                .id(SharedString::from(body_key))
+                                                .px_2()
+                                                .pb_2()
+                                                .max_h(px(320.))
+                                                .overflow_y_scroll()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .child(thinking),
+                                        );
+                                    }
+                                    this.child(block)
+                                })
                                 .child(
                                     div()
                                         .w_full()
@@ -9256,6 +9321,68 @@ mod ui_tests {
                 view.open_chat_session(&first, window, cx);
                 assert_eq!(view.active_chat.as_deref(), Some(first.as_str()));
                 assert_eq!(view.tabs.len(), tabs_before, "已有页签就切过去");
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已经落地的那一轮：思考从库里读回来，默认收起、点开能画。
+    #[test]
+    fn chat_history_keeps_the_thinking_of_an_answer() {
+        let (mut cx, handle, dir) = ui("chat-thinking");
+        let mut answer_id = String::new();
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&session, "问", cx));
+                let store = view.material.store_arc();
+                store.append_message(&session, "user", "问", None).unwrap();
+                store
+                    .append_traced_message(
+                        &session,
+                        "assistant",
+                        "答",
+                        None,
+                        Some("先想一下再答"),
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                // 没有思考的回答：不该冒出空的折叠块。
+                store
+                    .append_message(&session, "assistant", "再答一句", None)
+                    .unwrap();
+                view.reload_chat(&session);
+
+                let messages = view.chat().unwrap().messages.clone();
+                assert_eq!(messages.len(), 3);
+                assert_eq!(messages[1].reasoning.as_deref(), Some("先想一下再答"));
+                assert!(messages[2].reasoning.is_none(), "空思考要是 None，不是空串");
+                assert!(
+                    view.chat_thinking_open.is_empty(),
+                    "默认收起：展开状态只在内存里，且从空开始"
+                );
+                answer_id = messages[1].id.clone();
+            })
+            .unwrap();
+        // 收起状态要能画。
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.toggle_thinking(&answer_id, cx);
+                assert!(view.chat_thinking_open.contains(&answer_id));
+            })
+            .unwrap();
+        // 展开状态也要能画。
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.toggle_thinking(&answer_id, cx);
+                assert!(
+                    !view.chat_thinking_open.contains(&answer_id),
+                    "再点一次收起"
+                );
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
