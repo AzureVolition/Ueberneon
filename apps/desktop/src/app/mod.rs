@@ -27,6 +27,7 @@ use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
 use ueberneon_agent::scan::{self, ScanOptions};
+use ueberneon_agent_loop::model::{StreamSegment, ToolCallStatus};
 use ueberneon_domain::{Concept, LearnerStatus, ProposalStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
@@ -6052,21 +6053,7 @@ impl WorkspaceView {
             .lock()
             .map(|segs| segs.clone())
             .unwrap_or_default();
-
-        let mut text = String::new();
-        let mut reasoning = 0usize;
-        let mut tools: Vec<String> = Vec::new();
-        for segment in &segments {
-            match segment {
-                ueberneon_agent_loop::model::StreamSegment::Text(chunk) => text.push_str(chunk),
-                ueberneon_agent_loop::model::StreamSegment::Reasoning(chunk) => {
-                    reasoning += chunk.chars().count();
-                }
-                ueberneon_agent_loop::model::StreamSegment::ToolCall(record) => {
-                    tools.push(record.tool_name.clone());
-                }
-            }
-        }
+        let blocks = live_blocks(&segments);
 
         let mut block = v_flex().w_full().gap_1().child(
             div()
@@ -6074,37 +6061,69 @@ impl WorkspaceView {
                 .text_color(theme.muted_foreground)
                 .child("Agent"),
         );
-        if reasoning > 0 {
+        if blocks.is_empty() {
             block = block.child(
                 div()
                     .text_xs()
                     .text_color(theme.text_muted())
-                    .child(format!("思考中…（{reasoning} 字）")),
+                    .child("正在等待模型输出…"),
             );
         }
-        for tool in tools {
-            block = block.child(
-                div()
+        for live in blocks {
+            block = block.child(match live {
+                LiveBlock::Thinking { text, collapsed } => {
+                    let chars = text.chars().count();
+                    let mut thinking = v_flex()
+                        .w_full()
+                        .gap_1()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(if collapsed {
+                                    format!("思考过程 · {chars} 字（已折叠）")
+                                } else {
+                                    format!("思考中… · {chars} 字")
+                                }),
+                        );
+                    // 想完了只剩标题：正文或工具已经在下面接着说了（D2）。
+                    if !collapsed {
+                        thinking = thinking.child(
+                            div()
+                                .id("live-thinking")
+                                .px_2()
+                                .pb_2()
+                                .max_h(px(240.))
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(text),
+                        );
+                    }
+                    thinking.into_any_element()
+                }
+                LiveBlock::Tool { name, status } => div()
                     .text_xs()
                     .text_color(theme.accent)
-                    .child(format!("调用 {tool}…")),
-            );
+                    .child(format!("调用 {name} · {}", tool_status_label(&status)))
+                    .into_any_element(),
+                LiveBlock::Text(text) => div()
+                    .w_full()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .child(text)
+                    .into_any_element(),
+            });
         }
-        block = block.child(
-            div()
-                .w_full()
-                .p_2()
-                .rounded(px(6.))
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .text_sm()
-                .child(if text.trim().is_empty() {
-                    "正在等待模型输出…".to_string()
-                } else {
-                    text
-                }),
-        );
         block.into_any_element()
     }
 
@@ -7885,6 +7904,84 @@ struct TraceRound {
 ///
 /// 分组规则：遇到 `user` 开始新的一轮；`input`（模型收到的输入）、`assistant`、
 /// `tool` 都归到当前轮。`tool` 结果按 `tool_call_id` 配回它那次调用。
+/// 流式块被切成的东西：一段思考、一段正文、一次工具调用。
+///
+/// 顺序就是 `segments` 的顺序——先想什么、再调什么、最后答什么，这个顺序本身
+/// 就是信息（老项目 `render_segments` 也是按 segments 走的）。
+#[derive(Clone, Debug, PartialEq)]
+enum LiveBlock {
+    /// `collapsed` = 这段思考后面已经出现正文或工具调用：想完了，收起来。
+    Thinking {
+        text: String,
+        collapsed: bool,
+    },
+    Text(String),
+    Tool {
+        name: String,
+        status: ToolCallStatus,
+    },
+}
+
+/// 把流式片段切成块。纯函数，便于直接喂 segments 测。
+///
+/// 规则（与老项目的 flush 一致）：连续 `Reasoning` 合成一段；遇到 `Text` 或
+/// `ToolCall` 就给这段思考封口（`collapsed: true`）；末尾还在想的那段不封
+/// ——用户要的「思考结束、工具调用结束后自动折叠」就是这一条。
+fn live_blocks(segments: &[StreamSegment]) -> Vec<LiveBlock> {
+    let mut blocks: Vec<LiveBlock> = Vec::new();
+    let mut thinking: Option<String> = None;
+    for segment in segments {
+        match segment {
+            StreamSegment::Reasoning(chunk) => {
+                thinking.get_or_insert_with(String::new).push_str(chunk);
+            }
+            StreamSegment::Text(chunk) => {
+                if let Some(text) = thinking.take() {
+                    blocks.push(LiveBlock::Thinking {
+                        text,
+                        collapsed: true,
+                    });
+                }
+                match blocks.last_mut() {
+                    Some(LiveBlock::Text(text)) => text.push_str(chunk),
+                    _ => blocks.push(LiveBlock::Text(chunk.clone())),
+                }
+            }
+            StreamSegment::ToolCall(record) => {
+                if let Some(text) = thinking.take() {
+                    blocks.push(LiveBlock::Thinking {
+                        text,
+                        collapsed: true,
+                    });
+                }
+                blocks.push(LiveBlock::Tool {
+                    name: record.tool_name.clone(),
+                    status: record.status.clone(),
+                });
+            }
+        }
+    }
+    if let Some(text) = thinking {
+        blocks.push(LiveBlock::Thinking {
+            text,
+            collapsed: false,
+        });
+    }
+    blocks
+}
+
+/// 工具调用状态的短标签。对话里只显示这一行，参数与结果在「上下文」视图。
+fn tool_status_label(status: &ToolCallStatus) -> &'static str {
+    match status {
+        ToolCallStatus::Running => "运行中…",
+        ToolCallStatus::Success => "完成",
+        ToolCallStatus::Failed(_) => "失败",
+        ToolCallStatus::Denied(_) => "被拒绝",
+        ToolCallStatus::AwaitingApproval { .. } => "等待审批",
+        ToolCallStatus::Pending => "排队",
+    }
+}
+
 fn chat_rounds(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<TraceRound> {
     let mut rounds: Vec<TraceRound> = Vec::new();
     // 请求（以及旧版的 system/input 行）写在提问**之前**，属于下一轮。
@@ -9162,6 +9259,118 @@ mod ui_tests {
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一次工具调用的流式片段，测试用。
+    fn live_tool(name: &str, status: ToolCallStatus) -> StreamSegment {
+        StreamSegment::ToolCall(ueberneon_agent_loop::model::ToolCallRecord {
+            id: format!("c-{name}"),
+            tool_name: name.to_string(),
+            args: serde_json::json!({}),
+            result: None,
+            status,
+            approval_reason: None,
+            resolved_book: None,
+        })
+    }
+
+    /// 思考遇到正文/工具就封口：顺序原样，前两段思考收起，正文分片并成一块。
+    #[test]
+    fn live_blocks_split_thinking_at_text_and_tools() {
+        let segments = vec![
+            StreamSegment::Reasoning("先想".into()),
+            StreamSegment::Reasoning("一下".into()),
+            StreamSegment::Text("答".into()),
+            StreamSegment::Text("一段".into()),
+            StreamSegment::Reasoning("再想".into()),
+            live_tool("WebSearch", ToolCallStatus::Running),
+            StreamSegment::Text("再说".into()),
+        ];
+        let blocks = live_blocks(&segments);
+        assert_eq!(
+            blocks,
+            vec![
+                LiveBlock::Thinking {
+                    text: "先想一下".into(),
+                    collapsed: true,
+                },
+                LiveBlock::Text("答一段".into()),
+                LiveBlock::Thinking {
+                    text: "再想".into(),
+                    collapsed: true,
+                },
+                LiveBlock::Tool {
+                    name: "WebSearch".into(),
+                    status: ToolCallStatus::Running,
+                },
+                LiveBlock::Text("再说".into()),
+            ],
+            "顺序与折叠要跟 segments 一致"
+        );
+    }
+
+    /// 末尾还在想的那段不折——思考没结束就别收起来。
+    #[test]
+    fn live_blocks_keep_the_last_thought_open() {
+        let segments = vec![
+            StreamSegment::Text("先答一半".into()),
+            StreamSegment::Reasoning("还在想".into()),
+        ];
+        let blocks = live_blocks(&segments);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(
+            blocks[1],
+            LiveBlock::Thinking {
+                text: "还在想".into(),
+                collapsed: false,
+            },
+            "最后一段思考要保持展开"
+        );
+    }
+
+    /// 连续推理片段合成一段，不是一段一块。
+    #[test]
+    fn live_blocks_merge_consecutive_reasoning() {
+        let segments = vec![
+            StreamSegment::Reasoning("先".into()),
+            StreamSegment::Reasoning("想".into()),
+            StreamSegment::Reasoning("再说".into()),
+        ];
+        assert_eq!(
+            live_blocks(&segments),
+            vec![LiveBlock::Thinking {
+                text: "先想再说".into(),
+                collapsed: false,
+            }]
+        );
+    }
+
+    /// 工具调用的状态要如实显示（运行中不是完成）。
+    #[test]
+    fn live_blocks_report_tool_status() {
+        let segments = vec![
+            live_tool("WebSearch", ToolCallStatus::Running),
+            live_tool("WebFetch", ToolCallStatus::Failed("超时".into())),
+        ];
+        let blocks = live_blocks(&segments);
+        assert_eq!(
+            blocks,
+            vec![
+                LiveBlock::Tool {
+                    name: "WebSearch".into(),
+                    status: ToolCallStatus::Running,
+                },
+                LiveBlock::Tool {
+                    name: "WebFetch".into(),
+                    status: ToolCallStatus::Failed("超时".into()),
+                },
+            ]
+        );
+        assert_eq!(tool_status_label(&ToolCallStatus::Running), "运行中…");
+        assert_eq!(
+            tool_status_label(&ToolCallStatus::Failed("超时".into())),
+            "失败"
+        );
     }
 
     /// 轨迹分组：一轮一块，工具结果按 `tool_call_id` 配回它那次调用。
