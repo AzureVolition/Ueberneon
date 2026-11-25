@@ -2042,6 +2042,40 @@ impl Store {
         self.page_count_inner(material_id)
     }
 
+    /// 按 id 取一个块，同时告诉调用方它属于哪份材料、哪一页。
+    pub fn block(&self, id: &str) -> Result<Option<OwnedBlock>> {
+        let conn = self.conn();
+        let found = conn
+            .query_row(
+                "SELECT b.id,b.processing_run_id,b.block_type,b.content,b.locator_json,b.block_order,
+                        v.material_id
+                   FROM document_blocks b
+                   JOIN processing_runs r ON r.id = b.processing_run_id
+                   JOIN material_versions v ON v.id = r.material_version_id
+                  WHERE b.id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        MaterialBlock {
+                            id: row.get(0)?,
+                            processing_run_id: row.get(1)?,
+                            block_type: row.get(2)?,
+                            content: row.get(3)?,
+                            locator_json: row.get(4)?,
+                            block_order: row.get(5)?,
+                        },
+                        row.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(found.map(|(block, material_id)| OwnedBlock {
+            page: page_of(&block.locator_json),
+            block,
+            material_id,
+        }))
+    }
+
     /// 一份材料的覆盖度：页块数、其中有正文的页数、最近一次解析的状态。
     ///
     /// 「有正文」按 `content IS NOT NULL AND TRIM(content) <> ''` 算——扫描页导入时
@@ -2711,6 +2745,17 @@ pub struct BlockHit {
     /// BM25 score (lower is better); `None` for the LIKE fallback.
     pub score: Option<f64>,
     pub matched_by: SearchMode,
+}
+
+/// 一个块 + 它属于哪份材料、哪一页。
+///
+/// 引用只拿得到一个 `block_id`：块必须能自己交代它属于谁，
+/// 否则「引了另一份材料的块」这类错就无法被校验。
+#[derive(Debug, Clone)]
+pub struct OwnedBlock {
+    pub block: MaterialBlock,
+    pub material_id: Id,
+    pub page: Option<u32>,
 }
 
 /// 一份材料解析到什么程度。

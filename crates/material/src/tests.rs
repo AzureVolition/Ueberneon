@@ -1048,3 +1048,28 @@ fn coverage_counts_scanned_pages_separately_from_parsed_ones() {
     assert_eq!(coverage.pages_with_text, 2, "NULL 页不算有正文");
     assert_eq!(coverage.last_run_status.as_deref(), Some("partial"));
 }
+
+#[test]
+fn find_span_looks_past_whitespace_and_case_but_never_makes_one_up() {
+    let text = "Definition 2.1\n线性 无关 的 两组 向量";
+    // 模型拿到的是「命中片段」，要把它变成块内字符区间。
+    let (start, end) = find_span(text, "线性无关").expect("空白不该挡住命中");
+    assert_eq!(
+        text.chars()
+            .skip(start)
+            .take(end - start)
+            .collect::<String>(),
+        "线性 无关",
+        "区间要覆盖原文那一段，端点落在真实字符上"
+    );
+
+    let (start, end) = find_span("Groups and GROUPS", "groups").expect("大小写不敏感");
+    assert_eq!(text_range("Groups and GROUPS", start, end), "Groups");
+
+    assert_eq!(find_span(text, "群论"), None, "找不到就是 None，不许猜");
+    assert_eq!(find_span(text, "   "), None, "空查询没有区间");
+}
+
+fn text_range(text: &str, start: usize, end: usize) -> String {
+    text.chars().skip(start).take(end - start).collect()
+}

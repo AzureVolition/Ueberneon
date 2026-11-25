@@ -396,6 +396,43 @@ pub fn map_span_to_lines(
     Ok(first..=last)
 }
 
+/// 在块正文里找出 `query` 的字符区间（大小写与空白都不敏感）。
+///
+/// 检索结果只给「命中片段」（`store.rs` 的 `snippet`），而引用要的是「块内字符
+/// 区间」——这一步把前者变成后者，让模型拷区间而不是数数。找不到就返回 `None`
+///（命中可能来自分词差异或别名），由调用方如实说明。
+pub fn find_span(text: &str, query: &str) -> Option<(usize, usize)> {
+    let needle: Vec<char> = query
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if needle.is_empty() {
+        return None;
+    }
+    // 归一化正文，同时记住每个归一化字符来自哪个原始字符下标。
+    let mut normalized: Vec<char> = Vec::new();
+    let mut origin: Vec<usize> = Vec::new();
+    for (index, ch) in text.chars().enumerate() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        for lower in ch.to_lowercase() {
+            normalized.push(lower);
+            origin.push(index);
+        }
+    }
+    if needle.len() > normalized.len() {
+        return None;
+    }
+    let at = normalized
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())?;
+    let start = *origin.get(at)?;
+    let end = origin.get(at + needle.len() - 1)? + 1;
+    Some((start, end))
+}
+
 // ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
 
 /// Progress of a long parse: `done` units out of `total`.
