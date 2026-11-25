@@ -6250,26 +6250,11 @@ impl WorkspaceView {
         for (ix, live) in blocks.into_iter().enumerate() {
             block = block.child(match live {
                 LiveBlock::Process { steps, collapsed } => {
-                    let (thoughts, tools) = process_counts(&steps);
-                    let title = if collapsed {
-                        format!("过程 · {thoughts} 段思考 · {tools} 次工具")
-                    } else {
-                        // 还在跑：标题说"正在干什么"，比数字有用。
-                        match steps.last() {
-                            Some(ProcessStep::Thinking(text)) => {
-                                format!("过程 · 思考中… {} 字", text.chars().count())
-                            }
-                            Some(ProcessStep::Tool {
-                                name,
-                                status: Some(status),
-                                ..
-                            }) => format!("过程 · 调用 {name} · {status}"),
-                            _ => format!("过程 · {thoughts} 段思考 · {tools} 次工具"),
-                        }
-                    };
-                    let mut process = v_flex()
+                    // 流式期间**只留一行状态**（D3/D4）：还在长的思考与工具行
+                    // 都不铺开——半截 markdown 既晃眼又难看。落地后点开才有全文。
+                    let title = process_title(&steps, collapsed);
+                    v_flex()
                         .w_full()
-                        .gap_1()
                         .rounded(px(6.))
                         .border_1()
                         .border_color(theme.border)
@@ -6284,26 +6269,8 @@ impl WorkspaceView {
                                 } else {
                                     format!("▾ {title}")
                                 }),
-                        );
-                    // 出现正文就只剩标题：过程已经讲完，正文在下面接着流（D5）。
-                    if !collapsed {
-                        process = process.child(
-                            div()
-                                .id(SharedString::from(format!("live-process-{ix}")))
-                                .px_2()
-                                .pb_2()
-                                .max_h(px(240.))
-                                .overflow_y_scroll()
-                                .child(self.process_steps_view(
-                                    &format!("{key}-proc-{ix}"),
-                                    &steps,
-                                    theme,
-                                    math_color,
-                                    false,
-                                )),
-                        );
-                    }
-                    process.into_any_element()
+                        )
+                        .into_any_element()
                 }
                 LiveBlock::Text(text) => {
                     let (markdown, images) =
@@ -6344,10 +6311,12 @@ impl WorkspaceView {
             .gap_1()
             .children(steps.iter().enumerate().map(|(ix, step)| match step {
                 ProcessStep::Thinking(text) => {
+                    // 思考当纯文本（D7）：围栏挡住 markdown 语法与公式子进程。
+                    let _ = with_math;
                     let (markdown, images) = self.chat_markdown(
                         &format!("{key}-think-{ix}"),
-                        text,
-                        with_math,
+                        &fenced_markdown(text),
+                        false,
                         math_color,
                     );
                     div()
@@ -6398,6 +6367,7 @@ impl WorkspaceView {
         let Some(session_id) = self.active_chat.clone() else {
             return div().into_any_element();
         };
+        let math_color = color_hex(theme.foreground);
         let rounds = chat_rounds(&self.session_messages(&session_id));
         if rounds.is_empty() {
             return v_flex()
@@ -6503,7 +6473,7 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(trace_timeline(round, theme)),
+                    .child(trace_timeline(self, current, round, theme, &math_color)),
             )
             .into_any_element()
     }
@@ -8256,6 +8226,72 @@ fn process_counts(steps: &[ProcessStep]) -> (usize, usize) {
     (thoughts, steps.len() - thoughts)
 }
 
+/// 把一段文本**原样**放进 Markdown 代码块：不跑 markdown 语法，也不跑公式。
+///
+/// 思考内容与上下文里的输入/工具步骤都是模型的草稿：里面的 `$$`、`*`、`- `
+/// 只是字符，被当成语法渲染就会误排；`$$` 更糟——它会让 LaTeX 切分把整段
+/// 当公式送去渲染子进程。围起来还多一层保险：`ueberneon_math::latex::split`
+/// 遇到围栏整段跳过（`crates/math/src/latex.rs:31`）。
+///
+/// 围栏长度取正文里最长的反引号串 +1（至少三个），否则正文里的 ``` 会把它
+/// 提前闭合。
+fn fenced_markdown(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{}\n{fence}", text.trim_end())
+}
+
+/// 过程块的一行标题。流式与落地共用一份文案，免得两处慢慢走散。
+///
+/// 收起时只说"有多少"；展开时（还在跑）说的是"正在干什么"。
+fn process_title(steps: &[ProcessStep], collapsed: bool) -> String {
+    let (thoughts, tools) = process_counts(steps);
+    if collapsed {
+        return format!("过程 · {thoughts} 段思考 · {tools} 次工具");
+    }
+    match steps.last() {
+        Some(ProcessStep::Thinking(text)) => {
+            format!("过程 · 思考中… {} 字", text.chars().count())
+        }
+        Some(ProcessStep::Tool {
+            name,
+            status: Some(status),
+            ..
+        }) => format!("过程 · 调用 {name} · {status}"),
+        _ => format!("过程 · {thoughts} 段思考 · {tools} 次工具"),
+    }
+}
+
+/// 上下文里一步的正文备成 Markdown：`(markdown, 要不要跑公式)`。
+///
+/// 思考、模型收到的输入、工具调用的参数与返回都要**原样**（D2/D7）：
+/// 它们是记录，不是给人排版的文章。只有系统提示、历史与最终回答按 markdown 走。
+fn trace_body_markdown(step: &TraceStep) -> (String, bool) {
+    match step {
+        TraceStep::System(text) | TraceStep::History(_, text) => (text.clone(), true),
+        TraceStep::Answer(text) => (text.clone(), true),
+        TraceStep::Thinking(text) => (fenced_markdown(text), false),
+        TraceStep::Input(text) => (fenced_markdown(text), false),
+        TraceStep::Tool {
+            name,
+            arguments,
+            result,
+        } => (
+            fenced_markdown(&format!("{name}\n参数：{arguments}\n返回：{result}")),
+            false,
+        ),
+    }
+}
+
 /// 工具调用的一行摘要：挑最像"查什么"的那个参数，截断成一行。
 ///
 /// 参数与结果全文不在这里——那属于「上下文」视图，对话里摊开只会盖住正文。
@@ -8442,7 +8478,17 @@ fn steps_from_request(json: &str) -> Vec<TraceStep> {
 }
 
 /// 一轮的轨迹时间线：左侧一条竖线，每一步一个点。
-fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> AnyElement {
+///
+/// 正文用 `TextView::markdown(...).selectable(true)`：上下文是"想把某段复制出来
+/// 核对"的地方，裸 `div` 一个字都选不中。思考/输入/工具步骤先被 `fenced_markdown`
+/// 围成代码块——原样、可选，也不会被 markdown 或公式误排。
+fn trace_timeline(
+    view: &WorkspaceView,
+    round_index: usize,
+    round: &TraceRound,
+    theme: &gpui_kit::component::Theme,
+    math_color: &str,
+) -> AnyElement {
     const CAP: usize = 4000;
     let mut column = v_flex()
         .w_full()
@@ -8451,32 +8497,29 @@ fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> Any
         .border_l_1()
         .border_color(theme.border);
 
-    for step in &round.steps {
-        let (label, body, mono) = match step {
-            TraceStep::System(text) => ("系统提示", text.clone(), false),
-            TraceStep::History(who, text) => (*who, text.clone(), false),
-            TraceStep::Input(text) => ("输入 · 模型收到的", text.clone(), true),
-            TraceStep::Thinking(text) => ("思考", text.clone(), false),
-            TraceStep::Tool {
-                name,
-                arguments,
-                result,
-            } => (
-                "工具调用",
-                format!(
-                    "{name}
-参数：{arguments}
-返回：{result}"
-                ),
-                true,
-            ),
-            TraceStep::Answer(text) => ("回答", text.clone(), false),
+    for (ix, step) in round.steps.iter().enumerate() {
+        let label = match step {
+            TraceStep::System(_) => "系统提示",
+            TraceStep::History(who, _) => *who,
+            TraceStep::Input(_) => "输入 · 模型收到的",
+            TraceStep::Thinking(_) => "思考",
+            TraceStep::Tool { .. } => "工具调用",
+            TraceStep::Answer(_) => "回答",
         };
+        let (body, with_math) = trace_body_markdown(step);
         let (body, cut) = if body.chars().count() > CAP {
             (truncate(&body, CAP), true)
         } else {
             (body, false)
         };
+        // 缓存 key 用**轮次下标**，不能用提问文本：两轮的前 24 字可能一模一样，
+        // 那样后一轮会读到前一轮缓存好的 markdown。
+        let (markdown, images) = view.chat_markdown(
+            &format!("trace-{round_index}-{ix}"),
+            &body,
+            with_math,
+            math_color,
+        );
         let mut block = v_flex()
             .w_full()
             .gap_0p5()
@@ -8487,12 +8530,11 @@ fn trace_timeline(round: &TraceRound, theme: &gpui_kit::component::Theme) -> Any
                     .text_color(theme.text_muted())
                     .child(label),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .when(mono, |this| this.font_family("Menlo"))
-                    .child(body),
-            );
+            .child(chat_markdown_element(
+                format!("trace-md-{ix}"),
+                markdown,
+                images,
+            ));
         if cut {
             block = block.child(
                 div()
@@ -9779,6 +9821,66 @@ mod ui_tests {
             approval_reason: None,
             resolved_book: None,
         })
+    }
+
+    /// 思考/输入/工具这些"记录"要把 markdown 与公式关在围栏里。
+    #[test]
+    fn fenced_markdown_neutralises_thinking_syntax() {
+        let text = "先写 $$ 再说\n- 列表符号\n*强调*";
+        let fenced = fenced_markdown(text);
+        assert!(fenced.starts_with("```\n"), "要围起来：{fenced}");
+        assert!(fenced.ends_with("\n```"), "要闭合：{fenced}");
+        assert!(fenced.contains("$$"), "内容原样保留");
+        // 正文里有三个反引号时，围栏要更长，否则会被提前闭合。
+        let risky = "看这段\n```rust\nfn main() {}\n```";
+        let fenced = fenced_markdown(risky);
+        assert!(
+            fenced.starts_with("````\n"),
+            "围栏要比正文里最长的反引号串更长：{fenced}"
+        );
+
+        // 上下文里：思考/输入/工具一律走围栏且不跑公式；散文照常。
+        assert!(!trace_body_markdown(&TraceStep::Thinking("$$".into())).1);
+        assert!(
+            trace_body_markdown(&TraceStep::Input("{}".into()))
+                .0
+                .starts_with("```")
+        );
+        assert!(
+            trace_body_markdown(&TraceStep::Tool {
+                name: "WebSearch".into(),
+                arguments: "{}".into(),
+                result: "[]".into(),
+            })
+            .0
+            .starts_with("```")
+        );
+        let (answer, with_math) = trace_body_markdown(&TraceStep::Answer("答案 $x$".into()));
+        assert_eq!(answer, "答案 $x$", "回答不围栏");
+        assert!(with_math, "回答里的公式还是要渲染");
+    }
+
+    /// 过程块标题：收起说数量，展开说正在干什么。
+    #[test]
+    fn process_title_says_what_is_happening() {
+        let thinking = vec![ProcessStep::Thinking("先想一下".into())];
+        assert!(process_title(&thinking, false).contains("思考中"));
+        assert!(process_title(&thinking, false).contains("4 字"));
+        assert_eq!(process_title(&thinking, true), "过程 · 1 段思考 · 0 次工具");
+
+        let running = vec![
+            ProcessStep::Thinking("想".into()),
+            ProcessStep::Tool {
+                name: "WebSearch".into(),
+                summary: "向量空间".into(),
+                status: Some("运行中…".into()),
+            },
+        ];
+        let title = process_title(&running, false);
+        assert!(
+            title.contains("WebSearch") && title.contains("运行中"),
+            "{title}"
+        );
     }
 
     /// 一轮只出一个过程块：思考与工具都进它，出现正文才封口。
