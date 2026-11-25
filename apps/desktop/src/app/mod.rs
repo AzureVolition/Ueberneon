@@ -591,11 +591,12 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
-    /// 这条回答的思考过程（库里 `reasoning_content`）；空思考就是 `None`。
+    /// 这一轮的过程：思考段与工具调用，按发生顺序。
     ///
-    /// 对话里默认收起：想完了的那几段不该一直占屏（老项目是 `think-watch` 的
-    /// `details`，展开状态同样只在内存里）。完整轨迹在「上下文」视图。
-    pub reasoning: Option<String>,
+    /// 一轮只有这一个过程块（不是每段思考、每次工具各一块）。对话里默认收起：
+    /// 想完了的内容不该一直占屏；完整轨迹（系统提示、请求原文、工具返回）
+    /// 在「上下文」视图。
+    pub process: Vec<ProcessStep>,
 }
 
 /// 一个对话页签的状态。
@@ -987,7 +988,7 @@ pub struct WorkspaceView {
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
     /// 对话里点开了思考过程的那些消息 id。只为手感存在，不落偏好：
     /// 重启后全收起才是想要的默认（老项目同样只在内存里记）。
-    chat_thinking_open: std::collections::HashSet<String>,
+    chat_process_open: std::collections::HashSet<String>,
     /// 对话消息的 Markdown/公式缓存，key = 消息 id（流式那条是 `live-<会话>`）。
     chat_renders: std::sync::Mutex<std::collections::HashMap<String, ChatRender>>,
     /// 会话行菜单开着的那一条（右键或「⋯」唤出）。同一时刻只有一个。
@@ -1317,7 +1318,7 @@ impl WorkspaceView {
             candidates: Vec::new(),
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
-            chat_thinking_open: std::collections::HashSet::new(),
+            chat_process_open: std::collections::HashSet::new(),
             chat_renders: std::sync::Mutex::new(std::collections::HashMap::new()),
             chat_menu: None,
             chat_menu_at: gpui::Point::default(),
@@ -3221,26 +3222,80 @@ impl WorkspaceView {
             .unwrap_or_default()
     }
 
-    /// 对话视图要的那部分：只留人看的问答。
+    /// 对话视图要的那部分：人看的问答，**按轮**分组。
     ///
-    /// 过滤规则：`user` 全留；`assistant` 只留**没有工具调用**的那条（工具中间的
-    /// assistant 轮是过程，不是回答）；`tool` 行一律不进对话。
+    /// 一轮 = 一条 `user` 到下一个 `user` 之前。中间带 `tool_calls` 的 assistant 行
+    /// 不单独成条：它的思考与工具调用都进这一轮的 `process`
+    /// ——否则对话里会堆满"思考块 + 工具块"（用户原话：堆叠不好看）。
+    ///
+    /// `tool` 行与 `request` 行一律不进对话：前者是工具返回（`process` 已经概括），
+    /// 后者是"这次请求发了什么"的日志，属于「上下文」视图。
     fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
-        self.session_messages(session_id)
-            .into_iter()
-            .filter(|m| match m.role.as_str() {
-                "user" => true,
-                "assistant" => m.tool_calls_json.is_none(),
-                _ => false,
-            })
-            .map(|m| RenderedTurn {
-                id: m.id.clone(),
-                role: m.role.clone(),
-                content: m.content,
-                citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
-                reasoning: m.reasoning.filter(|r| !r.trim().is_empty()),
-            })
-            .collect()
+        let mut turns: Vec<RenderedTurn> = Vec::new();
+        let mut process: Vec<ProcessStep> = Vec::new();
+        for m in self.session_messages(session_id) {
+            match m.role.as_str() {
+                "user" => {
+                    // 上一轮没有最终回答（被取消）：过程单独落一条，别并到新问题里。
+                    if !process.is_empty() {
+                        turns.push(RenderedTurn {
+                            id: format!("round-{}", turns.len()),
+                            role: "assistant".into(),
+                            content: String::new(),
+                            citations: Vec::new(),
+                            process: std::mem::take(&mut process),
+                        });
+                    }
+                    turns.push(RenderedTurn {
+                        id: m.id,
+                        role: "user".into(),
+                        content: m.content,
+                        citations: Vec::new(),
+                        process: Vec::new(),
+                    });
+                }
+                "assistant" => {
+                    if let Some(reasoning) = m.reasoning.filter(|r| !r.trim().is_empty()) {
+                        process.push(ProcessStep::Thinking(reasoning));
+                    }
+                    let calls: Vec<llm::ToolCall> = m
+                        .tool_calls_json
+                        .as_deref()
+                        .and_then(|json| serde_json::from_str(json).ok())
+                        .unwrap_or_default();
+                    if calls.is_empty() {
+                        turns.push(RenderedTurn {
+                            id: m.id,
+                            role: "assistant".into(),
+                            content: m.content,
+                            citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                            process: std::mem::take(&mut process),
+                        });
+                    } else {
+                        for call in calls {
+                            let args: serde_json::Value = serde_json::from_str(&call.arguments)
+                                .unwrap_or(serde_json::Value::Null);
+                            process.push(ProcessStep::Tool {
+                                name: call.name,
+                                summary: tool_args_summary(&args),
+                                status: None,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !process.is_empty() {
+            turns.push(RenderedTurn {
+                id: format!("round-{}", turns.len()),
+                role: "assistant".into(),
+                content: String::new(),
+                citations: Vec::new(),
+                process,
+            });
+        }
+        turns
     }
 
     /// 确保有一个对话页签并切过去；已经有就切过去，不新开会话。
@@ -3614,9 +3669,9 @@ impl WorkspaceView {
     }
 
     /// 展开/收起某条回答的思考过程。状态只在内存里，不落偏好。
-    fn toggle_thinking(&mut self, message_id: &str, cx: &mut Context<Self>) {
-        if !self.chat_thinking_open.remove(message_id) {
-            self.chat_thinking_open.insert(message_id.to_string());
+    fn toggle_process(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if !self.chat_process_open.remove(message_id) {
+            self.chat_process_open.insert(message_id.to_string());
         }
         cx.notify();
     }
@@ -3684,7 +3739,7 @@ impl WorkspaceView {
                 role: "user".into(),
                 content: question.clone(),
                 citations: Vec::new(),
-                reasoning: None,
+                process: Vec::new(),
             });
         }
         // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
@@ -6194,9 +6249,25 @@ impl WorkspaceView {
         }
         for (ix, live) in blocks.into_iter().enumerate() {
             block = block.child(match live {
-                LiveBlock::Thinking { text, collapsed } => {
-                    let chars = text.chars().count();
-                    let mut thinking = v_flex()
+                LiveBlock::Process { steps, collapsed } => {
+                    let (thoughts, tools) = process_counts(&steps);
+                    let title = if collapsed {
+                        format!("过程 · {thoughts} 段思考 · {tools} 次工具")
+                    } else {
+                        // 还在跑：标题说"正在干什么"，比数字有用。
+                        match steps.last() {
+                            Some(ProcessStep::Thinking(text)) => {
+                                format!("过程 · 思考中… {} 字", text.chars().count())
+                            }
+                            Some(ProcessStep::Tool {
+                                name,
+                                status: Some(status),
+                                ..
+                            }) => format!("过程 · 调用 {name} · {status}"),
+                            _ => format!("过程 · {thoughts} 段思考 · {tools} 次工具"),
+                        }
+                    };
+                    let mut process = v_flex()
                         .w_full()
                         .gap_1()
                         .rounded(px(6.))
@@ -6209,42 +6280,31 @@ impl WorkspaceView {
                                 .text_xs()
                                 .text_color(theme.text_muted())
                                 .child(if collapsed {
-                                    format!("思考过程 · {chars} 字（已折叠）")
+                                    format!("▸ {title}")
                                 } else {
-                                    format!("思考中… · {chars} 字")
+                                    format!("▾ {title}")
                                 }),
                         );
-                    // 想完了只剩标题：正文或工具已经在下面接着说了（D2）。
+                    // 出现正文就只剩标题：过程已经讲完，正文在下面接着流（D5）。
                     if !collapsed {
-                        let (markdown, images) = self.chat_markdown(
-                            &format!("{key}-think-{ix}"),
-                            &text,
-                            false,
-                            math_color,
-                        );
-                        thinking = thinking.child(
+                        process = process.child(
                             div()
-                                .id(SharedString::from(format!("live-think-{ix}")))
+                                .id(SharedString::from(format!("live-process-{ix}")))
                                 .px_2()
                                 .pb_2()
                                 .max_h(px(240.))
                                 .overflow_y_scroll()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(chat_markdown_element(
-                                    format!("live-think-md-{ix}"),
-                                    markdown,
-                                    images,
+                                .child(self.process_steps_view(
+                                    &format!("{key}-proc-{ix}"),
+                                    &steps,
+                                    theme,
+                                    math_color,
+                                    false,
                                 )),
                         );
                     }
-                    thinking.into_any_element()
+                    process.into_any_element()
                 }
-                LiveBlock::Tool { name, status } => div()
-                    .text_xs()
-                    .text_color(theme.accent)
-                    .child(format!("调用 {name} · {}", tool_status_label(&status)))
-                    .into_any_element(),
                 LiveBlock::Text(text) => {
                     let (markdown, images) =
                         self.chat_markdown(&format!("{key}-text-{ix}"), &text, false, math_color);
@@ -6266,6 +6326,63 @@ impl WorkspaceView {
             });
         }
         block.into_any_element()
+    }
+
+    /// 过程块的正文：按顺序列思考段与工具行。
+    ///
+    /// 流式与落地共用这一个：区别只在 `with_math`（流式不跑公式子进程）。
+    fn process_steps_view(
+        &self,
+        key: &str,
+        steps: &[ProcessStep],
+        theme: &gpui_kit::component::Theme,
+        math_color: &str,
+        with_math: bool,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_1()
+            .children(steps.iter().enumerate().map(|(ix, step)| match step {
+                ProcessStep::Thinking(text) => {
+                    let (markdown, images) = self.chat_markdown(
+                        &format!("{key}-think-{ix}"),
+                        text,
+                        with_math,
+                        math_color,
+                    );
+                    div()
+                        .id(SharedString::from(format!("step-think-{key}-{ix}")))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(chat_markdown_element(
+                            format!("step-md-{key}-{ix}"),
+                            markdown,
+                            images,
+                        ))
+                        .into_any_element()
+                }
+                ProcessStep::Tool {
+                    name,
+                    summary,
+                    status,
+                } => {
+                    let mut line = name.clone();
+                    if !summary.is_empty() {
+                        line.push_str(" · ");
+                        line.push_str(summary);
+                    }
+                    if let Some(status) = status {
+                        line.push_str(" · ");
+                        line.push_str(status);
+                    }
+                    div()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .child(line)
+                        .into_any_element()
+                }
+            }))
+            .into_any_element()
     }
 
     /// 上下文视图：一整个会话的轨迹，**全部从库里读**。
@@ -6495,7 +6612,7 @@ impl WorkspaceView {
                             let is_user = turn.role == "user";
                             let turn_id = turn.id.clone();
                             let session_for_fork = self.active_chat.clone();
-                            let thinking_open = self.chat_thinking_open.contains(&turn.id);
+                            let thinking_open = self.chat_process_open.contains(&turn.id);
                             v_flex()
                                 .w_full()
                                 .gap_1()
@@ -6543,12 +6660,12 @@ impl WorkspaceView {
                                             )
                                         }),
                                 )
-                                // 回答的思考过程：默认收起，点标题展开（D4/D5）。
-                                // 想完了的推理不该一直占屏——要看全文就点一下。
-                                .when_some(turn.reasoning.clone(), |this, thinking| {
+                                // 这一轮的过程（思考 + 工具）：一轮只占一块，
+                                // 默认收起，点标题展开（D3/D7）。
+                                .when(!turn.process.is_empty(), |this| {
                                     let key = turn.id.clone();
-                                    let body_key = format!("thinking-body-{key}");
-                                    let chars = thinking.chars().count();
+                                    let body_key = format!("process-body-{key}");
+                                    let (thoughts, tools) = process_counts(&turn.process);
                                     let mut block = v_flex()
                                         .w_full()
                                         .gap_1()
@@ -6557,29 +6674,22 @@ impl WorkspaceView {
                                         .border_color(theme.border)
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!("thinking-{key}")))
+                                                .id(SharedString::from(format!("process-{key}")))
                                                 .px_2()
                                                 .py_1()
                                                 .text_xs()
                                                 .cursor_pointer()
                                                 .text_color(theme.text_muted())
                                                 .hover(|style| style.bg(theme.surface_hover()))
-                                                .child(if thinking_open {
-                                                    format!("▾ 思考过程 · {chars} 字")
-                                                } else {
-                                                    format!("▸ 思考过程 · {chars} 字")
-                                                })
+                                                .child(format!(
+                                                    "{} 过程 · {thoughts} 段思考 · {tools} 次工具",
+                                                    if thinking_open { "▾" } else { "▸" }
+                                                ))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.toggle_thinking(&key, cx);
+                                                    this.toggle_process(&key, cx);
                                                 })),
                                         );
                                     if thinking_open {
-                                        let (markdown, images) = self.chat_markdown(
-                                            &format!("think-{}", turn.id),
-                                            &thinking,
-                                            true,
-                                            &math_color,
-                                        );
                                         block = block.child(
                                             div()
                                                 .id(SharedString::from(body_key))
@@ -6587,18 +6697,19 @@ impl WorkspaceView {
                                                 .pb_2()
                                                 .max_h(px(320.))
                                                 .overflow_y_scroll()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(chat_markdown_element(
-                                                    format!("think-md-{}", turn.id),
-                                                    markdown,
-                                                    images,
+                                                .child(self.process_steps_view(
+                                                    &format!("turn-{}", turn.id),
+                                                    &turn.process,
+                                                    &theme,
+                                                    &math_color,
+                                                    true,
                                                 )),
                                         );
                                     }
                                     this.child(block)
                                 })
-                                .child({
+                                // 被取消的轮次只有过程、没有正文：不画空气泡。
+                                .when(!turn.content.trim().is_empty(), |this| {
                                     let key = format!(
                                         "turn-{}-{}",
                                         turn.role,
@@ -6610,23 +6721,25 @@ impl WorkspaceView {
                                     );
                                     let (markdown, images) =
                                         self.chat_markdown(&key, &turn.content, true, &math_color);
-                                    div()
-                                        .w_full()
-                                        .p_2()
-                                        .rounded(px(6.))
-                                        .bg(if is_user {
-                                            theme.muted
-                                        } else {
-                                            theme.background
-                                        })
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .text_sm()
-                                        .child(chat_markdown_element(
-                                            format!("md-{key}"),
-                                            markdown,
-                                            images,
-                                        ))
+                                    this.child(
+                                        div()
+                                            .w_full()
+                                            .p_2()
+                                            .rounded(px(6.))
+                                            .bg(if is_user {
+                                                theme.muted
+                                            } else {
+                                                theme.background
+                                            })
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_sm()
+                                            .child(chat_markdown_element(
+                                                format!("md-{key}"),
+                                                markdown,
+                                                images,
+                                            )),
+                                    )
                                 })
                                 .when(!turn.citations.is_empty(), |this| {
                                     this.child(h_flex().flex_wrap().gap_1().children(
@@ -8118,41 +8231,84 @@ struct TraceRound {
 ///
 /// 分组规则：遇到 `user` 开始新的一轮；`input`（模型收到的输入）、`assistant`、
 /// `tool` 都归到当前轮。`tool` 结果按 `tool_call_id` 配回它那次调用。
-/// 流式块被切成的东西：一段思考、一段正文、一次工具调用。
+/// 一轮里的一个过程步骤：一段思考，或一次工具调用。
+///
+/// 对话里**一轮只有一个过程块**（`RenderedTurn.process`）：堆叠难看的根源是
+/// 每一段思考、每一次工具各占一块，这里把它们收成一条有序清单。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProcessStep {
+    /// 一段思考（库里一行 assistant 的 `reasoning_content`）。
+    Thinking(String),
+    /// 一次工具调用。`status` 只有流式期间知道——库里只存调用本身。
+    Tool {
+        name: String,
+        summary: String,
+        status: Option<String>,
+    },
+}
+
+/// 过程块的标题计数：`(几段思考, 几次工具)`。
+fn process_counts(steps: &[ProcessStep]) -> (usize, usize) {
+    let thoughts = steps
+        .iter()
+        .filter(|step| matches!(step, ProcessStep::Thinking(_)))
+        .count();
+    (thoughts, steps.len() - thoughts)
+}
+
+/// 工具调用的一行摘要：挑最像"查什么"的那个参数，截断成一行。
+///
+/// 参数与结果全文不在这里——那属于「上下文」视图，对话里摊开只会盖住正文。
+fn tool_args_summary(args: &serde_json::Value) -> String {
+    for field in ["query", "q", "url", "path", "name", "title"] {
+        if let Some(value) = args.get(field).and_then(|v| v.as_str())
+            && !value.trim().is_empty()
+        {
+            return truncate(value.trim(), 48);
+        }
+    }
+    String::new()
+}
+
+/// 流式块被切成的东西：一轮的过程（思考与工具）、一段正文。
 ///
 /// 顺序就是 `segments` 的顺序——先想什么、再调什么、最后答什么，这个顺序本身
 /// 就是信息（老项目 `render_segments` 也是按 segments 走的）。
 #[derive(Clone, Debug, PartialEq)]
 enum LiveBlock {
-    /// `collapsed` = 这段思考后面已经出现正文或工具调用：想完了，收起来。
-    Thinking {
-        text: String,
+    /// 这一轮到目前为止的过程（思考段 + 工具行），**只占一块**。
+    ///
+    /// `collapsed` = 后面已经出现正文：过程结束了，收成一行。
+    Process {
+        steps: Vec<ProcessStep>,
         collapsed: bool,
     },
     Text(String),
-    Tool {
-        name: String,
-        status: ToolCallStatus,
-    },
 }
 
 /// 把流式片段切成块。纯函数，便于直接喂 segments 测。
 ///
-/// 规则（与老项目的 flush 一致）：连续 `Reasoning` 合成一段；遇到 `Text` 或
-/// `ToolCall` 就给这段思考封口（`collapsed: true`）；末尾还在想的那段不封
-/// ——用户要的「思考结束、工具调用结束后自动折叠」就是这一条。
+/// 规则：`Reasoning` 与 `ToolCall` 都往**同一个**过程块里追加（连续思考并成一段）；
+/// 一旦出现 `Text`，过程块封口（`collapsed: true`），正文另起一块。
+/// 用户要的「思考结束、工具调用结束后自动折叠」就是这条——不再按段堆块。
 fn live_blocks(segments: &[StreamSegment]) -> Vec<LiveBlock> {
     let mut blocks: Vec<LiveBlock> = Vec::new();
-    let mut thinking: Option<String> = None;
+    let mut steps: Vec<ProcessStep> = Vec::new();
     for segment in segments {
         match segment {
-            StreamSegment::Reasoning(chunk) => {
-                thinking.get_or_insert_with(String::new).push_str(chunk);
-            }
+            StreamSegment::Reasoning(chunk) => match steps.last_mut() {
+                Some(ProcessStep::Thinking(text)) => text.push_str(chunk),
+                _ => steps.push(ProcessStep::Thinking(chunk.clone())),
+            },
+            StreamSegment::ToolCall(record) => steps.push(ProcessStep::Tool {
+                name: record.tool_name.clone(),
+                summary: tool_args_summary(&record.args),
+                status: Some(tool_status_label(&record.status).to_string()),
+            }),
             StreamSegment::Text(chunk) => {
-                if let Some(text) = thinking.take() {
-                    blocks.push(LiveBlock::Thinking {
-                        text,
+                if !steps.is_empty() {
+                    blocks.push(LiveBlock::Process {
+                        steps: std::mem::take(&mut steps),
                         collapsed: true,
                     });
                 }
@@ -8161,23 +8317,11 @@ fn live_blocks(segments: &[StreamSegment]) -> Vec<LiveBlock> {
                     _ => blocks.push(LiveBlock::Text(chunk.clone())),
                 }
             }
-            StreamSegment::ToolCall(record) => {
-                if let Some(text) = thinking.take() {
-                    blocks.push(LiveBlock::Thinking {
-                        text,
-                        collapsed: true,
-                    });
-                }
-                blocks.push(LiveBlock::Tool {
-                    name: record.tool_name.clone(),
-                    status: record.status.clone(),
-                });
-            }
         }
     }
-    if let Some(text) = thinking {
-        blocks.push(LiveBlock::Thinking {
-            text,
+    if !steps.is_empty() {
+        blocks.push(LiveBlock::Process {
+            steps,
             collapsed: false,
         });
     }
@@ -9533,41 +9677,73 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 已经落地的那一轮：思考从库里读回来，默认收起、点开能画。
+    /// 一轮一个过程块：思考与工具调用按顺序进 steps，默认收起、点开能画。
     #[test]
-    fn chat_history_keeps_the_thinking_of_an_answer() {
-        let (mut cx, handle, dir) = ui("chat-thinking");
+    fn chat_history_groups_a_round_into_one_process() {
+        let (mut cx, handle, dir) = ui("chat-process");
         let mut answer_id = String::new();
         handle
             .update(&mut cx, |view, _window, cx| {
                 let session = view.active_chat.clone().expect("启动就有一个对话");
                 assert!(view.persist_chat(&session, "问", cx));
                 let store = view.material.store_arc();
+                store.append_message(&session, "request", "{}", None).unwrap();
                 store.append_message(&session, "user", "问", None).unwrap();
+                // 工具回合：先思考，再调用工具。
                 store
                     .append_traced_message(
                         &session,
                         "assistant",
-                        "答",
+                        "",
                         None,
-                        Some("先想一下再答"),
+                        Some("先搜一下"),
+                        Some(
+                            r#"[{"id":"c1","name":"WebSearch","arguments":"{\"query\":\"向量空间\"}","diff":"","added":0,"removed":0}]"#,
+                        ),
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                store
+                    .append_traced_message(
+                        &session, "tool", "3 条结果", None, None, None, Some("c1"),
+                        Some("WebSearch"),
+                    )
+                    .unwrap();
+                // 最终回答（带着它自己的思考）。
+                store
+                    .append_traced_message(
+                        &session,
+                        "assistant",
+                        "答案",
+                        None,
+                        Some("再想一下"),
                         None,
                         None,
                         None,
                     )
                     .unwrap();
-                // 没有思考的回答：不该冒出空的折叠块。
-                store
-                    .append_message(&session, "assistant", "再答一句", None)
-                    .unwrap();
                 view.reload_chat(&session);
 
                 let messages = view.chat().unwrap().messages.clone();
-                assert_eq!(messages.len(), 3);
-                assert_eq!(messages[1].reasoning.as_deref(), Some("先想一下再答"));
-                assert!(messages[2].reasoning.is_none(), "空思考要是 None，不是空串");
+                assert_eq!(messages.len(), 2, "一条提问 + 一条回答，工具回合不单独成条");
+                assert_eq!(messages[1].role, "assistant");
+                assert_eq!(
+                    messages[1].process,
+                    vec![
+                        ProcessStep::Thinking("先搜一下".into()),
+                        ProcessStep::Tool {
+                            name: "WebSearch".into(),
+                            summary: "向量空间".into(),
+                            status: None,
+                        },
+                        ProcessStep::Thinking("再想一下".into()),
+                    ],
+                    "过程顺序 = 库里的顺序"
+                );
+                assert_eq!(process_counts(&messages[1].process), (2, 1));
                 assert!(
-                    view.chat_thinking_open.is_empty(),
+                    view.chat_process_open.is_empty(),
                     "默认收起：展开状态只在内存里，且从空开始"
                 );
                 answer_id = messages[1].id.clone();
@@ -9577,19 +9753,16 @@ mod ui_tests {
         paint(handle, &mut cx);
         handle
             .update(&mut cx, |view, _window, cx| {
-                view.toggle_thinking(&answer_id, cx);
-                assert!(view.chat_thinking_open.contains(&answer_id));
+                view.toggle_process(&answer_id, cx);
+                assert!(view.chat_process_open.contains(&answer_id));
             })
             .unwrap();
         // 展开状态也要能画。
         paint(handle, &mut cx);
         handle
             .update(&mut cx, |view, _window, cx| {
-                view.toggle_thinking(&answer_id, cx);
-                assert!(
-                    !view.chat_thinking_open.contains(&answer_id),
-                    "再点一次收起"
-                );
+                view.toggle_process(&answer_id, cx);
+                assert!(!view.chat_process_open.contains(&answer_id), "再点一次收起");
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -9608,58 +9781,63 @@ mod ui_tests {
         })
     }
 
-    /// 思考遇到正文/工具就封口：顺序原样，前两段思考收起，正文分片并成一块。
+    /// 一轮只出一个过程块：思考与工具都进它，出现正文才封口。
     #[test]
-    fn live_blocks_split_thinking_at_text_and_tools() {
+    fn live_blocks_put_thinking_and_tools_in_one_block() {
         let segments = vec![
             StreamSegment::Reasoning("先想".into()),
             StreamSegment::Reasoning("一下".into()),
+            live_tool("WebSearch", ToolCallStatus::Running),
+            StreamSegment::Reasoning("再想".into()),
             StreamSegment::Text("答".into()),
             StreamSegment::Text("一段".into()),
-            StreamSegment::Reasoning("再想".into()),
-            live_tool("WebSearch", ToolCallStatus::Running),
-            StreamSegment::Text("再说".into()),
         ];
         let blocks = live_blocks(&segments);
         assert_eq!(
             blocks,
             vec![
-                LiveBlock::Thinking {
-                    text: "先想一下".into(),
+                LiveBlock::Process {
+                    steps: vec![
+                        ProcessStep::Thinking("先想一下".into()),
+                        ProcessStep::Tool {
+                            name: "WebSearch".into(),
+                            summary: String::new(),
+                            status: Some("运行中…".into()),
+                        },
+                        ProcessStep::Thinking("再想".into()),
+                    ],
                     collapsed: true,
                 },
                 LiveBlock::Text("答一段".into()),
-                LiveBlock::Thinking {
-                    text: "再想".into(),
-                    collapsed: true,
-                },
-                LiveBlock::Tool {
-                    name: "WebSearch".into(),
-                    status: ToolCallStatus::Running,
-                },
-                LiveBlock::Text("再说".into()),
             ],
-            "顺序与折叠要跟 segments 一致"
+            "思考与工具合成一块，正文另起一块"
+        );
+        assert_eq!(
+            process_counts(match &blocks[0] {
+                LiveBlock::Process { steps, .. } => steps,
+                _ => unreachable!(),
+            }),
+            (2, 1),
+            "标题的计数来自同一份 steps"
         );
     }
 
-    /// 末尾还在想的那段不折——思考没结束就别收起来。
+    /// 还在跑的过程块不折——没出现正文就说明过程还没结束。
     #[test]
-    fn live_blocks_keep_the_last_thought_open() {
+    fn live_blocks_keep_the_running_process_open() {
         let segments = vec![
-            StreamSegment::Text("先答一半".into()),
             StreamSegment::Reasoning("还在想".into()),
+            live_tool("WebFetch", ToolCallStatus::Running),
         ];
         let blocks = live_blocks(&segments);
-        assert_eq!(blocks.len(), 2);
-        assert_eq!(
-            blocks[1],
-            LiveBlock::Thinking {
-                text: "还在想".into(),
+        assert_eq!(blocks.len(), 1, "只有过程，没有正文");
+        assert!(matches!(
+            &blocks[0],
+            LiveBlock::Process {
                 collapsed: false,
-            },
-            "最后一段思考要保持展开"
-        );
+                ..
+            }
+        ));
     }
 
     /// 连续推理片段合成一段，不是一段一块。
@@ -9672,33 +9850,45 @@ mod ui_tests {
         ];
         assert_eq!(
             live_blocks(&segments),
-            vec![LiveBlock::Thinking {
-                text: "先想再说".into(),
+            vec![LiveBlock::Process {
+                steps: vec![ProcessStep::Thinking("先想再说".into())],
                 collapsed: false,
             }]
         );
     }
 
-    /// 工具调用的状态要如实显示（运行中不是完成）。
+    /// 工具调用的状态要如实显示（运行中不是完成），摘要取 query。
     #[test]
-    fn live_blocks_report_tool_status() {
+    fn live_blocks_report_tool_status_and_summary() {
         let segments = vec![
             live_tool("WebSearch", ToolCallStatus::Running),
-            live_tool("WebFetch", ToolCallStatus::Failed("超时".into())),
+            StreamSegment::ToolCall(ueberneon_agent_loop::model::ToolCallRecord {
+                id: "c-fetch".into(),
+                tool_name: "WebFetch".into(),
+                args: serde_json::json!({"url": "https://example.com/a"}),
+                result: None,
+                status: ToolCallStatus::Failed("超时".into()),
+                approval_reason: None,
+                resolved_book: None,
+            }),
         ];
-        let blocks = live_blocks(&segments);
         assert_eq!(
-            blocks,
-            vec![
-                LiveBlock::Tool {
-                    name: "WebSearch".into(),
-                    status: ToolCallStatus::Running,
-                },
-                LiveBlock::Tool {
-                    name: "WebFetch".into(),
-                    status: ToolCallStatus::Failed("超时".into()),
-                },
-            ]
+            live_blocks(&segments),
+            vec![LiveBlock::Process {
+                steps: vec![
+                    ProcessStep::Tool {
+                        name: "WebSearch".into(),
+                        summary: String::new(),
+                        status: Some("运行中…".into()),
+                    },
+                    ProcessStep::Tool {
+                        name: "WebFetch".into(),
+                        summary: "https://example.com/a".into(),
+                        status: Some("失败".into()),
+                    },
+                ],
+                collapsed: false,
+            }]
         );
         assert_eq!(tool_status_label(&ToolCallStatus::Running), "运行中…");
         assert_eq!(
