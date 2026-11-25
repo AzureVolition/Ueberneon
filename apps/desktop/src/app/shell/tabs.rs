@@ -99,20 +99,6 @@ pub(super) fn workspace_tabs(
                     ),
             )
         })
-        .child(
-            h_flex()
-                .px_2()
-                .flex_none()
-                .text_xs()
-                .text_color(theme.text_muted())
-                .child(match view.page {
-                    super::WorkspacePage::Knowledge => "双 Wiki · 知识为世界建模，学习者为掌握建模",
-                    super::WorkspacePage::Learner => "未评估 ≠ 0：没有证据不等于能力弱",
-                    super::WorkspacePage::Proposals => "Agent 只会提案，正式知识必须由你批准",
-                    super::WorkspacePage::Materials => "材料是原文，不是 Wiki 页面",
-                    _ => "",
-                }),
-        )
 }
 
 /// 标题文字的显示盒：超过上限就截断；完整内容由调用方挂 tooltip。
