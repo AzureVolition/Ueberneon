@@ -7045,18 +7045,23 @@ impl WorkspaceView {
     }
 
     /// Candidate list: what the Agent found, with provenance and a decision.
-    fn candidates_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// 候选页头部说什么：只说数量。
+    ///
+    /// 这里也曾经拼过 `current_material`（于是显示「园林设计 · 0 个候选」）。
+    /// 候选确实是按材料扫出来的，但「当前材料」是列表第一份，不是用户扫的那份；
+    /// 那套「按材料说话」的界面还没做，就先不声称（`docs/capabilities.md`）。
+    fn candidates_header(&self) -> String {
         let open = self
             .candidates
             .iter()
             .filter(|r| r.candidate.status.is_open())
             .count();
-        let material_name = self
-            .current_material
-            .and_then(|ix| self.materials.get(ix))
-            .map(|m| m.material.title.clone())
-            .unwrap_or_else(|| "未选择材料".into());
+        format!("{} 个候选（{} 待处理）", self.candidates.len(), open)
+    }
+
+    fn candidates_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = self.candidates_header();
 
         v_flex()
             .size_full()
@@ -7068,12 +7073,11 @@ impl WorkspaceView {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_xs()
-                    .child(div().text_color(theme.muted_foreground).child(format!(
-                        "{} · {} 个候选（{} 待处理）",
-                        material_name,
-                        self.candidates.len(),
-                        open
-                    )))
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(header.clone()),
+                    )
                     .child(
                         div()
                             .ml_auto()
@@ -10510,6 +10514,34 @@ mod ui_tests {
                     .expect("对话页签");
                 view.tabs[pos].title = "向量空间的定义到底是什么".into();
                 assert_eq!(view.chat_header_title(), view.tabs[pos].title);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 候选页头部只报数量，不许冒出一份材料名。
+    ///
+    /// bug 形状：老代码 `format!("{} · {} 个候选（{} 待处理）", material_name, …)`，
+    /// 于是在候选页也会看到「园林设计 · 0 个候选」。
+    #[test]
+    fn the_candidates_header_counts_candidates_not_materials() {
+        let (mut cx, handle, dir) = ui("candidates-header");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(!view.materials.is_empty(), "样本 PDF 应该导入进来了");
+                let material = view.materials[0].material.title.clone();
+                view.current_material = Some(0);
+                let header = view.candidates_header();
+                assert_eq!(header, "0 个候选（0 待处理）");
+                assert!(
+                    !header.contains(&material),
+                    "候选页头部不该声称材料: {header}"
+                );
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
