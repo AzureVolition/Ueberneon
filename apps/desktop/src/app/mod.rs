@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button,
-    button::ButtonVariants as _, h_flex, input::Input, input::InputEvent, input::InputState,
-    input::Textarea, input::TextareaState, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
+    h_flex, input::Input, input::InputEvent, input::InputState, input::Textarea,
+    input::TextareaState, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -621,8 +621,8 @@ pub struct ChatState {
     pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,
-    /// 上下文视图正在看哪一轮（`messages` 的下标）；`None` = 最近有记录的那一轮。
-    pub context_turn: Option<usize>,
+    /// 上下文里点开了全文的那些消息 id（默认全收起）。
+    pub context_open: std::collections::HashSet<String>,
 }
 
 /// 一个对话页签的两种视图。
@@ -3204,7 +3204,7 @@ impl WorkspaceView {
                 preset: None,
                 live: None,
                 pane: ChatPane::Conversation,
-                context_turn: None,
+                context_open: std::collections::HashSet::new(),
             },
         );
         cx.notify();
@@ -3578,7 +3578,7 @@ impl WorkspaceView {
         let history = self.chat_history(session_id);
         if let Some(chat) = self.chat_tabs.get_mut(session_id) {
             chat.messages = history;
-            chat.context_turn = None;
+            chat.context_open.clear();
         }
     }
 
@@ -3666,6 +3666,16 @@ impl WorkspaceView {
             window,
             cx,
         );
+    }
+
+    /// 展开/收起上下文里的一条消息。状态只在内存里，不落偏好。
+    fn toggle_context(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut()
+            && !chat.context_open.remove(key)
+        {
+            chat.context_open.insert(key.to_string());
+        }
+        cx.notify();
     }
 
     /// 展开/收起某条回答的思考过程。状态只在内存里，不落偏好。
@@ -6354,13 +6364,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// 上下文视图：一整个会话的轨迹，**全部从库里读**。
+    /// 上下文视图：**一条 message 一块**，全部从库里读，默认收起只露一行。
     ///
-    /// 样式是轨迹时间线：一轮一块，块里按顺序列出
-    /// 输入（模型真正收到的那段）→ 思考 → 工具调用（参数/返回）→ 回答。
+    /// 不做"按轮分组"：模型交换的是 message，不是"轮"；`request` 行是请求日志
+    /// （每次带整段历史），列出来就是成片重复（见 `ContextEntry`）。
     fn chat_context_view(
         &self,
-        context_turn: Option<usize>,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -6368,8 +6377,8 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let math_color = color_hex(theme.foreground);
-        let rounds = chat_rounds(&self.session_messages(&session_id));
-        if rounds.is_empty() {
+        let entries = context_entries(&self.session_messages(&session_id));
+        if entries.is_empty() {
             return v_flex()
                 .size_full()
                 .items_center()
@@ -6380,20 +6389,19 @@ impl WorkspaceView {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("这个对话还没有轨迹"),
+                        .child("这个对话还没有消息"),
                 )
                 .child(div().text_xs().text_color(theme.text_muted()).child(
-                    "轨迹存在消息表里（思考 / 工具调用 / 模型收到的输入），\
-                     发出第一条提问之后就能在这里回放。",
+                    "你问的、Agent 答的、工具返回的都会逐条列在这里，\
+                     发出第一条提问之后就能回放。",
                 ))
                 .into_any_element();
         }
 
-        let current = pick_context_turn(context_turn, &(0..rounds.len()).collect::<Vec<_>>())
-            .unwrap_or(rounds.len() - 1);
-        let round = &rounds[current];
-        let prev = current.checked_sub(1);
-        let next = (current + 1 < rounds.len()).then_some(current + 1);
+        let open = self
+            .chat()
+            .map(|chat| chat.context_open.clone())
+            .unwrap_or_default();
 
         v_flex()
             .flex_1()
@@ -6410,50 +6418,9 @@ impl WorkspaceView {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "第 {} / {} 轮 · {} 次工具调用",
-                                current + 1,
-                                rounds.len(),
-                                round.tool_calls
-                            )),
+                            .child(format!("{} 条消息 · 点一行展开", entries.len())),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_xs()
-                            .child(format!("问：{}", round.question)),
-                    )
-                    .child(
-                        Button::new("chat-context-prev")
-                            .xsmall()
-                            .outline()
-                            .label("←")
-                            .disabled(prev.is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(chat) = this.chat_mut()
-                                    && let Some(ix) = prev
-                                {
-                                    chat.context_turn = Some(ix);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("chat-context-next")
-                            .xsmall()
-                            .outline()
-                            .label("→")
-                            .disabled(next.is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(chat) = this.chat_mut()
-                                    && let Some(ix) = next
-                                {
-                                    chat.context_turn = Some(ix);
-                                }
-                                cx.notify();
-                            })),
-                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new("chat-context-back")
                             .xsmall()
@@ -6473,7 +6440,91 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(trace_timeline(self, current, round, theme, &math_color)),
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .children(entries.iter().map(|entry| {
+                                let is_open = open.contains(&entry.key);
+                                let key = entry.key.clone();
+                                let (markdown, images) = self.chat_markdown(
+                                    &format!("ctx-{}", entry.key),
+                                    &entry.body,
+                                    entry.with_math,
+                                    &math_color,
+                                );
+                                let mut block = v_flex()
+                                    .w_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            // `on_click` 挂在 stateful 元素上，先给 id。
+                                            .id(SharedString::from(format!(
+                                                "ctx-row-{}",
+                                                entry.key
+                                            )))
+                                            .w_full()
+                                            .gap_2()
+                                            .items_center()
+                                            .px_2()
+                                            .py_1()
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(theme.surface_hover()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted())
+                                                    .child(if is_open { "▾" } else { "▸" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(theme.foreground)
+                                                    .child(entry.label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(entry.preview.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted())
+                                                    .child(entry.at.clone()),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_context(&key, cx);
+                                            })),
+                                    );
+                                if is_open {
+                                    block = block.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ctx-body-{}",
+                                                entry.key
+                                            )))
+                                            .px_2()
+                                            .pb_2()
+                                            .max_h(px(480.))
+                                            .overflow_y_scroll()
+                                            .child(chat_markdown_element(
+                                                format!("ctx-md-{}", entry.key),
+                                                markdown,
+                                                images,
+                                            )),
+                                    );
+                                }
+                                block.into_any_element()
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -6506,7 +6557,7 @@ impl WorkspaceView {
         let messages = chat.messages.clone();
         let asking = chat.asking;
         let pane = chat.pane;
-        let context_turn = chat.context_turn;
+
         // 流式块：只在等回答时出现（数据在内存里，库里只有已完成的"条"）。
         let math_color = color_hex(theme.foreground);
         let live_key = format!("live-{}", self.active_chat.clone().unwrap_or_default());
@@ -6564,7 +6615,6 @@ impl WorkspaceView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(chat) = this.chat_mut() {
                                     chat.pane = ChatPane::Context;
-                                    chat.context_turn = None;
                                 }
                                 cx.notify();
                             })),
@@ -6821,7 +6871,7 @@ impl WorkspaceView {
                 )
             })
             .when(pane == ChatPane::Context, |this| {
-                this.child(self.chat_context_view(context_turn, &theme, cx))
+                this.child(self.chat_context_view(&theme, cx))
             })
             .into_any_element()
     }
@@ -8162,41 +8212,6 @@ fn candidate_badge(
     }
 }
 
-/// 上下文视图该显示哪一轮：请求的那一轮有效就用它，否则用最近一轮。
-fn pick_context_turn(requested: Option<usize>, turns: &[usize]) -> Option<usize> {
-    match requested {
-        Some(ix) if turns.contains(&ix) => Some(ix),
-        _ => turns.last().copied(),
-    }
-}
-
-/// 轨迹里的一步。
-enum TraceStep {
-    /// 系统提示（一次 LLM 交互的第一段）。
-    System(String),
-    /// 这次请求里带着的历史轮次。
-    History(&'static str, String),
-    /// 模型真正收到的输入（含【来源】）。
-    Input(String),
-    /// 模型的思考。
-    Thinking(String),
-    /// 一次工具调用：名称、参数、返回。
-    Tool {
-        name: String,
-        arguments: String,
-        result: String,
-    },
-    /// 最终回答。
-    Answer(String),
-}
-
-/// 一轮：提问 + 它的步骤。
-struct TraceRound {
-    question: String,
-    tool_calls: usize,
-    steps: Vec<TraceStep>,
-}
-
 /// 把库里一个会话的消息分组为「一轮一块」。
 ///
 /// 分组规则：遇到 `user` 开始新的一轮；`input`（模型收到的输入）、`assistant`、
@@ -8224,6 +8239,137 @@ fn process_counts(steps: &[ProcessStep]) -> (usize, usize) {
         .filter(|step| matches!(step, ProcessStep::Thinking(_)))
         .count();
     (thoughts, steps.len() - thoughts)
+}
+
+/// 上下文视图里的一块：**库里真实的一条 message**。
+///
+/// `request` 行不进列表——它是"这次请求发了什么"的日志，每次都带着整段历史，
+/// 列出来就是成片重复；要看的是 message 记录本身。
+struct ContextEntry {
+    /// 消息 id（展开状态的 key）。
+    key: String,
+    /// 左侧标签：`你` / `Agent` / `工具返回 · WebSearch`。
+    label: String,
+    /// 收起时露出的那一行（≤60 字，单行）。
+    preview: String,
+    /// 展开后的正文（Markdown；记录类内容已经围栏）。
+    body: String,
+    /// 要不要跑公式（只有 Agent 的正文要）。
+    with_math: bool,
+    /// 本地时间 `HH:MM:SS`。
+    at: String,
+}
+
+/// 一段文字的预览：第一行非空内容，最多 60 字。
+fn preview_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    // `truncate` 会把省略号算在返回值里，所以留一格给它。
+    truncate(line, 59)
+}
+
+fn hhmmss(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.with_timezone(&chrono::Local)
+        .format("%H:%M:%S")
+        .to_string()
+}
+
+/// 把库里的消息排成上下文的块。纯函数，便于直接喂记录测。
+///
+/// 只保留真的和模型交换过的 message：`user` / `assistant` / `tool`（旧库的
+/// `input` 行当成"模型收到的输入"）。`request` 与 `system` 行跳过（见 `ContextEntry`）。
+fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<ContextEntry> {
+    let mut entries = Vec::new();
+    for m in messages {
+        let at = hhmmss(m.created_at);
+        match m.role.as_str() {
+            "user" => entries.push(ContextEntry {
+                key: m.id.clone(),
+                label: "你".into(),
+                preview: preview_line(&m.content),
+                body: m.content.clone(),
+                with_math: false,
+                at,
+            }),
+            "assistant" => {
+                let reasoning = m
+                    .reasoning
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty());
+                let calls: Vec<llm::ToolCall> = m
+                    .tool_calls_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .unwrap_or_default();
+                let mut body = String::new();
+                if let Some(reasoning) = reasoning {
+                    body.push_str(&fenced_markdown(reasoning));
+                    body.push_str("\n\n");
+                }
+                for call in &calls {
+                    body.push_str(&fenced_markdown(&format!(
+                        "{}\n参数：{}",
+                        call.name, call.arguments
+                    )));
+                    body.push_str("\n\n");
+                }
+                if !m.content.trim().is_empty() {
+                    body.push_str(&m.content);
+                }
+                let mut label = String::from("Agent");
+                if let Some(reasoning) = reasoning {
+                    label.push_str(&format!(" · 思考 {} 字", reasoning.chars().count()));
+                }
+                if !calls.is_empty() {
+                    label.push_str(&format!(" · {} 次工具", calls.len()));
+                }
+                let preview = if !m.content.trim().is_empty() {
+                    preview_line(&m.content)
+                } else if let Some(reasoning) = reasoning {
+                    preview_line(reasoning)
+                } else {
+                    calls
+                        .first()
+                        .map(|call| call.name.clone())
+                        .unwrap_or_else(|| "（空回合）".into())
+                };
+                entries.push(ContextEntry {
+                    key: m.id.clone(),
+                    label,
+                    preview,
+                    body,
+                    // 只有正文（回答）可能带公式；纯思考/工具回合没有正文可排。
+                    with_math: !m.content.trim().is_empty(),
+                    at,
+                });
+            }
+            "tool" => {
+                let name = m.tool_name.clone().unwrap_or_else(|| "工具".into());
+                entries.push(ContextEntry {
+                    key: m.id.clone(),
+                    label: format!("工具返回 · {name}"),
+                    preview: preview_line(&m.content),
+                    body: fenced_markdown(&m.content),
+                    with_math: false,
+                    at,
+                });
+            }
+            "input" => entries.push(ContextEntry {
+                key: m.id.clone(),
+                label: "输入 · 模型收到的".into(),
+                preview: preview_line(&m.content),
+                body: fenced_markdown(&m.content),
+                with_math: false,
+                at,
+            }),
+            // `request`（请求 payload）与 `system` 不是 message 记录本身。
+            _ => {}
+        }
+    }
+    entries
 }
 
 /// 把一段文本**原样**放进 Markdown 代码块：不跑 markdown 语法，也不跑公式。
@@ -8268,27 +8414,6 @@ fn process_title(steps: &[ProcessStep], collapsed: bool) -> String {
             ..
         }) => format!("过程 · 调用 {name} · {status}"),
         _ => format!("过程 · {thoughts} 段思考 · {tools} 次工具"),
-    }
-}
-
-/// 上下文里一步的正文备成 Markdown：`(markdown, 要不要跑公式)`。
-///
-/// 思考、模型收到的输入、工具调用的参数与返回都要**原样**（D2/D7）：
-/// 它们是记录，不是给人排版的文章。只有系统提示、历史与最终回答按 markdown 走。
-fn trace_body_markdown(step: &TraceStep) -> (String, bool) {
-    match step {
-        TraceStep::System(text) | TraceStep::History(_, text) => (text.clone(), true),
-        TraceStep::Answer(text) => (text.clone(), true),
-        TraceStep::Thinking(text) => (fenced_markdown(text), false),
-        TraceStep::Input(text) => (fenced_markdown(text), false),
-        TraceStep::Tool {
-            name,
-            arguments,
-            result,
-        } => (
-            fenced_markdown(&format!("{name}\n参数：{arguments}\n返回：{result}")),
-            false,
-        ),
     }
 }
 
@@ -8374,187 +8499,6 @@ fn tool_status_label(status: &ToolCallStatus) -> &'static str {
         ToolCallStatus::AwaitingApproval { .. } => "等待审批",
         ToolCallStatus::Pending => "排队",
     }
-}
-
-fn chat_rounds(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> Vec<TraceRound> {
-    let mut rounds: Vec<TraceRound> = Vec::new();
-    // 请求（以及旧版的 system/input 行）写在提问**之前**，属于下一轮。
-    let mut pending: Vec<TraceStep> = Vec::new();
-    for msg in messages {
-        if msg.role == "request" {
-            pending = steps_from_request(&msg.content);
-            continue;
-        }
-        if msg.role == "system" {
-            pending.push(TraceStep::System(msg.content.clone()));
-            continue;
-        }
-        if msg.role == "input" {
-            // 旧版写法：input 行在提问**之后**。
-            match rounds.last_mut() {
-                Some(round) => round.steps.push(TraceStep::Input(msg.content.clone())),
-                None => pending.push(TraceStep::Input(msg.content.clone())),
-            }
-            continue;
-        }
-        if msg.role == "user" {
-            let steps = std::mem::take(&mut pending);
-            rounds.push(TraceRound {
-                question: truncate(&msg.content, 60),
-                tool_calls: 0,
-                steps,
-            });
-            continue;
-        }
-        let Some(round) = rounds.last_mut() else {
-            continue;
-        };
-        match msg.role.as_str() {
-            "input" => round.steps.push(TraceStep::Input(msg.content.clone())),
-            "assistant" => {
-                if let Some(reasoning) = msg.reasoning.as_deref()
-                    && !reasoning.trim().is_empty()
-                {
-                    round.steps.push(TraceStep::Thinking(reasoning.to_string()));
-                }
-                let calls: Vec<llm::ToolCall> = msg
-                    .tool_calls_json
-                    .as_deref()
-                    .and_then(|json| serde_json::from_str(json).ok())
-                    .unwrap_or_default();
-                if calls.is_empty() {
-                    if !msg.content.trim().is_empty() {
-                        round.steps.push(TraceStep::Answer(msg.content.clone()));
-                    }
-                    continue;
-                }
-                for call in calls {
-                    round.tool_calls += 1;
-                    let result = messages
-                        .iter()
-                        .find(|m| {
-                            m.role == "tool" && m.tool_call_id.as_deref() == Some(call.id.as_str())
-                        })
-                        .map(|m| m.content.clone())
-                        .unwrap_or_else(|| "（没有返回）".to_string());
-                    round.steps.push(TraceStep::Tool {
-                        name: call.name.clone(),
-                        arguments: call.arguments.clone(),
-                        result,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    rounds
-}
-
-/// 把「整份请求」的 JSON 拆成可读的步骤。
-///
-/// 请求里的消息是平的一段：system → 历史轮次 → 本次提问。这里按角色标出来，
-/// 最后一条 user 才是"这次真正问的"（它带着【来源】），前面的是历史。
-fn steps_from_request(json: &str) -> Vec<TraceStep> {
-    let messages: Vec<llm::Message> = serde_json::from_str(json).unwrap_or_default();
-    let last_user = messages.iter().rposition(|m| m.role == llm::Role::User);
-    let mut steps = Vec::new();
-    for (ix, msg) in messages.iter().enumerate() {
-        let Some(content) = msg.content.as_deref() else {
-            continue;
-        };
-        match msg.role {
-            llm::Role::System => steps.push(TraceStep::System(content.to_string())),
-            llm::Role::User if Some(ix) == last_user => {
-                steps.push(TraceStep::Input(content.to_string()))
-            }
-            llm::Role::User => steps.push(TraceStep::History("历史 · 你", content.to_string())),
-            llm::Role::Assistant => {
-                steps.push(TraceStep::History("历史 · Agent", content.to_string()))
-            }
-            llm::Role::Tool => {}
-        }
-    }
-    steps
-}
-
-/// 一轮的轨迹时间线：左侧一条竖线，每一步一个点。
-///
-/// 正文用 `TextView::markdown(...).selectable(true)`：上下文是"想把某段复制出来
-/// 核对"的地方，裸 `div` 一个字都选不中。思考/输入/工具步骤先被 `fenced_markdown`
-/// 围成代码块——原样、可选，也不会被 markdown 或公式误排。
-fn trace_timeline(
-    view: &WorkspaceView,
-    round_index: usize,
-    round: &TraceRound,
-    theme: &gpui_kit::component::Theme,
-    math_color: &str,
-) -> AnyElement {
-    const CAP: usize = 4000;
-    let mut column = v_flex()
-        .w_full()
-        .gap_2()
-        .pl_3()
-        .border_l_1()
-        .border_color(theme.border);
-
-    for (ix, step) in round.steps.iter().enumerate() {
-        let label = match step {
-            TraceStep::System(_) => "系统提示",
-            TraceStep::History(who, _) => *who,
-            TraceStep::Input(_) => "输入 · 模型收到的",
-            TraceStep::Thinking(_) => "思考",
-            TraceStep::Tool { .. } => "工具调用",
-            TraceStep::Answer(_) => "回答",
-        };
-        let (body, with_math) = trace_body_markdown(step);
-        let (body, cut) = if body.chars().count() > CAP {
-            (truncate(&body, CAP), true)
-        } else {
-            (body, false)
-        };
-        // 缓存 key 用**轮次下标**，不能用提问文本：两轮的前 24 字可能一模一样，
-        // 那样后一轮会读到前一轮缓存好的 markdown。
-        let (markdown, images) = view.chat_markdown(
-            &format!("trace-{round_index}-{ix}"),
-            &body,
-            with_math,
-            math_color,
-        );
-        let mut block = v_flex()
-            .w_full()
-            .gap_0p5()
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .font_semibold()
-                    .text_color(theme.text_muted())
-                    .child(label),
-            )
-            .child(chat_markdown_element(
-                format!("trace-md-{ix}"),
-                markdown,
-                images,
-            ));
-        if cut {
-            block = block.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(format!("（已截断到 {CAP} 字）")),
-            );
-        }
-        column = column.child(block);
-    }
-
-    if round.steps.is_empty() {
-        column = column.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("这一轮没有留下过程记录"),
-        );
-    }
-    column.into_any_element()
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -9838,26 +9782,183 @@ mod ui_tests {
             fenced.starts_with("````\n"),
             "围栏要比正文里最长的反引号串更长：{fenced}"
         );
+    }
 
-        // 上下文里：思考/输入/工具一律走围栏且不跑公式；散文照常。
-        assert!(!trace_body_markdown(&TraceStep::Thinking("$$".into())).1);
+    /// 上下文一条 message 一块：`request` 行不进列表。
+    #[test]
+    fn context_entries_list_one_block_per_message() {
+        let record = |role: &str, content: &str, reasoning: Option<&str>, calls: Option<&str>| {
+            ueberneon_storage::store::ChatMessageRecord {
+                id: format!("msg-{role}-{}", content.len()),
+                role: role.to_string(),
+                content: content.to_string(),
+                citations_json: "[]".to_string(),
+                reasoning: reasoning.map(str::to_string),
+                tool_calls_json: calls.map(str::to_string),
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            }
+        };
+        let messages = vec![
+            record("request", "{}", None, None),
+            record("user", "向量空间是什么", None, None),
+            record(
+                "assistant",
+                "",
+                Some("先搜一下"),
+                Some(
+                    r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#,
+                ),
+            ),
+            record("tool", "3 条结果", None, None),
+            record("assistant", "向量空间是…", None, None),
+        ];
+        let entries = context_entries(&messages);
+        let labels: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "你",
+                "Agent · 思考 4 字 · 1 次工具",
+                "工具返回 · 工具",
+                "Agent"
+            ],
+            "request 不进列表，其余一条一块"
+        );
+        assert_eq!(entries[0].preview, "向量空间是什么");
         assert!(
-            trace_body_markdown(&TraceStep::Input("{}".into()))
-                .0
+            entries[1].body.starts_with("```"),
+            "思考与工具参数要围栏：{}",
+            entries[1].body
+        );
+    }
+
+    /// 预览只露一行、最多 60 字。
+    #[test]
+    fn context_entries_preview_is_one_short_line() {
+        let long = format!("第一行\n{}", "很长的正文".repeat(40));
+        let messages = vec![ueberneon_storage::store::ChatMessageRecord {
+            id: "msg-1".into(),
+            role: "user".into(),
+            content: long,
+            citations_json: "[]".into(),
+            reasoning: None,
+            tool_calls_json: None,
+            tool_call_id: None,
+            tool_name: None,
+            created_at: chrono::Utc::now(),
+        }];
+        let entries = context_entries(&messages);
+        assert_eq!(entries[0].preview, "第一行");
+        let one_line = entries[0].preview.clone();
+        assert!(!one_line.contains('\n'), "预览不能带换行");
+
+        let wide = "宽".repeat(200);
+        assert!(preview_line(&wide).chars().count() <= 60);
+    }
+
+    /// 记录类内容围栏且不跑公式；回答正文才跑公式。
+    #[test]
+    fn context_entries_fence_records_and_keep_answers_rich() {
+        let messages = vec![
+            ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-a".into(),
+                role: "assistant".into(),
+                content: String::new(),
+                citations_json: "[]".into(),
+                reasoning: Some("先写 $$ 再说".into()),
+                tool_calls_json: None,
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            },
+            ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-b".into(),
+                role: "tool".into(),
+                content: "{\"hits\": 3}".into(),
+                citations_json: "[]".into(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: Some("c1".into()),
+                tool_name: Some("WebSearch".into()),
+                created_at: chrono::Utc::now(),
+            },
+            ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-c".into(),
+                role: "assistant".into(),
+                content: "答案是 $x^2$".into(),
+                citations_json: "[]".into(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            },
+        ];
+        let entries = context_entries(&messages);
+        assert!(entries[0].body.starts_with("```"), "思考要围栏");
+        assert!(!entries[0].with_math, "思考不跑公式");
+        assert!(entries[1].body.starts_with("```"), "工具返回要围栏");
+        assert!(!entries[1].with_math, "工具返回不跑公式");
+        assert_eq!(entries[2].body, "答案是 $x^2$", "回答正文不围栏");
+        assert!(entries[2].with_math, "回答里的公式要渲染");
+
+        // 旧库的 input 行也算一条 message。
+        assert!(
+            context_entries(&[ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-d".into(),
+                role: "input".into(),
+                content: "发给模型的那段".into(),
+                citations_json: "[]".into(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            }])[0]
+                .body
                 .starts_with("```")
         );
-        assert!(
-            trace_body_markdown(&TraceStep::Tool {
-                name: "WebSearch".into(),
-                arguments: "{}".into(),
-                result: "[]".into(),
+    }
+
+    /// 上下文默认全收起；点一行展开、再点收起，两种状态都要能画。
+    #[test]
+    fn context_rows_are_collapsed_until_clicked() {
+        let (mut cx, handle, dir) = ui("chat-context-rows");
+        let mut first_id = String::new();
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&session, "问", cx));
+                let store = view.material.store_arc();
+                store.append_message(&session, "user", "问", None).unwrap();
+                store
+                    .append_message(&session, "assistant", "答", None)
+                    .unwrap();
+                view.reload_chat(&session);
+                if let Some(chat) = view.chat_mut() {
+                    chat.pane = ChatPane::Context;
+                }
+                first_id = view.session_messages(&session)[0].id.clone();
+                assert!(view.chat().unwrap().context_open.is_empty(), "默认全收起");
             })
-            .0
-            .starts_with("```")
-        );
-        let (answer, with_math) = trace_body_markdown(&TraceStep::Answer("答案 $x$".into()));
-        assert_eq!(answer, "答案 $x$", "回答不围栏");
-        assert!(with_math, "回答里的公式还是要渲染");
+            .unwrap();
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.toggle_context(&first_id, cx);
+                assert!(view.chat().unwrap().context_open.contains(&first_id));
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.toggle_context(&first_id, cx);
+                assert!(!view.chat().unwrap().context_open.contains(&first_id));
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 过程块标题：收起说数量，展开说正在干什么。
@@ -10002,83 +10103,6 @@ mod ui_tests {
     /// 轨迹分组：一轮一块，工具结果按 `tool_call_id` 配回它那次调用。
     ///
     /// 纯函数：喂几条库里形状的记录，验分组与配对——这是「读库的轨迹」最容易被
-    /// 做错的地方（消息是平的，轮次是推导出来的）。
-    #[test]
-    fn chat_rounds_group_flat_messages_into_turns() {
-        let record = |role: &str, content: &str, tool_call_id: Option<&str>| {
-            ueberneon_storage::store::ChatMessageRecord {
-                id: String::new(),
-                role: role.to_string(),
-                content: content.to_string(),
-                citations_json: "[]".to_string(),
-                reasoning: None,
-                tool_calls_json: None,
-                tool_call_id: tool_call_id.map(str::to_string),
-                tool_name: None,
-                created_at: chrono::Utc::now(),
-            }
-        };
-        // 一次请求：system + 一条历史 + 这次带来源的提问。
-        let request = serde_json::to_string(&vec![
-            llm::Message {
-                role: llm::Role::System,
-                content: Some("你是学习助手".into()),
-                ..Default::default()
-            },
-            llm::Message {
-                role: llm::Role::User,
-                content: Some("上一轮的提问".into()),
-                ..Default::default()
-            },
-            llm::Message {
-                role: llm::Role::Assistant,
-                content: Some("上一轮的回答".into()),
-                ..Default::default()
-            },
-            llm::Message {
-                role: llm::Role::User,
-                content: Some("【来源】…\n\n【问题】\n第一个问题".into()),
-                ..Default::default()
-            },
-        ])
-        .unwrap();
-        let mut call = record("assistant", "", None);
-        call.reasoning = Some("先搜一下".into());
-        call.tool_calls_json = Some(
-            r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#
-                .into(),
-        );
-        let messages = vec![
-            record("request", &request, None),
-            record("user", "第一个问题", None),
-            call,
-            record("tool", "3 条结果", Some("c1")),
-            record("assistant", "答案一", None),
-        ];
-
-        let rounds = chat_rounds(&messages);
-        assert_eq!(rounds.len(), 1, "一条提问 = 一轮");
-        assert_eq!(rounds[0].tool_calls, 1);
-        // 系统提示 → 历史 · 你 → 历史 · Agent → 提问（含来源）→ 思考 → 工具 → 回答
-        assert_eq!(rounds[0].steps.len(), 7, "{}", rounds[0].steps.len());
-        assert!(matches!(rounds[0].steps[0], TraceStep::System(_)));
-        assert!(matches!(rounds[0].steps[1], TraceStep::History(..)));
-        assert!(matches!(rounds[0].steps[3], TraceStep::Input(_)));
-        assert!(matches!(rounds[0].steps[4], TraceStep::Thinking(_)));
-        match &rounds[0].steps[5] {
-            TraceStep::Tool {
-                name,
-                arguments,
-                result,
-            } => {
-                assert_eq!(name, "WebSearch");
-                assert_eq!(arguments, "{}");
-                assert_eq!(result, "3 条结果", "工具返回要配回那次调用");
-            }
-            _ => panic!("第五块应当是工具调用"),
-        }
-        assert!(matches!(rounds[0].steps[6], TraceStep::Answer(_)));
-    }
 
     /// 上下文是**一个视图**：切过去看过程，对话就不再渲染。
     #[test]
@@ -10100,19 +10124,6 @@ mod ui_tests {
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 上下文视图默认看最近一轮；请求的那一轮不存在（比如老对话被裁剪）时也退回最近一轮。
-    #[test]
-    fn the_context_pane_defaults_to_the_latest_turn() {
-        assert_eq!(pick_context_turn(None, &[1, 4, 7]), Some(7));
-        assert_eq!(pick_context_turn(Some(4), &[1, 4, 7]), Some(4));
-        assert_eq!(
-            pick_context_turn(Some(9), &[1, 4, 7]),
-            Some(7),
-            "无效下标退回最近"
-        );
-        assert_eq!(pick_context_turn(None, &[]), None);
     }
 
     /// 对话页签不该把「列表第一份材料」当成上下文。
