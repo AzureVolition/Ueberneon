@@ -493,7 +493,7 @@ pub fn cited_sources(answer: &str, sources: &[ContextSource]) -> Vec<ContextSour
 /// 从一轮的消息里派生引用。
 ///
 /// 语义照老世界（`CiteBook`）：**引用就是一次 `CiteMaterial` 调用**，正文里不写
-/// 编号。顺序 = 调用顺序；同一块同一区间只留第一次（模型重说一遍不彡多出一个
+/// 编号。顺序 = 调用顺序；同一块同一区间只留第一次（模型重说一遍不会多出一个
 /// chip）；报错的调用不是引用（结果解析不了就跳过）。
 ///
 /// 它取代的不是「要不要引用」，而是「引用靠什么认」：正文里的 `[n]` 靠正则猜，
@@ -598,6 +598,14 @@ pub struct ChatReply {
     pub used_all_sources: usize,
 }
 
+/// 没有工具可用时，引用只能靠正文编号。
+///
+/// `CHAT_SYSTEM` 让模型「不要写编号、改调 CiteMaterial」——那条规则预设了工具在。
+/// 这条路上没有工具，两条规则并存的话模型会两边都不做，`cited_sources` 也就永远
+/// 解析不出东西。所以这里显式补一条，让「谁是引用」在两条路上都只有一个答案。
+const NO_TOOLS_CITATION_RULE: &str = "\
+本次没有工具可用：引用来源时在正文里用 [1][2] 标注编号，不要调用工具。";
+
 /// Ask the model, with context assembled from the store. No tools.
 ///
 /// 带工具的对话不走这里：桌面端用**老 agent 循环**（`ueberneon::state_agent`）驱动，
@@ -615,7 +623,7 @@ pub async fn ask(
         return Err(anyhow!("问题是空的"));
     }
     let sources = build_context(&store, knowledge.as_ref(), question, focus, options)?;
-    let request = build_chat_request(question, &sources, history, 2000);
+    let request = with_no_tools_rule(build_chat_request(question, &sources, history, 2000));
     let answer = complete(provider.as_ref(), &request).await?;
     let used_all_sources = sources.len();
     let cited = cited_sources(&answer, &sources);
@@ -625,6 +633,17 @@ pub async fn ask(
         cited,
         used_all_sources,
     })
+}
+
+/// 给「没有工具」的请求补上引用规则（system 是第 0 条）。
+fn with_no_tools_rule(mut request: llm::Request) -> llm::Request {
+    if let Some(system) = request.messages.first_mut()
+        && let Some(content) = system.content.as_mut()
+    {
+        content.push_str("\n\n");
+        content.push_str(NO_TOOLS_CITATION_RULE);
+    }
+    request
 }
 
 async fn complete(provider: &dyn llm::Provider, request: &llm::Request) -> Result<String> {
@@ -863,6 +882,32 @@ mod tests {
             1,
             "同一块同一区间重说一遍不该多出一个 chip"
         );
+    }
+
+    #[test]
+    fn a_no_tools_request_says_how_citations_work_there() {
+        let request = with_no_tools_rule(build_chat_request("什么是特征值？", &[], &[], 100));
+        let system = request.messages[0].content.as_deref().unwrap();
+        assert!(
+            system.contains("[1][2]"),
+            "没有工具时引用只能靠正文编号：{system}"
+        );
+        assert!(system.contains("没有工具可用"), "{system}");
+    }
+
+    #[test]
+    fn a_stored_citation_without_a_span_still_reads_back() {
+        // 老数据（这次改动之前写进 `citations_json` 的行）没有 `span`：
+        // serde(default) 必须让它照样读得回来，否则历史对话的 chip 会整片消失。
+        let legacy = r#"[{"index":1,"kind":"material_page","title":"第 125 页",
+            "snippet":"定义：A v = λ v","material_id":"m1","page":125,"concept_id":null}]"#;
+        let sources: Vec<ContextSource> = serde_json::from_str(legacy).expect("老 JSON 要能读");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].page, Some(125));
+        assert!(sources[0].span.is_none(), "老数据没有精确位置，只能跳到页");
+        // 写回去也是老形状 + span: null，不引入第二个字段名。
+        let round = serde_json::to_string(&sources).unwrap();
+        assert!(round.contains("\"span\":null"), "{round}");
     }
 
     #[test]

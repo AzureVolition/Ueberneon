@@ -12,7 +12,7 @@
 //!                                            Running<Streaming> → …
 //! ```
 //!
-//! 这一层只做三件事：把材料/知识上下文摆进 `messages`、把网络工具注册进
+//! 这一层只做三件事：把材料/知识上下文摆进 `messages`、把工具注册进
 //! `Registry`、把状态机推到 `Done` 并取出最后那段回答。**审批、事件、取消、
 //! 工具结果回灌、轮数控制全在老的 `running.rs` 里**，这里不重写。
 //!
@@ -23,10 +23,14 @@
 //! 工具集（`AGENTS.md` §2.1）：
 //!
 //! - `WebSearch` —— 只读，搜一次给回标题/URL/摘要；
-//! - `WebFetch` —— 只读，抓一页转成文本（老工具，带 SSRF 防护）。
+//! - `WebFetch` —— 只读，抓一页转成文本（老工具，带 SSRF 防护）；
+//! - `ReadMaterial` —— 只读，读材料的一页（附解析覆盖度，不触发 OCR）；
+//! - `SearchMaterial` —— 只读，在材料里搜关键词并给出块内字符区间；
+//! - `CiteMaterial` —— 只读，记录引用（块 + 区间 + 行矩形）。
 //!
-//! 两个都不写正式知识，所以不需要审批：`ApprovalGate` 用 `UserApprovalGate`，
-//! 只读工具直接放行。
+//! 五个都不写正式知识，所以不需要审批：`ApprovalGate` 用 `UserApprovalGate`，
+//! 只读工具直接放行。引用由 `CiteMaterial` 的调用记录决定（`chat::citations_from_messages`），
+//! 正文里不再要求编号。
 
 use std::path::PathBuf;
 use std::sync::Arc;

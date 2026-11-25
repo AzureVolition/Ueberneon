@@ -29,14 +29,14 @@ worktree：`.worktrees/material-tools`
 | S3 | `agent-loop` 不依赖 storage / domain / material | `crates/agent-loop/Cargo.toml`（依赖只有 llm / providers / reqwest / …） |
 | S4 | `ToolContext` 里没有 Store，工具拿不到材料 | `crates/agent-loop/src/agent/mod.rs:261`–`:276` |
 | S5 | `crates/agent` 已依赖 storage / domain / material，但**没有** agent-loop 依赖 | `crates/agent/Cargo.toml` |
-| S6 | PDF 是 Level 1 抽取：**一页一个块**，段落切分被明确推迟 | `crates/material/src/lib.rs:505`–`:511` |
+| S6 | PDF 是 Level 1 抽取：**一页一个块**，段落切分被明确推迟 | `crates/material/src/lib.rs:649`–`:655` |
 | S7 | 行几何随块落进 locator（导入期） | `crates/material/src/lib.rs:548`、`:552`；`LineBox{rect,text}` 见 `:92`–`:97` |
 | S8 | 空页也建块，`content` 为 `NULL`；扫描页导入时就有告警 | `crates/material/src/lib.rs:544`、`:551`、`:562` |
 | S9 | `page_text` 是「一页文本」的唯一入口，但**有副作用**：没有文字层就调 OCR provider 并回填页块 | `crates/material/src/page_text.rs:1`–`:9`；`crates/material/src/lib.rs:722`–`:760` |
 | S10 | 回填只填 `content` 为空的块，绝不覆盖文字层 | `crates/material/src/lib.rs:683`–`:708` |
 | S11 | 块查询与搜索 API 现成：`blocks_in_page` / `search_block_hits_in` | `crates/storage/src/store.rs:2269`、`:2844` |
 | S12 | 检索是 FTS5 trigram + LIKE 回落，两字中文只能走 LIKE | `crates/storage/src/store.rs:2834`–`:2869`；`migrations/0003_sections_and_fts.sql:14`–`:18` |
-| S13 | `BlockHit` 没有 offset，只有带 `[` `]` 的片段 | `crates/storage/src/store.rs:2666`–`:2679` |
+| S13 | `BlockHit` 没有 offset，只有带 `[` `]` 的片段 | `crates/storage/src/store.rs:2742`–`:2755` |
 | S14 | 现在的引用＝正文里的 `[n]`：解析成 `reply.cited` → 落成 message 的 `citations_json` → 渲染成 chip | `crates/agent/src/chat.rs:454`–`:465`；`apps/desktop/src/app/agent_loop.rs:3824`–`:3827`；`apps/desktop/src/app/mod.rs:6773`–`:6820` |
 | S15 | chip 点击只跳页，没有高亮 | `apps/desktop/src/app/mod.rs:3949`–`:3954` |
 | S16 | 精确高亮的现成结构：`HitHighlight{material_id, page, rects}`（pt、原点左上） | `apps/desktop/src/app/mod.rs:509`–`:515`；用它的地方 `:4019`–`:4045` |
@@ -45,7 +45,7 @@ worktree：`.worktrees/material-tools`
 | S19 | 老世界引用＝**一次工具调用**：`CiteBook` 校验后返回 `{page, quote, rects}`，正文里没有 `[n]` | `src/tools/internal/cite_book.rs:52`–`:86`；`src/quote_locator.rs:90`–`:110`；`src/book_chat.rs:23`；`src/ui/components/chat_panel.rs:301`–`:345` |
 | S20 | 老世界 id 的来源是搜索结果行尾的 `[start-end]` | `src/tools/internal/read_book.rs:243`–`:245`、`:357`–`:376` |
 | S21 | 老世界的两处不一致：提示里承诺的 `start`/`end` 参数不存在（`start_id/end_id` 是必填 u32）；选区是纯文本、不含 id | `src/book_chat.rs:23` vs `src/tools/internal/cite_book.rs:23`–`:42`；`src/book_chat.rs:63` |
-| S22 | 老世界越界是静默 clamp 的 | `src/quote_locator.rs:56`–`:57` |
+| S22 | 老世界越界是静默 clamp 的 | `src/quote_locator.rs:50`–`:51` |
 | S23 | 一轮跑完后可以从 `core.messages` 里读出工具调用与结果（`tool_calls` / `tool_call_id` / `tool_name`） | `src/llm/src/provider.rs:27`–`:46` |
 | S24 | `capabilities.md` 里**没有**「Agent 读材料」这一行；最近的是网页获取 | `docs/capabilities.md:77` |
 
@@ -97,9 +97,9 @@ grilling 期间定下的，逐条可追溯。
 ### 4.1 `ReadMaterial`
 
 ```
-material_id  : String   // id 或标题；歧义报错并列候选
-page         : u32      // 1-based
-max_chars    : usize    // 默认 6000
+material   : String   // id 或标题；歧义（含同名）报错并列候选
+page       : u32      // 1-based
+max_chars  : usize    // 默认 6000
 ```
 
 返回（文本）：
@@ -116,23 +116,26 @@ max_chars    : usize    // 默认 6000
 ### 4.2 `SearchMaterial`
 
 ```
-material_id  : String
-query        : String
-max_results  : usize    // 默认 40
-max_chars    : usize    // 默认 6000
+material   : String
+query      : String
+max_results: usize    // 默认 40
+max_chars  : usize    // 默认 6000
 ```
 
-返回每条：`[block: …] 第 42 页 [120-148]:` + 命中上下文（`[` `]` 标出命中）。
+返回每条：`[block: …] #1 第 42 页 [120-148]` + 命中上下文（`[` `]` 标出命中）。
 `[120-148]` 就是可以直接拷进 `CiteMaterial` 的字符区间——模型判「引哪一段」，不负责数。
+
+同一个词在一页里出现多次时**全部列出**（每块最多 5 处，并注明「本块内 N 处，按出现顺序」）：
+只报第一处等于替模型指了另一个地方。
 
 ### 4.3 `CiteMaterial`
 
 ```
-material_id  : String
-block_id     : String
-start        : usize    // 含
-end          : usize    // 不含；start < end
-quote        : Option<String>
+material   : String
+block_id   : String
+start      : usize    // 含
+end        : usize    // 不含；start < end
+quote      : Option<String>
 ```
 
 校验顺序（任一失败即报错，不 clamp）：
@@ -187,7 +190,7 @@ cargo check -p ueberneon
 | 测什么 | 形状 |
 |---|---|
 | 区间对齐 | 正文里有空行/行尾空格/中文紧排时，`map_span_to_lines` 仍落到正确行 |
-| 越界 | `start >= end`、`end` 超长、落在多字节字符中间 → 报错 |
+| 越界 | `start >= end`、`end` 超长 → 报错（字符下标下不存在「落在字符中间」；换成字节下标才会有） |
 | 无行几何 | locator 没有 lines → 报错文案含「重新扫描」 |
 | `NULL ≠ 空串` | `content IS NULL` 的页读出来是「没有文字层」，不是空字符串 |
 | 歧义标题 | 两个材料同前缀 → 报错并列候选，不选第一个 |
@@ -224,6 +227,12 @@ cargo check -p ueberneon
 | 4 | 未提 | 新增 `ueberneon_material::find_span`（命中片段 → 字符区间） | 检索只给片段，模型要的是区间；把它做成纯函数，能单独测 |
 | 5 | 未提 | 新增 `Store::material_coverage` | 覆盖度要一次 SQL 答完（页块数 / 有正文页数 / 最近 run 状态），不能把 800 页的正文全拉进内存 |
 | 6 | 未提 | `tool_names()` 改成接收 `Arc<Store>`；测试改名 `the_conversation_registers_web_and_material_tools_only` | 材料工具需要库；能力表的证据必须指向真实存在的测试名 |
+| 7 | `SearchMaterial` 报第一处命中 | `find_spans` 报**全部**出现位置（每块最多 5 处） | 双轴审查 P1：同一个词出现两次时只报第一处＝指错地方 |
+| 8 | `resolve_material` 精确标题唯一 | 精确标题也走歧义检查（`materials` 没有唯一标题约束，0009 只覆盖 concepts） | 审查 P2：同名会被静默取第一份 |
+| 9 | `material_coverage` 按材料聚合 | 只聚合**当前版本**的页块 | 审查 P2：两版都解析过时「待 OCR」会被抹成 0 |
+| 10 | 未提 | `chat::ask` 补一条 `NO_TOOLS_CITATION_RULE` | 审查 P2：无工具路径上 `CHAT_SYSTEM` 叫模型别写编号，可那里没有 `CiteMaterial` 可调，`cited` 会永远为空 |
+| 11 | 未提 | 引用结果多带 `title`；`ReadMaterial` 先查 `page_count`；同块同区间去重 | 契约外的实现细节，补记以免下次当成 bug |
+| 12 | 未提 | 模块文档（`apps/desktop/src/app/agent_loop.rs:8`–`:31`）列出五个工具 | 审查 P2（硬）：文档仍写「两个网络工具」 |
 
 ## 11. 结论
 
@@ -235,8 +244,12 @@ cargo check -p ueberneon
 4. `feat(agent)` —— `citations_from_messages` + `ContextSource::span` + 提示词改写
 5. `feat(desktop)` —— 注册三个工具 + chip 高亮 + 能力表/GLOSSARY
 
-**测试**：`ueberneon-material` 30 通过、`ueberneon-storage` 91 通过、`ueberneon-agent` 88 通过、
+**测试**：`ueberneon-material` 33 通过、`ueberneon-storage` 91 通过、`ueberneon-agent` 93 通过、
 `ueberneon-desktop` 185 通过（含 `capabilities_evidence`、`docs_hygiene`）；`cargo check --workspace` 通过。
+
+**交付门**：`/skill:code-review`（Standards + Spec 双轴）已跑，报告在
+`docs/reviews/2026-11-25-material-tools.md`。它找出的 P1（搜索报第一处区间）与三个 P2
+（同名材料静默取第一份、覆盖度跨版本聚合、无工具路径引用规则冲突）已在本分支修掉并补了测试。
 
 **未做**：
 
