@@ -25,11 +25,12 @@ worktree：`.worktrees/ui-chat-tabs`
 | # | 问题 | 决定 | 理由 |
 |---|---|---|---|
 | D1 | 上下文怎么变可选 | 每一步的正文改用 `TextView::markdown(...).selectable(true)`，与对话同一套 | 仓库里唯一能选中复制的文本元素就是它；引第二个渲染器没有意义 |
-| D2 | 等宽步骤怎么处理 | 「输入原文」与「工具调用」包成 ``` 代码块 再喂给 markdown | 直接喂会被 markdown 重排（JSON 里的 `*` `_` 会被当成语法），代码块既保持原样又照样能选 |
+| D2 | 等宽步骤怎么处理 | 「输入原文」「工具调用」与 D7 的思考一样包成代码块再喂 markdown | 直接喂会被 markdown 重排（JSON 里的 `*` `_` 会被当成语法），代码块既保持原样又照样能选 |
 | D3 | 流式期间的思考 | **只留一行标题**，不再渲染思考正文：标题就是状态（`过程 · 思考中… 128 字` / `过程 · 调用 WebSearch · 运行中…`） | 用户明确要求；流式正文此时还是半截 markdown，铺出来既晃眼又难看 |
 | D4 | 流式期间的工具行 | 也只在标题里体现（当前那一步），完整清单等回答落地后点开过程块看 | 与 D3 一致：流式阶段只有"一行状态"，没有可读的长内容 |
 | D5 | 落地后的过程块 | 不变：默认收起，点开看按顺序的思考（markdown）与工具行 | 上一轮已经定过 |
 | D6 | 标题文案 | 抽一个 `process_title(steps, collapsed)`，流式与落地共用 | 两处各写一遍文案迟早不一致 |
+| D7 | 思考内容怎么渲染 | **当纯文本，用代码块围起来**（`fenced_markdown`），不跑 markdown 语法、不跑公式 | 模型爱在思考里写 `$$`、`*`、`- ` 这类草稿记号：被当语法渲染会误排，`$$` 还会触发公式子进程（截图里"没输出 latex 只输出 `$$` 就渲染"就是这一类）。代码块还有一个额外保险：`latex::split` 遇到围栏整段跳过（`crates/math/src/latex.rs:31`），等于双保险 |
 
 ## 3. 范围
 
@@ -86,6 +87,7 @@ cargo check -p ueberneon-desktop
 |---|---|
 | `tool_and_input_steps_render_as_code_blocks` | `Input` / `Tool` 的 markdown 以 ``` 开头且有闭合；`Thinking` / `Answer` 原样透传 |
 | `process_title_says_what_is_happening` | 只有思考且未收起 → 含「思考中」与字数；收起 → 「N 段思考 · M 次工具」；末步是工具 → 含工具名与状态 |
+| `fenced_markdown_neutralises_thinking_syntax` | 含 `$$` / `*` / ``` 的文本整段被围栏包住；围栏比正文里最长的反引号串更长（不会被提前闭合） |
 
 手动验证（用户）：`scripts/dev-desktop.sh` —— 上下文里拖选能复制；流式期间过程块只有一行、不再滚出思考原文。
 
