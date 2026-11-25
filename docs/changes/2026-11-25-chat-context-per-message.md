@@ -98,3 +98,30 @@ cargo check -p ueberneon-desktop
 
 - **只显示库里的 message 记录，不显示每次的 `request`**（D1 按此改）。
 - 时间是 D5b：显示 `HH:MM:SS`。
+
+## 9. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| 数据 | `ContextEntry { key, label, preview, body, with_math, at }`；`context_entries(messages)`（跳过 `request`/`system`，`input` 当一条）；`preview_line`（单行 ≤60 字）、`hhmmss` |
+| 视图 | `chat_context_view` 改成"头部（N 条消息 + 回到对话）+ 滚动列表"；每块一行 `▸ 标签 · 预览 · 时间`，点开 480 高内部滚动 |
+| 状态 | `ChatState.context_open: HashSet<String>` + `toggle_context`（默认全收起，不落偏好） |
+| 删除 | `chat_rounds` / `TraceRound` / `TraceStep` / `steps_from_request` / `trace_timeline` / `trace_body_markdown` / `pick_context_turn` / `ChatState.context_turn` 及两条只服务它们的测试 |
+| 文档 | `capabilities.md` 新增「上下文按 message 平铺」，并修掉「可选中复制」那行里已删除符号的引用 |
+
+**偏差**：
+
+1. **`with_math` 按"有没有正文"决定**，不是 agent 行一律 true：纯思考/工具回合没有正文可排，跑公式纯浪费。
+2. **`preview_line` 用 `truncate(line, 59)`**：`truncate` 把省略号算在长度里，写 60 会得到 61 字。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-desktop` → 173 passed（新 4 条：一条一块、预览单行、围栏与公式、默认收起点开能画）
+- `capabilities_evidence` / `docs_hygiene` 通过；`cargo check` 无 warning
+- 删掉的旧测试：`chat_rounds_group_flat_messages_into_turns`、`the_context_pane_defaults_to_the_latest_turn`（它们断言的是已下线的轮次视图）
+
+**仍未验证（只有人能做）**：平铺之后长会话的观感、展开 480 高度够不够、时间戳是否要看——所以能力表停在 `半通`。
+
+**未做**：列表虚拟化、按 role 过滤、"复制整条"按钮。
