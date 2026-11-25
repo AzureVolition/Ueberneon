@@ -49,6 +49,16 @@ use ueberneon_knowledge::KnowledgeService;
 /// 否则一次提问可能变成几十次搜索。
 pub const MAX_ROUNDS: u32 = 6;
 
+/// 流式期间的句柄：视图靠它边跑边看，也靠它停下来。
+///
+/// `segments` 是循环的增量（`Text` / `Reasoning` / `ToolCall`），只活在内存里；
+/// 库里只有已完成的"条"。这是老版本的取舍，保留。
+#[derive(Clone)]
+pub struct LiveHandles {
+    pub segments: Arc<std::sync::Mutex<Vec<ueberneon_agent_loop::model::StreamSegment>>>,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
 /// 把循环的历史写进**新库**（`agent_messages`）。
 ///
 /// 这是老版本 `SqliteHistorySink` 的对位实现：循环每产出一条消息就调一次，
@@ -104,6 +114,8 @@ pub struct RunInput {
     pub search_token: Option<String>,
     /// `AgentCore` 要求的工作目录（本项目里只用于工具的相对路径，网络工具不看它）。
     pub work_dir: PathBuf,
+    /// 流式句柄的落点：跑起来之后填进去，视图据此实时渲染与停止。
+    pub live: Option<Arc<std::sync::Mutex<Option<LiveHandles>>>>,
 }
 
 /// 跑完一轮对话，返回最后那段回答与它引用的本地来源。
@@ -193,7 +205,7 @@ pub async fn ask_with_provider(
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
-    let core = drive(core).await?;
+    let core = drive(core, input.live.clone()).await?;
     let answer = core.last_assistant_output();
     if answer.trim().is_empty() {
         return Err(anyhow!("模型没有给出回答"));
@@ -210,18 +222,30 @@ pub async fn ask_with_provider(
 }
 
 /// 状态机驱动：Streaming → (Done | Executing→Streaming) 直到给出回答。
-async fn drive(mut core: AgentCore) -> Result<AgentCore> {
+async fn drive(
+    mut core: AgentCore,
+    live: Option<Arc<std::sync::Mutex<Option<LiveHandles>>>>,
+) -> Result<AgentCore> {
     let stream = core
         .request_stream()
         .await
         .map_err(|e| anyhow!("{}", interrupt_message(e)))?;
     let handler = AgentHandler::default();
+    // 取消令牌在这里建、在这里交出去：视图的「停止」点的是同一把。
+    let cancel = tokio_util::sync::CancellationToken::new();
     let (running, _events) = Running::init(
         Streaming::init(stream),
-        tokio_util::sync::CancellationToken::new(),
+        cancel.clone(),
         handler,
         Box::new(UserApprovalGate),
     );
+    // 句柄在 `Running` 被 move 进 `Agent` 之前取走：增量 + 取消。
+    if let Some(slot) = &live {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(LiveHandles {
+            segments: running.streaming_handle.segments.clone(),
+            cancel: cancel.clone(),
+        });
+    }
     let mut agent = Agent {
         running,
         agent: core,
@@ -352,6 +376,50 @@ mod tests {
         (store, knowledge, dir)
     }
 
+    /// 流式句柄要交得出去：跑起来之后 `live` 里应当有 segments 与可取消的令牌。
+    ///
+    /// 不打网络：脚本 provider 回一段文字就结束。
+    #[test]
+    fn a_run_hands_out_live_handles() {
+        let (store, knowledge, dir) = workspace_fixture("live");
+        let session = store.get_or_create_session(None, "测试").unwrap();
+        let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text("好".into())]]));
+        let slot: Arc<std::sync::Mutex<Option<LiveHandles>>> =
+            Arc::new(std::sync::Mutex::new(None));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(ask_with_provider(
+                Box::new(SharedProvider(provider)),
+                store,
+                knowledge,
+                RunInput {
+                    session_id: session,
+                    question: "在吗".into(),
+                    focus: Focus::default(),
+                    history: Vec::new(),
+                    options: ContextOptions::default(),
+                    search_provider: "wikipedia".into(),
+                    search_token: None,
+                    work_dir: dir,
+                    live: Some(slot.clone()),
+                },
+            ))
+            .expect("应当跑通");
+
+        let handles = slot
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("跑完之前应当把句柄交出去");
+        assert!(!handles.cancel.is_cancelled(), "没有取消过");
+        // 跑完之后 segments 里还留着这一轮的增量（视图用它显示最后状态）。
+        assert!(!handles.segments.lock().unwrap().is_empty());
+    }
+
     /// 过程记录：发出去的输入与收回来的往返都要留下，工具调用/来源计数要对得上。
     ///
     /// 不打网络：脚本 provider 只回一段文字。
@@ -381,6 +449,7 @@ mod tests {
                     search_provider: "wikipedia".into(),
                     search_token: None,
                     work_dir: dir,
+                    live: None,
                 },
             ))
             .expect("应当跑通");
@@ -441,6 +510,7 @@ mod tests {
                     search_provider: "wikipedia".into(),
                     search_token: None,
                     work_dir: dir,
+                    live: None,
                 },
             ))
             .expect("老循环应当跑通");
@@ -515,6 +585,7 @@ mod tests {
                     search_provider: "wikipedia".into(),
                     search_token: None,
                     work_dir: dir,
+                    live: None,
                 },
             ))
             .expect_err("空问题必须拒绝");

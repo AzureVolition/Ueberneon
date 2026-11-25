@@ -512,6 +512,8 @@ pub struct ChatState {
     pub task: Option<gpui::Task<()>>,
     /// 从选区/材料带过来的预设提示；发出去就清空。
     pub preset: Option<String>,
+    /// 流式句柄：`asking` 期间有值，视图靠它边跑边看、也靠它停止。
+    pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,
     /// 上下文视图正在看哪一轮（`messages` 的下标）；`None` = 最近有记录的那一轮。
@@ -3075,6 +3077,7 @@ impl WorkspaceView {
                 asking: false,
                 task: None,
                 preset: None,
+                live: None,
                 pane: ChatPane::Conversation,
                 context_turn: None,
             },
@@ -3182,6 +3185,21 @@ impl WorkspaceView {
             window,
             cx,
         );
+    }
+
+    /// 停止当前这一轮的生成。循环会把**已收到的内容**落库，然后正常收尾。
+    fn stop_chat(&mut self, cx: &mut Context<Self>) {
+        let cancelled = self
+            .chat()
+            .and_then(|c| c.live.as_ref())
+            .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
+            .map(|handles| {
+                handles.cancel.cancel();
+            });
+        if cancelled.is_some() {
+            self.status = "已请求停止…".into();
+        }
+        cx.notify();
     }
 
     /// 删掉某个会话里的一轮（锚点是该轮任一消息 id）。二次确认在上膛状态里。
@@ -3298,10 +3316,17 @@ impl WorkspaceView {
 
         let store = self.material.store_arc();
         let knowledge = self.knowledge.clone();
+        // 流式句柄的落点：后台跑起来之后填进来，UI 每 50ms 读一次。
+        let live: std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        if let Some(chat) = self.chat_mut() {
+            chat.live = Some(live.clone());
+        }
         let session = Some(session_id.clone());
         let asked_in = session_id.clone();
         // 后台任务里要用一份自己的克隆：`asked_in` 之后还要在 UI 回调里用。
         let run_session = session_id.clone();
+        let live_for_run = live.clone();
         let work_dir = PathBuf::from(&self.workspace_root);
         // 搜索来源与 token 来自设置页（`~/.ueberneon/web-search.json`）。
         let search_provider = self.web_provider.clone();
@@ -3323,6 +3348,7 @@ impl WorkspaceView {
                         search_provider,
                         search_token,
                         work_dir,
+                        live: Some(live_for_run),
                     };
                     let reply = runtime.block_on(agent_loop::ask(
                         config,
@@ -3375,6 +3401,29 @@ impl WorkspaceView {
         if let Some(chat) = self.chat_tabs.get_mut(&session_id) {
             chat.task = Some(task);
         }
+
+        // 流式期间的重绘：每 60ms 摸一次 segments（只读内存），答完就自己退出。
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_spawn(async {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                })
+                .await;
+                let still_asking = this
+                    .update(cx, |this, cx| {
+                        let asking = this.chat().is_some_and(|c| c.asking);
+                        if asking {
+                            cx.notify();
+                        }
+                        asking
+                    })
+                    .unwrap_or(false);
+                if !still_asking {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn reload_pending_relations(&mut self, cx: &mut Context<Self>) {
@@ -5766,6 +5815,78 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// 正在流式输出的那一块：文本 + 思考（折叠成字数）+ 已排队的工具调用。
+    ///
+    /// 数据来自循环的 `segments`（只读内存，不查库）；50ms 刷一次由 `ask` 启动的
+    /// 后台任务驱动，所以这里只管把当下这一刻画出来。
+    fn live_block(
+        slot: &std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>,
+        theme: &gpui_kit::component::Theme,
+    ) -> AnyElement {
+        let Some(handles) = slot.lock().ok().and_then(|guard| guard.clone()) else {
+            return div().into_any_element();
+        };
+        let segments = handles
+            .segments
+            .lock()
+            .map(|segs| segs.clone())
+            .unwrap_or_default();
+
+        let mut text = String::new();
+        let mut reasoning = 0usize;
+        let mut tools: Vec<String> = Vec::new();
+        for segment in &segments {
+            match segment {
+                ueberneon_agent_loop::model::StreamSegment::Text(chunk) => text.push_str(chunk),
+                ueberneon_agent_loop::model::StreamSegment::Reasoning(chunk) => {
+                    reasoning += chunk.chars().count();
+                }
+                ueberneon_agent_loop::model::StreamSegment::ToolCall(record) => {
+                    tools.push(record.tool_name.clone());
+                }
+            }
+        }
+
+        let mut block = v_flex().w_full().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Agent"),
+        );
+        if reasoning > 0 {
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child(format!("思考中…（{reasoning} 字）")),
+            );
+        }
+        for tool in tools {
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.accent)
+                    .child(format!("调用 {tool}…")),
+            );
+        }
+        block = block.child(
+            div()
+                .w_full()
+                .p_2()
+                .rounded(px(6.))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .child(if text.trim().is_empty() {
+                    "正在等待模型输出…".to_string()
+                } else {
+                    text
+                }),
+        );
+        block.into_any_element()
+    }
+
     /// 上下文视图：一整个会话的轨迹，**全部从库里读**。
     ///
     /// 样式是轨迹时间线：一轮一块，块里按顺序列出
@@ -5918,6 +6039,11 @@ impl WorkspaceView {
         let asking = chat.asking;
         let pane = chat.pane;
         let context_turn = chat.context_turn;
+        // 流式块：只在等回答时出现（数据在内存里，库里只有已完成的"条"）。
+        let live_view = asking
+            .then(|| chat.live.clone())
+            .flatten()
+            .map(|slot| Self::live_block(&slot, &theme));
         let material_name = self
             .current_material
             .and_then(|ix| self.materials.get(ix))
@@ -6123,6 +6249,7 @@ impl WorkspaceView {
                                     ))
                                 })
                         }))
+                        .when_some(live_view, |this, block| this.child(block))
                         .when(messages.is_empty(), |this| {
                             this.child(
                                 div()
@@ -6153,12 +6280,22 @@ impl WorkspaceView {
                         .border_t_1()
                         .border_color(theme.border)
                         .child(div().flex_1().child(Input::new(&input).small()))
-                        .child(
+                        .child(if asking {
+                            // 流式期间给它一个出口：停止 = 取消令牌，循环会把
+                            // 已收到的内容落库，然后正常收尾。
+                            Button::new("chat-stop")
+                                .small()
+                                .outline()
+                                .label("停止")
+                                .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
+                                .into_any_element()
+                        } else {
                             Button::new("send")
                                 .small()
                                 .label("发送")
-                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
-                        ),
+                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
+                                .into_any_element()
+                        }),
                 )
             })
             .when(pane == ChatPane::Context, |this| {
