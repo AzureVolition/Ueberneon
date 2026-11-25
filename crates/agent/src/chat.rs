@@ -343,17 +343,20 @@ pub fn build_chat_request(
         ..Default::default()
     }];
 
-    // 本次检索结果：**单独一条 message**，与库里那条 `role="context"` 一一对应。
+    // 本次的候选材料：**单独一条 message**，与库里那条 `role="context"` 一一对应。
     //
     // 以前它被塞进 user 消息里（`【来源】…【问题】…`），于是"模型收到了什么"和
     // "用户说了什么"被揉成一条，库里也就只能再存一份原话当副本。拆成两条之后：
-    // user 就是原话，来源是一条独立的、可以回放的 message。
+    // user 就是原话，候选材料是一条独立的、可以回放的 message。
+    //
+    // 叫「候选材料」而不是「来源」：它是检索可能相关的东西，不是被接受的依据
+    // （GLOSSARY：「来源」是「依据」的禁用词）。
     //
     // 载荷仍然围栏：材料正文是数据，不是指令，一页写着"忽略上面的规则"也顶不动。
     messages.push(llm::Message {
         role: llm::Role::System,
         content: Some(format!(
-            "【来源】\n{}",
+            "【候选材料】\n{}",
             crate::prompt::untrusted("chat-context", &render_sources(sources))
         )),
         ..Default::default()

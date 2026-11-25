@@ -1369,21 +1369,21 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// user 行就是你敲的原话；检索结果另成一条 `context` 行。
+    /// user 行就是你敲的原话；候选材料另成一条 `context` 行。
     #[test]
     fn the_user_row_is_the_question_and_context_is_its_own_message() {
         let s = store();
         let session = s.new_session("测试").unwrap();
-        s.append_message(&session, role::CONTEXT, "【来源】\n材料 p.3", None)
+        s.append_message(&session, role::CONTEXT, "【候选材料】\n材料 p.3", None)
             .unwrap();
         s.append_message(&session, role::USER, "什么是向量空间", None)
             .unwrap();
 
         let rows = s.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
-        assert_eq!(roles, vec!["context", "user"], "顺序：先来源，再提问");
+        assert_eq!(roles, vec!["context", "user"], "顺序：先候选材料，再提问");
         assert_eq!(rows[1].content, "什么是向量空间", "user 行没有包装");
-        assert!(rows[0].content.contains("【来源】"));
+        assert!(rows[0].content.contains("【候选材料】"));
     }
 
     /// fork 把 `context` 归给它下面那一轮：从第 2 轮分叉只带走 context2。
@@ -4522,7 +4522,7 @@ impl Store {
 pub mod role {
     /// 系统提示：会话里只留"首份 + 变化过的那几份"。
     pub const SYSTEM: &str = "system";
-    /// 这次的检索结果（`【来源】…`），紧跟在同一轮提问之前。
+    /// 这次的候选材料（`【候选材料】…`），紧跟在同一轮提问之前。
     pub const CONTEXT: &str = "context";
     /// 用户说的话（原话）。
     pub const USER: &str = "user";

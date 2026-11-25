@@ -211,20 +211,22 @@ pub async fn ask_with_provider(
     }));
     // 消息表就是真相：把这次**真的发出去的那几条**落成 message 行，
     // request 以后由这些行现拼（不再另存一份 JSON 快照）。
-    // 请求的固定形状：system（首条）→ context（本次来源）→ …历史… → user（原话）。
+    // 请求的固定形状：system（首条）→ 候选材料（第二条）→ …历史… → user（原话）。
     let mut sent = request.messages.iter();
     if let Some(system) = sent.next()
         && let Some(text) = system.content.as_deref()
     {
         store.ensure_system_message(&input.session_id, text)?;
     }
-    // 检索结果：每次都写（来源随材料/页码变），落成一条独立 message。
-    if let Some(context) = request.messages.iter().find(|m| {
-        m.content
-            .as_deref()
-            .is_some_and(|c| c.starts_with("【来源】"))
-    }) && let Some(text) = context.content.as_deref()
+    // 候选材料：每次都写（内容随当前页/概念变），落成一条独立 message。
+    // 按**位置**取，不按文本前缀嗅：标题一改名，前缀判断就静默失效。
+    if let Some(context) = sent.next()
+        && let Some(text) = context.content.as_deref()
     {
+        debug_assert!(
+            text.starts_with("【候选材料】"),
+            "请求的第二条必须是候选材料：{text}"
+        );
         store.append_message(&input.session_id, "context", text, None)?;
     }
     // 提问：user 行就是你敲的原话。
@@ -492,7 +494,7 @@ mod tests {
 
         assert_eq!(reply.answer, "你好，有什么想一起看的？");
 
-        // 落库：system → context（检索结果）→ user（原话）→ assistant。
+        // 落库：system → context（候选材料）→ user（原话）→ assistant。
         let rows = store.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
         assert_eq!(
@@ -506,7 +508,11 @@ mod tests {
             "系统提示要落成 message 行：{}",
             rows[0].content
         );
-        assert!(rows[1].content.contains("【来源】"), "{}", rows[1].content);
+        assert!(
+            rows[1].content.starts_with("【候选材料】"),
+            "{}",
+            rows[1].content
+        );
         assert_eq!(rows[2].content, "你好", "user 行就是原话，没有包装");
         assert_eq!(rows[3].content, "你好，有什么想一起看的？");
     }
