@@ -1189,6 +1189,76 @@ mod tests {
         Store::open_in_memory().unwrap()
     }
 
+    /// 删一轮：tool 配对整体消失，另一轮不受影响。
+    #[test]
+    fn deleting_a_round_takes_its_request_and_tool_pairs() {
+        let s = store();
+        let session = s.get_or_create_session(None, "测试").unwrap();
+        // 第一轮：request → user → assistant(tool_calls) → tool → assistant
+        let r1 = s.append_message(&session, "request", "{}", None).unwrap();
+        let u1 = s.append_message(&session, "user", "问题一", None).unwrap();
+        let a1 = s
+            .append_traced_message(
+                &session,
+                "assistant",
+                "",
+                None,
+                None,
+                Some(
+                    r#"[{"id":"c1","name":"WebSearch","arguments":"{}","diff":"","added":0,"removed":0}]"#,
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let t1 = s
+            .append_traced_message(
+                &session, "tool", "结果", None, None, None, Some("c1"), Some("WebSearch"),
+            )
+            .unwrap();
+        s.append_message(&session, "assistant", "回答一", None)
+            .unwrap();
+        // 第二轮
+        s.append_message(&session, "request", "{}", None).unwrap();
+        s.append_message(&session, "user", "问题二", None).unwrap();
+        s.append_message(&session, "assistant", "回答二", None)
+            .unwrap();
+
+        assert_eq!(s.messages(&session).unwrap().len(), 8);
+        // 用第一轮里的 tool 结果当锚点：它属于第一轮，整轮都该没。
+        let deleted = s.delete_round(&session, &t1.id).unwrap();
+        assert_eq!(deleted, 5, "request+user+assistant+tool+assistant 一起走");
+
+        let left = s.messages(&session).unwrap();
+        let roles: Vec<&str> = left.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(roles, vec!["request", "user", "assistant"], "{roles:?}");
+        assert_eq!(left[1].content, "问题二");
+        assert!(
+            !left.iter().any(|r| r.tool_call_id.is_some()),
+            "tool 配对不能留半截"
+        );
+        // 锚点不存在 → 删 0 行，不报错。
+        assert_eq!(s.delete_round(&session, "nope").unwrap(), 0);
+        // 锚点是第一轮里的 user 也应当能找到同一轮。
+        let _ = (r1.id, u1.id, a1.id);
+    }
+
+    /// 会话列表：最近更新的在前，带消息数（空会话也列出来）。
+    #[test]
+    fn sessions_are_listed_by_recency_with_message_counts() {
+        let s = store();
+        let old = s.get_or_create_session(None, "老对话").unwrap();
+        s.append_message(&old, "user", "旧问题", None).unwrap();
+        let fresh = s.get_or_create_session(None, "新对话").unwrap();
+
+        let rows = s.list_agent_sessions(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, fresh, "最近更新的在前（新会话在列表首）");
+        assert_eq!(rows[0].messages, 0, "空会话也列出来，但看得出是空的");
+        assert_eq!(rows[1].id, old);
+        assert_eq!(rows[1].messages, 1);
+    }
+
     /// 引用挂到**最近一条** assistant 上：引用是跑完才知道的，
     /// 而消息是逐条落库的，所以补一次更新。
     #[test]
@@ -3704,6 +3774,15 @@ impl Store {
 
 // ── Agent conversations ────────────────────────────────────────────────────
 
+/// 会话列表的一行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRow {
+    pub id: Id,
+    pub title: String,
+    pub updated_at: Timestamp,
+    pub messages: i64,
+}
+
 /// One turn in a conversation.
 #[derive(Debug, Clone)]
 pub struct ChatMessageRecord {
@@ -3871,6 +3950,90 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+
+    /// 删掉**一轮**：从这一轮的开始（`request` / `user`）到下一个 `user` 之前。
+    ///
+    /// `anchor` 可以是这一轮里任意一行的 id（提问、回答、工具结果都行）——
+    /// 先回退到该轮的 `user`，再往前带上紧邻的 `request`。
+    ///
+    /// 为什么按轮而不是按条：assistant 的 `tool_calls` 与 `tool` 结果是**配对**的，
+    /// 删掉一半会留下 provider 会拒的形状（见 `llm::repair::sanitize_tool_pairing`）。
+    /// 返回删掉的行数；找不到锚点返回 0。
+    pub fn delete_round(&self, session_id: &str, anchor: &str) -> Result<usize> {
+        let rows: Vec<(String, String)> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, role FROM agent_messages
+                  WHERE session_id = ?1 ORDER BY created_at, rowid",
+            )?;
+            stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let Some(pos) = rows.iter().position(|(id, _)| id == anchor) else {
+            return Ok(0);
+        };
+
+        // 回退到该轮的 user 行。
+        let mut user_pos = pos;
+        while user_pos > 0 && rows[user_pos].1 != "user" {
+            user_pos -= 1;
+        }
+        if rows[user_pos].1 != "user" {
+            return Ok(0);
+        }
+        // 再往前带上紧邻的 request 行（它是"这一轮发了什么"的日志）。
+        let mut start = user_pos;
+        if start > 0 && rows[start - 1].1 == "request" {
+            start -= 1;
+        }
+        // 到下一轮的起点之前为止（下一轮可能以 request 或 user 开头）。
+        let mut end = rows.len();
+        for (ix, (_, role)) in rows.iter().enumerate().skip(user_pos + 1) {
+            if role == "user" || role == "request" {
+                end = ix;
+                break;
+            }
+        }
+
+        let ids: Vec<&str> = rows[start..end].iter().map(|(id, _)| id.as_str()).collect();
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        for id in &ids {
+            tx.execute("DELETE FROM agent_messages WHERE id = ?1", params![id])?;
+        }
+        tx.execute(
+            "UPDATE agent_sessions SET updated_at = ?1 WHERE id = ?2",
+            params![ts(now()), session_id],
+        )?;
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// 会话列表：最近更新的在前。
+    ///
+    /// 只给「打开过哪些对话」用，所以带消息数——空会话（建了没问）也该看得见，
+    /// 但一眼能看出它是空的。
+    pub fn list_agent_sessions(&self, limit: usize) -> Result<Vec<SessionRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.title, s.updated_at,
+                    (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id)
+               FROM agent_sessions s
+              ORDER BY s.updated_at DESC
+              LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit.max(1) as i64], |row| {
+                Ok(SessionRow {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    updated_at: parse_ts(&row.get::<_, String>(2)?),
+                    messages: row.get::<_, i64>(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Full history of a session, oldest first.
