@@ -126,7 +126,7 @@ cargo check -p ueberneon-desktop
 
 **未做**：列表虚拟化、按 role 过滤、"复制整条"按钮。
 
-## 10. 追加（2026-11-26）：一条 assistant 拆成子条目
+## 10. 追加（2026-11-25）：一条 assistant 拆成子条目
 
 用户问「上下文中，思考和正文怎么在一个块里了」。原因：一条 assistant message
 在库里就是**一行**，`reasoning_content` 与 `content` 同属它；我最初把两者（以及

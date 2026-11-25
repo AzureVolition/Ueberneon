@@ -1,6 +1,6 @@
 # 检索结果单独成一条 message；彻底删掉 request 行与 raw_content
 
-日期：2026-11-26
+日期：2026-11-25
 分支：`agent/ui-chat-tabs`（继续叠）
 worktree：`.worktrees/ui-chat-tabs`
 来源：用户「raw_content 是啥……表里的另一个字段是不是只是包了一层……role="context" 有必要加，这个是枚举吗。

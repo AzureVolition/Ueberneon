@@ -1,6 +1,6 @@
 # 标签栏：标题限宽 + 悬停看全名 + 溢出可用性 + 删掉能力文案
 
-日期：2026-11-26
+日期：2026-11-25
 分支：`agent/tab-title-width`
 worktree：`.worktrees/tab-title-width`
 来源：用户「页签弄一个宽度上限，不然书名过长会导致页签过长，同时加上鼠标悬停能看完成书名的功能」
@@ -156,7 +156,7 @@ scripts/dev-desktop.sh
 
 > 上表七行含一个 `chore`（撤出误提交文件）。合并到 `main` 之后的双轴审查又修了
 > 四处（菜单定位、hover 令牌、三处浮层抽公共件、点 ⋯ 没记鼠标位置），
-> 明细与反向验证见 `docs/reviews/2026-11-26-tab-title-width.md`。
+> 明细与反向验证见 `docs/reviews/2026-11-25-tab-title-width.md`。
 
 **实现摘要**：
 
