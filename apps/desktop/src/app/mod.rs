@@ -493,6 +493,8 @@ pub enum ModelEditor {
 /// One rendered conversation turn.
 #[derive(Clone)]
 pub struct RenderedTurn {
+    /// 库里那一行的 id：删轮次时当锚点。
+    pub id: String,
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
@@ -875,6 +877,10 @@ pub struct WorkspaceView {
     /// Relations the Agent proposed and the user has not judged yet.
     pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
 
+    /// 左侧会话列表（最近更新的在前）。
+    chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
+    /// 已上膛的「删除这一轮」：存那一条 user 消息的 id，再点一次才真删。
+    chat_delete_armed: Option<String>,
     /// 全库待处理候选数（导航徽标用）。`candidates` 是按材料读的，不能当徽标。
     candidate_count: usize,
     /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
@@ -1195,6 +1201,8 @@ impl WorkspaceView {
             sections: Vec::new(),
             candidates: Vec::new(),
             pending_relations: Vec::new(),
+            chat_sessions: Vec::new(),
+            chat_delete_armed: None,
             candidate_count: 0,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
@@ -1423,6 +1431,7 @@ impl WorkspaceView {
         view.reload_materials(cx);
         view.reload_pending_relations(cx);
         view.reload_candidate_count();
+        view.reload_chat_sessions();
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
         // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
@@ -3098,6 +3107,7 @@ impl WorkspaceView {
                 _ => false,
             })
             .map(|m| RenderedTurn {
+                id: m.id.clone(),
                 role: m.role.clone(),
                 content: m.content,
                 citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
@@ -3130,6 +3140,71 @@ impl WorkspaceView {
             return;
         }
         self.new_chat_tab(window, cx);
+    }
+
+    /// 读会话列表（导航用）。
+    fn reload_chat_sessions(&mut self) {
+        self.chat_sessions = self
+            .material
+            .store()
+            .list_agent_sessions(50)
+            .unwrap_or_default();
+    }
+
+    /// 打开一个已存在的会话：有页签就切过去，没有就按这个 id 开一个。
+    pub(crate) fn open_chat_session(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self
+            .chat_sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "对话".to_string());
+        if let Some(pos) = self.tabs.iter().position(
+            |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id),
+        ) {
+            self.activate_tab(pos, window, cx);
+            return;
+        }
+        self.open_chat(session_id, window, cx);
+        self.open_tab(
+            DocTab::new(
+                TabKind::Chat {
+                    session_id: session_id.to_string(),
+                },
+                title,
+            ),
+            window,
+            cx,
+        );
+    }
+
+    /// 删掉某个会话里的一轮（锚点是该轮任一消息 id）。二次确认在上膛状态里。
+    fn delete_chat_round(&mut self, session_id: &str, anchor: &str, cx: &mut Context<Self>) {
+        match self.material.store().delete_round(session_id, anchor) {
+            Ok(0) => self.status = "没找到要删的那一轮".into(),
+            Ok(n) => {
+                self.status = format!("已删除这一轮（{n} 条消息）");
+                self.chat_delete_armed = None;
+                self.reload_chat(session_id);
+                self.reload_chat_sessions();
+                // 标题可能来自这一轮（页签上是短标题，库里是原句），删完重读更准。
+                if let Some(row) = self.chat_sessions.iter().find(|s| s.id == session_id)
+                    && let Some(pos) = self.tabs.iter().position(
+                        |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id),
+                    )
+                {
+                    self.tabs[pos].title = row.title.clone();
+                }
+            }
+            Err(e) => self.status = format!("删除失败: {e}"),
+        }
+        cx.notify();
     }
 
     /// 从库里重读某个会话的对话（回答落地之后调用：库里是唯一真相）。
@@ -3202,8 +3277,9 @@ impl WorkspaceView {
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             chat.preset = None;
-            // 先把问题显示出来；回答落地才落库。
+            // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
             chat.messages.push(RenderedTurn {
+                id: String::new(),
                 role: "user".into(),
                 content: question.clone(),
                 citations: Vec::new(),
@@ -3284,6 +3360,7 @@ impl WorkspaceView {
                         };
                         // 对话与轨迹都从库里读（循环逐条写完，内存不留第二份）。
                         this.reload_chat(&asked_in);
+                        this.reload_chat_sessions();
                     }
                     Err(e) => {
                         // 提问已经入库了（跑之前就写），所以这里不是"撤回"，
@@ -8296,6 +8373,7 @@ mod ui_tests {
                     .expect("激活的对话")
                     .messages
                     .push(RenderedTurn {
+                        id: String::new(),
                         role: "user".into(),
                         content: "第一个对话".into(),
                         citations: Vec::new(),
@@ -8329,6 +8407,69 @@ mod ui_tests {
                     1,
                     "切回来消息还在"
                 );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删一轮是**整轮**：提问那一行的入口点两次才真删，且删完从库重画。
+    #[test]
+    fn deleting_a_round_needs_two_clicks_and_redraws_from_the_store() {
+        let (mut cx, handle, dir) = ui("chat-delete-round");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                let store = view.material.store_arc();
+                // 造一轮：提问 + 回答（走真实落库路径）。
+                store
+                    .append_message(&session, "user", "要删的问题", None)
+                    .unwrap();
+                store
+                    .append_message(&session, "assistant", "要删的回答", None)
+                    .unwrap();
+                view.reload_chat(&session);
+                assert_eq!(view.chat().unwrap().messages.len(), 2);
+
+                let anchor = view.chat().unwrap().messages[0].id.clone();
+                assert!(!anchor.is_empty(), "对话行要带库里的 id");
+
+                // 第一次点击只是上膛。
+                view.chat_delete_armed = Some(anchor.clone());
+                assert_eq!(store.messages(&session).unwrap().len(), 2, "上膛不删东西");
+
+                // 第二次（这里直接调删除）才真删。
+                view.delete_chat_round(&session, &anchor, cx);
+                assert!(view.chat().unwrap().messages.is_empty(), "删完按库重画");
+                assert!(store.messages(&session).unwrap().is_empty());
+                assert!(view.chat_delete_armed.is_none(), "删完解除上膛");
+                assert!(view.status.contains("已删除这一轮"), "{}", view.status);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 会话列表：开过的对话列得出，点一下就回到那一段（已有页签就切过去）。
+    #[test]
+    fn the_session_list_opens_an_existing_conversation() {
+        let (mut cx, handle, dir) = ui("chat-session-list");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let first = view.active_chat.clone().expect("启动就有一个对话");
+                view.new_chat_tab(window, cx);
+                let second = view.active_chat.clone().expect("第二个对话");
+                assert_ne!(first, second);
+                view.reload_chat_sessions();
+                assert!(
+                    view.chat_sessions.iter().any(|s| s.id == first)
+                        && view.chat_sessions.iter().any(|s| s.id == second),
+                    "两个会话都要在列表里"
+                );
+
+                // 点第一条 → 切回它，不新开页签。
+                let tabs_before = view.tabs.len();
+                view.open_chat_session(&first, window, cx);
+                assert_eq!(view.active_chat.as_deref(), Some(first.as_str()));
+                assert_eq!(view.tabs.len(), tabs_before, "已有页签就切过去");
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);

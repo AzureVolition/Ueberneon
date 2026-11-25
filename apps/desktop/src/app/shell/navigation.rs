@@ -94,6 +94,64 @@ pub(super) fn navigation(
             ),
         )
         .child(
+            // 最近会话：开过的对话列在这里，点了就回到那一段。
+            v_flex()
+                .id("nav-sessions")
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .px_2()
+                .pb_2()
+                .gap_0p5()
+                .children(view.chat_sessions.iter().take(20).map(|session| {
+                    let active = view
+                        .chat()
+                        .is_some_and(|_| view.active_chat.as_deref() == Some(session.id.as_str()));
+                    let id = session.id.clone();
+                    let title = if session.title.trim().is_empty() {
+                        "新对话".to_string()
+                    } else {
+                        truncate_label(&session.title, 18)
+                    };
+                    let empty = session.messages == 0;
+                    h_flex()
+                        .id(ElementId::Name(
+                            format!("nav-session-{}", session.id).into(),
+                        ))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(if active {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .when(active, |this| this.bg(theme.accent_soft()))
+                        .when(!active, |this| {
+                            this.hover(|style| style.bg(theme.surface_hover()))
+                        })
+                        .child(
+                            div()
+                                .w(px(12.))
+                                .flex_none()
+                                .text_center()
+                                .text_color(theme.text_muted())
+                                .child("·"),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(title))
+                        .when(empty, |this| {
+                            this.child(div().flex_none().text_color(theme.text_muted()).child("空"))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_chat_session(&id, window, cx)
+                        }))
+                        .into_any_element()
+                })),
+        )
+        .child(
             v_flex()
                 .id("nav-scroll")
                 .flex_1()
@@ -332,4 +390,13 @@ mod tests {
         assert!(materials.on(WorkspacePage::Materials, CenterPane::Material));
         assert!(!materials.on(WorkspacePage::Knowledge, CenterPane::Wiki));
     }
+}
+
+/// 导航里的标题截断：汉字按字算，够用就行。
+fn truncate_label(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    format!("{}…", chars[..max].iter().collect::<String>())
 }
