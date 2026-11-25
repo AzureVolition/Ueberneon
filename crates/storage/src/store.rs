@@ -1342,6 +1342,36 @@ mod tests {
         );
     }
 
+    /// 草稿对话落库：id 由界面先算好，重复落库不该多出一行、也不该改标题。
+    #[test]
+    fn a_session_can_be_created_with_a_chosen_id_once() {
+        let s = store();
+        let id = Store::next_id("session");
+        s.create_session(&id, "新对话").unwrap();
+        s.create_session(&id, "别的标题").unwrap();
+
+        let rows = s.list_agent_sessions(10).unwrap();
+        assert_eq!(rows.len(), 1, "同一个 id 只有一行");
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].title, "新对话", "已存在就什么都不做");
+        assert_eq!(rows[0].messages, 0, "刚落库的空会话也列得出来");
+
+        // 落库之后消息才写得进去：外键要的就是这一行。
+        s.append_message(&id, "user", "第一问", None).unwrap();
+        assert_eq!(s.messages(&id).unwrap().len(), 1);
+    }
+
+    /// `session_exists` 只看库：草稿的 id 必须报 `false`。
+    #[test]
+    fn session_exists_reports_only_what_is_in_the_db() {
+        let s = store();
+        let draft = Store::next_id("session");
+        assert!(!s.session_exists(&draft).unwrap(), "草稿还没落库");
+        s.create_session(&draft, "新对话").unwrap();
+        assert!(s.session_exists(&draft).unwrap());
+        assert!(!s.session_exists("session-nope").unwrap());
+    }
+
     /// 会话列表：最近更新的在前，带消息数（空会话也列出来）。
     #[test]
     fn sessions_are_listed_by_recency_with_message_counts() {
@@ -3925,6 +3955,35 @@ impl Store {
             params![id, material_id, title, ts(now())],
         )?;
         Ok(id)
+    }
+
+    /// 用调用方给的 id 建会话——「草稿对话」落库那一刻走这里。
+    ///
+    /// id 由界面侧先用 [`Store::next_id`] 算好：页签、偏好、消息都按它寻址，
+    /// 真要落库时不能再换一个 id。已经存在就什么都不做（幂等），不覆盖标题。
+    pub fn create_session(&self, id: &str, title: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
+             VALUES (?1,NULL,?2,?3,?3)
+             ON CONFLICT(id) DO NOTHING",
+            params![id, title, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// 库里有没有这个会话行。**只看库**：草稿对话的 id 这里必然是 `false`，
+    /// 界面靠它区分「还没落库的草稿」与「重启后恢复的真会话」。
+    pub fn session_exists(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM agent_sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// 写一条带轨迹的消息（思考 / 工具调用 / tool 结果）。
