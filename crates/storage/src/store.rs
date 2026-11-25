@@ -1225,7 +1225,7 @@ mod tests {
             .unwrap();
         // 第二轮
         s.append_message(&session, "request", "{}", None).unwrap();
-        s.append_message(&session, "user", "问题二", None).unwrap();
+        let u2 = s.append_message(&session, "user", "问题二", None).unwrap();
         s.append_message(&session, "assistant", "回答二", None)
             .unwrap();
         assert_eq!(s.messages(&session).unwrap().len(), 8);
@@ -1277,6 +1277,17 @@ mod tests {
         let rows = s.list_agent_sessions(10).unwrap();
         assert_eq!(rows[0].id, fork, "分支的 updated_at 是现在，排最前");
         assert_eq!(rows[0].messages, 5);
+        assert!(
+            rows.iter().any(|r| r.id == session && r.messages == 8),
+            "原会话的行数没变"
+        );
+
+        // 锚在第二轮：从**会话开头**截到第二轮结束——不是只复制锚点那一轮。
+        let tail = s
+            .fork_session_at(&session, &u2.id)
+            .unwrap()
+            .expect("第二轮也能分叉");
+        assert_eq!(s.messages(&tail).unwrap().len(), 8, "两轮都在，一条不少");
     }
 
     /// 锚点不存在 / 会话还没轮次：不分叉，也不多出空会话。
@@ -4092,10 +4103,11 @@ impl Store {
             stmt.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let Some((start, end)) = round_bounds(&rows, anchor) else {
+        // 用这一轮的**结束**当切点；起点永远是会话开头（分叉不是只复制那一轮）。
+        let Some((_, end)) = round_bounds(&rows, anchor) else {
             return Ok(None);
         };
-        let copied_ids: Vec<&str> = rows[start..end].iter().map(|(id, _)| id.as_str()).collect();
+        let copied_ids: Vec<&str> = rows[..end].iter().map(|(id, _)| id.as_str()).collect();
 
         let source_title: Option<String> = {
             let conn = self.conn();

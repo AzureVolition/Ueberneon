@@ -493,7 +493,7 @@ pub enum ModelEditor {
 /// One rendered conversation turn.
 #[derive(Clone)]
 pub struct RenderedTurn {
-    /// 库里那一行的 id：删轮次时当锚点。
+    /// 库里那一行的 id：从这一轮分叉时当锚点。
     pub id: String,
     pub role: String,
     pub content: String,
@@ -6221,14 +6221,54 @@ impl WorkspaceView {
                         .gap_3()
                         .children(messages.iter().map(|turn| {
                             let is_user = turn.role == "user";
+                            let turn_id = turn.id.clone();
+                            let session_for_fork = self.active_chat.clone();
                             v_flex()
                                 .w_full()
                                 .gap_1()
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if is_user { "你" } else { "Agent" }),
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(if is_user { "你" } else { "Agent" }),
+                                        )
+                                        // 分叉的粒度是**一整轮**（提问 + 思考 + 工具 + 回答）：
+                                        // 单条分出去会毁掉 tool 配对。入口挂在提问那一行。
+                                        // 分叉不动原对话，所以不像删除那样要二次确认。
+                                        .when(!asking && is_user && !turn.id.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "fork-round-{turn_id}"
+                                                    )))
+                                                    .ml_auto()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .text_color(theme.text_muted())
+                                                    .hover(|style| style.bg(theme.surface_hover()))
+                                                    .child("从这里分叉")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            let Some(session) =
+                                                                session_for_fork.clone()
+                                                            else {
+                                                                return;
+                                                            };
+                                                            this.fork_chat_at(
+                                                                &session,
+                                                                Some(&turn_id),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -8655,6 +8695,38 @@ mod ui_tests {
                     1,
                     "切回来消息还在"
                 );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 对话里的「从这里分叉」锚在提问那条消息上：从第二轮分叉，前两轮都带走。
+    #[test]
+    fn forking_at_the_second_round_brings_both_rounds() {
+        let (mut cx, handle, dir) = ui("chat-fork-round");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let source = view.active_chat.clone().expect("启动就有一个对话");
+                let store = view.material.store_arc();
+                for (q, a) in [
+                    ("第一问", "第一答"),
+                    ("第二问", "第二答"),
+                    ("第三问", "第三答"),
+                ] {
+                    store.append_message(&source, "user", q, None).unwrap();
+                    store.append_message(&source, "assistant", a, None).unwrap();
+                }
+                view.reload_chat(&source);
+                let second_round = view.chat().unwrap().messages[2].id.clone();
+                assert_eq!(view.chat().unwrap().messages[2].content, "第二问");
+
+                view.fork_chat_at(&source, Some(&second_round), window, cx);
+                let fork = view.active_chat.clone().expect("分叉完切到新对话");
+                let copied = view.chat().unwrap().messages.clone();
+                assert_eq!(copied.len(), 4, "两轮四行，第三轮不进分支");
+                assert_eq!(copied.last().unwrap().content, "第二答");
+                assert_ne!(fork, source, "分支是另一个会话");
+                assert_eq!(view.session_messages(&source).len(), 6, "原对话不动");
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
