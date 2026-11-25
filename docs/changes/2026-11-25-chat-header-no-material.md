@@ -16,13 +16,16 @@ worktree：`.worktrees/chat-header-no-material`
 - [ ] 顶部标题与会话同源：草稿是 `新对话`，问出第一句后是该句前 14 字（与页签一致）。
 - [ ] 启动后 `current_material == None`：不再自动打开库里最新的那份。
 - [ ] 材料页空态分两句：库里有材料但没打开 / 库里真没有。
+- [ ] 候选页头部只说数量（`N 个候选（M 待处理）`），不再声称「当前材料」。
 - [ ] `chat_focus()` 一行不改，阅读状态仍是第 1 条来源。
 
 ## 2. 非目标
 
 - **不做**上下文 chip（用户 2026-11-25 明确否决：「对话和材料没有关系」）。
 - **不做**累积式上下文（拍板取「现算」，不记录历史）。
-- **不动**候选页 / 分析面板（用户：「还没有做，就不考虑」）。
+- **不动**右侧分析面板（`apps/desktop/src/app/shell/agent_panel.rs:195`）：它真的按材料
+  报页数/块数，删掉材料名那块就空了；且它当前是隐藏的（`ui.json` 里 `agent_visible: false`）。
+  那套「按材料说话」的重新设计留给以后。
 - **不动** `docs/wayfinder/`，不写 ADR。
 
 ## 3. 现状（写入前逐条 `rg` 核过）
@@ -39,7 +42,7 @@ worktree：`.worktrees/chat-header-no-material`
 | 材料页空态只有「库里没材料」这一句 | `apps/desktop/src/app/mod.rs:7360-7369` |
 | 域口径：对话不属于任何材料或概念 | `GLOSSARY.md:49` |
 | 有测试依赖「启动自动选中第 0 份」 | `apps/desktop/src/app/mod.rs:10352-10372` |
-| 候选页仍按材料说话（本次不动） | `apps/desktop/src/app/mod.rs:7039-7043` |
+| 候选页头部也拼 `当前材料`（本次删） | `apps/desktop/src/app/mod.rs:7039-7043`、`apps/desktop/src/app/mod.rs:7055-7060` |
 
 用户库里第 0 份是 `园林设计`（`web_snapshot`，`created_at 2026-11-24T03:12:28`），
 所以对话页一直显示 `对话 · 园林设计`——它不是被打开的材料，只是排第一。
@@ -52,7 +55,8 @@ worktree：`.worktrees/chat-header-no-material`
 | D2 | 不做上下文标记/chip：状态只在「上下文」视图里（已经在那儿） |
 | D3 | 上下文语义取**现算**（`chat_focus()` 不动），不做历史累积 |
 | D4 | 删掉 `current_material = Some(0)` 这个启动默认值 |
-| D5 | 候选页 / 分析面板 / 材料页「按材料说话」的那套，**以后**再做 |
+| D5 | 候选页的「当前材料」**删掉**（那套按材料说话的功能还没做，就不考虑）；
+右侧分析面板留着（真的按材料报数字，且当前隐藏） |
 | D6 | 不写 ADR（可逆、无真正的备选权衡） |
 
 ## 5. 计划步骤（一个 commit 一件事）
@@ -79,9 +83,17 @@ worktree：`.worktrees/chat-header-no-material`
   （`apps/desktop/src/app/mod.rs:10352-10372`）原本假设「切到材料页就自动有当前材料」，
   改为**先显式选一份**再断言 `Focus.material_id.is_some()`。
 
+### 第 3 步 `refactor(desktop): 候选页不再声称当前材料`
+
+- `candidates_view` 删掉 `material_name`，标题改成 `{N} 个候选（{M} 待处理）`
+  （`apps/desktop/src/app/mod.rs:7039-7043`、`apps/desktop/src/app/mod.rs:7055-7060`）。
+- 候选列表本身不动：它按材料读的查询留在服务层，界面不再说「当前是哪本」。
+- 测试：`the_candidates_header_counts_candidates_not_materials`：即便
+  `current_material = Some(0)`，头部文本也不含该材料标题，只含两个计数。
+
 ## 6. 涉及文件
 
-- `apps/desktop/src/app/mod.rs`（头部、`reload_materials`、`material_view` 空态、测试）
+- `apps/desktop/src/app/mod.rs`（头部、`reload_materials`、`material_view` 空态、`candidates_view` 头部、测试）
 - `docs/capabilities.md`（第 114 行「会话不挂材料」补 `chat_header_title` 证据；新增一行「对话头部不声称材料」）
 - 本文件
 
@@ -91,9 +103,9 @@ worktree：`.worktrees/chat-header-no-material`
 |---|---|
 | 老用户启动后材料页空白（以前自动打开最新） | 空态文案直接说「左侧选一份材料开始读」；`import_file` 仍自动打开新导入的书 |
 | 有代码/测试依赖自动选中 | 已核：`import_file:1880` 显式设置；测试只有 `10352-10372` 一处依赖，随第 2 步改 |
-| 候选页在 `current_material == None` 时显示「未选择材料」 | 已知且接受（D5：那套以后再做），写进 `capabilities.md` 的缺口列 |
+| 候选列表仍按材料读（`list_candidates` 需要材料 id） | 本次只改**头部文案**，查询与数据不动；缺口写进 `capabilities.md` 的偏移列 |
 
-回滚：两个 commit 各自独立，`git revert` 任一个都能单独退回。
+回滚：三个 commit 各自独立，`git revert` 任一个都能单独退回。
 
 ## 8. 验证
 
@@ -106,6 +118,7 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/chat-header-no-material && s
 2. 点「＋ 新建对话」→ 同样没有材料名。
 3. 切到材料页 → 空态是「左侧选一份材料开始读」；点一份材料能读。
 4. 在材料页问一句 → 「上下文」视图里第一条是 `园林设计 第 N 页（当前阅读）`。
+5. 打开候选页 → 头部只有 `N 个候选（M 待处理）`，没有书名。
 
 ```bash
 cargo test  -p ueberneon-desktop
@@ -114,7 +127,4 @@ cargo check -p ueberneon
 
 ## 9. 需要你拍板
 
-1. **上面 D1–D6 与两步拆分**是否可以开工。
-2. **第 9 节唯一的歧义**：你上一条回复的「q2 删除，还没有做，就不考虑」，
-   我读成「候选页那套按材料说话的功能还没做，所以本次不纳入考虑、代码不动」。
-   若你的意思是「把候选页那句 `未选择材料` 也删掉」，请在我开工前纠正。
+1. **D1–D6 与三步拆分**是否可以开工。
