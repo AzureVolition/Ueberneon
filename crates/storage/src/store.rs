@@ -1309,7 +1309,7 @@ mod tests {
 
         assert_eq!(
             s.delete_session(&doomed).unwrap(),
-            2,
+            Some(2),
             "返回值是连带删掉的消息数"
         );
         assert!(s.messages(&doomed).unwrap().is_empty());
@@ -1321,10 +1321,13 @@ mod tests {
             "会话行也要没"
         );
         assert_eq!(s.messages(&kept).unwrap().len(), 1, "别的会话不受影响");
+        // 空会话删掉是 Some(0) 而不是 None：0 条消息 ≠ 不存在。
+        let blank = s.get_or_create_session(None, "空的").unwrap();
+        assert_eq!(s.delete_session(&blank).unwrap(), Some(0));
         assert_eq!(
             s.delete_session("session-nope").unwrap(),
-            0,
-            "不存在的会话删 0 行"
+            None,
+            "不存在的会话给 None"
         );
     }
 
@@ -4042,8 +4045,10 @@ impl Store {
     /// 消息靠 `agent_messages.session_id` 的 `ON DELETE CASCADE` 一起走——连接上
     /// 开了 `PRAGMA foreign_keys=ON`（见 `crate::sqlite`），所以不必手动删两遍。
     ///
-    /// 返回连带删掉的消息行数；会话不存在返回 0。**硬删，不可撤销。**
-    pub fn delete_session(&self, session_id: &str) -> Result<usize> {
+    /// 返回 `Some(连带删掉的消息行数)`；会话不存在返回 `None`。**硬删，不可撤销。**
+    ///
+    /// 不用 `0` 表示"不存在"：空会话删掉也是 0 条消息，两者会混成一个值。
+    pub fn delete_session(&self, session_id: &str) -> Result<Option<usize>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let messages: i64 = tx.query_row(
@@ -4056,7 +4061,11 @@ impl Store {
             params![session_id],
         )?;
         tx.commit()?;
-        Ok(if removed == 0 { 0 } else { messages as usize })
+        Ok(if removed == 0 {
+            None
+        } else {
+            Some(messages as usize)
+        })
     }
 
     /// 从**某一轮**分叉：把会话开头到该轮结束的那一段复制进一个新会话。

@@ -4,7 +4,8 @@
 //! 的字号与缩进，不做主次区分。分组标题只是路标，不是可点击项。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button,
+    button::ButtonVariants as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -145,6 +146,31 @@ pub(super) fn navigation(
                         .when(empty, |this| {
                             this.child(div().flex_none().text_color(theme.text_muted()).child("空"))
                         })
+                        // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
+                        .child(
+                            Button::new(ElementId::Name(format!("nav-session-menu-{}", id).into()))
+                                .xsmall()
+                                .ghost()
+                                .label("⋯")
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, window, cx| {
+                                        // 点「⋯」不该顺手把对话切过去，否则菜单开在别处了。
+                                        cx.stop_propagation();
+                                        this.open_chat_menu(&id, window, cx);
+                                    }
+                                })),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener({
+                                let id = id.clone();
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_chat_menu(&id, window, cx);
+                                }
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_chat_session(&id, window, cx)
                         }))
@@ -159,6 +185,145 @@ pub(super) fn navigation(
                 .px_2()
                 .pb_3()
                 .children(nav_tree(view, pending_proposals, cx)),
+        )
+        .into_any_element()
+}
+
+/// 会话行菜单的**顶层浮层**：删除对话 / 从这里分叉。
+///
+/// 与概念行菜单（`pages::knowledge::row_menu_overlay`）同一套做法：挂在
+/// `render_shell` 的 relative 根容器上，不挂在行里——行在 `overflow_y_scroll`
+/// 容器内，绝对定位会被裁剪、也会被后面的行盖住。另外铺一层全窗捕获层，
+/// 点菜单外任意处就消失。
+///
+/// 删除是不可撤销的硬删，所以要点两次：第一次只是上膛（菜单原地变红），
+/// 第二次才真删。fork 是安全动作，一次点击即可。
+pub(super) fn session_menu_overlay(
+    view: &WorkspaceView,
+    window: &gpui::Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(session_id) = view.chat_menu.clone() else {
+        return div().into_any_element();
+    };
+    let Some(row) = view.chat_sessions.iter().find(|s| s.id == session_id) else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let title = if row.title.trim().is_empty() {
+        "新对话".to_string()
+    } else {
+        truncate_label(&row.title, 22)
+    };
+    let messages = row.messages;
+    let rounds = view
+        .session_messages(&session_id)
+        .iter()
+        .filter(|m| m.role == "user")
+        .count();
+    let armed = view.chat_delete_armed.as_deref() == Some(session_id.as_str());
+    let busy = view
+        .chat_tabs
+        .get(&session_id)
+        .is_some_and(|chat| chat.asking);
+
+    // 靠边向内翻转：菜单宽 232、高约 116。
+    let size = window.viewport_size();
+    let x = view.chat_menu_at.x.min(size.width - px(240.)).max(px(4.));
+    let y = view.chat_menu_at.y.min(size.height - px(124.)).max(px(4.));
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            // 捕获层：点菜单外就关。放在菜单之前，所以菜单的点击不会被它吃掉。
+            div()
+                .id("chat-menu-dismiss")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.chat_menu = None;
+                        this.chat_delete_armed = None;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("chat-menu")
+                .absolute()
+                .left(x)
+                .top(y)
+                .w(px(232.))
+                .p_1()
+                .gap_0p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .occlude()
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{title} · {messages} 条消息")),
+                )
+                .child(if rounds == 0 {
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child("分叉（还没有对话轮次）")
+                        .into_any_element()
+                } else {
+                    Button::new("chat-menu-fork")
+                        .small()
+                        .ghost()
+                        .label(format!("从这里分叉（到第 {rounds} 轮）"))
+                        .disabled(busy)
+                        .on_click(cx.listener({
+                            let session_id = session_id.clone();
+                            move |this, _, window, cx| {
+                                let anchor = this.last_round_anchor(&session_id);
+                                this.fork_chat_at(&session_id, anchor.as_deref(), window, cx);
+                            }
+                        }))
+                        .into_any_element()
+                })
+                .child(if armed {
+                    Button::new("chat-menu-delete-armed")
+                        .small()
+                        .danger()
+                        .label(format!("再点一次确认删除（{messages} 条消息）"))
+                        .on_click(cx.listener({
+                            let session_id = session_id.clone();
+                            move |this, _, window, cx| {
+                                this.delete_chat_session(&session_id, window, cx);
+                            }
+                        }))
+                        .into_any_element()
+                } else {
+                    Button::new("chat-menu-delete")
+                        .small()
+                        .ghost()
+                        .label("删除对话…")
+                        .disabled(busy)
+                        .on_click(cx.listener({
+                            let session_id = session_id.clone();
+                            move |this, _, _, cx| {
+                                this.chat_delete_armed = Some(session_id.clone());
+                                this.status = "再点一次就删掉整个对话".into();
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                }),
         )
         .into_any_element()
 }

@@ -881,6 +881,12 @@ pub struct WorkspaceView {
 
     /// 左侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
+    /// 会话行菜单开着的那一条（右键或「⋯」唤出）。同一时刻只有一个。
+    chat_menu: Option<String>,
+    /// 菜单弹出的鼠标位置（窗口坐标）。
+    chat_menu_at: gpui::Point<gpui::Pixels>,
+    /// 已上膛的「删除对话」：存会话 id，再点一次才真删。
+    chat_delete_armed: Option<String>,
     /// 全库待处理候选数（导航徽标用）。`candidates` 是按材料读的，不能当徽标。
     candidate_count: usize,
     /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
@@ -1202,6 +1208,9 @@ impl WorkspaceView {
             candidates: Vec::new(),
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
+            chat_menu: None,
+            chat_menu_at: gpui::Point::default(),
+            chat_delete_armed: None,
             candidate_count: 0,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
@@ -3196,6 +3205,134 @@ impl WorkspaceView {
         if cancelled.is_some() {
             self.status = "已请求停止…".into();
         }
+        cx.notify();
+    }
+
+    /// 打开/收起会话行菜单（右键或「⋯」）。
+    ///
+    /// 位置取鼠标：菜单浮在**点击处**，与概念行菜单（`open_row_menu`）同一套手感。
+    /// 换一条会话就重新上膛——不能把上一条的"确认删除"带到新菜单上。
+    pub(crate) fn open_chat_menu(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat_menu_at = window.mouse_position();
+        self.chat_delete_armed = None;
+        self.chat_menu = if self.chat_menu.as_deref() == Some(session_id) {
+            None
+        } else {
+            Some(session_id.to_string())
+        };
+        cx.notify();
+    }
+
+    /// 会话最后一轮的锚点。列表菜单的 fork 锚在这里——列表说不出第几轮，
+    /// 于是它等于"整段复制"，与对话里逐轮的「从这里分叉」是同一次操作的粗细粒度。
+    fn last_round_anchor(&self, session_id: &str) -> Option<String> {
+        self.session_messages(session_id)
+            .into_iter()
+            .filter(|m| m.role == "user")
+            .next_back()
+            .map(|m| m.id)
+    }
+
+    /// 删掉**整个会话**：库里的行、它的页签、以及内存里的对话状态。
+    ///
+    /// 删的若是当前对话，激活会话落到还开着的那个对话页签；一个都不剩就把
+    /// `active_chat` 清空，对话区显示「还没有对话」空态——**不自动新建**，
+    /// 空会话正是会话列表里「空」标记想避免的噪音。
+    pub(crate) fn delete_chat_session(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 正在生成的对话删到一半没有意义：先让它停。
+        if self.chat_tabs.get(session_id).is_some_and(|c| c.asking) {
+            self.status = "这个对话还在生成，先点「停止」再删".into();
+            self.chat_menu = None;
+            self.chat_delete_armed = None;
+            cx.notify();
+            return;
+        }
+        match self.material.store().delete_session(session_id) {
+            Ok(None) => self.status = "没找到要删的对话".into(),
+            Ok(Some(n)) => {
+                self.status = format!("已删除对话（{n} 条消息）");
+                self.chat_tabs.remove(session_id);
+                // 从后往前关：每关一个都会重算激活页签，倒序下标才不会错位。
+                let doomed: Vec<usize> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tab)| {
+                        matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id)
+                    })
+                    .map(|(ix, _)| ix)
+                    .collect();
+                for ix in doomed.into_iter().rev() {
+                    self.close_tab_at(ix, window, cx);
+                }
+                // 页签都关完了，激活会话跟着当前页签走；不是对话就把激活会话清掉。
+                let on_chat = self
+                    .tabs
+                    .get(self.active_tab)
+                    .map(|tab| tab.kind.clone())
+                    .and_then(|kind| match kind {
+                        TabKind::Chat { session_id } => Some(session_id),
+                        _ => None,
+                    });
+                self.active_chat = on_chat;
+                self.reload_chat_sessions();
+            }
+            Err(e) => self.status = format!("删除失败: {e}"),
+        }
+        self.chat_menu = None;
+        self.chat_delete_armed = None;
+        cx.notify();
+    }
+
+    /// 从某一轮分叉：复制到该轮结束开一个新对话，并切过去。
+    ///
+    /// `anchor` 是该轮的提问消息 id。原对话不动，所以这是「换个方向再问一遍」
+    /// 的安全入口——不用毁掉已经答过的那几轮。
+    pub(crate) fn fork_chat_at(
+        &mut self,
+        session_id: &str,
+        anchor: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat_tabs.get(session_id).is_some_and(|c| c.asking) {
+            self.status = "这个对话还在生成，等它答完再分叉".into();
+            self.chat_menu = None;
+            cx.notify();
+            return;
+        }
+        let Some(anchor) = anchor else {
+            self.status = "这个对话还没有可以分叉的轮次".into();
+            self.chat_menu = None;
+            cx.notify();
+            return;
+        };
+        match self.material.store().fork_session_at(session_id, anchor) {
+            Ok(Some(fork)) => {
+                self.reload_chat_sessions();
+                let title = self
+                    .chat_sessions
+                    .iter()
+                    .find(|s| s.id == fork)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| "分支".into());
+                self.status = format!("已从这一轮分叉出「{title}」");
+                self.open_chat_session(&fork, window, cx);
+            }
+            Ok(None) => self.status = "没找到要分叉的那一轮".into(),
+            Err(e) => self.status = format!("分叉失败: {e}"),
+        }
+        self.chat_menu = None;
         cx.notify();
     }
 
@@ -8517,6 +8654,143 @@ mod ui_tests {
                     view.chat().expect("第一个对话状态").messages.len(),
                     1,
                     "切回来消息还在"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删整个会话：页签关掉、列表里没有它、激活对话落到还开着的那个；
+    /// 删到最后一个就落空态（`active_chat` 清空），**不自动新建**。
+    #[test]
+    fn deleting_a_conversation_closes_its_tab_and_falls_back() {
+        let (mut cx, handle, dir) = ui("chat-delete-session");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let first = view.active_chat.clone().expect("启动就有一个对话");
+                let store = view.material.store_arc();
+                store.append_message(&first, "user", "问", None).unwrap();
+                store
+                    .append_message(&first, "assistant", "答", None)
+                    .unwrap();
+                view.new_chat_tab(window, cx);
+                let second = view.active_chat.clone().expect("第二个对话");
+                assert_ne!(first, second);
+
+                view.delete_chat_session(&first, window, cx);
+                assert!(
+                    view.tabs.iter().all(
+                        |t| !matches!(&t.kind, TabKind::Chat { session_id } if session_id == &first)
+                    ),
+                    "删掉的会话不该还留着页签"
+                );
+                assert!(
+                    view.chat_sessions.iter().all(|s| s.id != first),
+                    "会话列表里也不该有它"
+                );
+                assert!(store.messages(&first).unwrap().is_empty(), "消息一起走");
+                assert_eq!(
+                    view.active_chat.as_deref(),
+                    Some(second.as_str()),
+                    "落到还开着的那个对话"
+                );
+                assert!(view.status.contains("已删除对话"), "{}", view.status);
+
+                view.delete_chat_session(&second, window, cx);
+                assert!(view.active_chat.is_none(), "一个对话都不剩就落空态");
+                assert!(
+                    view.tabs
+                        .iter()
+                        .all(|t| !matches!(t.kind, TabKind::Chat { .. })),
+                    "对话页签都关了，也不自动新建"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 对话菜单：点「⋯」开、再点收起；删除要两次点击，第一次只上膛。
+    #[test]
+    fn the_chat_menu_arms_delete_before_deleting() {
+        let (mut cx, handle, dir) = ui("chat-menu");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                let store = view.material.store_arc();
+                store.append_message(&session, "user", "问", None).unwrap();
+                store
+                    .append_message(&session, "assistant", "答", None)
+                    .unwrap();
+                view.reload_chat_sessions();
+
+                view.open_chat_menu(&session, window, cx);
+                assert_eq!(
+                    view.chat_menu.as_deref(),
+                    Some(session.as_str()),
+                    "菜单记着开在哪一条会话上"
+                );
+                view.open_chat_menu(&session, window, cx);
+                assert!(view.chat_menu.is_none(), "同一行再点一次就收起");
+
+                // 第一次点「删除对话」只是上膛：库与列表都不动。
+                view.open_chat_menu(&session, window, cx);
+                view.chat_delete_armed = Some(session.clone());
+                assert_eq!(store.messages(&session).unwrap().len(), 2, "上膛不删东西");
+                assert!(view.chat_sessions.iter().any(|s| s.id == session));
+
+                // 第二次才真删，删完菜单与上膛一起解除。
+                view.delete_chat_session(&session, window, cx);
+                assert!(view.chat_delete_armed.is_none(), "删完解除上膛");
+                assert!(view.chat_menu.is_none(), "删完关菜单");
+                assert!(store.messages(&session).unwrap().is_empty());
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// fork：新会话 + 新页签，内容只到锚定的那一轮，原对话一字不动。
+    #[test]
+    fn forking_a_chat_opens_a_new_tab_with_the_copy() {
+        let (mut cx, handle, dir) = ui("chat-fork");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let source = view.active_chat.clone().expect("启动就有一个对话");
+                let store = view.material.store_arc();
+                store
+                    .append_message(&source, "user", "第一问", None)
+                    .unwrap();
+                store
+                    .append_message(&source, "assistant", "第一答", None)
+                    .unwrap();
+                store
+                    .append_message(&source, "user", "第二问", None)
+                    .unwrap();
+                store
+                    .append_message(&source, "assistant", "第二答", None)
+                    .unwrap();
+                view.reload_chat(&source);
+                let anchor = view.chat().unwrap().messages[0].id.clone();
+                assert!(!anchor.is_empty(), "对话行要带库里的 id");
+
+                view.fork_chat_at(&source, Some(&anchor), window, cx);
+                let fork = view.active_chat.clone().expect("分叉完切到新对话");
+                assert_ne!(fork, source, "分支是另一个会话");
+                assert_eq!(view.chat().unwrap().messages.len(), 2, "只到第一轮");
+                assert!(
+                    view.tabs.iter().any(
+                        |t| matches!(&t.kind, TabKind::Chat { session_id } if session_id == &fork)
+                    ),
+                    "新对话要有自己的页签"
+                );
+                assert_eq!(
+                    view.session_messages(&source).len(),
+                    4,
+                    "原对话一字不动，分叉不是剪切"
+                );
+                assert!(view.status.contains("分叉"), "{}", view.status);
+                assert!(
+                    view.chat_sessions.iter().any(|s| s.id == fork),
+                    "分支也要出现在会话列表里"
                 );
             })
             .unwrap();

@@ -1051,6 +1051,10 @@ impl WorkspaceView {
             .child(super::pages::settings::select_overlay(self, cx))
             // 行级菜单也在顶层：挂在行里会被滚动容器裁剪、被后面的行盖住。
             .child(super::pages::knowledge::row_menu_overlay(self, window, cx))
+            // 会话行菜单同理：挂在顶层，才不会被导航的滚动容器裁掉。
+            .child(super::shell::navigation::session_menu_overlay(
+                self, window, cx,
+            ))
             .into_any_element()
     }
 
