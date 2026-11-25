@@ -1,77 +1,79 @@
-# 会话不挂材料；请求内容以 message 为单位落库（两个表，不加表）
+# 会话不挂材料；message 表是真相，request 由 message 构建
 
 日期：2026-11-25
 分支：`agent/ui-chat-tabs`（继续叠）
 worktree：`.worktrees/ui-chat-tabs`
-来源：用户「不应该有材料和会话一一对应……我可以在对话里引入材料（可能多个），让它进入上下文，没必要在库里关联。还是对话、消息两个表吧」＋ 之前「所有 request 的内容都要以 message 为单位落库，这样可以重新构成相同的 request」
+来源：用户「material_id 删除。你没有明白我的意思，上下文就是 message 表的内容，
+而 request 每次是由 message 的内容构建的」
 
 ## 0. 一句话
 
-**会话回归纯粹的"一段对话"：不再挂材料；材料只在组请求时作为上下文进去。
-每次请求的每条 message 都落一行（两个表，不加第三张），所以同一个 request 能被逐字重建。**
+**消息表是唯一真相：一条 message 一行（system 也在里面）。request 不再是落库的东西，
+而是每次从这些 message 现拼出来；「上下文」面板显示的就是这张表的内容。**
 
 ## 1. 现状（`sqlite3 .schema` + `rg` 核过）
 
 | # | 事实 | 位置 |
 |---|---|---|
-| S1 | `agent_sessions` 有 `material_id TEXT REFERENCES materials(id)` 和**唯一索引** `idx_agent_sessions_material`（非空时唯一）→ 一份材料只能有一个会话 | `migrations/0004_agent_workspace.sql:9`–`:19`；真库 `.schema` 一致 |
-| S2 | `get_or_create_session(material_id, title)` 是这份关联的唯一读点；生产代码**全部传 `None`**，只有测试在用 | `crates/storage/src/store.rs:3935`；`apps/desktop/src/app/agent_loop.rs:385` 等 |
-| S3 | 请求只留一整行 JSON，不能按条查 | `apps/desktop/src/app/agent_loop.rs:190`–`:198`；真库里 `request` 行 697/753 字节 |
-| S4 | 消息表已有轨迹列（reasoning / tool_calls / tool_call_id / tool_name） | `migrations/0012_message_trace.sql` |
-| S5 | `messages(session)` 被对话、分叉的轮次判定、上下文、引用归属共用 | `crates/storage/src/store.rs:4160`；`attach_citations`、`fork_session_at`、`chat_history`、`context_entries` |
-| S6 | `attach_citations` 取"最近一条 assistant 行"，不认来源 | `crates/storage/src/store.rs`（`UPDATE ... WHERE id = (SELECT id ... role='assistant' ORDER BY created_at DESC LIMIT 1)`） |
-| S7 | 本机 `sqlite3` 3.51、仓库 `libsqlite3-sys 0.28`（SQLite 3.45）都支持 `ALTER TABLE ... DROP COLUMN`（在真库副本上跑通过） | `Cargo.lock:5146`；/tmp 实测 |
+| S1 | `agent_sessions.material_id` + 唯一索引 → 一份材料只能有一个会话 | `migrations/0004_agent_workspace.sql:9`–`:19`；真库 `.schema` |
+| S2 | `get_or_create_session(material_id, title)` 是这份关联唯一读点，生产代码全传 `None` | `crates/storage/src/store.rs:3935`；`agent_loop.rs:385` 等 |
+| S3 | 请求被**整份 JSON 落库**（`role="request"`），system 因此没有自己的行 | `apps/desktop/src/app/agent_loop.rs:190`–`:198` |
+| S4 | 请求的拼装：`system(CHAT_SYSTEM+UNTRUSTED_RULE)` → 最近 6 轮历史 → `【来源】…【问题】…` 的 user | `crates/agent/src/chat.rs:351`–`:391` |
+| S5 | 落库的 user 行是**你敲的原话**，不是 S4 里那条组装好的 user | `apps/desktop/src/app/agent_loop.rs:199` |
+| S6 | 循环的 sink 对 system 直接跳过 | `apps/desktop/src/app/agent_loop.rs:78` |
+| S7 | `messages(session)` 被对话、分叉、上下文、引用归属共用 | `crates/storage/src/store.rs:4160` |
+| S8 | 本机 sqlite3 3.51、仓库 bundled 3.45 都支持 `DROP COLUMN`（真库副本上实测通过） | `Cargo.lock:5146` |
 
 ## 2. 拍板
 
 | # | 问题 | 决定 | 理由 |
 |---|---|---|---|
-| D1 | 会话与材料 | **去掉关联**：migration `0013` 先 `DROP INDEX idx_agent_sessions_material`，再 `ALTER TABLE agent_sessions DROP COLUMN material_id` | 用户明确：材料是"组请求时引入的上下文"，可能多个，不该在库里绑死一段对话 |
-| D2 | 表结构 | **仍然两张表**，不加第三张。请求快照以 message 行落进 `agent_messages`，加 `request_id`（指向 `role="request"` 那行）+ `seq`（请求内顺序） | 用户："还是对话、消息两个表吧"；一张消息表就是"message 为单位" |
-| D3 | 读路径 | `Store::messages(session)` 收窄为**只返回对话行**（`request_id IS NULL`）；新增 `Store::request_messages(request_id)` 读某次请求的逐条 message；新增 `Store::session_system_messages(session)` 给上下文用 | 一个过滤点集中在 storage，对话/分叉/计数就不必各自记得加条件 |
-| D4 | 引用归属 | `attach_citations` 加 `AND request_id IS NULL` | 否则引用可能挂到快照行（重复的 assistant 行）上 |
-| D5 | 会话消息数 | `list_agent_sessions` 的 COUNT 只数对话行 | 否则导航里的"空/几条"会把快照算进去 |
-| D6 | 分叉 | 只复制对话行；快照不跟着走 | 快照的 `request_id` 指原会话的行，跟着复制会指向不存在的锚点；重建需求先在原会话里满足，分支从当前对话行继续（记入未做） |
-| D7 | request JSON 行 | **保留**，作为快照组的锚点与逐字兜底 | 重建函数与 JSON 各写一份，测试比对等价；先双写，稳了再议 |
-| D8 | 上下文视图显示什么 | 对话行 + **每次请求里那条 system message**（按时间排进列表，相同文本相邻去重），**不显示**快照里的历史副本 | 历史副本每次请求都重复，列出来就是成片噪音；system 才是对话行里确实没有的那一条 |
-| D9 | 对话气泡 | 仍显示你敲的原话；组装后的【来源】版本只在快照里 | 对话给人看，上下文给"模型到底收到了什么"看 |
+| D1 | 会话与材料 | **删掉关联**：`DROP INDEX idx_agent_sessions_material` + `ALTER TABLE agent_sessions DROP COLUMN material_id` | 用户明确；材料是组请求时引入的上下文，可能多个，不绑死一段对话 |
+| D2 | 真相在哪 | **message 表**。一行一条 message，含 `system`；`request` 不再写新行 | 用户：上下文就是 message 表的内容，request 由它构建 |
+| D3 | 组装后的输入怎么存 | user 行的 `content` 存**模型真正收到的那段**（含 `【来源】`），新增 `raw_content` 存你敲的原话 | "request 由 message 构建"要求 message 里就是发出去的东西；而聊天气泡要显示原话，所以两个都留 |
+| D4 | system 怎么落 | 会话里**第一条**请求写一行 `system`；之后只有文本变了才再写 | 每次请求重复写同一段提示词只是噪音；"变过"这件事仍然可查 |
+| D5 | 老 request 行 | 不迁移、不删除，视图里忽略（`role="request"` 不进任何列表） | 老会话的 user 行没有 `raw_content`，回退读 `content` 即可；编造迁移会假装我们知道当时发了什么 |
+| D6 | 上下文视图 | 就是 `messages(session)` 逐条：`system` / `你` / `Agent` / `工具返回`，一行一块、默认收起、露 ≤60 字预览 | 用户上一轮已经定过的形状；现在 system 终于有行可显示 |
+| D7 | 聊天气泡 | user 用 `raw_content`（老行回退 `content`） | 气泡里不该出现一大段 `【来源】` |
+| D8 | 检索结果（【来源】） | 属于 message 内容，跟着 user 行落库；**不再有第二份 JSON** | 这是"重启后能重建同一个 request"的前提 |
+| D9 | 工具续跑的请求 | 不再单独记录任何"请求"——续跑产生的 assistant/tool 行本来就是 message | 用户要的粒度是 message，不是 payload |
 
 ## 3. 范围
 
 **做**：
 
-1. migration `0013_session_scope_and_request_messages.sql`：去列/去索引 + 加 `request_id`/`seq` + 部分索引
-2. storage：`messages()` 过滤、`request_messages()`、`session_system_messages()`、`attach_citations` / `list_agent_sessions` 补过滤；删 `get_or_create_session`，加 `new_session(title)`
-3. `agent_loop::ask`：写完 request 锚点行后，把这份请求的每条 message 写一行（`request_id` = 锚点 id，`seq` = 下标）
-4. 上下文视图：合并对话行与 system 快照行
-5. 测试：快照逐条、messages 不串、去材料关联、system 出现在上下文
+1. migration `0013_session_scope_and_message_raw_content.sql`：去列/去索引 + `raw_content` 列
+2. `ask`：删掉 request JSON 落库；写 `system` 行（首次/变化时）；user 行存组装后的 `content` + 原话 `raw_content`
+3. storage：删 `get_or_create_session`（改 `new_session(title)`）；`ChatMessageRecord` 加 `raw_content`；`messages()` 不变（全量，含 system，跳过 `request`）
+4. 对话视图：user 气泡读 `raw_content`
+5. 上下文视图：`context_entries` 处理 `system`（老 `request` 行忽略）
+6. 测试：见 §7
 
 **不做**：
 
-- 老会话回填快照（老数据只有 JSON 行，重建能力从新会话开始）
-- 分叉复制快照（D6）
-- 快照的清理/压缩策略（先如实存着；量级问题见 §6）
-- 上下文里显示历史副本（D8）
+- 老 request 行迁移成 message 行
+- 分叉/删除逻辑的大改（它们只按 user 行切轮，system 行跟着相邻轮次走）
+- 检索结果的"当时快照 vs 现在重查"对比工具
 
 ## 4. 计划步骤
 
 | 步 | commit | 内容 | 验证 |
 |---|---|---|---|
 | 1 | `docs(scope)` | 本文件 | — |
-| 2 | `schema(storage): 0013 去掉会话的材料关联、消息表加请求快照列` | migration + `messages()` 过滤 + `request_messages()`/`session_system_messages()` + `new_session` | `cargo test -p ueberneon-storage` |
-| 3 | `feat(agent): 请求的每条 message 都落库` | `ask` 写快照行 + 更新落库断言 | 桌面测试 |
-| 4 | `feat(desktop): 上下文里显示每次请求的系统提示` | `context_entries` 合并 system | 桌面测试 |
+| 2 | `schema(storage): 0013 会话去材料关联、消息加 raw_content` | migration + `new_session` + 记录字段 | `cargo test -p ueberneon-storage` |
+| 3 | `feat(agent): 消息表成为真相（system 落行、组装输入进 content）` | `ask` 改写 + 断言 | 桌面测试 |
+| 4 | `feat(desktop): 上下文显示 system，气泡显示原话` | `context_entries` + `chat_history` | 桌面测试 |
 | 5 | `docs: 能力表与变更文档收尾` | `capabilities.md` | `capabilities_evidence` + `docs_hygiene` |
 
 ## 5. 涉及的文件
 
 | 文件 | 改动 |
 |---|---|
-| `migrations/0013_session_scope_and_request_messages.sql` | 新增 |
-| `crates/storage/src/store.rs` | `messages` 过滤、`request_messages`、`session_system_messages`、`attach_citations`、`list_agent_sessions`、`new_session`（删 `get_or_create_session`）、测试 |
-| `apps/desktop/src/app/agent_loop.rs` | 写快照行 + 断言 |
-| `apps/desktop/src/app/mod.rs` | `context_entries` 合并 system |
-| `docs/capabilities.md` | 「会话删除/分叉」「上下文」行；新增「请求以 message 落库」 |
+| `migrations/0013_session_scope_and_message_raw_content.sql` | 新增 |
+| `crates/storage/src/store.rs` | `ChatMessageRecord.raw_content`、`new_session`、`append_*` 支持 raw_content、测试 |
+| `apps/desktop/src/app/agent_loop.rs` | 写 system 行、user 行双字段、删 request 落库、断言 |
+| `apps/desktop/src/app/mod.rs` | `chat_history`（原话）、`context_entries`（system） |
+| `docs/capabilities.md` | 相关行 |
 
 **有 migration（只追加）。**
 
@@ -79,11 +81,11 @@ worktree：`.worktrees/ui-chat-tabs`
 
 | 风险 | 处理 |
 |---|---|
-| 快照让消息表膨胀（每次请求复制整段历史） | 这是"逐字重建"的必要代价，如实记录；§"未做"里写明后续可做压缩策略（例如只保留最近 N 次快照） |
-| 忘了过滤 `request_id` 导致快照混进对话 | 过滤只发生在 storage 的 `messages()` / `list_agent_sessions` / `attach_citations` 三处；测试 `messages_never_returns_request_snapshots` 守住 |
-| `DROP COLUMN` 在旧 SQLite 上失败 | 仓库用 bundled（3.45+），且已在真库副本上实测通过；迁移失败会直接报错，不会静默改坏 |
-| 旧库里 `agent_sessions` 的列注释残留（`-- 为空表示跨材料…`） | `DROP COLUMN` 不动注释行，只删列；这是 SQLite 的行为，记在文档里，不影响语义 |
-| 分叉里看不到原会话的请求快照 | D6 明确不做，写进"未做" |
+| `raw_content` 与 `content` 双写不一致 | 只有 user 行同时有两者，写入点只有 `ask` 一处；测试断言两者分别为原话与组装文本 |
+| system 行让"一轮"的边界判定变复杂 | `round_bounds` 只在 `user`/`request` 上切轮，system 行跟着前一轮走；fork 复制时一并带走 |
+| 老对话没有 raw_content | `chat_history` 回退 `content`（老行 content 本来就是原话） |
+| 上下文列表变长（system + 全部对话行） | 默认收起一行一个；system 只有一两行 |
+| 删列后旧代码不兼容 | 全仓 `rg material_id` 已确认只有 `get_or_create_session` 一处读；一并删掉 |
 
 ## 7. 验证
 
@@ -94,20 +96,19 @@ cargo test -p ueberneon-storage
 cargo test -p ueberneon-desktop
 ```
 
-新测试：
-
 | 测试 | 断言（bug 形状下会红） |
 |---|---|
 | `migrations_drop_the_material_link` | `pragma_table_info('agent_sessions')` 里没有 `material_id` |
-| `two_sessions_may_coexist_for_the_same_question` | 连开两个会话都成功（旧唯一索引下第二行会被拒） |
-| `request_snapshots_are_messages_of_that_request` | 一次请求写 3 条快照 → `request_messages(anchor)` 按 `seq` 原样返回（system 在前） |
-| `messages_never_returns_request_snapshots` | 有快照时 `messages(session)` 仍只返回对话行；`list_agent_sessions` 的消息数不含快照 |
-| `citations_never_land_on_a_snapshot` | 快照里也有 assistant 行时，引用仍挂在对话行上 |
-| `context_entries_include_the_system_prompt` | 快照里的 system 出现在上下文条目里，历史副本不出现 |
+| `the_user_message_keeps_both_the_question_and_what_was_sent` | 一次提问后：user 行 `content` 含 `【来源】`，`raw_content` 是原话 |
+| `the_system_prompt_is_a_message_row_once` | 两次提问只多出一行 system（文本没变不重复写） |
+| `the_request_is_rebuilt_from_messages` | 用 `messages()` 走 `build_chat_request` 能得到与 `sent` 相同的 role 序列 |
+| `context_entries_show_the_system_prompt` | system 行 → 「系统提示」条目，正文围栏 |
+| `chat_bubble_shows_the_original_question` | `chat_history` 的 user turn 是原话，不是 `【来源】` 版 |
 
-手动验证：开两个对话都问同一本书（不再被"一份材料一个会话"合并）；问一句后看上下文里有「系统提示」。
+手动验证：问两次 → 上下文里只有一行「系统提示」；气泡里只有你的原话；重启后上下文仍能看到当时的 system 与组装输入。
 
-## 8. 需要你拍板的点
+## 8. 与上一版计划的差异
 
-1. **D1 的删列**：`material_id` 在旧库里存着历史（谁会挂材料？）——确认可以**直接删**而不是留成"历史列不再使用"。
-2. **D8**：上下文里只补「每次请求的 system 提示」，**不显示**每次请求里重发的历史副本（否则列表成片重复）。重建能力靠 `request_messages()` 提供，不在界面上罗列。
+上一版（`request_messages` 新表 + `request_id`/`seq`）作废：用户指出 request 是由 message
+构建出来的派生结果，不该有"请求快照"这层存储。现在改为**只有 message 表**，`raw_content`
+一列换掉整张快照表。
