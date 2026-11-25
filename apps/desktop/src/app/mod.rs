@@ -3172,6 +3172,26 @@ impl WorkspaceView {
         self.chat_tabs.get_mut(&id)
     }
 
+    /// 对话页顶部那行写什么：**这个会话自己的标题**。
+    ///
+    /// 早先这里拼的是 `current_material`，于是站在任何对话页顶部都能看到
+    /// 「对话 · 园林设计」——那是库里排第一的材料，不是你在读的东西。
+    /// 对话不属于任何材料（`GLOSSARY.md`），标题就不该替它认领一份。
+    ///
+    /// 标题取页签上的那一个：草稿是「新对话」，问出第一句后是那句摘要，
+    /// 两边永远同一份字，不用第二套命名。
+    pub(crate) fn chat_header_title(&self) -> String {
+        let Some(session) = self.active_chat.as_deref() else {
+            return "对话".into();
+        };
+        self.tabs
+            .iter()
+            .find(|tab| matches!(&tab.kind, TabKind::Chat { session_id } if session_id == session))
+            .map(|tab| tab.title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "对话".into())
+    }
+
     /// 确保某个会话有对话状态（输入框 + 记录），返回它的 id。
     ///
     /// 打开页签、恢复偏好、点「新建对话」都走这里：状态只建一次，切回来还是同一份。
@@ -6558,11 +6578,6 @@ impl WorkspaceView {
             .then(|| chat.live.clone())
             .flatten()
             .map(|slot| self.live_block(&live_key, &slot, &theme, &math_color));
-        let material_name = self
-            .current_material
-            .and_then(|ix| self.materials.get(ix))
-            .map(|m| m.material.title.clone())
-            .unwrap_or_else(|| "未选择材料".into());
 
         v_flex()
             .size_full()
@@ -6577,7 +6592,7 @@ impl WorkspaceView {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child(format!("对话 · {material_name}")),
+                            .child(self.chat_header_title()),
                     )
                     .child(
                         div()
@@ -10366,6 +10381,55 @@ mod ui_tests {
                     !view.materials.is_empty(),
                     "在看材料时就该带上（空库除外）"
                 );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 对话头部只写这个会话的标题：选着哪份材料都不许改名。
+    ///
+    /// bug 形状：老代码是 `format!("对话 · {material_name}")`，而
+    /// `current_material` 启动就指向库里最新的一份，于是新对话的标题
+    /// 又叫「对话 · 园林设计」——一份用户根本没打开过的材料。
+    #[test]
+    fn the_chat_header_ignores_the_current_material() {
+        let (mut cx, handle, dir) = ui("chat-header-title");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                assert!(!view.materials.is_empty(), "样本 PDF 应该导入进来了");
+                let material = view.materials[0].material.title.clone();
+
+                // 「选着」一份材料也是同一个标题，更不会冒出材料名。
+                view.current_material = Some(0);
+                let title = view.chat_header_title();
+                assert_eq!(title, "新对话");
+                assert!(
+                    !title.contains(&material),
+                    "头部不该替对话认领材料: {title}"
+                );
+
+                // 换一种「当前材料」：标题不跟着变。
+                view.current_material = None;
+                assert_eq!(view.chat_header_title(), "新对话");
+                view.current_material = Some(0);
+                assert_eq!(view.chat_header_title(), "新对话");
+
+                // 问出第一句之后改成那句摘要（与页签同一份字）。
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                let pos = view
+                    .tabs
+                    .iter()
+                    .position(|t| {
+                        matches!(&t.kind, TabKind::Chat { session_id } if session_id == &session)
+                    })
+                    .expect("对话页签");
+                view.tabs[pos].title = "向量空间的定义到底是什么".into();
+                assert_eq!(view.chat_header_title(), view.tabs[pos].title);
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
