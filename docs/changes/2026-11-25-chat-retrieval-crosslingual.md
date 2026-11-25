@@ -132,3 +132,42 @@ scripts/dev-desktop.sh
 2. **落库判定从「文本前缀」改成「role」**（`agent_loop.rs:225`）——改名后前缀判断很脆。
 3. **历史 `role="context"` 行不迁移**，旧文本 `【来源】…` 原样留在库里。
 4. `ContextOptions.max_sources` 保留（wiki 概念 + 学习者档案仍受它约束）。
+
+## 进度与偏差（实现后回填）
+
+| 步 | 状态 | 提交 / 说明 |
+|---|---|---|
+| docs | 已落地 | `d7a04f3`：本文件 + `docs/decisions/0005` + `GLOSSARY.md` 的「候选材料」词条 |
+| S1 | 已落地 | `270db7c`：`build_context` 删掉按原话的材料检索；`material_of_block` 随之删除（唯一调用点就在那段里）。测试 `the_first_round_carries_no_material_hits` 在改动前是红的 |
+| S4→S3（顺序调整） | 已落地 | `6405f3b`：先把 `【来源】` 改成 `【候选材料】`，再改提示词——否则中间那个 commit 里提示词和 message 文本对不上。落库判定从「文本前缀」改成「请求第二条」，另加 `debug_assert` 兜形状漂移 |
+| S2 | 已落地 | `c9d8926`：三态诚实规则 + 跨语言检索规则；无工具路径补「查不了所以不许断言」；空候选材料的占位符改为「本次没有自动带入材料候选」 |
+| S3 | 已落地 | `8b83984`：`SearchMaterial` 的 schema 描述与工具描述写明「用材料原文语言」；空结果的返回文本补「一次没命中不等于材料里没有」 |
+| S6 | 已落地 | 本提交：`docs/capabilities.md` 两行（改名后的候选材料行 + 新增的跨语言检索行），状态都留 `半通` |
+
+### 偏差
+
+- **占位符文案**：计划里没写，实现时改了。原文「（没有检索到相关来源）」暗示「搜过且没结果」，
+  而这一轮根本没跑材料检索，与 D2 的诚实要求冲突。
+- **`NO_TOOLS_CITATION_RULE` 也扩了**：无工具路径（`chat::ask`）没有 `SearchMaterial`，
+  不补一句「无法检索，因此不许断言材料没有」，那条路上三态规则落不了地。
+- **视图 label 从「检索结果」改成「候选材料」**（计划第 1 条确认项）。
+
+### 未做 / 已知限制
+
+- 多词仍是「精确短语」：`SearchMaterial` 传 `citric cycle`（词序或邻接变了）不命中。
+  这是 D4 明确保留的，要动得重新拍板。
+- 模型不主动搜时，首轮答案会退化成「候选材料为空 + 通用知识」。这只能在实机里看，
+  提示词不是保证。
+- 材料命中不再出现在首轮上下文里——这是有意的行为变化，不是回归。
+
+### 验证结果（本地实跑）
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p ueberneon-agent` | 97 passed |
+| `cargo test -p ueberneon-storage` | 91 passed |
+| `cargo test -p ueberneon-desktop` | 185 + 18 各测试二进制全绿（含 `docs_hygiene`、`capabilities_evidence`） |
+| `cargo check -p ueberneon` | 通过（遗留代码未动，仅剩 future-incompat 警告） |
+
+**未验证**：模型在实机上是否真的先搜再答。这只能在应用里问答才能看，
+必须由用户做——命令见「验证命令与测试」一节。
