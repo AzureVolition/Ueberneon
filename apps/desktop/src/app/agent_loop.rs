@@ -185,23 +185,21 @@ pub async fn ask_with_provider(
         store: store.clone(),
         session_id: input.session_id.clone(),
     }));
-    // 发出去的那份先留一份：它就是「上下文」面板要显示的输入，也直接落库。
+    // 消息表就是真相：把这次**真的发出去的那几条**落成 message 行，
+    // request 以后由这些行现拼（不再另存一份 JSON 快照）。
     let sent = request.messages.clone();
-    // 跑之前就把「这次发了什么」写进库：中途崩了也知道问的是什么、带了什么上下文。
-    if !sent.is_empty() {
-        let json = serde_json::to_string(&sent)?;
-        store.append_traced_message(
-            &input.session_id,
-            "request",
-            &json,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )?;
+    // system：会话里的第一份，或文本变了才写一行（同一段提示词不逐轮重复）。
+    if let Some(system) = sent.iter().find(|m| m.role == llm::Role::System)
+        && let Some(text) = system.content.as_deref()
+    {
+        store.ensure_system_message(&input.session_id, text)?;
     }
-    store.append_message(&input.session_id, "user", &input.question, None)?;
+    // 提问：`content` 是这次发出去的那条（含【来源】），原话单独留给气泡。
+    let assembled = sent
+        .last()
+        .and_then(|m| m.content.clone())
+        .unwrap_or_else(|| input.question.clone());
+    store.append_user_message(&input.session_id, &assembled, &input.question)?;
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -382,7 +380,7 @@ mod tests {
     #[test]
     fn a_run_hands_out_live_handles() {
         let (store, knowledge, dir) = workspace_fixture("live");
-        let session = store.get_or_create_session(None, "测试").unwrap();
+        let session = store.new_session("测试").unwrap();
         let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text("好".into())]]));
         let slot: Arc<std::sync::Mutex<Option<LiveHandles>>> =
             Arc::new(std::sync::Mutex::new(None));
@@ -426,7 +424,7 @@ mod tests {
     #[test]
     fn a_run_keeps_what_was_sent_and_what_came_back() {
         let (store, knowledge, dir) = workspace_fixture("trace");
-        let session = store.get_or_create_session(None, "测试").unwrap();
+        let session = store.new_session("测试").unwrap();
         let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text(
             "你好，有什么想一起看的？".into(),
         )]]));
@@ -456,19 +454,24 @@ mod tests {
 
         assert_eq!(reply.answer, "你好，有什么想一起看的？");
 
-        // 落库：整份请求 → 提问 → 回答（逐条写，不用等整轮）。
+        // 落库：system → 提问 → 回答，一条 message 一行（没有 request 快照）。
         let rows = store.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
-        assert_eq!(roles, vec!["request", "user", "assistant"], "{roles:?}");
+        assert_eq!(roles, vec!["system", "user", "assistant"], "{roles:?}");
 
-        let req: serde_json::Value = serde_json::from_str(&rows[0].content).unwrap();
-        let req = req.as_array().cloned().unwrap_or_default();
-        assert_eq!(req.len(), 2, "请求里应当有 system + 提问");
-        assert_eq!(req[0]["role"], "system");
-        let question = req[1]["content"].as_str().unwrap_or_default();
-        assert!(question.contains("【来源】"), "{question}");
-        assert!(question.contains("【问题】"), "{question}");
-        assert_eq!(rows[1].content, "你好");
+        assert!(
+            rows[0].content.contains("学习助手"),
+            "系统提示要落成 message 行：{}",
+            rows[0].content
+        );
+        // 提问行：content 是发出去的那条（含【来源】），原话单独留。
+        assert!(rows[1].content.contains("【来源】"), "{}", rows[1].content);
+        assert!(rows[1].content.contains("【问题】"), "{}", rows[1].content);
+        assert_eq!(
+            rows[1].raw_content.as_deref(),
+            Some("你好"),
+            "原话要留着给气泡"
+        );
         assert_eq!(rows[2].content, "你好，有什么想一起看的？");
     }
 
@@ -479,7 +482,7 @@ mod tests {
     #[ignore = "需要网络"]
     fn the_legacy_loop_runs_a_real_web_search_and_returns_an_answer() {
         let (store, knowledge, dir) = workspace_fixture("real");
-        let session = store.get_or_create_session(None, "测试").unwrap();
+        let session = store.new_session("测试").unwrap();
         let provider = Arc::new(Scripted::new(vec![
             vec![llm::Chunk::ToolCallComplete(llm::ToolCall {
                 id: "c1".into(),
@@ -565,7 +568,7 @@ mod tests {
         let knowledge: Arc<dyn KnowledgeService> = Arc::new(
             ueberneon_knowledge::SqliteKnowledgeService::new(store.clone()),
         );
-        let session = store.get_or_create_session(None, "测试").unwrap();
+        let session = store.new_session("测试").unwrap();
         let config = model::LlmConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             model: "m".into(),

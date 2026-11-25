@@ -3249,7 +3249,9 @@ impl WorkspaceView {
                     turns.push(RenderedTurn {
                         id: m.id,
                         role: "user".into(),
-                        content: m.content,
+                        // 气泡显示**你敲的原话**；`content` 是发出去的那段（含【来源】），
+                        // 那份在上下文视图里看。老行没有 raw_content，回退到 content。
+                        content: m.raw_content.clone().unwrap_or(m.content),
                         citations: Vec::new(),
                         process: Vec::new(),
                     });
@@ -8289,8 +8291,18 @@ fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> 
             "user" => entries.push(ContextEntry {
                 key: m.id.clone(),
                 label: "你".into(),
-                preview: preview_line(&m.content),
+                // 预览看原话（`【来源】` 开头的那段没有信息量），正文照原样，
+                // 因为它就是模型收到的那条 message。
+                preview: preview_line(m.raw_content.as_deref().unwrap_or(&m.content)),
                 body: m.content.clone(),
+                with_math: false,
+                at,
+            }),
+            "system" => entries.push(ContextEntry {
+                key: m.id.clone(),
+                label: "系统提示".into(),
+                preview: preview_line(&m.content),
+                body: fenced_markdown(&m.content),
                 with_math: false,
                 at,
             }),
@@ -9792,6 +9804,7 @@ mod ui_tests {
                 id: format!("msg-{role}-{}", content.len()),
                 role: role.to_string(),
                 content: content.to_string(),
+                raw_content: None,
                 citations_json: "[]".to_string(),
                 reasoning: reasoning.map(str::to_string),
                 tool_calls_json: calls.map(str::to_string),
@@ -9842,6 +9855,7 @@ mod ui_tests {
             id: "msg-1".into(),
             role: "user".into(),
             content: long,
+            raw_content: None,
             citations_json: "[]".into(),
             reasoning: None,
             tool_calls_json: None,
@@ -9866,6 +9880,7 @@ mod ui_tests {
                 id: "msg-a".into(),
                 role: "assistant".into(),
                 content: String::new(),
+                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: Some("先写 $$ 再说".into()),
                 tool_calls_json: None,
@@ -9877,6 +9892,7 @@ mod ui_tests {
                 id: "msg-b".into(),
                 role: "tool".into(),
                 content: "{\"hits\": 3}".into(),
+                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9888,6 +9904,7 @@ mod ui_tests {
                 id: "msg-c".into(),
                 role: "assistant".into(),
                 content: "答案是 $x^2$".into(),
+                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9910,6 +9927,7 @@ mod ui_tests {
                 id: "msg-d".into(),
                 role: "input".into(),
                 content: "发给模型的那段".into(),
+                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9920,6 +9938,61 @@ mod ui_tests {
                 .body
                 .starts_with("```")
         );
+    }
+
+    /// 系统提示是一条 message，上下文里要看得见它。
+    #[test]
+    fn context_entries_show_the_system_prompt() {
+        let messages = vec![ueberneon_storage::store::ChatMessageRecord {
+            id: "msg-sys".into(),
+            role: "system".into(),
+            content: "你是学习助手\n\n$$".into(),
+            raw_content: None,
+            citations_json: "[]".into(),
+            reasoning: None,
+            tool_calls_json: None,
+            tool_call_id: None,
+            tool_name: None,
+            created_at: chrono::Utc::now(),
+        }];
+        let entries = context_entries(&messages);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].label, "系统提示");
+        assert_eq!(entries[0].preview, "你是学习助手");
+        assert!(entries[0].body.starts_with("```"), "记录类内容要围栏");
+        assert!(!entries[0].with_math, "系统提示不跑公式（哪怕里面有 $$）");
+    }
+
+    /// 气泡里只有你敲的原话；发出去的那段（含【来源】）留给上下文。
+    #[test]
+    fn chat_bubble_shows_the_original_question() {
+        let (mut cx, handle, dir) = ui("chat-raw-question");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&session, "问", cx));
+                view.material
+                    .store()
+                    .append_user_message(
+                        &session,
+                        "【来源】\n材料 p.3\n\n【问题】\n原话在哪",
+                        "原话在哪",
+                    )
+                    .unwrap();
+                view.reload_chat(&session);
+
+                let turn = &view.chat().unwrap().messages[0];
+                assert_eq!(turn.content, "原话在哪", "气泡不该出现【来源】");
+                assert_eq!(
+                    view.session_messages(&session)[0]
+                        .content
+                        .contains("【来源】"),
+                    true,
+                    "库里那条 message 仍然是发出去的东西"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 上下文默认全收起；点一行展开、再点收起，两种状态都要能画。
