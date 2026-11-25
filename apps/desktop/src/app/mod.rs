@@ -390,6 +390,64 @@ fn renderable_body(body: &str) -> &str {
 const INLINE_FORMULA_PX: f32 = 14.0;
 const DISPLAY_FORMULA_PX: f32 = 18.0;
 
+/// 把一段带公式的 Markdown 备成可渲染的样子：公式换成 `![](math://<id>)` 图引用。
+///
+/// 页面正文与对话消息共用这一条：`TextView` 只认 mdast 节点与图片，
+/// `$…$` 既不是节点也没法画，所以先过 MathJax 变成图，再把图塞回去。
+///
+/// 返回 `(markdown, images, 公式总数, 成功渲染数)`。渲染失败**保留 LaTeX 原文**：
+/// 排不出来的公式仍然是作者写的字，丢掉就是丢内容。
+fn markdown_with_formulas(
+    renderer: &mut dyn MathRenderer,
+    body: &str,
+    color: &str,
+) -> (
+    String,
+    std::collections::HashMap<u64, Arc<gpui::Image>>,
+    usize,
+    usize,
+) {
+    let mut markdown = String::with_capacity(body.len());
+    let mut images: std::collections::HashMap<u64, Arc<gpui::Image>> =
+        std::collections::HashMap::new();
+    let mut formulas = 0usize;
+    let mut rendered = 0usize;
+    for segment in ueberneon_math::latex::split(body) {
+        match segment {
+            ueberneon_math::latex::Segment::Text(text) => markdown.push_str(&text),
+            ueberneon_math::latex::Segment::Formula { tex, display } => {
+                formulas += 1;
+                let size = if display {
+                    DISPLAY_FORMULA_PX
+                } else {
+                    INLINE_FORMULA_PX
+                };
+                match renderer.render(&tex, display, size, color) {
+                    Some(formula) => {
+                        let key = formula.cache_key();
+                        images.entry(key).or_insert_with(|| {
+                            Arc::new(gpui::Image {
+                                format: gpui::ImageFormat::Svg,
+                                bytes: formula.svg.clone().into_bytes(),
+                                id: key,
+                            })
+                        });
+                        if display {
+                            markdown.push_str(&format!("\n\n![](math://{key})\n\n"));
+                        } else {
+                            markdown.push_str(&format!("![](math://{key})"));
+                        }
+                        rendered += 1;
+                    }
+                    None if display => markdown.push_str(&format!("\n\n$${tex}$$\n\n")),
+                    None => markdown.push_str(&format!("${tex}$")),
+                }
+            }
+        }
+    }
+    (markdown, images, formulas, rendered)
+}
+
 /// A page body prepared for the Markdown renderer.
 ///
 /// Formulas are replaced by image references, because that is the only way to
@@ -407,6 +465,40 @@ struct PageRender {
     rendered: usize,
     /// Renderer label, so the reader can say *why* math is still source text.
     renderer: String,
+}
+
+/// 对话里一条消息备好的 Markdown 与公式图。
+///
+/// 与 `PageRender` 同一套形状（来源 + 产物 + 图），按消息缓存：流式期间每帧
+/// 都会重建，落地后就命中缓存不再重算。
+struct ChatRender {
+    /// 产出这份 markdown 的原文。比对它决定要不要重渲染。
+    source: String,
+    /// 是否跑过公式渲染。流式期间为 `false`（同步子进程，不能按帧调用）。
+    with_math: bool,
+    markdown: String,
+    images: Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+}
+
+/// 对话里的一块 Markdown（正文 / 思考 / 提问）。公式图靠 `math://` 引用取回。
+fn chat_markdown_element(
+    id: String,
+    markdown: String,
+    images: Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+) -> AnyElement {
+    gpui_kit::component::text::TextView::markdown(ElementId::Name(id.into()), markdown)
+        .selectable(true)
+        .image_source(move |uri: &gpui::SharedUri| {
+            let raw = uri.to_string();
+            if let Some(key) = raw.strip_prefix("math://")
+                && let Ok(key) = key.parse::<u64>()
+                && let Some(image) = images.get(&key)
+            {
+                return gpui::ImageSource::Image(image.clone());
+            }
+            gpui::ImageSource::from(uri.clone())
+        })
+        .into_any_element()
 }
 
 /// Where the search hit sits on the page it points at.
@@ -896,6 +988,8 @@ pub struct WorkspaceView {
     /// 对话里点开了思考过程的那些消息 id。只为手感存在，不落偏好：
     /// 重启后全收起才是想要的默认（老项目同样只在内存里记）。
     chat_thinking_open: std::collections::HashSet<String>,
+    /// 对话消息的 Markdown/公式缓存，key = 消息 id（流式那条是 `live-<会话>`）。
+    chat_renders: std::sync::Mutex<std::collections::HashMap<String, ChatRender>>,
     /// 会话行菜单开着的那一条（右键或「⋯」唤出）。同一时刻只有一个。
     chat_menu: Option<String>,
     /// 菜单弹出的鼠标位置（窗口坐标）。
@@ -1224,6 +1318,7 @@ impl WorkspaceView {
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
             chat_thinking_open: std::collections::HashSet::new(),
+            chat_renders: std::sync::Mutex::new(std::collections::HashMap::new()),
             chat_menu: None,
             chat_menu_at: gpui::Point::default(),
             chat_delete_armed: None,
@@ -3376,6 +3471,53 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 一条对话消息的 Markdown 与公式图（按 key 缓存，原文变了才重算）。
+    ///
+    /// `with_math = false` 时不跑 MathJax：公式渲染是同步子进程往返，
+    /// 流式期间每 60ms 一帧会把 UI 拖死（`markdown_with_formulas` 的注释）。
+    /// 没有 `$` 的文本直接原样返回，连切分都不做。
+    fn chat_markdown(
+        &self,
+        key: &str,
+        text: &str,
+        with_math: bool,
+        color: &str,
+    ) -> (
+        String,
+        Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+    ) {
+        let mut cache = match self.chat_renders.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(hit) = cache.get(key)
+            && hit.source == text
+            && hit.with_math == with_math
+        {
+            return (hit.markdown.clone(), hit.images.clone());
+        }
+        let (markdown, images) = if with_math && text.contains('$') {
+            let mut renderer = match self.math.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let (markdown, images, _, _) = markdown_with_formulas(&mut **renderer, text, color);
+            (markdown, Arc::new(images))
+        } else {
+            (text.to_string(), Arc::new(std::collections::HashMap::new()))
+        };
+        cache.insert(
+            key.to_string(),
+            ChatRender {
+                source: text.to_string(),
+                with_math,
+                markdown: markdown.clone(),
+                images: images.clone(),
+            },
+        );
+        (markdown, images)
+    }
+
     /// 从库里重读某个会话的对话（回答落地之后调用：库里是唯一真相）。
     fn reload_chat(&mut self, session_id: &str) {
         let history = self.chat_history(session_id);
@@ -4827,54 +4969,13 @@ impl WorkspaceView {
             return;
         }
         let color = color_hex(cx.theme().foreground);
-        let mut markdown = String::with_capacity(body.len());
-        let mut images: std::collections::HashMap<u64, Arc<gpui::Image>> =
-            std::collections::HashMap::new();
-        let mut formulas = 0usize;
-        let mut rendered = 0usize;
-        {
+        let (markdown, images, formulas, rendered) = {
             let mut renderer = match self.math.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            for segment in ueberneon_math::latex::split(&body) {
-                match segment {
-                    ueberneon_math::latex::Segment::Text(text) => markdown.push_str(&text),
-                    ueberneon_math::latex::Segment::Formula { tex, display } => {
-                        formulas += 1;
-                        let size = if display {
-                            DISPLAY_FORMULA_PX
-                        } else {
-                            INLINE_FORMULA_PX
-                        };
-                        match renderer.render(&tex, display, size, &color) {
-                            Some(formula) => {
-                                let key = formula.cache_key();
-                                images.entry(key).or_insert_with(|| {
-                                    Arc::new(gpui::Image {
-                                        format: gpui::ImageFormat::Svg,
-                                        bytes: formula.svg.clone().into_bytes(),
-                                        id: key,
-                                    })
-                                });
-                                if display {
-                                    markdown.push_str(&format!("\n\n![](math://{key})\n\n"));
-                                } else {
-                                    markdown.push_str(&format!("![](math://{key})"));
-                                }
-                                rendered += 1;
-                            }
-                            // Keep the source: an untypeset formula is still the
-                            // author's text, and dropping it would lose content.
-                            None if display => {
-                                markdown.push_str(&format!("\n\n$${tex}$$\n\n"));
-                            }
-                            None => markdown.push_str(&format!("${tex}$")),
-                        }
-                    }
-                }
-            }
-        }
+            markdown_with_formulas(&mut **renderer, &body, &color)
+        };
         self.page_render = Some(PageRender {
             body,
             markdown,
@@ -6061,8 +6162,11 @@ impl WorkspaceView {
     /// 数据来自循环的 `segments`（只读内存，不查库）；50ms 刷一次由 `ask` 启动的
     /// 后台任务驱动，所以这里只管把当下这一刻画出来。
     fn live_block(
+        &self,
+        key: &str,
         slot: &std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>,
         theme: &gpui_kit::component::Theme,
+        math_color: &str,
     ) -> AnyElement {
         let Some(handles) = slot.lock().ok().and_then(|guard| guard.clone()) else {
             return div().into_any_element();
@@ -6088,7 +6192,7 @@ impl WorkspaceView {
                     .child("正在等待模型输出…"),
             );
         }
-        for live in blocks {
+        for (ix, live) in blocks.into_iter().enumerate() {
             block = block.child(match live {
                 LiveBlock::Thinking { text, collapsed } => {
                     let chars = text.chars().count();
@@ -6112,16 +6216,26 @@ impl WorkspaceView {
                         );
                     // 想完了只剩标题：正文或工具已经在下面接着说了（D2）。
                     if !collapsed {
+                        let (markdown, images) = self.chat_markdown(
+                            &format!("{key}-think-{ix}"),
+                            &text,
+                            false,
+                            math_color,
+                        );
                         thinking = thinking.child(
                             div()
-                                .id("live-thinking")
+                                .id(SharedString::from(format!("live-think-{ix}")))
                                 .px_2()
                                 .pb_2()
                                 .max_h(px(240.))
                                 .overflow_y_scroll()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child(text),
+                                .child(chat_markdown_element(
+                                    format!("live-think-md-{ix}"),
+                                    markdown,
+                                    images,
+                                )),
                         );
                     }
                     thinking.into_any_element()
@@ -6131,16 +6245,24 @@ impl WorkspaceView {
                     .text_color(theme.accent)
                     .child(format!("调用 {name} · {}", tool_status_label(&status)))
                     .into_any_element(),
-                LiveBlock::Text(text) => div()
-                    .w_full()
-                    .p_2()
-                    .rounded(px(6.))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .child(text)
-                    .into_any_element(),
+                LiveBlock::Text(text) => {
+                    let (markdown, images) =
+                        self.chat_markdown(&format!("{key}-text-{ix}"), &text, false, math_color);
+                    div()
+                        .w_full()
+                        .p_2()
+                        .rounded(px(6.))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .child(chat_markdown_element(
+                            format!("live-text-md-{ix}"),
+                            markdown,
+                            images,
+                        ))
+                        .into_any_element()
+                }
             });
         }
         block.into_any_element()
@@ -6299,10 +6421,12 @@ impl WorkspaceView {
         let pane = chat.pane;
         let context_turn = chat.context_turn;
         // 流式块：只在等回答时出现（数据在内存里，库里只有已完成的"条"）。
+        let math_color = color_hex(theme.foreground);
+        let live_key = format!("live-{}", self.active_chat.clone().unwrap_or_default());
         let live_view = asking
             .then(|| chat.live.clone())
             .flatten()
-            .map(|slot| Self::live_block(&slot, &theme));
+            .map(|slot| self.live_block(&live_key, &slot, &theme, &math_color));
         let material_name = self
             .current_material
             .and_then(|ix| self.materials.get(ix))
@@ -6450,6 +6574,12 @@ impl WorkspaceView {
                                                 })),
                                         );
                                     if thinking_open {
+                                        let (markdown, images) = self.chat_markdown(
+                                            &format!("think-{}", turn.id),
+                                            &thinking,
+                                            true,
+                                            &math_color,
+                                        );
                                         block = block.child(
                                             div()
                                                 .id(SharedString::from(body_key))
@@ -6459,12 +6589,27 @@ impl WorkspaceView {
                                                 .overflow_y_scroll()
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child(thinking),
+                                                .child(chat_markdown_element(
+                                                    format!("think-md-{}", turn.id),
+                                                    markdown,
+                                                    images,
+                                                )),
                                         );
                                     }
                                     this.child(block)
                                 })
-                                .child(
+                                .child({
+                                    let key = format!(
+                                        "turn-{}-{}",
+                                        turn.role,
+                                        if turn.id.is_empty() {
+                                            "pending"
+                                        } else {
+                                            turn.id.as_str()
+                                        }
+                                    );
+                                    let (markdown, images) =
+                                        self.chat_markdown(&key, &turn.content, true, &math_color);
                                     div()
                                         .w_full()
                                         .p_2()
@@ -6477,8 +6622,12 @@ impl WorkspaceView {
                                         .border_1()
                                         .border_color(theme.border)
                                         .text_sm()
-                                        .child(turn.content.clone()),
-                                )
+                                        .child(chat_markdown_element(
+                                            format!("md-{key}"),
+                                            markdown,
+                                            images,
+                                        ))
+                                })
                                 .when(!turn.citations.is_empty(), |this| {
                                     this.child(h_flex().flex_wrap().gap_1().children(
                                         turn.citations.iter().enumerate().map(|(ci, source)| {
@@ -9321,6 +9470,64 @@ mod ui_tests {
                 view.open_chat_session(&first, window, cx);
                 assert_eq!(view.active_chat.as_deref(), Some(first.as_str()));
                 assert_eq!(view.tabs.len(), tabs_before, "已有页签就切过去");
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 测试用的公式渲染器：不装 MathJax，也能验"落地才换图"这条。
+    struct BlankMath;
+
+    impl ueberneon_math::MathRenderer for BlankMath {
+        fn label(&self) -> String {
+            "test".to_string()
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn render(
+            &mut self,
+            tex: &str,
+            display: bool,
+            _size_px: f32,
+            _color: &str,
+        ) -> Option<ueberneon_math::Formula> {
+            Some(ueberneon_math::Formula {
+                svg: format!("<svg data-display=\"{display}\">{tex}</svg>"),
+                width_px: 10.0,
+                height_px: 10.0,
+            })
+        }
+    }
+
+    /// 公式只在回答落地后换图：流式期间保留 LaTeX 原文（同步子进程不能按帧调用）。
+    #[test]
+    fn markdown_keeps_math_source_until_the_answer_lands() {
+        let (mut cx, handle, dir) = ui("chat-math");
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                // 流式：不跑公式，原样交出去（markdown 语法照常留给 TextView）。
+                let (streaming, images) =
+                    view.chat_markdown("live", "答案是 $x^2$ 与 **粗体**", false, "#ffffff");
+                assert_eq!(streaming, "答案是 $x^2$ 与 **粗体**", "流式不替换公式");
+                assert!(images.is_empty());
+
+                // 落地：公式换成 math:// 图引用。
+                view.math = std::sync::Arc::new(std::sync::Mutex::new(
+                    Box::new(BlankMath) as Box<dyn ueberneon_math::MathRenderer>
+                ));
+                let (done, images) = view.chat_markdown("turn-a", "答案是 $x^2$", true, "#ffffff");
+                assert!(
+                    done.contains("![](math://"),
+                    "落地后公式要变成图引用：{done}"
+                );
+                assert!(!done.contains("$x^2$"), "公式源码不该留在正文里：{done}");
+                assert_eq!(images.len(), 1, "图要进 image_source 的字典");
+
+                // 没有 `$` 的文本连切分都不做。
+                let (plain, images) = view.chat_markdown("turn-b", "就是一句话", true, "#ffffff");
+                assert_eq!(plain, "就是一句话");
+                assert!(images.is_empty());
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
