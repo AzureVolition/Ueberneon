@@ -89,3 +89,41 @@ cargo test -p ueberneon-storage && cargo test -p ueberneon-agent && cargo test -
 | `forking_keeps_context_rows_with_their_turn` | 两轮各一条 context：从第 2 轮 fork → 副本含 context2，不含 context1 |
 | `the_context_message_carries_the_sources` | 一次提问落 `system`/`context`/`user` 三行，user 等于原话，context 含 `【来源】` |
 | `history_comes_from_the_store` | `ask` 用库里的历史：给库里造一条旧问答，请求里出现它 |
+
+## 8. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| migration `0014` | `DELETE FROM agent_messages WHERE role='request'` + `DROP COLUMN raw_content` |
+| storage | 删 `raw_content` 字段与 `append_user_message`；新增 `role::{SYSTEM,CONTEXT,USER,ASSISTANT,TOOL}`；`round_bounds` 改用 `context` 切轮 + `system`/`context` 跟随所属轮 |
+| agent | `build_chat_request` 把检索结果拆成独立的 `System` message（`【来源】…`），user 消息只放原话 |
+| desktop | `ask` 从 `store.messages` 读历史（删 `RunInput.history`）；落 `system`/`context`/`user` 三类行；`context_entries` 认 `context` |
+| 文档 | `capabilities.md`：消息表真相那一行改证据，新增「检索结果独立成 message」「fork 的 context 归属」 |
+
+**偏差**：
+
+1. **context 行发给模型时映射成 `llm::Role::System`**：`llm::Role` 只有 System/User/Assistant/Tool，没有 Context。老版本把"阅读环境"也当 system 发，沿用同一做法。
+2. **不再有 `【问题】` 标记**：提问现在是一条独立的 user message，标记没有意义；模型的输入形状变成 `system(prompt)` → `system(【来源】)` → 历史 → `user(原话)`。
+3. **context 行每次都写**（包括"没有检索到相关来源"那一次），因为它确实被发出去了。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-storage` → 91 passed
+- `cargo test -p ueberneon-agent` → 81 passed
+- `cargo test -p ueberneon-desktop` → 176 passed
+- `capabilities_evidence` / `docs_hygiene` 通过；`cargo check -p ueberneon-desktop` 与旧代码 `-p ueberneon` 通过
+
+**仍未验证（只能人做）**：改成"两条 system + 原话 user"之后模型的回答质量/引用习惯是否变化——需要在真机上问几轮；能力表停在 `半通`。
+
+**未做**：老 request 行的任何恢复（已删，不可逆）；`role` 的 SQL CHECK 约束（老行里仍有 `input`）。
+
+## 9. fork 受影响的确认（回答用户提问）
+
+- `round_bounds` 原来靠 `user` / `request` 切轮，request 行删掉后那三处分支是死代码 → 换成 `context`：
+  `context` 也算"下一轮的起点"，并让紧邻的 `system`/`context` 跟随下面那一轮。
+- 新增 `forking_keeps_context_rows_with_their_turn`：两轮各带 context，
+  从第 1 轮分叉 → 副本是 `system, context, user, assistant`（不含 context2）；
+  从第 2 轮分叉 → 七行全在、且行 id 全部重建。
+- `fork_session_at` 其余逻辑没动：仍然按 `rows[..end]` 复制、`created_at` 照抄、标题 `原标题 · 分支`。
