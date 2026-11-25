@@ -83,3 +83,30 @@ cargo test -p ueberneon-desktop --test capabilities_evidence --test docs_hygiene
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-chat-tabs
 scripts/dev-desktop.sh
 ```
+
+## 7. 进度（收尾回填）
+
+| 计划步骤 | 实际 |
+|---|---|
+| 2 会话列表 | `Store::list_agent_sessions(limit)`；导航「＋新建对话」下方列最近 20 个（空会话标「空」、当前高亮、点击切/开页签） |
+| 3 删除一轮 | `Store::delete_round(session, anchor)`（回退到 user、带上紧邻 request、删到下一轮起点）；气泡上「删除这一轮」点两次才删，删完从库重画 + 刷新列表与页签标题 |
+| 4 流式渲染与停止 | `LiveHandles { segments, cancel }` 从 `Running::init` 之后取出、存进 `ChatState.live`；asking 时渲染「正在输出」块（正文 / 思考字数 / 工具一行），60ms 重绘；输入栏变「停止」 |
+
+### 偏差
+
+- **两次没匹配上的替换**：`chat_view` 那一大段被前面的包装改了缩进，我的 `str.replace` 静默没命中，
+  于是「删除这一轮」和「停止」按钮都没画出来——编译器报的 `field id is never read` /
+  `method stop_chat is never used` 就是证据。两处都补上了，以后改长链式表达式要跟着
+  dead_code 警告走，而不是相信 replace 成功。
+- 删除粒度按轮、硬删（见 §2 D2/D3），没有软删。
+
+### 验证
+
+```
+cargo test -p ueberneon-storage    83 passed（会话列表、删一轮含 tool 配对）
+cargo test -p ueberneon-desktop    156 passed
+cargo build                        零 warning
+```
+
+手动：左侧列表点旧会话能回到那一段；问一句时能看到字往外冒、输入栏变「停止」；
+点「删除这一轮」两次后，那一轮的消息（含 request 与工具往返）从库里消失。
