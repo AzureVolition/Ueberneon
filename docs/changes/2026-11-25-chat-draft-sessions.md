@@ -123,6 +123,44 @@ scripts/dev-desktop.sh
 
 看四件事：点「新建对话」两次不该冒出两个条目、左列表不新增；发第一句话时列表**立刻**出现该会话；发完输入框是空的；再点「新建对话」跳回那个空对话。
 
-## 8. 需要用户拍板的点
+## 8. 收尾（实际改动 / 偏差 / 未做）
 
-无——D1..D8 是照着用户这次的四句要求定的；有异议直接改本文件。
+**偏差 1（步骤合并）**：原计划把「不落库 + 复用」和「首问落库」拆成两个 commit，
+实际合成一个。拆开时中间那个 commit 必然红：草稿没有落库路径，旧测试往草稿会话里
+`append_message` 会直接撞外键（`FOREIGN KEY constraint failed`）。一个 commit 得让
+HEAD 可编译可测，所以按"能独立成立的最小单位"合成一步。
+
+**偏差 2（清空的位置）**：D6 原写「`take_question` 把读值、判空、清空一次做完」，
+实现改成 `clear_question` 单独一步、排在模型配置检查之后。原因见 D7：配置缺失会提前
+返回，若读值时就清空，用户敲的问题就没了。读与清空因此是"检查之前读、确认要发才清"。
+
+**偏差 3（删除对话顺带支持草稿）**：草稿在库里没有行，`delete_session` 给 `None`，
+原来的实现会报「没找到要删的对话」并且不关页签。改成：草稿 → 关页签 + 状态栏
+「已关闭这个对话（它还没落库）」；关页签那段抽成 `close_chat`，两条路径共用。
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| storage | `create_session(id, title)`（幂等、不覆盖标题）、`session_exists(id)` |
+| desktop 状态 | `ChatState.persisted`（`open_chat` 用 `session_exists` 判定） |
+| desktop 动作 | `chat_is_empty`（只问库）、`persist_chat`、`close_chat`、`clear_question`；`new_chat_tab` 三步复用；`ask` 里落库 + 清空 |
+| desktop 界面 | 无新控件；发送按钮/回车把 `window` 带进 `ask` |
+| 文档 | `capabilities.md` 新增「新建对话是草稿，第一句提问才落库」，另两行补证据 |
+
+**验证结果**：
+
+- `cargo test -p ueberneon-storage` → 87 passed（+2）
+- `cargo test -p ueberneon-desktop` → 163 passed（+4，改 6 条）
+- `capabilities_evidence` / `docs_hygiene` 通过
+- 反向验证（把行为改回去看测试会不会红，两次都红）：
+  - 去掉 `persist_chat` 里的 `reload_chat_sessions()` → `persisting_a_draft_shows_it_in_the_list_at_once` 红
+  - 把 `new_chat_tab` 换回 `get_or_create_session` → `a_new_chat_stays_a_draft_until_the_first_question` 红
+
+**未做 / 留待以后**：
+
+- 手动验证（点新建对话、发第一句话、看列表与输入框）：只能由用户做，能力表停在 `半通`
+- 草稿页签持久化后长期不用的清理：偏好里会留着草稿 id（库里没有行，不占存储），
+  没做自动清理
+- `go_to(对话)` 在"已有空对话"时跳到它而不是新开——这是 D3 的副作用，符合预期，
+  但没给它单独写测试（`a_new_chat_stays_a_draft_until_the_first_question` 覆盖了同一段逻辑）
