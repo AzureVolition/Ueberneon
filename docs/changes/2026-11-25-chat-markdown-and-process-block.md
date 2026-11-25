@@ -109,7 +109,39 @@ scripts/dev-desktop.sh
 
 看四件事：回答里的列表/代码块/粗体真的排出来了；公式答完变成排版后的图；一轮里无论几次工具调用，对话里只有一行「过程 · N 段思考 · M 次工具」；点开它能看到按顺序的思考段与工具行。
 
-## 8. 需要你拍板的点
+## 8. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| 共用管线 | 把 Wiki 页的 LaTeX→markdown+图 抽成 `markdown_with_formulas`，页面与对话共用 |
+| Markdown | `chat_markdown`（按消息缓存、无 `$` 直接原样）+ `chat_markdown_element`（`TextView::markdown` + `math://` 解析）；正文/思考/流式正文全走它 |
+| 过程块 | `ProcessStep`（Thinking / Tool{name,summary,status}）、`process_counts`、`tool_args_summary`；`chat_history` 按轮分组；一轮一个折叠块 |
+| 流式 | `live_blocks` 只产 `Process` + `Text`，思考与工具追加进同一个 Process，出现正文即封口 |
+| 文档 | `capabilities.md`：思考行改成「思考与工具：一轮一个过程块…」，新增「正文与思考按 Markdown 渲染」 |
+
+**偏差**：
+
+1. **多了一个 D8 之外的小改动**：被取消的轮次（只有过程、没有最终回答）不再画一个空气泡，只显示过程块；顺带 `chat_history` 把"上一轮残留的过程"在遇到下一条 `user` 前单独落一条，不并进新问题。
+2. **落地过程的工具状态是 `None`**：库里只存调用本身（`tool_calls_json`），没有状态列。老项目在历史里硬写成 `Running`（读旧对话全是"运行中"），这里宁可不说——显示为 `WebSearch · 向量空间`，不带状态。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-desktop` → 169 passed
+- `cargo test -p ueberneon-storage` → 87 passed（未改）
+- `capabilities_evidence` / `docs_hygiene` 通过；`cargo check` 无 warning
+
+**仍未验证**：真机上 Markdown 的排版观感（列表、代码块、公式图）、以及"过程块只有一行"的实际手感——只有用户能确认，能力表停在 `半通`。
+
+**未做**：
+
+- 工具参数/结果在对话里展开（仍归「上下文」视图）
+- 键盘可达（用户明确暂不考虑）
+- 流式期间渲染公式（D2：同步子进程不能按帧调用）
+- 长会话的消息虚拟化：每条消息一个 `TextView::markdown`，靠"内容变了才重建"控成本
+
+## 9. 需要你拍板的点
 
 1. **D3 的"一轮一个过程块"** 是我对"堆叠不好看"的解法。另一条路是"过程块直接跳上下文视图"（零新渲染，但要切视图）。我选前者。
 2. **D2 流式期间公式显示 LaTeX 原文**（答完替换成图），因为同步子进程渲染不能按帧调用。如果你希望流式期间就看到排版后的公式，那需要把公式渲染挪到后台线程 + 每帧只画已有缓存——能做，但多一层异步状态。
