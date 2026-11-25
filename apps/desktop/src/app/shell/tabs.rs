@@ -10,7 +10,7 @@ use gpui_kit::*;
 use super::{TabDrag, WorkspaceView};
 use crate::app::theme::DesignTokens as _;
 
-/// 标签标题的宽度上限：书名再长，标签也只到这里，超出部分以省略号收尾，
+/// 标签标题的宽度上限：标题再长，标签也只到这里，超出部分以省略号收尾，
 /// 完整标题挂在鼠标悬停上（`text_sm` 下约 12 个汉字）。
 pub(crate) const TAB_TITLE_MAX_W: f32 = 180.;
 
@@ -90,6 +90,7 @@ pub(super) fn workspace_tabs(
 /// 挂在这一层而不是标签行里：菜单浮在标签之上，且不参与标签行的布局。
 pub(super) fn tab_menu_overlay(
     view: &WorkspaceView,
+    window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     if !view.tab_menu_open {
@@ -97,6 +98,10 @@ pub(super) fn tab_menu_overlay(
     }
     let theme = cx.theme().clone();
     let active = view.active_tab;
+    // 浮在点击处，靠边向内翻转（与 `session_menu_overlay` 同一套）：菜单宽 232、高约 96。
+    let size = window.viewport_size();
+    let x = view.tab_menu_at.x.min(size.width - px(240.)).max(px(4.));
+    let y = view.tab_menu_at.y.min(size.height - px(104.)).max(px(4.));
 
     div()
         .absolute()
@@ -119,9 +124,10 @@ pub(super) fn tab_menu_overlay(
         .child(
             v_flex()
                 .id("tab-menu")
+                .debug_selector(|| "tab-menu".to_string())
                 .absolute()
-                .top(px(34.))
-                .right(px(8.))
+                .left(x)
+                .top(y)
                 .w(px(232.))
                 .p_1()
                 .gap_0p5()
@@ -133,6 +139,7 @@ pub(super) fn tab_menu_overlay(
                 .child(menu_action(
                     "close-others",
                     "关闭其他",
+                    theme.surface_hover(),
                     cx.listener(move |this, _, window, cx| {
                         this.tab_menu_open = false;
                         this.close_other_tabs(active, window, cx);
@@ -141,6 +148,7 @@ pub(super) fn tab_menu_overlay(
                 .child(menu_action(
                     "close-all",
                     "关闭全部",
+                    theme.surface_hover(),
                     cx.listener(|this, _, window, cx| {
                         this.tab_menu_open = false;
                         this.close_all_tabs(window, cx);
@@ -246,6 +254,7 @@ fn tab_item(
 fn menu_action(
     id: &'static str,
     label: &'static str,
+    hover_bg: gpui::Hsla,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     div()
@@ -254,7 +263,7 @@ fn menu_action(
         .py_1()
         .rounded(px(4.))
         .cursor_pointer()
-        .hover(|style| style.bg(gpui::rgba(0x00000011)))
+        .hover(move |style| style.bg(hover_bg))
         .child(label)
         .on_click(on_click)
         .into_any_element()

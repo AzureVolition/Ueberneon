@@ -1122,6 +1122,8 @@ pub struct WorkspaceView {
     tab_menu_open: bool,
     /// 标签栏的横向滚动句柄：开/切标签后把它滚进可视区。
     tab_scroll: gpui::ScrollHandle,
+    /// 标签菜单的落点：点 `⋯` 时记下鼠标位置，菜单浮在那儿（靠边会向内翻）。
+    tab_menu_at: gpui::Point<gpui::Pixels>,
     /// 拆出去的副窗口不写标签列表，避免覆盖主窗口的标签偏好。
     is_secondary_window: bool,
     // ── Reader ──
@@ -1404,6 +1406,7 @@ impl WorkspaceView {
             import_dialog_open: false,
             tab_menu_open: false,
             tab_scroll: gpui::ScrollHandle::new(),
+            tab_menu_at: gpui::Point::default(),
             is_secondary_window: false,
             reader_outline: true,
             material_panel: MaterialPanel::None,
@@ -8633,7 +8636,7 @@ mod ui_tests {
             .update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    /// 标签标题有宽度上限：书名再长，标签也不越过 `TAB_TITLE_MAX_W`。
+    /// 标签标题有宽度上限：标题再长，标签也不越过 `TAB_TITLE_MAX_W`。
     ///
     /// 量的是标题元素的真实宽度（`debug_selector`）——把上限去掉，这条必红。
     /// 注意标签序：默认工作区是「概览 / 新对话」两张，长标题那张排在最后。
@@ -8718,6 +8721,33 @@ mod ui_tests {
             bounds.right() <= viewport.width && bounds.left() >= gpui::px(0.),
             "菜单按钮在窗口外：{bounds:?}，窗口宽 {}",
             viewport.width
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 标签菜单浮在**点击处**：D12 要求「按点击点定位、靠边翻转」，
+    /// 固定 `top/right` 会把菜单盖在顶栏与标签栏上。
+    #[test]
+    fn the_tab_menu_opens_at_the_click_point() {
+        let (mut cx, handle, dir) = ui("tab-menu-anchor");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.tab_menu_open = true;
+                view.tab_menu_at = gpui::point(gpui::px(600.), gpui::px(300.));
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let bounds = visual
+            .debug_bounds("tab-menu")
+            .expect("菜单盒要带 debug_selector");
+        let top = f32::from(bounds.top());
+        assert!(
+            (top - 300.0).abs() <= 2.0,
+            "菜单该浮在点击处 y=300，实际 y={top:.1}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
