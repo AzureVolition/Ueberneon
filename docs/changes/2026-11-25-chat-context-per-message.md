@@ -125,3 +125,20 @@ cargo check -p ueberneon-desktop
 **仍未验证（只有人能做）**：平铺之后长会话的观感、展开 480 高度够不够、时间戳是否要看——所以能力表停在 `半通`。
 
 **未做**：列表虚拟化、按 role 过滤、"复制整条"按钮。
+
+## 10. 追加（2026-11-26）：一条 assistant 拆成子条目
+
+用户问「上下文中，思考和正文怎么在一个块里了」。原因：一条 assistant message
+在库里就是**一行**，`reasoning_content` 与 `content` 同属它；我最初把两者（以及
+`tool_calls`）拼进同一个展开块。
+
+改为在视图层拆子条目，**仍然隶属同一条 message**：
+
+| 子条目 | 触发条件 | key | 渲染 |
+|---|---|---|---|
+| `思考 · N 字` | 有 `reasoning_content` | `{id}-think` | 围栏、不跑公式 |
+| `工具调用 · name` | `tool_calls_json` 里每次调用一条 | `{id}-tool-{ix}` | 围栏 |
+| `Agent`（正文） | `content` 非空 | `{id}` | Markdown、跑公式 |
+
+展开状态各自独立（`-think` / `-tool-N` 后缀不撞）；测试
+`context_entries_list_one_block_per_message` 改成钉住这四条标签与 key 的独立性。
