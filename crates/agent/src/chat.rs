@@ -58,6 +58,25 @@ pub struct ContextSource {
     pub material_id: Option<String>,
     pub page: Option<u32>,
     pub concept_id: Option<String>,
+    /// 精确位置：只有模型真的调了 `CiteMaterial` 才有。
+    ///
+    /// `None` 是常态（上下文里的来源只到页）。有它，chip 点击就能高亮那几行；
+    /// 没有就跳页——两种情形都不静默指错。
+    #[serde(default)]
+    pub span: Option<MaterialSpan>,
+}
+
+/// 材料来源在原文里的精确位置：块 + 块内字符区间 + 行矩形。
+///
+/// `start`/`end` 是**块正文**的字符下标（半开区间），`rects` 是行框（页面 pt、
+/// 原点左上），与阅读器的高亮同一单位。存下 rects 的用处与老世界一样：
+/// 渲染期不再算几何，也就不必回到数据库。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MaterialSpan {
+    pub block_id: String,
+    pub start: usize,
+    pub end: usize,
+    pub rects: Vec<ueberneon_material::Rect>,
 }
 
 /// What the user is currently looking at, if anything.
@@ -115,6 +134,7 @@ pub fn build_context(
             material_id: None,
             page: None,
             concept_id: None,
+            span: None,
         });
     }
 
@@ -148,6 +168,7 @@ pub fn build_context(
                 material_id: Some(material_id.clone()),
                 page: Some(page),
                 concept_id: None,
+                span: None,
             });
         }
     }
@@ -189,6 +210,7 @@ pub fn build_context(
                 material_id: None,
                 page: None,
                 concept_id: Some(concept.id.clone()),
+                span: None,
             });
         }
     }
@@ -223,6 +245,7 @@ pub fn build_context(
             material_id: Some(material_id),
             page: Some(page),
             concept_id: None,
+            span: None,
         });
     }
 
@@ -271,6 +294,7 @@ pub fn build_context(
             material_id: None,
             page: None,
             concept_id: Some(concept_id),
+            span: None,
         });
     }
 
@@ -309,7 +333,9 @@ const CHAT_SYSTEM: &str = "\
 你是一个个人知识系统的学习助手。你的职责是帮助用户理解材料，而不是替他学习。
 
 回答规则：
-1. 优先使用给定的【来源】。每条来自来源的结论后面必须标注引用编号，如 [1]、[2][3]。
+1. 优先使用给定的【来源】。引用材料原文时必须调用 CiteMaterial：material、block_id、\
+块内字符区间（start/end）。区间用 SearchMaterial 给出的 [start-end]，不要自己数。\
+**那一次调用就是引用**，正文里不要再写 [1][2] 这类编号。
 2. 来源里没有的内容，可以说「材料里没有提到」，然后用你的通用知识补充，\
 但必须明确写成「（补充知识，非材料内容）」。
 3. 不要把候选知识、你的推断说成是材料原文。
@@ -460,6 +486,104 @@ pub fn cited_sources(answer: &str, sources: &[ContextSource]) -> Vec<ContextSour
             source.index = new_index + 1;
             out.push(source);
         }
+    }
+    out
+}
+
+/// 从一轮的消息里派生引用。
+///
+/// 语义照老世界（`CiteBook`）：**引用就是一次 `CiteMaterial` 调用**，正文里不写
+/// 编号。顺序 = 调用顺序；同一块同一区间只留第一次（模型重说一遍不彡多出一个
+/// chip）；报错的调用不是引用（结果解析不了就跳过）。
+///
+/// 它取代的不是「要不要引用」，而是「引用靠什么认」：正文里的 `[n]` 靠正则猜，
+/// 这个靠工具结果里的块与区间——那里有真实坐标，猜不出来。
+pub fn citations_from_messages(messages: &[llm::Message]) -> Vec<ContextSource> {
+    use std::collections::{HashMap, HashSet};
+
+    // 1. 调用按出现顺序编号；同一个调用 id 只算一次（重试不重复计）。
+    let mut calls: Vec<String> = Vec::new();
+    let mut seen_calls: HashSet<String> = HashSet::new();
+    for message in messages {
+        for call in &message.tool_calls {
+            if call.name == "CiteMaterial" && seen_calls.insert(call.id.clone()) {
+                calls.push(call.id.clone());
+            }
+        }
+    }
+    if calls.is_empty() {
+        return Vec::new();
+    }
+
+    // 2. 工具结果按 tool_call_id 索引。
+    let mut results: HashMap<&str, &str> = HashMap::new();
+    for message in messages {
+        if let (Some(id), Some(content)) =
+            (message.tool_call_id.as_deref(), message.content.as_deref())
+        {
+            results.insert(id, content);
+        }
+    }
+
+    let mut out: Vec<ContextSource> = Vec::new();
+    let mut seen_spans: HashSet<(String, usize, usize)> = HashSet::new();
+    for call_id in &calls {
+        let Some(raw) = results.get(call_id.as_str()) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let (Some(block_id), Some(start), Some(end)) = (
+            payload.get("block_id").and_then(|value| value.as_str()),
+            payload.get("start").and_then(|value| value.as_u64()),
+            payload.get("end").and_then(|value| value.as_u64()),
+        ) else {
+            continue;
+        };
+        let key = (block_id.to_string(), start as usize, end as usize);
+        if !seen_spans.insert(key.clone()) {
+            continue;
+        }
+        let rects = payload
+            .get("rects")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let page = payload
+            .get("page")
+            .and_then(|value| value.as_u64())
+            .map(|page| page as u32);
+        let title = payload
+            .get("title")
+            .and_then(|value| value.as_str())
+            .unwrap_or("材料")
+            .to_string();
+        let quote = payload
+            .get("quote")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string();
+        out.push(ContextSource {
+            index: out.len() + 1,
+            kind: SourceKind::MaterialPage,
+            title: match page {
+                Some(page) => format!("{title} 第 {page} 页"),
+                None => title,
+            },
+            snippet: quote,
+            material_id: payload
+                .get("material_id")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            page,
+            concept_id: None,
+            span: Some(MaterialSpan {
+                block_id: key.0,
+                start: key.1,
+                end: key.2,
+                rects,
+            }),
+        });
     }
     out
 }
@@ -641,6 +765,106 @@ mod tests {
         assert_eq!(parse_citations("[1]"), vec![1]);
     }
 
+    // ── 引用来自 CiteMaterial 调用 ─────────────────────────────────────────
+
+    fn cite_call(id: &str) -> llm::Message {
+        llm::Message {
+            role: llm::Role::Assistant,
+            tool_calls: vec![llm::ToolCall {
+                id: id.to_string(),
+                name: "CiteMaterial".into(),
+                arguments: "{}".into(),
+                diff: String::new(),
+                added: 0,
+                removed: 0,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn cite_result(id: &str, block: &str, start: usize, end: usize) -> llm::Message {
+        llm::Message {
+            role: llm::Role::Tool,
+            content: Some(
+                serde_json::json!({
+                    "material_id": "m1",
+                    "title": "线性代数",
+                    "page": 125,
+                    "block_id": block,
+                    "start": start,
+                    "end": end,
+                    "quote": "定义：A v = λ v",
+                    "rects": [{"x": 10.0, "y": 20.0, "width": 100.0, "height": 12.0}],
+                })
+                .to_string(),
+            ),
+            tool_call_id: Some(id.to_string()),
+            tool_name: Some("CiteMaterial".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_cite_call_is_the_citation() {
+        let messages = vec![
+            cite_call("c1"),
+            cite_result("c1", "block-a", 3, 9),
+            cite_call("c2"),
+            cite_result("c2", "block-b", 0, 4),
+        ];
+        let cited = citations_from_messages(&messages);
+        assert_eq!(cited.len(), 2, "两次调用就是两处引用");
+        assert_eq!(cited[0].index, 1);
+        assert_eq!(cited[1].index, 2);
+        assert_eq!(cited[0].page, Some(125));
+        assert_eq!(cited[0].snippet, "定义：A v = λ v");
+        let span = cited[0].span.clone().expect("引用必须有精确区间");
+        assert_eq!(
+            (span.block_id.as_str(), span.start, span.end),
+            ("block-a", 3, 9)
+        );
+        assert_eq!(span.rects.len(), 1, "行框要跟着引用一起存下来");
+        assert_eq!(
+            cited[1].span.as_ref().map(|span| span.block_id.as_str()),
+            Some("block-b")
+        );
+    }
+
+    #[test]
+    fn a_failed_or_missing_cite_result_is_not_a_citation() {
+        let messages = vec![
+            cite_call("c1"),
+            // 工具报错：结果是错误文案，不是 JSON。
+            llm::Message {
+                role: llm::Role::Tool,
+                content: Some("start 必须小于 end".into()),
+                tool_call_id: Some("c1".into()),
+                ..Default::default()
+            },
+            // 调用没有结果（被打断）：同样不算引用。
+            cite_call("c2"),
+        ];
+        assert!(
+            citations_from_messages(&messages).is_empty(),
+            "报错的调用不是引用"
+        );
+    }
+
+    #[test]
+    fn the_same_span_twice_is_one_chip() {
+        let messages = vec![
+            cite_call("c1"),
+            cite_result("c1", "block-a", 3, 9),
+            cite_call("c2"),
+            cite_result("c2", "block-a", 3, 9),
+        ];
+        assert_eq!(
+            citations_from_messages(&messages).len(),
+            1,
+            "同一块同一区间重说一遍不该多出一个 chip"
+        );
+    }
+
     #[test]
     fn cited_sources_are_renumbered_to_match_the_chips() {
         let sources = vec![
@@ -652,6 +876,7 @@ mod tests {
                 material_id: Some("m".into()),
                 page: Some(3),
                 concept_id: None,
+                span: None,
             },
             ContextSource {
                 index: 2,
@@ -661,6 +886,7 @@ mod tests {
                 material_id: None,
                 page: None,
                 concept_id: Some("c".into()),
+                span: None,
             },
         ];
         // Model cites only #2: the UI must show it as chip 1.
@@ -707,7 +933,7 @@ mod tests {
     // ── prompt ─────────────────────────────────────────────────────────────
 
     #[test]
-    fn prompt_numbers_sources_and_demands_citations() {
+    fn prompt_hands_sources_in_but_demands_cite_calls() {
         let sources = vec![ContextSource {
             index: 1,
             kind: SourceKind::MaterialPage,
@@ -716,10 +942,19 @@ mod tests {
             material_id: Some("m1".into()),
             page: Some(125),
             concept_id: None,
+            span: None,
         }];
         let req = build_chat_request("什么是特征值？", &sources, &[], 1000);
         assert_eq!(req.messages[0].role, llm::Role::System);
-        assert!(req.messages[0].content.as_deref().unwrap().contains("[1]"));
+        let system = req.messages[0].content.as_deref().unwrap();
+        assert!(
+            system.contains("CiteMaterial"),
+            "引用靠工具调用认，提示词必须点名它：{system}"
+        );
+        assert!(
+            !system.contains("必须标注引用编号"),
+            "老世界的引用与正文编号无关，这句该走：{system}"
+        );
 
         let context = req.messages[1].content.as_deref().unwrap();
         assert!(
@@ -1070,6 +1305,7 @@ mod tests {
                 material_id: Some(f.material_id.clone()),
                 page: Some(125),
                 concept_id: None,
+                span: None,
             }],
             used_all_sources: 1,
         };
