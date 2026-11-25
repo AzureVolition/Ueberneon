@@ -722,7 +722,10 @@ mod tests {
         assert!(req.messages[0].content.as_deref().unwrap().contains("[1]"));
 
         let context = req.messages[1].content.as_deref().unwrap();
-        assert!(context.contains("[1] (材料) 线性代数 第 125 页"), "{context}");
+        assert!(
+            context.contains("[1] (材料) 线性代数 第 125 页"),
+            "{context}"
+        );
         assert_eq!(
             req.messages.last().unwrap().content.as_deref(),
             Some("什么是特征值？"),
@@ -770,7 +773,10 @@ mod tests {
         let req = build_chat_request("问题", &[], &[], 500);
         let context = req.messages[1].content.as_deref().unwrap();
         assert!(context.contains("没有检索到相关来源"), "{context}");
-        assert_eq!(req.messages.last().unwrap().content.as_deref(), Some("问题"));
+        assert_eq!(
+            req.messages.last().unwrap().content.as_deref(),
+            Some("问题")
+        );
     }
 
     // ── context ────────────────────────────────────────────────────────────
