@@ -1193,9 +1193,9 @@ mod tests {
     #[test]
     fn forking_at_a_round_copies_up_to_that_round_only() {
         let s = store();
-        let session = s.get_or_create_session(None, "测试").unwrap();
-        // 第一轮：request → user → assistant(tool_calls) → tool → assistant
-        s.append_message(&session, "request", "{}", None).unwrap();
+        let session = s.new_session("测试").unwrap();
+        // 第一轮：user → assistant(tool_calls) → tool → assistant
+        // （`request` 行是历史遗留的请求 JSON，已经不进 `messages()`，测试不再造它）
         let u1 = s.append_message(&session, "user", "问题一", None).unwrap();
         s.append_traced_message(
             &session,
@@ -1224,11 +1224,10 @@ mod tests {
         s.append_message(&session, "assistant", "回答一", None)
             .unwrap();
         // 第二轮
-        s.append_message(&session, "request", "{}", None).unwrap();
         let u2 = s.append_message(&session, "user", "问题二", None).unwrap();
         s.append_message(&session, "assistant", "回答二", None)
             .unwrap();
-        assert_eq!(s.messages(&session).unwrap().len(), 8);
+        assert_eq!(s.messages(&session).unwrap().len(), 6);
 
         let fork = s
             .fork_session_at(&session, &u1.id)
@@ -1237,30 +1236,33 @@ mod tests {
         let source = s.messages(&session).unwrap();
         let copied = s.messages(&fork).unwrap();
 
-        assert_eq!(source.len(), 8, "分叉不能动原会话");
+        assert_eq!(source.len(), 6, "分叉不能动原会话");
         let roles: Vec<&str> = copied.iter().map(|r| r.role.as_str()).collect();
         assert_eq!(
             roles,
-            vec!["request", "user", "assistant", "tool", "assistant"],
-            "request+user+assistant+tool+assistant 一起走，第二轮的不要"
+            vec!["user", "assistant", "tool", "assistant"],
+            "第一轮整轮带走，第二轮的不要"
         );
-        assert_eq!(copied[1].content, "问题一");
+        assert_eq!(copied[0].content, "问题一");
         assert!(
             copied.iter().all(|m| source.iter().all(|o| o.id != m.id)),
             "新行要新 id"
         );
         let stamps: Vec<_> = copied.iter().map(|m| m.created_at).collect();
-        let origin: Vec<_> = source[..5].iter().map(|m| m.created_at).collect();
+        let origin: Vec<_> = source[..copied.len()]
+            .iter()
+            .map(|m| m.created_at)
+            .collect();
         assert_eq!(stamps, origin, "时间戳照抄，顺序才靠得住");
         assert!(
-            copied[2]
+            copied[1]
                 .tool_calls_json
                 .as_deref()
                 .is_some_and(|j| j.contains("c1")),
             "tool 调用要进分支"
         );
         assert_eq!(
-            copied[3].tool_call_id.as_deref(),
+            copied[2].tool_call_id.as_deref(),
             Some("c1"),
             "配对整体搬过去"
         );
@@ -1276,9 +1278,9 @@ mod tests {
         assert_eq!(title, "测试 · 分支");
         let rows = s.list_agent_sessions(10).unwrap();
         assert_eq!(rows[0].id, fork, "分支的 updated_at 是现在，排最前");
-        assert_eq!(rows[0].messages, 5);
+        assert_eq!(rows[0].messages, 4);
         assert!(
-            rows.iter().any(|r| r.id == session && r.messages == 8),
+            rows.iter().any(|r| r.id == session && r.messages == 6),
             "原会话的行数没变"
         );
 
@@ -1287,14 +1289,14 @@ mod tests {
             .fork_session_at(&session, &u2.id)
             .unwrap()
             .expect("第二轮也能分叉");
-        assert_eq!(s.messages(&tail).unwrap().len(), 8, "两轮都在，一条不少");
+        assert_eq!(s.messages(&tail).unwrap().len(), 6, "两轮都在，一条不少");
     }
 
     /// 锚点不存在 / 会话还没轮次：不分叉，也不多出空会话。
     #[test]
     fn forking_without_a_round_creates_nothing() {
         let s = store();
-        let empty = s.get_or_create_session(None, "空对话").unwrap();
+        let empty = s.new_session("空对话").unwrap();
         assert!(s.fork_session_at(&empty, "msg-nope").unwrap().is_none());
         assert_eq!(s.list_agent_sessions(10).unwrap().len(), 1);
 
@@ -1311,11 +1313,11 @@ mod tests {
     #[test]
     fn deleting_a_session_takes_its_messages_with_it() {
         let s = store();
-        let doomed = s.get_or_create_session(None, "要删的").unwrap();
+        let doomed = s.new_session("要删的").unwrap();
         s.append_message(&doomed, "user", "问题", None).unwrap();
         s.append_message(&doomed, "assistant", "回答", None)
             .unwrap();
-        let kept = s.get_or_create_session(None, "留着的").unwrap();
+        let kept = s.new_session("留着的").unwrap();
         s.append_message(&kept, "user", "别的问题", None).unwrap();
 
         assert_eq!(
@@ -1333,13 +1335,110 @@ mod tests {
         );
         assert_eq!(s.messages(&kept).unwrap().len(), 1, "别的会话不受影响");
         // 空会话删掉是 Some(0) 而不是 None：0 条消息 ≠ 不存在。
-        let blank = s.get_or_create_session(None, "空的").unwrap();
+        let blank = s.new_session("空的").unwrap();
         assert_eq!(s.delete_session(&blank).unwrap(), Some(0));
         assert_eq!(
             s.delete_session("session-nope").unwrap(),
             None,
             "不存在的会话给 None"
         );
+    }
+
+    /// 0013：会话不再挂材料，`agent_sessions` 里没有 `material_id`。
+    #[test]
+    fn migrations_drop_the_material_link() {
+        let s = store();
+        let columns: Vec<String> = s.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT name FROM pragma_table_info('agent_sessions')")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            rows
+        });
+        assert!(
+            !columns.iter().any(|c| c == "material_id"),
+            "会话不该再挂材料：{columns:?}"
+        );
+        // 同一段对话可以开两段，不再被"一份材料一个会话"的唯一索引挡住。
+        let a = s.new_session("第一段").unwrap();
+        let b = s.new_session("第二段").unwrap();
+        assert_ne!(a, b);
+    }
+
+    /// 提问行同时留"发出去的那段"与"我说的原话"。
+    #[test]
+    fn the_user_message_keeps_both_the_question_and_what_was_sent() {
+        let s = store();
+        let session = s.new_session("测试").unwrap();
+        s.append_user_message(
+            &session,
+            "【来源】
+材料 p.3
+
+【问题】
+什么是向量空间",
+            "什么是向量空间",
+        )
+        .unwrap();
+
+        let rows = s.messages(&session).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].role, "user");
+        assert!(
+            rows[0].content.contains("【来源】"),
+            "content 是模型收到的：{}",
+            rows[0].content
+        );
+        assert_eq!(
+            rows[0].raw_content.as_deref(),
+            Some("什么是向量空间"),
+            "原话单独存"
+        );
+    }
+
+    /// 系统提示只在"没有过"或"文本变了"时落一行。
+    #[test]
+    fn the_system_prompt_is_a_message_row_once() {
+        let s = store();
+        let session = s.new_session("测试").unwrap();
+        assert!(s.ensure_system_message(&session, "你是学习助手").unwrap());
+        assert!(
+            !s.ensure_system_message(&session, "你是学习助手").unwrap(),
+            "文本没变不重复写"
+        );
+        assert!(
+            s.ensure_system_message(&session, "你是学习助手 v2")
+                .unwrap(),
+            "变了才写"
+        );
+
+        let roles: Vec<&str> = s
+            .messages(&session)
+            .unwrap()
+            .iter()
+            .map(|m| m.role.clone())
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|r| Box::leak(r.clone().into_boxed_str()) as &str)
+            .collect();
+        assert_eq!(roles, vec!["system", "system"], "两行，第二行是变过的那份");
+    }
+
+    /// 老 `request` 行不进消息读取路径（request 现在由 message 现拼）。
+    #[test]
+    fn legacy_request_rows_stay_out_of_messages() {
+        let s = store();
+        let session = s.new_session("老对话").unwrap();
+        s.append_message(&session, "request", "[{\"role\":\"system\"}]", None)
+            .unwrap();
+        s.append_message(&session, "user", "你好", None).unwrap();
+        let rows = s.messages(&session).unwrap();
+        assert_eq!(rows.len(), 1, "只剩对话行");
+        assert_eq!(rows[0].role, "user");
     }
 
     /// 草稿对话落库：id 由界面先算好，重复落库不该多出一行、也不该改标题。
@@ -1376,9 +1475,9 @@ mod tests {
     #[test]
     fn sessions_are_listed_by_recency_with_message_counts() {
         let s = store();
-        let old = s.get_or_create_session(None, "老对话").unwrap();
+        let old = s.new_session("老对话").unwrap();
         s.append_message(&old, "user", "旧问题", None).unwrap();
-        let fresh = s.get_or_create_session(None, "新对话").unwrap();
+        let fresh = s.new_session("新对话").unwrap();
 
         let rows = s.list_agent_sessions(10).unwrap();
         assert_eq!(rows.len(), 2);
@@ -1393,7 +1492,7 @@ mod tests {
     #[test]
     fn citations_attach_to_the_latest_answer() {
         let s = store();
-        let session = s.get_or_create_session(None, "测试").unwrap();
+        let session = s.new_session("测试").unwrap();
         s.append_message(&session, "user", "问题一", None).unwrap();
         s.append_message(&session, "assistant", "回答一", None)
             .unwrap();
@@ -1416,7 +1515,7 @@ mod tests {
     #[test]
     fn traced_messages_round_trip_and_sessions_can_be_renamed() {
         let s = store();
-        let session = s.get_or_create_session(None, "新对话").unwrap();
+        let session = s.new_session("新对话").unwrap();
         s.append_message(&session, "user", "什么是向量空间", None)
             .unwrap();
         s.append_traced_message(
@@ -3917,7 +4016,13 @@ pub struct SessionRow {
 pub struct ChatMessageRecord {
     pub id: Id,
     pub role: String,
+    /// 模型真正收到的内容。`user` 行里含【来源】那一段。
     pub content: String,
+    /// 用户敲的原话（只有 `user` 行有；老行为 NULL）。
+    ///
+    /// 气泡显示这一列：`content` 是"发出去的东西"，原话是"我说的话"，
+    /// 两者都要留——不然上下文里看不见当时的检索结果。
+    pub raw_content: Option<String>,
     /// Sources this turn cites; stored as returned so chips stay clickable
     /// after a restart.
     pub citations_json: String,
@@ -3931,29 +4036,11 @@ pub struct ChatMessageRecord {
 }
 
 impl Store {
-    /// One conversation per material; reuse it across sessions.
-    pub fn get_or_create_session(&self, material_id: Option<&str>, title: &str) -> Result<String> {
-        if let Some(material_id) = material_id {
-            let existing: Option<String> = {
-                let conn = self.conn();
-                conn.query_row(
-                    "SELECT id FROM agent_sessions WHERE material_id = ?1",
-                    params![material_id],
-                    |r| r.get(0),
-                )
-                .optional()?
-            };
-            if let Some(id) = existing {
-                return Ok(id);
-            }
-        }
-
+    /// 开一段新对话。会话**不挂材料**：材料是组请求时引入的上下文，可能几份，
+    /// 不该在库里绑死一段对话（见 migration 0013）。
+    pub fn new_session(&self, title: &str) -> Result<Id> {
         let id = new_id("session");
-        self.conn().execute(
-            "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?4)",
-            params![id, material_id, title, ts(now())],
-        )?;
+        self.create_session(&id, title)?;
         Ok(id)
     }
 
@@ -3964,8 +4051,8 @@ impl Store {
     pub fn create_session(&self, id: &str, title: &str) -> Result<()> {
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
-             VALUES (?1,NULL,?2,?3,?3)
+            "INSERT INTO agent_sessions (id,title,created_at,updated_at)
+             VALUES (?1,?2,?3,?3)
              ON CONFLICT(id) DO NOTHING",
             params![id, title, ts(now())],
         )?;
@@ -4008,6 +4095,7 @@ impl Store {
             role: role.to_string(),
             content: content.to_string(),
             citations_json: citations_json.unwrap_or("[]").to_string(),
+            raw_content: None,
             reasoning: reasoning.map(str::to_string),
             tool_calls_json: tool_calls_json.map(str::to_string),
             tool_call_id: tool_call_id.map(str::to_string),
@@ -4070,6 +4158,53 @@ impl Store {
         Ok(())
     }
 
+    /// 写一条提问：`content` 是模型真正收到的那段（含【来源】），`raw` 是原话。
+    ///
+    /// 为什么要两个：message 表是"发出去的东西"的真相（request 由它现拼），
+    /// 而聊天气泡要显示用户说的话。老行只有 `content`（当时就是原话），读取时回退。
+    pub fn append_user_message(
+        &self,
+        session_id: &str,
+        content: &str,
+        raw: &str,
+    ) -> Result<ChatMessageRecord> {
+        let record = self.append_message(session_id, "user", content, None)?;
+        {
+            let conn = self.conn();
+            conn.execute(
+                "UPDATE agent_messages SET raw_content = ?1 WHERE id = ?2",
+                params![raw, record.id],
+            )?;
+        }
+        Ok(ChatMessageRecord {
+            raw_content: Some(raw.to_string()),
+            ..record
+        })
+    }
+
+    /// 会话里的系统提示：**文本没变就不重复写**。
+    ///
+    /// 每问一次都写一遍同一段提示词只是噪音；"变过"这件事才值得留痕。
+    /// 返回是否真的写了一行。
+    pub fn ensure_system_message(&self, session_id: &str, text: &str) -> Result<bool> {
+        let latest: Option<String> = {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT content FROM agent_messages
+                  WHERE session_id = ?1 AND role = 'system'
+                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        if latest.as_deref() == Some(text) {
+            return Ok(false);
+        }
+        self.append_message(session_id, "system", text, None)?;
+        Ok(true)
+    }
+
     pub fn append_message(
         &self,
         session_id: &str,
@@ -4082,6 +4217,7 @@ impl Store {
             role: role.to_string(),
             content: content.to_string(),
             citations_json: citations_json.unwrap_or("[]").to_string(),
+            raw_content: None,
             reasoning: None,
             tool_calls_json: None,
             tool_call_id: None,
@@ -4192,10 +4328,10 @@ impl Store {
         {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            // `material_id` 留空：一份材料只有一个会话（唯一索引），分支是另一条线。
+            // 会话不挂材料（migration 0013）：分支就是另一段对话。
             tx.execute(
-                "INSERT INTO agent_sessions (id,material_id,title,created_at,updated_at)
-                 VALUES (?1,NULL,?2,?3,?3)",
+                "INSERT INTO agent_sessions (id,title,created_at,updated_at)
+                 VALUES (?1,?2,?3,?3)",
                 params![fork_id, title, ts(at)],
             )?;
             for source_id in copied_ids {
@@ -4244,9 +4380,13 @@ impl Store {
     pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessageRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
+            // `request` 行是历史遗留的请求 JSON（现在 request 由 message 现拼），
+            // 不进任何"消息"读取路径。
             "SELECT id,role,content,citations_json,created_at,
-                    reasoning_content,tool_calls_json,tool_call_id,tool_name
-             FROM agent_messages WHERE session_id = ?1 ORDER BY created_at, rowid",
+                    reasoning_content,tool_calls_json,tool_call_id,tool_name,raw_content
+             FROM agent_messages
+             WHERE session_id = ?1 AND role <> 'request'
+             ORDER BY created_at, rowid",
         )?;
         let rows = stmt
             .query_map(params![session_id], |row| {
@@ -4254,6 +4394,7 @@ impl Store {
                     id: row.get(0)?,
                     role: row.get(1)?,
                     content: row.get(2)?,
+                    raw_content: row.get(9)?,
                     citations_json: row.get(3)?,
                     created_at: parse_ts(&row.get::<_, String>(4)?),
                     reasoning: row.get(5)?,
