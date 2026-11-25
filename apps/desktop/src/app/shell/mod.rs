@@ -333,19 +333,17 @@ impl WorkspaceView {
                     )),
                 },
                 "learner" => Some(super::DocTab::new(super::TabKind::Learner, "学习者空间")),
-                // 旧偏好里存的是 cast 成工作区单例的 "agent" 页签：换成对话页签，
-                // 沿用里面记的会话 id（没有就现在建一个）。
-                "agent" => {
-                    let id = p.id.clone().unwrap_or_else(|| {
-                        self.material
-                            .store()
-                            .get_or_create_session(None, "对话")
-                            .unwrap_or_default()
-                    });
-                    (!id.is_empty()).then(|| {
-                        super::DocTab::new(super::TabKind::Chat { session_id: id }, "对话")
-                    })
-                }
+                // 旧偏好里存的是 cast 成工作区单例的 "agent" 页签：换成对话页签。
+                // 沿用里面记的会话 id；没有就开一张草稿（不写库，见 new_chat_tab）。
+                "agent" => Some(super::DocTab::new(
+                    super::TabKind::Chat {
+                        session_id: p
+                            .id
+                            .clone()
+                            .unwrap_or_else(|| ueberneon_storage::Store::next_id("session")),
+                    },
+                    "对话",
+                )),
                 "chat" => p
                     .id
                     .clone()

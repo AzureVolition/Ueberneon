@@ -507,6 +507,12 @@ pub struct RenderedTurn {
 pub struct ChatState {
     pub messages: Vec<RenderedTurn>,
     pub input: Entity<InputState>,
+    /// 库里有没有这个会话行。
+    ///
+    /// `false` = 草稿：点了「新建对话」但还没真的提问。草稿**不写库**
+    /// （否则左侧列表会被一串「空」塞满），id 已经在手上，
+    /// 第一次提问时用它落库（`persist_chat`）。重启后恢复的草稿也认得出自己。
+    pub persisted: bool,
     pub asking: bool,
     /// 进行中的请求。关掉页签时随状态一起丢弃（GPUI 的 `Task` 一 drop 就取消）。
     pub task: Option<gpui::Task<()>>,
@@ -3075,11 +3081,18 @@ impl WorkspaceView {
         })
         .detach();
         let messages = self.chat_history(session_id);
+        // 库是唯一真相：这里问一次，重启恢复的草稿才不会把自己当成真会话。
+        let persisted = self
+            .material
+            .store()
+            .session_exists(session_id)
+            .unwrap_or(false);
         self.chat_tabs.insert(
             session_id.to_string(),
             ChatState {
                 messages,
                 input,
+                persisted,
                 asking: false,
                 task: None,
                 preset: None,
@@ -3257,41 +3270,57 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        // 草稿（还没落库）在库里没有行可删，但页签该关。
+        let draft = self
+            .chat_tabs
+            .get(session_id)
+            .is_some_and(|chat| !chat.persisted);
         match self.material.store().delete_session(session_id) {
+            Ok(None) if draft => {
+                self.status = "已关闭这个对话（它还没落库）".into();
+                self.close_chat(session_id, window, cx);
+            }
             Ok(None) => self.status = "没找到要删的对话".into(),
             Ok(Some(n)) => {
                 self.status = format!("已删除对话（{n} 条消息）");
-                self.chat_tabs.remove(session_id);
-                // 从后往前关：每关一个都会重算激活页签，倒序下标才不会错位。
-                let doomed: Vec<usize> = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tab)| {
-                        matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id)
-                    })
-                    .map(|(ix, _)| ix)
-                    .collect();
-                for ix in doomed.into_iter().rev() {
-                    self.close_tab_at(ix, window, cx);
-                }
-                // 页签都关完了，激活会话跟着当前页签走；不是对话就把激活会话清掉。
-                let on_chat = self
-                    .tabs
-                    .get(self.active_tab)
-                    .map(|tab| tab.kind.clone())
-                    .and_then(|kind| match kind {
-                        TabKind::Chat { session_id } => Some(session_id),
-                        _ => None,
-                    });
-                self.active_chat = on_chat;
-                self.reload_chat_sessions();
+                self.close_chat(session_id, window, cx);
             }
             Err(e) => self.status = format!("删除失败: {e}"),
         }
         self.chat_menu = None;
         self.chat_delete_armed = None;
         cx.notify();
+    }
+
+    /// 关掉某个会话的所有页签、清掉内存里的对话状态。
+    ///
+    /// 激活会话跟着当前页签走：还站在对话上就切到那个，一个对话都不剩就清空
+    /// （对话区显示「还没有对话」空态，**不自动新建**——那会立刻多出一个空会话）。
+    fn close_chat(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_tabs.remove(session_id);
+        // 从后往前关：每关一个都会重算激活页签，倒序下标才不会错位。
+        let doomed: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id)
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in doomed.into_iter().rev() {
+            self.close_tab_at(ix, window, cx);
+        }
+        let on_chat = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.kind.clone())
+            .and_then(|kind| match kind {
+                TabKind::Chat { session_id } => Some(session_id),
+                _ => None,
+            });
+        self.active_chat = on_chat;
+        self.reload_chat_sessions();
     }
 
     /// 从某一轮分叉：复制到该轮结束开一个新对话，并切过去。
@@ -3345,24 +3374,87 @@ impl WorkspaceView {
         }
     }
 
-    /// 开一个新对话：新会话 + 新页签 + 切过去。输入框是空的。
-    pub(crate) fn new_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = match self.material.store().get_or_create_session(None, "新对话") {
-            Ok(id) => id,
+    /// 这个对话是不是空的：库里一行消息都没有。
+    ///
+    /// 只看库，不看内存里的 `messages`——那个列表在回答落地前不重读，
+    /// 判定迟早会跟库里不一致（草稿在库里本来就没有行，自然是空的）。
+    fn chat_is_empty(&self, session_id: &str) -> bool {
+        self.material
+            .store()
+            .messages(session_id)
+            .map(|m| m.is_empty())
+            .unwrap_or(true)
+    }
+
+    /// 把草稿对话落库（第一次提问之前调）。返回能不能继续发问。
+    ///
+    /// 落库之后**立刻**重读会话列表：条目要跟着"你开始问了"出现，而不是跟着回答
+    /// ——回答要好几秒，那几秒的空窗就是用户看到的"新对话迟迟不出现"。
+    fn persist_chat(&mut self, session_id: &str, title: &str, cx: &mut Context<Self>) -> bool {
+        if self
+            .chat_tabs
+            .get(session_id)
+            .is_some_and(|chat| chat.persisted)
+        {
+            return true;
+        }
+        match self.material.store().create_session(session_id, title) {
+            Ok(()) => {
+                if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+                    chat.persisted = true;
+                }
+                self.reload_chat_sessions();
+                true
+            }
             Err(e) => {
                 self.status = format!("新建对话失败: {e}");
                 cx.notify();
-                return;
+                false
             }
-        };
-        self.open_chat(&session, window, cx);
+        }
+    }
+
+    /// 开一个新对话：复用空对话，否则开一张草稿。**不写库。**
+    ///
+    /// 顺序：① 已经开着的空对话页签 → 切过去；② 库里的 0 消息会话 → 打开它；
+    /// ③ 都没有才开草稿。点一下「新建对话」就往库里塞一个空会话，左侧列表会被
+    /// 一行行「空」塞满，而这正是用户抱怨的东西。
+    pub(crate) fn new_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // ① 开着的空对话：切过去，别再造一个。
+        let open_empty = self.tabs.iter().find_map(|tab| match &tab.kind {
+            TabKind::Chat { session_id } if self.chat_is_empty(session_id) => {
+                Some(session_id.clone())
+            }
+            _ => None,
+        });
+        if let Some(id) = open_empty {
+            if let Some(pos) = self.tabs.iter().position(
+                |tab| matches!(&tab.kind, TabKind::Chat { session_id } if session_id == &id),
+            ) {
+                self.activate_tab(pos, window, cx);
+            } else {
+                self.open_chat_session(&id, window, cx);
+            }
+            return;
+        }
+        // ② 库里的空会话（上次开了没问就走开）：打开它，省一条空行。
+        //    列表里的消息数不一定是最新的，所以拿 id 回库里确认一次——
+        //    否则刚问过的会话会被自己列表里的旧计数骗成"空"。
+        let empty = self
+            .chat_sessions
+            .iter()
+            .find(|s| s.messages == 0)
+            .map(|s| s.id.clone())
+            .filter(|id| self.chat_is_empty(id));
+        if let Some(id) = empty {
+            self.open_chat_session(&id, window, cx);
+            return;
+        }
+        // ③ 都没有：开草稿。id 现在就定下来——页签、偏好、落库都用它。
+        let draft = Store::next_id("session");
+        self.open_chat(&draft, window, cx);
         self.open_tab(
-            DocTab::new(
-                TabKind::Chat {
-                    session_id: session.clone(),
-                },
-                "新对话",
-            ),
+            DocTab::new(TabKind::Chat { session_id: draft }, "新对话"),
             window,
             cx,
         );
@@ -3387,6 +3479,11 @@ impl WorkspaceView {
             Some(c) => c,
             None => return,
         };
+        // 草稿到这一步才落库：消息一写就要外键对上，而且"点了新建对话"本身
+        // 不该在库里留痕（D2）。标题直接用这句提问，列表里立刻认得出。
+        if !self.persist_chat(&session_id, &truncate(question.trim(), 60), cx) {
+            return;
+        }
 
         let focus = self.chat_focus();
 
@@ -3469,11 +3566,10 @@ impl WorkspaceView {
                     ))?;
                     // 提问与过程已经由循环逐条写进库了（`StoreHistorySink`）。
                     // 这里只补两件它不知道的事：引用挂到回答上、页签标题回写。
-                    if let Some(session) = &session {
-                        if let Ok(citations) = serde_json::to_string(&reply.cited) {
-                            let _ = store.attach_citations(session, &citations);
-                        }
-                        let _ = store.rename_session(session, &truncate(&question, 60));
+                    if let Some(session) = &session
+                        && let Ok(citations) = serde_json::to_string(&reply.cited)
+                    {
+                        let _ = store.attach_citations(session, &citations);
                     }
                     Ok::<_, anyhow::Error>(reply)
                 })
@@ -8657,19 +8753,17 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let first = view.active_chat.clone().expect("启动就有一个对话");
-                view.chat_mut()
-                    .expect("激活的对话")
-                    .messages
-                    .push(RenderedTurn {
-                        id: String::new(),
-                        role: "user".into(),
-                        content: "第一个对话".into(),
-                        citations: Vec::new(),
-                    });
+                // 会话要有内容才谈得上"各留各的"：落库 + 写一条，再重读。
+                assert!(view.persist_chat(&first, "第一个对话", cx));
+                view.material
+                    .store()
+                    .append_message(&first, "user", "第一个对话", None)
+                    .unwrap();
+                view.reload_chat(&first);
 
                 view.new_chat_tab(window, cx);
                 let second = view.active_chat.clone().expect("新对话已激活");
-                assert_ne!(first, second, "新建对话 = 新会话");
+                assert_ne!(first, second, "第一个已经有内容了，新建要另开一段");
                 assert!(
                     view.chat().expect("新对话状态").messages.is_empty(),
                     "新对话不能继承上一个对话的消息"
@@ -8707,6 +8801,10 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let source = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(
+                    view.persist_chat(&source, "第一问", cx),
+                    "写消息前会话要落库"
+                );
                 let store = view.material.store_arc();
                 for (q, a) in [
                     ("第一问", "第一答"),
@@ -8740,6 +8838,7 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let first = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&first, "问", cx), "写消息前会话要落库");
                 let store = view.material.store_arc();
                 store.append_message(&first, "user", "问", None).unwrap();
                 store
@@ -8788,6 +8887,7 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let session = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&session, "问", cx), "写消息前会话要落库");
                 let store = view.material.store_arc();
                 store.append_message(&session, "user", "问", None).unwrap();
                 store
@@ -8827,6 +8927,10 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let source = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(
+                    view.persist_chat(&source, "第一问", cx),
+                    "写消息前会话要落库"
+                );
                 let store = view.material.store_arc();
                 store
                     .append_message(&source, "user", "第一问", None)
@@ -8869,6 +8973,121 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 新建对话只是草稿：库里不多一行、列表里也不多一条。
+    #[test]
+    fn a_new_chat_stays_a_draft_until_the_first_question() {
+        let (mut cx, handle, dir) = ui("chat-draft");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let first = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(!view.chat().unwrap().persisted, "启动那个对话是草稿");
+                assert!(
+                    view.material
+                        .store()
+                        .list_agent_sessions(10)
+                        .unwrap()
+                        .is_empty(),
+                    "草稿不落库"
+                );
+
+                // 再点一次「新建对话」：还是那个空草稿，不新开、不落库。
+                view.new_chat_tab(window, cx);
+                view.new_chat_tab(window, cx);
+                assert_eq!(view.active_chat.as_deref(), Some(first.as_str()));
+                assert!(
+                    view.material
+                        .store()
+                        .list_agent_sessions(10)
+                        .unwrap()
+                        .is_empty(),
+                    "点几次都不该在库里留行"
+                );
+                assert!(
+                    view.tabs
+                        .iter()
+                        .filter(|t| matches!(t.kind, TabKind::Chat { .. }))
+                        .count()
+                        == 1,
+                    "只有一个对话页签"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 落库那一刻列表就有它——不等回答。
+    #[test]
+    fn persisting_a_draft_shows_it_in_the_list_at_once() {
+        let (mut cx, handle, dir) = ui("chat-draft-persist");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.chat_sessions.is_empty(), "草稿不在列表里");
+
+                assert!(view.persist_chat(&session, "向量空间", cx));
+                assert!(
+                    view.chat_sessions.iter().any(|s| s.id == session),
+                    "落库后列表立刻有它，不用等回答"
+                );
+                assert_eq!(
+                    view.chat_sessions
+                        .iter()
+                        .find(|s| s.id == session)
+                        .map(|s| s.title.as_str()),
+                    Some("向量空间"),
+                    "标题就是这句提问"
+                );
+                assert!(view.chat().unwrap().persisted);
+                // 幂等：再落一次不多行、不改标题。
+                assert!(view.persist_chat(&session, "别的标题", cx));
+                assert_eq!(view.chat_sessions.len(), 1);
+                assert_eq!(view.chat_sessions[0].title, "向量空间");
+                let _ = window;
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 库里已有的空对话：点「新建对话」要跳回它，而不是再开一个。
+    #[test]
+    fn new_chat_jumps_to_the_existing_empty_conversation() {
+        let (mut cx, handle, dir) = ui("chat-reuse-empty");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                // 当前这个对话先有内容，否则它自己被当成那个"空对话"。
+                let current = view.active_chat.clone().expect("启动就有一个对话");
+                assert!(view.persist_chat(&current, "有内容的", cx));
+                view.material
+                    .store()
+                    .append_message(&current, "user", "问", None)
+                    .unwrap();
+                view.reload_chat(&current);
+
+                // 库里留一个空会话：上次开了没问就走开的那种。
+                let blank = ueberneon_storage::Store::next_id("session");
+                view.material
+                    .store()
+                    .create_session(&blank, "上次那个空的")
+                    .unwrap();
+                view.reload_chat_sessions();
+
+                let tabs_before = view.tabs.len();
+                view.new_chat_tab(window, cx);
+                assert_eq!(
+                    view.active_chat.as_deref(),
+                    Some(blank.as_str()),
+                    "跳回库里那个空对话"
+                );
+                assert_eq!(view.tabs.len(), tabs_before + 1, "只开它的页签");
+                assert!(
+                    view.chat().unwrap().messages.is_empty(),
+                    "空对话里当然没有消息"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 会话列表：开过的对话列得出，点一下就回到那一段（已有页签就切过去）。
     #[test]
     fn the_session_list_opens_an_existing_conversation() {
@@ -8876,9 +9095,18 @@ mod ui_tests {
         handle
             .update(&mut cx, |view, window, cx| {
                 let first = view.active_chat.clone().expect("启动就有一个对话");
+                // 两个会话都得落库、且第一个要有内容，才谈得上"列表里有两个"
+                // ——两个空会话按 D3 会被合成一个。
+                assert!(view.persist_chat(&first, "第一个", cx));
+                view.material
+                    .store()
+                    .append_message(&first, "user", "第一问", None)
+                    .unwrap();
+                view.reload_chat(&first);
                 view.new_chat_tab(window, cx);
                 let second = view.active_chat.clone().expect("第二个对话");
                 assert_ne!(first, second);
+                assert!(view.persist_chat(&second, "第二个", cx));
                 view.reload_chat_sessions();
                 assert!(
                     view.chat_sessions.iter().any(|s| s.id == first)
@@ -9080,7 +9308,7 @@ mod ui_tests {
     fn the_chat_tab_is_renamed_by_the_first_question() {
         let (mut cx, handle, dir) = ui("chat-tab-title");
         handle
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 let session = view.active_chat.clone().expect("启动就有一个对话");
                 let pos = view
                     .tabs
@@ -9093,7 +9321,7 @@ mod ui_tests {
 
                 // 只验改名这一段：把提问直接写进输入框，然后走 ask 之前的改名逻辑。
                 view.chat_mut().unwrap().input.update(cx, |state, cx| {
-                    state.set_value("向量空间的定义是什么", _window, cx)
+                    state.set_value("向量空间的定义是什么", window, cx)
                 });
                 // ask() 需要模型配置；没有配置时会在改名之后提前返回，这正好够验。
                 view.ask(cx);
