@@ -107,7 +107,6 @@ pub struct RunInput {
     pub session_id: String,
     pub question: String,
     pub focus: Focus,
-    pub history: Vec<HistoryTurn>,
     pub options: ContextOptions,
     /// 搜索来源（稳定短名，如 `wikipedia`）与 token。
     pub search_provider: String,
@@ -153,7 +152,19 @@ pub async fn ask_with_provider(
         &input.focus,
         &input.options,
     )?;
-    let request = chat::build_chat_request(&input.question, &sources, &input.history, 2000);
+    // 历史从库里读（messages 是唯一真相），不让界面再传一份内存副本。
+    // 必须在写入本次提问之前读，否则这句提问会在历史里出现两次。
+    let history: Vec<HistoryTurn> = store
+        .messages(&input.session_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| HistoryTurn {
+            role: m.role,
+            content: m.content,
+        })
+        .collect();
+    let request = chat::build_chat_request(&input.question, &sources, &history, 2000);
 
     // 2. 工具注册表：只放网络工具。别的工具（bash / 文件编辑）不属于这个对话。
     let registry = Registry::new();
@@ -187,19 +198,24 @@ pub async fn ask_with_provider(
     }));
     // 消息表就是真相：把这次**真的发出去的那几条**落成 message 行，
     // request 以后由这些行现拼（不再另存一份 JSON 快照）。
-    let sent = request.messages.clone();
-    // system：会话里的第一份，或文本变了才写一行（同一段提示词不逐轮重复）。
-    if let Some(system) = sent.iter().find(|m| m.role == llm::Role::System)
+    // 请求的固定形状：system（首条）→ context（本次来源）→ …历史… → user（原话）。
+    let mut sent = request.messages.iter();
+    if let Some(system) = sent.next()
         && let Some(text) = system.content.as_deref()
     {
         store.ensure_system_message(&input.session_id, text)?;
     }
-    // 提问：`content` 是这次发出去的那条（含【来源】），原话单独留给气泡。
-    let assembled = sent
-        .last()
-        .and_then(|m| m.content.clone())
-        .unwrap_or_else(|| input.question.clone());
-    store.append_user_message(&input.session_id, &assembled, &input.question)?;
+    // 检索结果：每次都写（来源随材料/页码变），落成一条独立 message。
+    if let Some(context) = request.messages.iter().find(|m| {
+        m.content
+            .as_deref()
+            .is_some_and(|c| c.starts_with("【来源】"))
+    }) && let Some(text) = context.content.as_deref()
+    {
+        store.append_message(&input.session_id, "context", text, None)?;
+    }
+    // 提问：user 行就是你敲的原话。
+    store.append_message(&input.session_id, "user", &input.question, None)?;
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -398,7 +414,6 @@ mod tests {
                     session_id: session,
                     question: "在吗".into(),
                     focus: Focus::default(),
-                    history: Vec::new(),
                     options: ContextOptions::default(),
                     search_provider: "wikipedia".into(),
                     search_token: None,
@@ -442,7 +457,6 @@ mod tests {
                     session_id: session.clone(),
                     question: "你好".into(),
                     focus: Focus::default(),
-                    history: Vec::new(),
                     options: ContextOptions::default(),
                     search_provider: "wikipedia".into(),
                     search_token: None,
@@ -454,25 +468,23 @@ mod tests {
 
         assert_eq!(reply.answer, "你好，有什么想一起看的？");
 
-        // 落库：system → 提问 → 回答，一条 message 一行（没有 request 快照）。
+        // 落库：system → context（检索结果）→ user（原话）→ assistant。
         let rows = store.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
-        assert_eq!(roles, vec!["system", "user", "assistant"], "{roles:?}");
+        assert_eq!(
+            roles,
+            vec!["system", "context", "user", "assistant"],
+            "{roles:?}"
+        );
 
         assert!(
             rows[0].content.contains("学习助手"),
             "系统提示要落成 message 行：{}",
             rows[0].content
         );
-        // 提问行：content 是发出去的那条（含【来源】），原话单独留。
         assert!(rows[1].content.contains("【来源】"), "{}", rows[1].content);
-        assert!(rows[1].content.contains("【问题】"), "{}", rows[1].content);
-        assert_eq!(
-            rows[1].raw_content.as_deref(),
-            Some("你好"),
-            "原话要留着给气泡"
-        );
-        assert_eq!(rows[2].content, "你好，有什么想一起看的？");
+        assert_eq!(rows[2].content, "你好", "user 行就是原话，没有包装");
+        assert_eq!(rows[3].content, "你好，有什么想一起看的？");
     }
 
     /// 真走一遍老循环：模型要 WebSearch → 循环执行工具 → 结果回灌 → 第二轮给答案。
@@ -508,7 +520,6 @@ mod tests {
                     session_id: session.to_string(),
                     question: "什么是向量空间？".into(),
                     focus: Focus::default(),
-                    history: Vec::new(),
                     options: ContextOptions::default(),
                     search_provider: "wikipedia".into(),
                     search_token: None,
@@ -583,7 +594,6 @@ mod tests {
                     session_id: session.to_string(),
                     question: "   ".into(),
                     focus: Focus::default(),
-                    history: Vec::new(),
                     options: ContextOptions::default(),
                     search_provider: "wikipedia".into(),
                     search_token: None,

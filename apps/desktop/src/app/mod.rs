@@ -22,7 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind};
+use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, SourceKind};
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
@@ -3249,9 +3249,8 @@ impl WorkspaceView {
                     turns.push(RenderedTurn {
                         id: m.id,
                         role: "user".into(),
-                        // 气泡显示**你敲的原话**；`content` 是发出去的那段（含【来源】），
-                        // 那份在上下文视图里看。老行没有 raw_content，回退到 content。
-                        content: m.raw_content.clone().unwrap_or(m.content),
+                        // user 行就是原话：检索结果已经是一条独立的 `context` 行。
+                        content: m.content,
                         citations: Vec::new(),
                         process: Vec::new(),
                     });
@@ -3729,19 +3728,6 @@ impl WorkspaceView {
 
         let focus = self.chat_focus();
 
-        let history: Vec<HistoryTurn> = self
-            .chat()
-            .map(|c| {
-                c.messages
-                    .iter()
-                    .map(|t| HistoryTurn {
-                        role: t.role.clone(),
-                        content: t.content.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             chat.preset = None;
@@ -3794,7 +3780,6 @@ impl WorkspaceView {
                         session_id: run_session.clone(),
                         question: question.clone(),
                         focus,
-                        history,
                         options: ContextOptions::default(),
                         search_provider,
                         search_token,
@@ -8291,10 +8276,17 @@ fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> 
             "user" => entries.push(ContextEntry {
                 key: m.id.clone(),
                 label: "你".into(),
-                // 预览看原话（`【来源】` 开头的那段没有信息量），正文照原样，
-                // 因为它就是模型收到的那条 message。
-                preview: preview_line(m.raw_content.as_deref().unwrap_or(&m.content)),
+                preview: preview_line(&m.content),
                 body: m.content.clone(),
+                with_math: false,
+                at,
+            }),
+            "context" => entries.push(ContextEntry {
+                key: m.id.clone(),
+                label: "检索结果".into(),
+                preview: preview_line(&m.content),
+                // 来源是材料正文：原样围栏，不跑 markdown 也不跑公式。
+                body: fenced_markdown(&m.content),
                 with_math: false,
                 at,
             }),
@@ -9804,7 +9796,6 @@ mod ui_tests {
                 id: format!("msg-{role}-{}", content.len()),
                 role: role.to_string(),
                 content: content.to_string(),
-                raw_content: None,
                 citations_json: "[]".to_string(),
                 reasoning: reasoning.map(str::to_string),
                 tool_calls_json: calls.map(str::to_string),
@@ -9855,7 +9846,6 @@ mod ui_tests {
             id: "msg-1".into(),
             role: "user".into(),
             content: long,
-            raw_content: None,
             citations_json: "[]".into(),
             reasoning: None,
             tool_calls_json: None,
@@ -9880,7 +9870,6 @@ mod ui_tests {
                 id: "msg-a".into(),
                 role: "assistant".into(),
                 content: String::new(),
-                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: Some("先写 $$ 再说".into()),
                 tool_calls_json: None,
@@ -9892,7 +9881,6 @@ mod ui_tests {
                 id: "msg-b".into(),
                 role: "tool".into(),
                 content: "{\"hits\": 3}".into(),
-                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9904,7 +9892,6 @@ mod ui_tests {
                 id: "msg-c".into(),
                 role: "assistant".into(),
                 content: "答案是 $x^2$".into(),
-                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9927,7 +9914,6 @@ mod ui_tests {
                 id: "msg-d".into(),
                 role: "input".into(),
                 content: "发给模型的那段".into(),
-                raw_content: None,
                 citations_json: "[]".into(),
                 reasoning: None,
                 tool_calls_json: None,
@@ -9947,7 +9933,6 @@ mod ui_tests {
             id: "msg-sys".into(),
             role: "system".into(),
             content: "你是学习助手\n\n$$".into(),
-            raw_content: None,
             citations_json: "[]".into(),
             reasoning: None,
             tool_calls_json: None,
@@ -9963,7 +9948,7 @@ mod ui_tests {
         assert!(!entries[0].with_math, "系统提示不跑公式（哪怕里面有 $$）");
     }
 
-    /// 气泡里只有你敲的原话；发出去的那段（含【来源】）留给上下文。
+    /// 气泡里只有你敲的原话；检索结果是另一条 message，进不了气泡。
     #[test]
     fn chat_bubble_shows_the_original_question() {
         let (mut cx, handle, dir) = ui("chat-raw-question");
@@ -9971,28 +9956,61 @@ mod ui_tests {
             .update(&mut cx, |view, _window, cx| {
                 let session = view.active_chat.clone().expect("启动就有一个对话");
                 assert!(view.persist_chat(&session, "问", cx));
-                view.material
-                    .store()
-                    .append_user_message(
-                        &session,
-                        "【来源】\n材料 p.3\n\n【问题】\n原话在哪",
-                        "原话在哪",
-                    )
+                let store = view.material.store_arc();
+                store
+                    .append_message(&session, "context", "【来源】\n材料 p.3", None)
+                    .unwrap();
+                store
+                    .append_message(&session, "user", "原话在哪", None)
                     .unwrap();
                 view.reload_chat(&session);
 
                 let turn = &view.chat().unwrap().messages[0];
-                assert_eq!(turn.content, "原话在哪", "气泡不该出现【来源】");
+                assert_eq!(turn.content, "原话在哪", "气泡里只有原话");
                 assert_eq!(
-                    view.session_messages(&session)[0]
-                        .content
-                        .contains("【来源】"),
-                    true,
-                    "库里那条 message 仍然是发出去的东西"
+                    view.chat().unwrap().messages.len(),
+                    1,
+                    "context 行不进对话（它是检索结果，不是问答）"
                 );
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 上下文里 `context` 行显示成「检索结果」，围栏且不跑公式。
+    #[test]
+    fn context_entries_show_the_retrieval_as_its_own_row() {
+        let messages = vec![
+            ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-ctx".into(),
+                role: "context".into(),
+                content: "【来源】<<<UNTRUSTED>>>[1] (材料) 第 3 页".into(),
+                citations_json: "[]".into(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            },
+            ueberneon_storage::store::ChatMessageRecord {
+                id: "msg-u".into(),
+                role: "user".into(),
+                content: "什么是向量空间".into(),
+                citations_json: "[]".into(),
+                reasoning: None,
+                tool_calls_json: None,
+                tool_call_id: None,
+                tool_name: None,
+                created_at: chrono::Utc::now(),
+            },
+        ];
+        let entries = context_entries(&messages);
+        assert_eq!(entries[0].label, "检索结果");
+        assert!(entries[0].body.starts_with("```"), "来源要围栏");
+        assert!(!entries[0].with_math);
+        assert_eq!(entries[1].label, "你");
+        assert_eq!(entries[1].body, "什么是向量空间");
+        assert_eq!(entries[1].preview, "什么是向量空间");
     }
 
     /// 上下文默认全收起；点一行展开、再点收起，两种状态都要能画。
