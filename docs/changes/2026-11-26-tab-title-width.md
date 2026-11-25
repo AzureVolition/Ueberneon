@@ -14,7 +14,7 @@ worktree：`.worktrees/tab-title-width`
 
 **验收标准**：
 
-1. 打开书名很长的材料：标签总宽不超过上限，标题以 `…` 收尾，`×` 仍可见可点。
+1. 打开标题很长的材料：标签总宽不超过上限，标题以 `…` 收尾，`×` 仍可见可点。
 2. 悬停标签标题：浮出完整标题。
 3. 短标题的标签宽度与今天一致（不被撑满到上限）。
 4. 开多个标签溢出时：`⋯` 菜单按钮**始终在可视区内**（不随标签一起被推到屏幕外），点开是贴着按钮的浮层。
@@ -24,6 +24,9 @@ worktree：`.worktrees/tab-title-width`
 8. `cargo test -p ueberneon-desktop` 全绿；`cargo check -p ueberneon` 不回归。
 
 ## 2. 现状（`rg` 核过）
+
+> 本节行号是**动手前** `main`（`d53acc3`）上的快照。改动落地后这些行号会漂移——
+> 要核对「现在是这样」，请以代码为准、按符号名 `rg`，不要按行号。
 
 | # | 事实 | 位置 |
 |---|---|---|
@@ -111,9 +114,10 @@ cargo check -p ueberneon
 
 | # | 测试 | 断言 |
 |---|---|---|
-| ① | `long_tab_titles_stop_at_the_width_cap` | 约 40 字标题的标签，`debug_bounds("workspace-tab-label-1")` 宽度 ≤ `TAB_TITLE_MAX_W + 1px`；无上限时必红 |
+| ① | `long_tab_titles_stop_at_the_width_cap` | 长标题那张标签的 `debug_bounds` 宽度**停在上限上**（`(width - TAB_TITLE_MAX_W).abs() <= 1px`）。比原计划（只断言「不超过」）更严：既证明没越界，也证明上限真的咬住了；无上限时实测 311px → 必红 |
 | ② | `short_tab_titles_keep_their_own_width` | 「概览」这类短标题宽度明显小于上限（不被撑满） |
 | ③ | `the_tab_menu_button_stays_inside_the_window` | 开 12 个长标题标签导致溢出后，`debug_bounds("workspace-tabs-menu")` 仍在窗口可视区内 |
+| ④ | `the_tab_menu_opens_at_the_click_point` | 菜单盒 `debug_bounds("tab-menu")` 的 y 跟着点击点走（D12 的「按点击点定位」）；固定 `top` 时必红 |
 | ④ | 人工 | 开 9 个以上标签 → 新开的那个自己滚进可视区 |
 
 手动验证（用户）：
@@ -123,7 +127,7 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/tab-title-width
 scripts/dev-desktop.sh
 ```
 
-打开一本长书名材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
+打开一本标题很长的材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
 
 ## 8. 风险与回滚
 
@@ -138,15 +142,20 @@ scripts/dev-desktop.sh
 
 ## 9. 收尾
 
-**四个 commit**：
+**commit 清单**（六个，按落地顺序）：
 
 | commit | 内容 |
 |---|---|
-| `docs(scope)` | 本文件（重写 grill 后的定稿） |
-| `feat(desktop): 标签标题限宽加省略号，悬停看完整书名` | `TAB_TITLE_MAX_W` + `tab_title()` + `Tooltip`；测试 ①② |
-| `refactor(desktop): 标签栏删掉右端四句能力文案` | 删 S5 那一块 |
-| `feat(desktop): 标签栏拆出不滚的右侧簇，菜单改浮层，新标签滚进可视区` | 结构拆分 + `tab_menu_overlay` + `tab_scroll`；测试 ③ |
-| `docs` | `capabilities.md` 两行 + 本节 |
+| `62c3261` | `docs(scope)`：本文件（重写 grill 后的定稿） |
+| `23d6a63` | `feat(desktop)`：标签标题限宽加省略号，悬停看完整标题（`TAB_TITLE_MAX_W` + `tab_title()` + `Tooltip`）；测试 ①② |
+| `937f6e0` | `refactor(desktop)`：标签栏删掉右端四句能力文案（删 S5 那一块） |
+| `0db301c` | `feat(desktop)`：标签栏拆出不滚的右侧簇，菜单改浮层，新标签滚进可视区；测试 ③ |
+| `9a66e53` | `docs`：`capabilities.md` 两行 + 本节 |
+| `6c06723` | `docs`：能力升 `可用` + 人工留痕 |
+| `777c470` | `chore`：把误提交的 `knowledgegraph.html` 从索引撤出 |
+
+> 上表七行含一个 `chore`（撤出误提交文件）。合并到 `main` 之后的审查又修了两处，
+> 见 §10。
 
 **实现摘要**：
 
@@ -179,8 +188,8 @@ scripts/dev-desktop.sh
 
 **人工验证（2026-11-25，用户跑 `scripts/dev-desktop.sh` 后确认）**：
 
-1. **省略号视觉**：长书名标签宽度停在上限、以 `…` 收尾、`×` 仍可点。
-2. **悬停与拖拽互不干扰**：悬停浮出完整书名；拖拽换位仍然好使（§8 第一条风险解除）。
+1. **省略号视觉**：长标题标签宽度停在上限、以 `…` 收尾、`×` 仍可点。
+2. **悬停与拖拽互不干扰**：悬停浮出完整标题；拖拽换位仍然好使（§8 第一条风险解除）。
 3. **`scroll_to_item` 确实生效**：连开十几个文档后，新开那张自己滚进可视区（不需要退回「滚到最右」）。
 4. **菜单浮层**：`⋯` 一直在右上；点开是浮层；点外面关闭。
 
@@ -193,7 +202,7 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/tab-title-width
 scripts/dev-desktop.sh
 ```
 
-打开一本长书名材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
+打开一本标题很长的材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
 
 **未做**：常显横向滚动条、右边缘渐隐、溢出时压缩标签（D10）；任何菜单的 `Escape`（已记进 `capabilities.md` 的 `不存在` 行）；能力文案搬去状态栏（用户直接删）。
 
@@ -207,6 +216,7 @@ apps/desktop/src/app/mod.rs:1265:            reader_scroll: gpui_kit::component:
 $ rg -n "Escape|\"escape\"" apps/desktop/src
 （无输出）
 
-$ rg -n "双 Wiki · 知识为世界建模|未评估 ≠ 0：没有证据|材料是原文，不是 Wiki|Agent 只会提案，正式知识必须由你批准" apps/desktop/tests docs
-（无输出）
+$ rg -n "双 Wiki · 知识为世界建模|未评估 ≠ 0：没有证据|材料是原文，不是 Wiki|Agent 只会提案，正式知识必须由你批准" \
+      apps/desktop/src apps/desktop/tests
+（无输出。注意别把 `docs/changes` 扫进来——本节自己就写着这些字符串，会自污染）
 ```
