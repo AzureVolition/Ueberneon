@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ueberneon — Knowledge Constellation</title>
+<style>
+:root{
+  --bg:#0b101a;--panel:#111927;--panel2:#151f30;--line:rgba(160,183,220,.13);
+  --text:#e8edf7;--muted:#8491a8;--cyan:#75c9d6;--violet:#a78bfa;
+  --pink:#e879c5;--gold:#e8c98a;--green:#83c7ac;
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+button,input{font:inherit}
+.app{height:100%;display:grid;grid-template-columns:230px minmax(420px,1fr) 310px;grid-template-rows:64px 1fr 34px;
+background:radial-gradient(ellipse at 53% 42%,rgba(38,57,91,.18),transparent 48%),#0b101a}
+.topbar{grid-column:1/4;display:flex;align-items:center;gap:22px;padding:0 22px;border-bottom:1px solid var(--line);background:rgba(11,16,26,.88);z-index:3}
+.brand{display:flex;align-items:center;gap:11px;width:208px;flex-shrink:0}
+.brand-mark{width:27px;height:27px;border:1px solid rgba(117,201,214,.7);border-radius:50%;position:relative;box-shadow:0 0 18px rgba(117,201,214,.2)}
+.brand-mark:before,.brand-mark:after{content:"";position:absolute;background:var(--cyan);border-radius:50%;box-shadow:0 0 10px var(--cyan)}
+.brand-mark:before{width:4px;height:4px;left:6px;top:7px}.brand-mark:after{width:3px;height:3px;right:5px;bottom:6px}
+.brand-name{font-size:15px;letter-spacing:2px;font-weight:650}.brand-sub{font-size:9px;letter-spacing:2px;color:var(--muted);margin-top:3px}
+.breadcrumb{font-size:12px;color:var(--muted)}.breadcrumb b{color:#dce5f4;font-weight:500}
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:10px}
+.search{width:220px;background:#111a29;border:1px solid var(--line);border-radius:7px;padding:8px 11px;color:var(--text);outline:none;font-size:12px}
+.search:focus{border-color:rgba(117,201,214,.55);box-shadow:0 0 0 3px rgba(117,201,214,.07)}
+.icon-btn,.view-btn{border:1px solid var(--line);background:#111a29;color:#aebbd0;border-radius:7px;padding:8px 10px;font-size:11px;cursor:pointer}
+.icon-btn:hover,.view-btn:hover{border-color:rgba(117,201,214,.45);color:#fff}
+.sidebar{grid-row:2;grid-column:1;padding:22px 14px;border-right:1px solid var(--line);background:rgba(13,20,32,.72);z-index:2}
+.side-label{font-size:9px;letter-spacing:1.7px;color:#66758d;padding:0 10px;margin:12px 0 9px}
+.nav{display:flex;align-items:center;gap:10px;padding:10px;border-radius:6px;color:#96a3b8;font-size:12px;margin:2px 0;cursor:pointer}
+.nav.active{background:linear-gradient(90deg,rgba(117,201,214,.13),rgba(117,201,214,.025));color:#d9f4f5;border:1px solid rgba(117,201,214,.12)}
+.nav .glyph{width:15px;text-align:center;color:#7c91ad;font-size:14px}
+.nav.active .glyph{color:var(--cyan)}
+.domain-list{margin-top:8px}.domain{display:flex;align-items:center;gap:9px;padding:8px 10px;color:#9ba8bc;font-size:11px;cursor:pointer;border-radius:5px}
+.domain:hover{background:rgba(255,255,255,.035)}.dot{width:6px;height:6px;border-radius:50%;box-shadow:0 0 8px currentColor}
+.side-bottom{position:absolute;bottom:51px;left:16px;right:16px;border-top:1px solid var(--line);padding-top:13px}
+.storage{font-size:10px;color:#77859b;display:flex;justify-content:space-between;margin-bottom:7px}
+.storage-bar{height:3px;background:#263247;border-radius:5px;overflow:hidden}.storage-bar span{display:block;width:38%;height:100%;background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+.canvas-wrap{grid-column:2;grid-row:2;position:relative;overflow:hidden;background:
+radial-gradient(ellipse at 50% 48%,rgba(28,48,78,.23),transparent 55%),
+radial-gradient(ellipse at 80% 10%,rgba(84,51,116,.08),transparent 32%)}
+.canvas-head{position:absolute;top:22px;left:25px;z-index:2;pointer-events:none}
+.eyebrow{font-size:9px;letter-spacing:2px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px}
+.canvas-title{font-size:21px;font-weight:500;letter-spacing:.3px}.canvas-desc{font-size:11px;color:#8290a7;margin-top:7px}
+.canvas-tools{position:absolute;right:22px;top:20px;display:flex;gap:7px;z-index:2}
+.canvas-tools button{background:rgba(17,25,39,.8);backdrop-filter:blur(8px)}
+#sky{width:100%;height:100%;display:block;cursor:grab}#sky.dragging{cursor:grabbing}
+.map-hint{position:absolute;left:25px;bottom:22px;font-size:10px;color:#65738a;letter-spacing:.2px;pointer-events:none}
+.map-legend{position:absolute;right:22px;bottom:20px;display:flex;gap:14px;font-size:9px;color:#7f8da4;background:rgba(12,18,29,.66);padding:9px 11px;border:1px solid var(--line);border-radius:6px}
+.legend-item{display:flex;align-items:center;gap:6px}.legend-dot{width:5px;height:5px;border-radius:50%}
+.inspector{grid-column:3;grid-row:2;border-left:1px solid var(--line);background:rgba(15,23,36,.88);padding:22px 18px;overflow:auto;z-index:2}
+.panel-kicker{font-size:9px;letter-spacing:1.6px;color:#75849b;text-transform:uppercase}
+.inspector h2{font-size:17px;font-weight:550;margin:12px 0 7px}
+.concept-type{font-size:10px;color:var(--cyan);letter-spacing:.5px}
+.concept-desc{font-size:11px;line-height:1.75;color:#9aa7bb;margin:15px 0 19px}
+.divider{height:1px;background:var(--line);margin:17px 0}
+.meta-row{display:flex;justify-content:space-between;align-items:center;margin:10px 0;font-size:10px}
+.meta-row span:first-child{color:#738198}.meta-row span:last-child{color:#c4cede}
+.tag{border:1px solid rgba(117,201,214,.2);background:rgba(117,201,214,.07);color:#a8dce1;padding:4px 7px;border-radius:4px;font-size:9px}
+.section-title{font-size:10px;color:#d0d9e8;margin:17px 0 10px}
+.relation{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid rgba(160,183,220,.07);font-size:10px;color:#aab6c9}
+.relation .rel-line{height:1px;width:19px;background:var(--cyan);opacity:.7}
+.relation small{margin-left:auto;color:#68768d;font-size:9px}
+.agent-card{margin-top:22px;padding:12px;border:1px solid rgba(167,139,250,.2);background:linear-gradient(135deg,rgba(167,139,250,.09),rgba(117,201,214,.025));border-radius:7px}
+.agent-top{display:flex;align-items:center;gap:7px;color:#c9b8ff;font-size:10px}
+.pulse{width:6px;height:6px;border-radius:50%;background:var(--violet);box-shadow:0 0 10px var(--violet)}
+.agent-card p{font-size:10px;line-height:1.65;color:#9da9bd;margin:9px 0 11px}
+.agent-link{font-size:10px;color:#c6b7ff;cursor:pointer}
+.statusbar{grid-column:1/4;grid-row:3;border-top:1px solid var(--line);background:#0d1420;display:flex;align-items:center;padding:0 15px;gap:17px;color:#718097;font-size:9px;letter-spacing:.3px}
+.status-left{display:flex;gap:15px}.status-right{margin-left:auto;display:flex;gap:15px}
+.status-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#83c7ac;margin-right:6px;box-shadow:0 0 7px #83c7ac}
+.toast{position:absolute;bottom:58px;left:50%;transform:translateX(-50%);background:#182438;border:1px solid rgba(117,201,214,.25);color:#cfe7eb;padding:9px 14px;border-radius:6px;font-size:10px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:5}
+.toast.show{opacity:1}
+@media(max-width:1000px){.app{grid-template-columns:190px minmax(300px,1fr);}.topbar{grid-column:1/3}.inspector{display:none}.brand{width:170px}.sidebar{grid-column:1}.canvas-wrap{grid-column:2}.statusbar{grid-column:1/3}}
+@media(max-width:650px){.app{grid-template-columns:58px 1fr;grid-template-rows:56px 1fr 30px}.topbar{padding:0 12px}.brand{width:auto}.brand-sub,.brand-name,.breadcrumb,.nav span:not(.glyph),.side-label,.domain-list,.side-bottom{display:none}.sidebar{padding:12px 7px}.nav{justify-content:center;padding:11px 0}.nav .glyph{font-size:16px}.search{width:125px}.canvas-head{left:15px;top:15px}.canvas-title{font-size:17px}.canvas-desc{max-width:220px}.canvas-tools{right:10px;top:12px}.map-legend{display:none}.map-hint{left:15px;bottom:13px}.statusbar{padding:0 9px}.status-right{display:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark"></div><div><div class="brand-name">UEBERNEON</div><div class="brand-sub">BEYOND THE NEON</div></div></div>
+    <div class="breadcrumb">Knowledge Space&nbsp; / &nbsp;<b>Constellation</b></div>
+    <div class="top-actions">
+      <input id="search" class="search" placeholder="⌕  搜索知识与概念…" />
+      <button class="icon-btn" id="focusBtn">◎ 聚焦</button>
+      <button class="icon-btn" id="agentBtn">✧ Agent</button>
+    </div>
+  </header>
+  <aside class="sidebar">
+    <div class="side-label">WORKSPACE</div>
+    <div class="nav"><span class="glyph">⌂</span><span>Overview</span></div>
+    <div class="nav active"><span class="glyph">✳</span><span>Knowledge Space</span></div>
+    <div class="nav"><span class="glyph">◌</span><span>Learner Space</span></div>
+    <div class="nav"><span class="glyph">▤</span><span>Materials</span></div>
+    <div class="nav"><span class="glyph">⌁</span><span>Learning Plans</span></div>
+    <div class="nav"><span class="glyph">✧</span><span>Agent Workspace</span></div>
+    <div class="nav"><span class="glyph">◇</span><span>Proposals</span></div>
+    <div class="side-label" style="margin-top:27px">KNOWLEDGE DOMAINS</div>
+    <div class="domain-list">
+      <div class="domain"><i class="dot" style="color:#75c9d6;background:#75c9d6"></i> Mathematics <span style="margin-left:auto;color:#65738a">24</span></div>
+      <div class="domain"><i class="dot" style="color:#a78bfa;background:#a78bfa"></i> Computer Science <span style="margin-left:auto;color:#65738a">18</span></div>
+      <div class="domain"><i class="dot" style="color:#e8c98a;background:#e8c98a"></i> Physics <span style="margin-left:auto;color:#65738a">12</span></div>
+      <div class="domain"><i class="dot" style="color:#e879c5;background:#e879c5"></i> Biology <span style="margin-left:auto;color:#65738a">09</span></div>
+    </div>
+    <div class="side-bottom">
+      <div class="storage"><span>KNOWLEDGE INDEX</span><span>63 / 100</span></div>
+      <div class="storage-bar"><span></span></div>
+    </div>
+  </aside>
+  <main class="canvas-wrap">
+    <div class="canvas-head">
+      <div class="eyebrow">Explore the known · Discover the unknown</div>
+      <div class="canvas-title">Knowledge Constellation</div>
+      <div class="canvas-desc">每一个概念都是一颗星，每一种关系都是通往另一片知识的路径。</div>
+    </div>
+    <div class="canvas-tools">
+      <button class="view-btn" id="allBtn">全景</button><button class="view-btn" id="labelsBtn">隐藏标签</button><button class="view-btn" id="resetBtn">重置视图</button>
+    </div>
+    <canvas id="sky"></canvas>
+    <div class="map-hint">拖拽探索 · 滚轮缩放 · 点击星体查看知识</div>
+    <div class="map-legend">
+      <div class="legend-item"><i class="legend-dot" style="background:#75c9d6"></i>已整理</div>
+      <div class="legend-item"><i class="legend-dot" style="background:#a78bfa"></i>核心概念</div>
+      <div class="legend-item"><i class="legend-dot" style="background:#e8c98a"></i>新发现</div>
+      <div class="legend-item"><i class="legend-dot" style="background:#64748b"></i>待探索</div>
+    </div>
+    <div class="toast" id="toast"></div>
+  </main>
+  <aside class="inspector">
+    <div class="panel-kicker">Selected knowledge</div>
+    <h2 id="conceptName">线性代数</h2>
+    <div class="concept-type" id="conceptType">MATHEMATICS / CORE DOMAIN</div>
+    <p class="concept-desc" id="conceptDesc">研究向量空间、线性映射以及线性方程组的数学分支。它为几何、优化、机器学习和量子力学提供共同的语言。</p>
+    <div class="divider"></div>
+    <div class="meta-row"><span>知识状态</span><span class="tag" id="conceptStatus">已整理 · Curated</span></div>
+    <div class="meta-row"><span>关联概念</span><span id="conceptRelations">8 个</span></div>
+    <div class="meta-row"><span>来源材料</span><span id="conceptSources">3 份</span></div>
+    <div class="meta-row"><span>最近更新</span><span>2026.11.10</span></div>
+    <div class="divider"></div>
+    <div class="section-title">CONNECTED CONCEPTS</div>
+    <div id="relations">
+      <div class="relation"><span class="rel-line"></span>向量空间 <small>prerequisite</small></div>
+      <div class="relation"><span class="rel-line"></span>矩阵 <small>related</small></div>
+      <div class="relation"><span class="rel-line"></span>特征值与特征向量 <small>derived</small></div>
+    </div>
+    <div class="agent-card">
+      <div class="agent-top"><i class="pulse"></i> AGENT INSIGHT</div>
+      <p>发现一个值得探索的连接：线性变换与神经网络中的线性层共享相同的数学结构。</p>
+      <div class="agent-link" id="insightLink">查看知识提案&nbsp; ↗</div>
+    </div>
+  </aside>
+  <footer class="statusbar">
+    <div class="status-left"><span><i class="status-dot"></i>LOCAL WORKSPACE</span><span>63 CONCEPTS</span><span>108 RELATIONS</span></div>
+    <div class="status-right"><span>ZOOM <b id="zoomLabel" style="color:#b8c6d9;font-weight:500">100%</b></span><span>LAST SYNC · JUST NOW</span><span>UEBERNEON 0.1</span></div>
+  </footer>
+</div>
+<script>
+(() => {
+const canvas=document.getElementById('sky'),ctx=canvas.getContext('2d');
+const wrap=canvas.parentElement;
+let W=0,H=0,dpr=1,scale=1,offset={x:0,y:0},drag=null,showLabels=true,selected='linear';
+const colors={cyan:'#75c9d6',violet:'#a78bfa',gold:'#e8c98a',pink:'#e879c5',muted:'#64748b'};
+const nodes=[
+{id:'linear',name:'线性代数',x:.49,y:.49,r:12,c:'violet',type:'MATHEMATICS / CORE DOMAIN',status:'已整理 · Curated',desc:'研究向量空间、线性映射以及线性方程组的数学分支。它为几何、优化、机器学习和量子力学提供共同的语言。',count:8,sources:3,rels:[['向量空间','prerequisite'],['矩阵','related'],['特征值与特征向量','derived']]},
+{id:'vector',name:'向量空间',x:.36,y:.37,r:8,c:'cyan',type:'MATHEMATICS / STRUCTURE',status:'已整理 · Curated',desc:'由向量及其加法、数乘运算构成的代数结构，是线性代数的基础对象。',count:6,sources:2,rels:[['线性组合','prerequisite'],['基与维数','derived'],['线性代数','related']]},
+{id:'matrix',name:'矩阵',x:.63,y:.37,r:8,c:'cyan',type:'MATHEMATICS / REPRESENTATION',status:'已整理 · Curated',desc:'矩阵是线性映射在选定基下的表示，也可以用于描述线性方程组。',count:7,sources:2,rels:[['线性变换','related'],['行列式','derived'],['线性代数','related']]},
+{id:'eigen',name:'特征值与特征向量',x:.68,y:.58,r:7,c:'gold',type:'MATHEMATICS / IMPORTANT RESULT',status:'重点知识 · Key concept',desc:'描述线性变换作用下方向保持不变的向量及其缩放因子，在动力系统、PCA 与量子力学中非常重要。',count:5,sources:2,rels:[['矩阵','prerequisite'],['对角化','derived'],['PCA','applied in']]},
+{id:'calculus',name:'微积分',x:.27,y:.63,r:9,c:'cyan',type:'MATHEMATICS / CORE DOMAIN',status:'已整理 · Curated',desc:'研究变化与累积的数学体系，核心工具包括极限、导数、积分与级数。',count:11,sources:4,rels:[['极限','prerequisite'],['导数','derived'],['优化','applied in']]},
+{id:'limit',name:'极限',x:.13,y:.53,r:5,c:'cyan',type:'MATHEMATICS / CONCEPT',status:'已整理 · Curated',desc:'描述函数或数列在变量趋近某个值时的行为，是微积分的逻辑基础。',count:3,sources:1,rels:[['连续性','related'],['微积分','prerequisite']]},
+{id:'neural',name:'神经网络',x:.82,y:.29,r:9,c:'pink',type:'COMPUTER SCIENCE / AI',status:'已整理 · Curated',desc:'由参数化函数层级组合而成的模型。线性代数和微积分共同构成其重要数学基础。',count:9,sources:3,rels:[['线性层','related'],['反向传播','related'],['线性代数','prerequisite']]},
+{id:'linear-layer',name:'线性层',x:.87,y:.43,r:5,c:'pink',type:'COMPUTER SCIENCE / CANDIDATE',status:'待确认 · Candidate',desc:'Agent 从神经网络材料中提取的候选概念，可能与矩阵乘法和仿射变换建立正式关联。',count:2,sources:1,rels:[['矩阵','related'],['神经网络','part of']]},
+{id:'optimization',name:'优化理论',x:.42,y:.76,r:7,c:'gold',type:'MATHEMATICS / APPLICATION',status:'重点知识 · Key concept',desc:'研究如何在约束条件下寻找目标函数的最优解，连接微积分、线性代数与机器学习。',count:6,sources:2,rels:[['梯度','prerequisite'],['微积分','related'],['机器学习','applied in']]},
+{id:'unknown',name:'未探索区域',x:.13,y:.23,r:4,c:'muted',type:'UNEXPLORED / UNKNOWN',status:'尚未探索 · Unknown',desc:'这里存在尚未整理的材料线索。Agent 可以从相关来源中寻找潜在概念和关系。',count:0,sources:0,rels:[['待发现知识','unknown']]}
+];
+const edges=[['linear','vector','cyan'],['linear','matrix','cyan'],['linear','eigen','gold'],['linear','calculus','cyan'],['linear','neural','pink'],['vector','limit','cyan'],['vector','calculus','cyan'],['matrix','eigen','gold'],['matrix','linear-layer','pink'],['neural','linear-layer','pink'],['calculus','optimization','gold'],['optimization','neural','gold'],['unknown','vector','muted']];
+let stars=[];
+function resize(){const r=wrap.getBoundingClientRect();W=r.width;H=r.height;dpr=Math.min(devicePixelRatio||1,2);canvas.width=W*dpr;canvas.height=H*dpr;canvas.style.width=W+'px';canvas.style.height=H+'px';ctx.setTransform(dpr,0,0,dpr,0,0);stars=Array.from({length:170},()=>({x:Math.random()*W,y:Math.random()*H,a:.15+Math.random()*.5,s:.3+Math.random()*1.1,p:Math.random()*6.28}));draw()}
+function pos(n){return{x:W*n.x,y:H*n.y}}
+function draw(){
+ ctx.clearRect(0,0,W,H);
+ // subtle nebulae
+ const neb=ctx.createRadialGradient(W*.52,H*.49,5,W*.52,H*.49,Math.min(W,H)*.58);neb.addColorStop(0,'rgba(55,83,125,.12)');neb.addColorStop(1,'rgba(10,16,27,0)');ctx.fillStyle=neb;ctx.fillRect(0,0,W,H);
+ stars.forEach(s=>{ctx.globalAlpha=s.a*(.7+.3*Math.sin(Date.now()/1800+s.p));ctx.fillStyle='#b7c9e5';ctx.beginPath();ctx.arc(s.x,s.y,s.s,0,Math.PI*2);ctx.fill()});ctx.globalAlpha=1;
+ ctx.save();ctx.translate(offset.x,offset.y);ctx.scale(scale,scale);
+ // domain halos
+ [[.48,.48,.23,'rgba(117,201,214,.025)'],[.83,.36,.14,'rgba(232,121,197,.035)'],[.28,.63,.13,'rgba(167,139,250,.025)']].forEach(a=>{ctx.beginPath();ctx.arc(W*a[0],H*a[1],Math.min(W,H)*a[2],0,Math.PI*2);ctx.fillStyle=a[3];ctx.fill();ctx.strokeStyle='rgba(137,164,205,.07)';ctx.setLineDash([2,8]);ctx.stroke();ctx.setLineDash([])});
+ edges.forEach(e=>{const a=nodes.find(n=>n.id===e[0]),b=nodes.find(n=>n.id===e[1]),p=pos(a),q=pos(b);ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.strokeStyle=colors[e[2]];ctx.globalAlpha=e[2]==='muted'?.18:.23;ctx.lineWidth=e[2]==='gold'?1.2:.8;ctx.stroke();ctx.globalAlpha=1});
+ nodes.forEach(n=>{const p=pos(n),col=colors[n.c],active=n.id===selected;const pulse=active?1+.12*Math.sin(Date.now()/350):1;
+ // glow
+ const g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,n.r*(active?5:3.4));g.addColorStop(0,col+'55');g.addColorStop(1,col+'00');ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,n.r*(active?5:3.4),0,Math.PI*2);ctx.fill();
+ if(active){ctx.beginPath();ctx.arc(p.x,p.y,n.r*2.15*pulse,0,Math.PI*2);ctx.strokeStyle=col;ctx.globalAlpha=.55;ctx.lineWidth=.7;ctx.stroke();ctx.globalAlpha=1}
+ ctx.beginPath();ctx.arc(p.x,p.y,n.r*(active?1.15:1),0,Math.PI*2);ctx.fillStyle=col;ctx.shadowColor=col;ctx.shadowBlur=active?18:9;ctx.fill();ctx.shadowBlur=0;
+ ctx.beginPath();ctx.arc(p.x-n.r*.25,p.y-n.r*.25,Math.max(1,n.r*.24),0,Math.PI*2);ctx.fillStyle='rgba(255,255,255,.72)';ctx.fill();
+ if(showLabels||active){ctx.font=(active?'12px':'10px')+' Inter, sans-serif';ctx.fillStyle=active?'#edf6ff':'#9eacc2';ctx.globalAlpha=active?1:.82;ctx.fillText(n.name,p.x+n.r+8,p.y+4);ctx.globalAlpha=1}
+ });
+ ctx.restore();
+ requestAnimationFrame(draw);
+}
+function showNode(id){const n=nodes.find(x=>x.id===id);if(!n)return;selected=id;
+ document.getElementById('conceptName').textContent=n.name;document.getElementById('conceptType').textContent=n.type;
+ document.getElementById('conceptDesc').textContent=n.desc;document.getElementById('conceptStatus').textContent=n.status;
+ document.getElementById('conceptRelations').textContent=n.count+' 个';document.getElementById('conceptSources').textContent=n.sources+' 份';
+ document.getElementById('relations').innerHTML=n.rels.map(r=>`<div class="relation"><span class="rel-line"></span>${r[0]}<small>${r[1]}</small></div>`).join('');
+}
+function toast(t){const el=document.getElementById('toast');el.textContent=t;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),1800)}
+function screenToWorld(x,y){return{x:(x-offset.x)/scale,y:(y-offset.y)/scale}}
+function hit(x,y){const p=screenToWorld(x,y);return [...nodes].reverse().find(n=>{const q=pos(n);return Math.hypot(p.x-q.x,p.y-q.y)<Math.max(17,n.r+7)/scale})}
+canvas.addEventListener('pointerdown',e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,ox:offset.x,oy:offset.y,moved:false};canvas.classList.add('dragging')});
+canvas.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.abs(dx)+Math.abs(dy)>3)drag.moved=true;offset.x=drag.ox+dx;offset.y=drag.oy+dy});
+canvas.addEventListener('pointerup',e=>{if(drag&&!drag.moved){const r=canvas.getBoundingClientRect(),n=hit(e.clientX-r.left,e.clientY-r.top);if(n)showNode(n.id)}drag=null;canvas.classList.remove('dragging')});
+canvas.addEventListener('wheel',e=>{e.preventDefault();const r=canvas.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,old=scale;scale=Math.max(.55,Math.min(2.3,scale*(e.deltaY<0?1.09:.92)));offset.x=mx-(mx-offset.x)*scale/old;offset.y=my-(my-offset.y)*scale/old;document.getElementById('zoomLabel').textContent=Math.round(scale*100)+'%'},{passive:false});
+document.getElementById('labelsBtn').onclick=()=>{showLabels=!showLabels;document.getElementById('labelsBtn').textContent=showLabels?'隐藏标签':'显示标签'};
+document.getElementById('resetBtn').onclick=()=>{scale=1;offset={x:0,y:0};document.getElementById('zoomLabel').textContent='100%';toast('视图已重置')};
+document.getElementById('allBtn').onclick=()=>{scale=.9;offset={x:W*.05,y:H*.02};document.getElementById('zoomLabel').textContent='90%';toast('已切换至全景视图')};
+document.getElementById('focusBtn').onclick=()=>{const n=nodes.find(n=>n.id===selected);const p=pos(n);scale=1.45;offset={x:W*.5-p.x*scale,y:H*.5-p.y*scale};document.getElementById('zoomLabel').textContent='145%';toast('已聚焦：'+n.name)};
+document.getElementById('agentBtn').onclick=()=>toast('Agent 正在等待你的探索指令');
+document.getElementById('insightLink').onclick=()=>toast('演示：打开知识提案审阅');
+document.getElementById('search').addEventListener('input',e=>{const q=e.target.value.trim().toLowerCase();if(!q)return;const n=nodes.find(n=>n.name.toLowerCase().includes(q)||n.type.toLowerCase().includes(q));if(n){showNode(n.id);const p=pos(n);scale=1.35;offset={x:W*.5-p.x*scale,y:H*.5-p.y*scale};document.getElementById('zoomLabel').textContent='135%'}});
+document.querySelectorAll('.nav').forEach(el=>el.addEventListener('click',()=>{document.querySelectorAll('.nav').forEach(x=>x.classList.remove('active'));el.classList.add('active');if(!el.textContent.includes('Knowledge'))toast('这是界面导航演示')}));
+window.addEventListener('resize',resize);resize();showNode('linear');
+})();
+</script>
+</body>
+</html>

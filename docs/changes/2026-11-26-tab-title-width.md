@@ -154,8 +154,9 @@ scripts/dev-desktop.sh
 | `6c06723` | `docs`：能力升 `可用` + 人工留痕 |
 | `777c470` | `chore`：把误提交的 `knowledgegraph.html` 从索引撤出 |
 
-> 上表七行含一个 `chore`（撤出误提交文件）。合并到 `main` 之后的审查又修了两处，
-> 见 §10。
+> 上表七行含一个 `chore`（撤出误提交文件）。合并到 `main` 之后的双轴审查又修了
+> 四处（菜单定位、hover 令牌、三处浮层抽公共件、点 ⋯ 没记鼠标位置），
+> 明细与反向验证见 `docs/reviews/2026-11-26-tab-title-width.md`。
 
 **实现摘要**：
 
