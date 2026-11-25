@@ -1073,3 +1073,71 @@ fn find_span_looks_past_whitespace_and_case_but_never_makes_one_up() {
 fn text_range(text: &str, start: usize, end: usize) -> String {
     text.chars().skip(start).take(end - start).collect()
 }
+
+#[test]
+fn every_occurrence_is_reported_not_just_the_first() {
+    // 同一个词在一页里出现两次：只报第一次等于替模型指了另一个地方。
+    let text = "群的定义 先看群 再看别的";
+    let spans = find_spans(text, "群", 5);
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!(text_range(text, spans[0].0, spans[0].1), "群");
+    assert_eq!(text_range(text, spans[1].0, spans[1].1), "群");
+    assert_ne!(spans[0].0, spans[1].0);
+    assert_eq!(find_span(text, "群"), Some(spans[0]), "find_span 是第一处");
+    assert_eq!(find_spans(text, "群", 1).len(), 1, "上限要生效");
+    assert!(find_spans(text, "环", 5).is_empty());
+}
+
+#[test]
+fn coverage_describes_the_latest_version_not_every_version_ever() {
+    let (store, _dir) = temp_store();
+    // 当前版本：2 页，其中 1 页是扫描页。
+    let id = material_with_pages(&store, "两版", &[Some("甲"), None]);
+    // 再挂一个旧版本，它也有页块（旧版解析过，行还在表里）。
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO material_versions
+                    (id,material_id,version_number,original_path,file_name,mime_type,file_size,sha256,created_at)
+                 VALUES ('mver-old',?1,0,'x.pdf','x.pdf','application/pdf',1,'old-sha','2026-01-01T00:00:00+00:00')",
+                [&id],
+            )
+            .map(|_| ())
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+        })
+        .unwrap();
+    let old_run = store
+        .start_processing_run("mver-old", "pdf", Some("old"))
+        .unwrap();
+    let locator = serde_json::to_string(&SourceLocator::pdf_page_with_lines(
+        1,
+        vec![geo("旧版正文", 10.0)],
+    ))
+    .unwrap();
+    store
+        .add_block(&old_run, "page", Some("旧版正文"), &locator, 0)
+        .unwrap();
+    store
+        .finish_processing_run(&old_run, ProcessingStatus::Completed, None)
+        .unwrap();
+
+    let coverage = store.material_coverage(&id).unwrap();
+    assert_eq!(coverage.page_blocks, 2, "旧版本的页块不算进当前覆盖度");
+    assert_eq!(coverage.pages_with_text, 1);
+    assert_eq!(
+        coverage.last_run_status.as_deref(),
+        Some("partial"),
+        "状态也要说当前这一版"
+    );
+}
+
+#[test]
+fn a_block_knows_which_material_and_page_it_belongs_to() {
+    let (store, _dir) = temp_store();
+    let id = material_with_pages(&store, "归属", &[Some("甲"), Some("乙")]);
+    let block = store.blocks_in_page(&id, 2).unwrap().remove(0);
+    let owned = store.block(&block.id).unwrap().expect("块要存在");
+    assert_eq!(owned.material_id, id);
+    assert_eq!(owned.page, Some(2), "引用靠页定位，页要从 locator 里读出来");
+    assert!(store.block("block-nope").unwrap().is_none());
+}

@@ -22,7 +22,7 @@ use ueberneon_agent_loop::permission::Decision;
 use ueberneon_agent_loop::tools::{CheckableTool, Registry};
 use ueberneon_domain::Material;
 use ueberneon_material::{
-    LineBox, MaterialService, SourceLocator, SpanError, find_span, map_span_to_lines,
+    LineBox, MaterialService, SourceLocator, SpanError, find_spans, map_span_to_lines,
 };
 use ueberneon_storage::Store;
 
@@ -31,6 +31,8 @@ use ueberneon_storage::Store;
 const DEFAULT_MAX_CHARS: usize = 6000;
 /// 一次检索最多回多少条。同样沿老世界 `search_book` 的默认值。
 const DEFAULT_MAX_RESULTS: usize = 40;
+/// 一条命中里最多报几处区间：一页同一个词出现十几次时，列全部只会淹掉上下文。
+const MAX_SPANS_PER_HIT: usize = 5;
 
 // ── 材料解析 ───────────────────────────────────────────────────────────────
 
@@ -60,11 +62,18 @@ fn resolve_material(store: &Store, raw: &str) -> Result<Resolved, String> {
     if let Some((material, _, _)) = exact_id {
         return Ok(resolved(material));
     }
-    let exact_title = rows.iter().find(|(material, _, _)| {
-        material.title == wanted || material.title.eq_ignore_ascii_case(wanted)
-    });
-    if let Some((material, _, _)) = exact_title {
-        return Ok(resolved(material));
+    // 标题不是唯一键（`materials` 上没有唯一索引）：同名也要报歧义。
+    let mut exact: Vec<&Material> = rows
+        .iter()
+        .map(|(material, _, _)| material)
+        .filter(|material| material.title == wanted || material.title.eq_ignore_ascii_case(wanted))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(resolved(exact[0]));
+    }
+    if exact.len() > 1 {
+        exact.sort_by(|left, right| left.id.cmp(&right.id));
+        return Err(ambiguous(wanted, &exact));
     }
 
     let lowered = wanted.to_lowercase();
@@ -85,25 +94,31 @@ fn resolve_material(store: &Store, raw: &str) -> Result<Resolved, String> {
         return Ok(resolved(contained[0]));
     }
 
-    let near: Vec<&Material> = if prefixed.is_empty() {
+    let candidates: Vec<&Material> = if prefixed.is_empty() {
         contained
     } else {
         prefixed
     };
-    if near.is_empty() {
+    if candidates.is_empty() {
         return Err(format!(
             "未找到材料「{wanted}」；现有材料：{}",
             titles(&rows, 5)
         ));
     }
-    Err(format!(
+    Err(ambiguous(wanted, &candidates))
+}
+
+/// 歧义就报错并列出候选——读错材料比读不到更糟（D3）。
+fn ambiguous(wanted: &str, candidates: &[&Material]) -> String {
+    format!(
         "「{wanted}」对应多份材料，请给 id：{}",
-        near.iter()
+        candidates
+            .iter()
             .take(5)
             .map(|material| format!("{}（{}）", material.title, material.id))
             .collect::<Vec<_>>()
             .join(" | ")
-    ))
+    )
 }
 
 fn resolved(material: &Material) -> Resolved {
@@ -354,28 +369,42 @@ impl SearchMaterial {
         let mut used = 0usize;
         for (index, hit) in hits.iter().enumerate() {
             // 命中要给的是「块内字符区间」：模型据此写 CiteMaterial，不自己数。
-            let span = hit
+            // 同一个词在一页里出现多次就全列出来——只报第一处等于替模型指了
+            // 另一个地方，正是这条工具链要避免的事。
+            let spans: Vec<(usize, usize)> = hit
                 .block
                 .content
                 .as_deref()
-                .and_then(|content| find_span(content, query));
+                .map(|content| find_spans(content, query, MAX_SPANS_PER_HIT))
+                .unwrap_or_default();
             let page = hit
                 .page
                 .map(|page| format!("第 {page} 页"))
                 .unwrap_or_else(|| "（无页码）".to_string());
-            let entry = match span {
-                Some((start, end)) => format!(
-                    "[block: {}] #{} {page} [{start}-{end}]\n{}",
-                    hit.block.id,
-                    index + 1,
-                    hit.snippet
-                ),
-                None => format!(
+            let entry = if spans.is_empty() {
+                format!(
                     "[block: {}] #{} {page}（无区间，用 ReadMaterial 读该页后定位）\n{}",
                     hit.block.id,
                     index + 1,
                     hit.snippet
-                ),
+                )
+            } else {
+                let list = spans
+                    .iter()
+                    .map(|(start, end)| format!("[{start}-{end}]"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let note = if spans.len() > 1 {
+                    format!(" （本块内 {} 处，按出现顺序）", spans.len())
+                } else {
+                    String::new()
+                };
+                format!(
+                    "[block: {}] #{} {page} {list}{note}\n{}",
+                    hit.block.id,
+                    index + 1,
+                    hit.snippet
+                )
             };
             let cost = entry.chars().count() + 1;
             if used + cost > params.max_chars.max(200) {
@@ -753,6 +782,41 @@ mod tests {
             Some(1),
             "两行文字里，「空间」只在第二行：{payload}"
         );
+    }
+
+    #[test]
+    fn two_materials_with_the_same_title_are_rejected_not_picked() {
+        // `materials` 上没有唯一标题约束（0009 只覆盖 concepts），所以同名是可能的。
+        let store = temp_store();
+        let first = material(&store, "同名", &[Some(&["甲"])]);
+        let second = material(&store, "同名", &[Some(&["乙"])]);
+        let error = read(&store, "同名", 1).unwrap_err();
+        assert!(error.contains("对应多份材料"), "{error}");
+        assert!(error.contains(&first) && error.contains(&second), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_block_id_is_rejected() {
+        let store = temp_store();
+        let id = material(&store, "有块的书", &[Some(&["甲乙"])]);
+        let error = cite(&store, &id, "block-nope", 0, 1).unwrap_err();
+        assert!(error.contains("找不到块"), "{error}");
+        assert!(error.contains("block-nope"), "{error}");
+    }
+
+    #[test]
+    fn a_term_that_appears_twice_lists_both_spans() {
+        // 只报第一处等于替模型指了另一个地方：同一个词出现两次就都列出来。
+        let store = temp_store();
+        let id = material(&store, "重复词", &[Some(&["群的定义 先看群"])]);
+        let found = search(&store, &id, "群").unwrap();
+        let header = found
+            .lines()
+            .find(|line| line.contains("block: "))
+            .expect("命中要有头部行");
+        // 「群」在「群的定义 先看群」里出现两次：下标 0 与 7。
+        assert!(header.contains("[0-1] [7-8]"), "两处都要报：{header}");
+        assert!(header.contains("2 处"), "并说明有几处：{header}");
     }
 
     #[test]

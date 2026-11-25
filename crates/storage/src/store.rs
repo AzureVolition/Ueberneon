@@ -2090,7 +2090,12 @@ impl Store {
                FROM document_blocks b
                JOIN processing_runs r ON r.id = b.processing_run_id
                JOIN material_versions v ON v.id = r.material_version_id
-              WHERE v.material_id = ?1 AND b.block_type = 'page'",
+              WHERE v.material_id = ?1 AND b.block_type = 'page'
+                -- 只看当前这一版：一份材料可以有多个版本，把它们加在一起会把
+                -- 「待 OCR 页数」抹成 0（两版都解析过，旧版也还在表里）。
+                AND v.id = (SELECT id FROM material_versions
+                             WHERE material_id = ?1
+                             ORDER BY version_number DESC LIMIT 1)",
             params![material_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -2098,7 +2103,9 @@ impl Store {
             .query_row(
                 "SELECT r.status FROM processing_runs r
                  JOIN material_versions v ON v.id = r.material_version_id
-                 WHERE v.material_id = ?1
+                 WHERE v.id = (SELECT id FROM material_versions
+                                WHERE material_id = ?1
+                                ORDER BY version_number DESC LIMIT 1)
                  ORDER BY r.started_at DESC LIMIT 1",
                 params![material_id],
                 |row| row.get(0),

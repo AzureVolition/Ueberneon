@@ -396,19 +396,20 @@ pub fn map_span_to_lines(
     Ok(first..=last)
 }
 
-/// 在块正文里找出 `query` 的字符区间（大小写与空白都不敏感）。
+/// 在块正文里找出 `query` **所有**出现位置的字符区间（大小写与空白都不敏感）。
 ///
-/// 检索结果只给「命中片段」（`store.rs` 的 `snippet`），而引用要的是「块内字符
-/// 区间」——这一步把前者变成后者，让模型拷区间而不是数数。找不到就返回 `None`
-///（命中可能来自分词差异或别名），由调用方如实说明。
-pub fn find_span(text: &str, query: &str) -> Option<(usize, usize)> {
+/// 检索结果只给「命中片段」，而引用要的是「块内字符区间」——这一步把前者变成后者，
+/// 让模型拷区间而不是数数。返回全部出现位置而不是第一个：同一个词在一页里出现
+/// 两次时，只报第一次就等于替模型指了另一个地方（D9 那条「不静默指错」的延伸）。
+/// 找不到返回空（命中可能来自分词差异或别名）。
+pub fn find_spans(text: &str, query: &str, limit: usize) -> Vec<(usize, usize)> {
     let needle: Vec<char> = query
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect();
-    if needle.is_empty() {
-        return None;
+    if needle.is_empty() || limit == 0 {
+        return Vec::new();
     }
     // 归一化正文，同时记住每个归一化字符来自哪个原始字符下标。
     let mut normalized: Vec<char> = Vec::new();
@@ -423,14 +424,29 @@ pub fn find_span(text: &str, query: &str) -> Option<(usize, usize)> {
         }
     }
     if needle.len() > normalized.len() {
-        return None;
+        return Vec::new();
     }
-    let at = normalized
-        .windows(needle.len())
-        .position(|window| window == needle.as_slice())?;
-    let start = *origin.get(at)?;
-    let end = origin.get(at + needle.len() - 1)? + 1;
-    Some((start, end))
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at + needle.len() <= normalized.len() && spans.len() < limit {
+        let Some(found) = normalized[at..]
+            .windows(needle.len())
+            .position(|window| window == needle.as_slice())
+        else {
+            break;
+        };
+        let from = at + found;
+        if let (Some(start), Some(end)) = (origin.get(from), origin.get(from + needle.len() - 1)) {
+            spans.push((*start, end + 1));
+        }
+        at = from + 1;
+    }
+    spans
+}
+
+/// 第一处出现的位置。多数调用只关心它；要找全部用 [`find_spans`]。
+pub fn find_span(text: &str, query: &str) -> Option<(usize, usize)> {
+    find_spans(text, query, 1).into_iter().next()
 }
 
 // ── Parser trait (future: DOCX / EPUB / HTML) ──────────────────────────────
