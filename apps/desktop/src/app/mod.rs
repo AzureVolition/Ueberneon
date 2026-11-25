@@ -1120,6 +1120,8 @@ pub struct WorkspaceView {
     import_dialog_open: bool,
     /// 标签栏的「关闭其他 / 关闭全部」菜单是否展开。
     tab_menu_open: bool,
+    /// 标签栏的横向滚动句柄：开/切标签后把它滚进可视区。
+    tab_scroll: gpui::ScrollHandle,
     /// 拆出去的副窗口不写标签列表，避免覆盖主窗口的标签偏好。
     is_secondary_window: bool,
     // ── Reader ──
@@ -1401,6 +1403,7 @@ impl WorkspaceView {
             palette_query,
             import_dialog_open: false,
             tab_menu_open: false,
+            tab_scroll: gpui::ScrollHandle::new(),
             is_secondary_window: false,
             reader_outline: true,
             material_panel: MaterialPanel::None,
@@ -8682,6 +8685,39 @@ mod ui_tests {
         assert!(
             width < TAB_TITLE_MAX_W * 0.5,
             "「概览」不该被撑到 {width:.1}px（上限 {TAB_TITLE_MAX_W}px）"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 标签多到溢出时，`⋯` 菜单按钮仍要留在窗口里：它不该跟着标签一起被推出去。
+    #[test]
+    fn the_tab_menu_button_stays_inside_the_window() {
+        let (mut cx, handle, dir) = ui("tab-menu-visible");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                for i in 0..12 {
+                    view.tabs.push(DocTab::new(
+                        TabKind::Knowledge {
+                            concept_id: Some(format!("c-{i}")),
+                        },
+                        format!("一本很长的书名第 {i} 卷：副标题也很长很长很长"),
+                    ));
+                }
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let viewport = visual.update(|window, _| window.viewport_size());
+        let bounds = visual
+            .debug_bounds("workspace-tabs-menu")
+            .expect("菜单按钮要带 debug_selector");
+        assert!(
+            bounds.right() <= viewport.width && bounds.left() >= gpui::px(0.),
+            "菜单按钮在窗口外：{bounds:?}，窗口宽 {}",
+            viewport.width
         );
 
         let _ = std::fs::remove_dir_all(&dir);

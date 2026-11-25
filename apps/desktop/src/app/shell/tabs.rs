@@ -3,7 +3,7 @@
 //! 标签粒度是文档：概念、材料、学习计划各自独立，切换时恢复各自的页码、子视图
 //! 与未保存草稿。标签可以拖动重排；概览固定在最左，不能关闭也不能被拖走。
 
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -37,68 +37,125 @@ pub(super) fn workspace_tabs(
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
 
+    // 外层不滚：`⋯` 菜单按钮必须一直留在右边缘。只有里面这条标签带横滚，
+    // 否则标签一多，菜单就被推到窗口外面去（`the_tab_menu_button_stays_inside_the_window`）。
     h_flex()
         .id("workspace-tabs")
         .w_full()
         .h(px(34.))
         .flex_none()
-        .px_1()
-        .gap_0p5()
         .bg(theme.background)
         .border_b_1()
         .border_color(theme.border)
-        .overflow_x_scroll()
-        .children(
-            view.tabs
-                .iter()
-                .enumerate()
-                .map(|(ix, tab)| tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), cx)),
+        .child(
+            h_flex()
+                .id("workspace-tabs-strip")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .px_1()
+                .gap_0p5()
+                .overflow_x_scroll()
+                // 开/切标签后把它滚进可视区，见 `WorkspaceView::reveal_tab`。
+                .track_scroll(&view.tab_scroll)
+                .children(
+                    view.tabs.iter().enumerate().map(|(ix, tab)| {
+                        tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), cx)
+                    }),
+                ),
         )
         .child(
-            div()
-                .id("tab-menu-button")
-                .ml_auto()
-                .px_2()
-                .flex_none()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.surface_hover()))
-                .child("⋯")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tab_menu_open = !this.tab_menu_open;
-                    cx.notify();
-                })),
-        )
-        .when(view.tab_menu_open, |this| {
-            let active = view.active_tab;
-            this.child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
+            h_flex().flex_none().h_full().items_center().px_1().child(
+                div()
+                    .id("tab-menu-button")
+                    .debug_selector(|| "workspace-tabs-menu".to_string())
                     .px_2()
+                    .rounded(px(4.))
                     .text_xs()
-                    .child(menu_action(
-                        "close-others",
-                        "关闭其他",
-                        cx.listener(move |this, _, window, cx| {
-                            this.close_other_tabs(active, window, cx);
-                        }),
-                    ))
-                    .child(menu_action(
-                        "close-all",
-                        "关闭全部",
-                        cx.listener(|this, _, window, cx| {
-                            this.close_all_tabs(window, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted())
-                            .child("拖到正文区域可拆分为新窗口"),
-                    ),
-            )
-        })
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover()))
+                    .child("⋯")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tab_menu_open = !this.tab_menu_open;
+                        cx.notify();
+                    })),
+            ),
+        )
+}
+
+/// 标签栏的「关闭其他 / 关闭全部」浮层。
+///
+/// 挂在这一层而不是标签行里：菜单浮在标签之上，且不参与标签行的布局。
+pub(super) fn tab_menu_overlay(
+    view: &WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    if !view.tab_menu_open {
+        return div().into_any_element();
+    }
+    let theme = cx.theme().clone();
+    let active = view.active_tab;
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            // 捕获层：点菜单外面就关。放在菜单之前，所以菜单的点击不会被它吃掉。
+            div()
+                .id("tab-menu-dismiss")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.tab_menu_open = false;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("tab-menu")
+                .absolute()
+                .top(px(34.))
+                .right(px(8.))
+                .w(px(232.))
+                .p_1()
+                .gap_0p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .occlude()
+                .child(menu_action(
+                    "close-others",
+                    "关闭其他",
+                    cx.listener(move |this, _, window, cx| {
+                        this.tab_menu_open = false;
+                        this.close_other_tabs(active, window, cx);
+                    }),
+                ))
+                .child(menu_action(
+                    "close-all",
+                    "关闭全部",
+                    cx.listener(|this, _, window, cx| {
+                        this.tab_menu_open = false;
+                        this.close_all_tabs(window, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child("拖到正文区域可拆分为新窗口"),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 标题文字的显示盒：超过上限就截断；完整内容由调用方挂 tooltip。

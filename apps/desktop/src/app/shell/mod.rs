@@ -655,6 +655,7 @@ impl WorkspaceView {
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         let active = self.active_tab;
+        self.reveal_tab(active);
         self.apply_tab(active, window, cx);
         self.persist_ui(cx);
     }
@@ -667,10 +668,18 @@ impl WorkspaceView {
         if ix != self.active_tab {
             self.sync_active_tab(cx);
             self.active_tab = ix;
+            self.reveal_tab(ix);
             self.apply_tab(ix, window, cx);
         }
         self.persist_ui(cx);
         cx.notify();
+    }
+
+    /// 把第 `ix` 个标签滚进标签栏的可视区。
+    ///
+    /// 标签一多，新开的那个会生在屏幕外面——用户看不到自己刚开了什么。
+    fn reveal_tab(&self, ix: usize) {
+        self.tab_scroll.scroll_to_item(ix);
     }
 
     /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
@@ -1053,6 +1062,8 @@ impl WorkspaceView {
             .child(super::shell::navigation::session_menu_overlay(
                 self, window, cx,
             ))
+            // 标签栏菜单同理：浮在最上层，才不会被标签行的横滚裁掉。
+            .child(tabs::tab_menu_overlay(self, cx))
             .into_any_element()
     }
 
