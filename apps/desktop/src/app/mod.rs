@@ -3074,9 +3074,9 @@ impl WorkspaceView {
         }
         let input = cx.new(|cx| InputState::new(window, cx));
         // 回车即发送：订阅挂在**这个会话的**输入框上，不会串到别的对话。
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.ask(cx);
+                this.ask(window, cx);
             }
         })
         .detach();
@@ -3460,8 +3460,19 @@ impl WorkspaceView {
         );
     }
 
+    /// 清空对话输入框。**只在确定要发出去之后**调。
+    ///
+    /// 读值与清空分开，是因为模型配置检查夹在中间：配置缺失时提前返回，
+    /// 输入框必须原样留着，否则用户敲的问题就没了（`ask` 里的注释）。
+    fn clear_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut() {
+            chat.input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
     /// Ask the Agent about the current material, with the open page as focus.
-    fn ask(&mut self, cx: &mut Context<Self>) {
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat_busy() {
             return;
         }
@@ -3479,6 +3490,9 @@ impl WorkspaceView {
             Some(c) => c,
             None => return,
         };
+        // 到这里才清空输入框：读值在配置检查之前（要判空），清空放在这之后
+        // ——配置缺失会提前返回，那时清空等于把用户敲的问题吞掉。
+        self.clear_question(window, cx);
         // 草稿到这一步才落库：消息一写就要外键对上，而且"点了新建对话"本身
         // 不该在库里留痕（D2）。标题直接用这句提问，列表里立刻认得出。
         if !self.persist_chat(&session_id, &truncate(question.trim(), 60), cx) {
@@ -6485,7 +6499,7 @@ impl WorkspaceView {
                             Button::new("send")
                                 .small()
                                 .label("发送")
-                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
+                                .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
                                 .into_any_element()
                         }),
                 )
@@ -9088,6 +9102,32 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 发出去之后输入框要空：`clear_question` 是那条路径上唯一的清空点。
+    #[test]
+    fn clearing_the_box_empties_the_input() {
+        let (mut cx, handle, dir) = ui("chat-clear");
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let session = view.active_chat.clone().expect("启动就有一个对话");
+                view.chat_mut().unwrap().input.update(cx, |state, cx| {
+                    state.set_value("向量空间的定义是什么", window, cx)
+                });
+                assert_eq!(
+                    view.chat().unwrap().input.read(cx).value().as_str(),
+                    "向量空间的定义是什么"
+                );
+
+                view.clear_question(window, cx);
+                assert!(
+                    view.chat().unwrap().input.read(cx).value().is_empty(),
+                    "发出去的内容不该还留在框里"
+                );
+                assert_eq!(view.active_chat.as_deref(), Some(session.as_str()));
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 会话列表：开过的对话列得出，点一下就回到那一段（已有页签就切过去）。
     #[test]
     fn the_session_list_opens_an_existing_conversation() {
@@ -9324,7 +9364,7 @@ mod ui_tests {
                     state.set_value("向量空间的定义是什么", window, cx)
                 });
                 // ask() 需要模型配置；没有配置时会在改名之后提前返回，这正好够验。
-                view.ask(cx);
+                view.ask(window, cx);
                 assert_eq!(
                     view.tabs[pos].title, "向量空间的定义是什么",
                     "标题应当变成第一句提问"
