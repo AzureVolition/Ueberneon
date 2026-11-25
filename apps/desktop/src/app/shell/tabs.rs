@@ -10,6 +10,10 @@ use gpui_kit::*;
 use super::{TabDrag, WorkspaceView};
 use crate::app::theme::DesignTokens as _;
 
+/// 标签标题的宽度上限：书名再长，标签也只到这里，超出部分以省略号收尾，
+/// 完整标题挂在鼠标悬停上（`text_sm` 下约 12 个汉字）。
+pub(crate) const TAB_TITLE_MAX_W: f32 = 180.;
+
 struct TabDragPreview(String);
 
 impl Render for TabDragPreview {
@@ -23,7 +27,7 @@ impl Render for TabDragPreview {
             .border_1()
             .border_color(theme.accent)
             .text_sm()
-            .child(self.0.clone())
+            .child(tab_title(self.0.clone()))
     }
 }
 
@@ -111,6 +115,18 @@ pub(super) fn workspace_tabs(
         )
 }
 
+/// 标题文字的显示盒：超过上限就截断；完整内容由调用方挂 tooltip。
+fn tab_title(title: String) -> impl IntoElement {
+    div()
+        .flex_none()
+        .max_w(px(TAB_TITLE_MAX_W))
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(title)
+}
+
 fn tab_item(
     view: &WorkspaceView,
     ix: usize,
@@ -142,6 +158,15 @@ fn tab_item(
         .child(
             div()
                 .id(("tab-label", ix))
+                .flex_none()
+                // 测试要量标题的真实宽度：没有选择器只能靠肉眼。
+                .debug_selector(move || format!("workspace-tab-label-{ix}"))
+                .tooltip({
+                    let full = title.clone();
+                    move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    }
+                })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(ix, window, cx);
@@ -151,7 +176,7 @@ fn tab_item(
                     let label = drag_label.clone();
                     cx.new(|_| TabDragPreview(label))
                 })
-                .child(title),
+                .child(tab_title(title)),
         )
         .when(!pinned, |this| {
             this.child(

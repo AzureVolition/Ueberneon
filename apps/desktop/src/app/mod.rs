@@ -8630,6 +8630,63 @@ mod ui_tests {
             .update(|window, cx| window.draw(cx).clear(cx));
     }
 
+    /// 标签标题有宽度上限：书名再长，标签也不越过 `TAB_TITLE_MAX_W`。
+    ///
+    /// 量的是标题元素的真实宽度（`debug_selector`）——把上限去掉，这条必红。
+    /// 注意标签序：默认工作区是「概览 / 新对话」两张，长标题那张排在最后。
+    #[test]
+    fn long_tab_titles_stop_at_the_width_cap() {
+        use crate::app::shell::tabs::TAB_TITLE_MAX_W;
+
+        let (mut cx, handle, dir) = ui("tab-cap-long");
+        let title = "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射的进一步讨论";
+        let ix = handle
+            .update(&mut cx, |view, _window, cx| {
+                view.tabs
+                    .push(DocTab::new(TabKind::Knowledge { concept_id: None }, title));
+                cx.notify();
+                view.tabs.len() - 1
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+
+        let selector: &'static str =
+            Box::leak(format!("workspace-tab-label-{ix}").into_boxed_str());
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let bounds = visual
+            .debug_bounds(selector)
+            .expect("标题元素要带 debug_selector");
+        let width = f32::from(bounds.size.width);
+        // 上限真的兜住了：既不许越界，也不许被压成看不出字的一条。
+        assert!(
+            (width - TAB_TITLE_MAX_W).abs() <= 1.0,
+            "长标题宽 {width:.1}px，应该停在上限 {TAB_TITLE_MAX_W}px"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 短标题不被撑满到上限：「概览」该多少宽就多少宽。
+    #[test]
+    fn short_tab_titles_keep_their_own_width() {
+        use crate::app::shell::tabs::TAB_TITLE_MAX_W;
+
+        let (mut cx, handle, dir) = ui("tab-cap-short");
+        paint(handle, &mut cx);
+
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let bounds = visual
+            .debug_bounds("workspace-tab-label-0")
+            .expect("标题元素要带 debug_selector");
+        let width = f32::from(bounds.size.width);
+        assert!(
+            width < TAB_TITLE_MAX_W * 0.5,
+            "「概览」不该被撑到 {width:.1}px（上限 {TAB_TITLE_MAX_W}px）"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 进设置页回填：手改过 `llm.json`（或另一个窗口保存过）之后，离开再进来，
     /// 输入框显示的就是文件里的值；key 框永远不回填明文。
     ///
