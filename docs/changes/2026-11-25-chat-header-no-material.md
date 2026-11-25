@@ -125,6 +125,42 @@ cargo test  -p ueberneon-desktop
 cargo check -p ueberneon
 ```
 
-## 9. 需要你拍板
+## 9. 进度（收尾回填）
 
-1. **D1–D6 与三步拆分**是否可以开工。
+| 计划步骤 | 实际 | 备注 |
+|---|---|---|
+| 1 对话头部只显示会话标题 | `9dba024` | 新增 `chat_header_title()`（`apps/desktop/src/app/mod.rs`）；`chat_view` 删掉 `material_name` |
+| 2 启动不再替用户选材 | `3c2a344` | 删 `reload_materials` 里的 `Some(0)`；`materials_hint(has_materials)` 两句空态 |
+| 3 候选页只报计数 | `74875ea` | 新增 `candidates_header()`，删掉 `material_name` |
+| 文档 | 本文件 + `docs/capabilities.md` 新增一行 | 证据列由 `capabilities_evidence` 机械校验通过 |
+
+### 与计划的偏差
+
+1. **`a_chat_tab_does_not_carry_material_context` 没改，另立了一条测试**。原计划第 2 步要
+   「先显式选一份再断言」，实际读代码发现那条测试的 fixture 里根本没有材料，
+   `is_some() == !materials.is_empty()` 恒为 `false == false`——它一直是绿的，改它没有信息量。
+   改成**新增** `a_material_page_without_an_open_material_carries_nothing`：先导入一份 PDF、
+   清掉选中，断言「站在材料页但没打开材料 → 不带」，再显式选中断言「打开了才带」。
+   原测试原样保留。
+2. **候选页状态标「半通」而不是「可用」**：界面不再声称材料，但候选列表本身仍按材料读
+   （`list_candidates` 需要材料 id），那套「按材料说话」的界面还没做。
+3. **一次操作事故（未影响提交）**：第 2 步改完、未提交时，为了验证测试在 bug 形状下会红，
+   用 `git checkout <file>` 还原改动，把未提交的第 2 步一起清掉了。随后原样重做并提交
+   `3c2a344`；红验证改在第 2 步**提交之后**用临时补丁做（临时补回 `Some(0)` →
+   `reloading_materials_does_not_pick_one_for_you` 红在 `left: Some(0) / right: None` → 撤销补丁）。
+
+### 验证结果
+
+- `cargo test -p ueberneon-desktop`：185 passed / 0 failed（含 lib + 9 个集成测试文件）
+- `cargo test -p ueberneon-desktop --test capabilities_evidence --test docs_hygiene`：全绿
+- `cargo check -p ueberneon`：通过（只有 `block` 的 future-incompat 提示，非本次引入）
+- `rg -n "对话 · |未选择材料" apps/desktop/src/app/mod.rs`：只剩注释与测试里的 bug 形状描述
+- **人工验证：未做**（需要你自己跑，见 §8）
+
+### 未做 / 后续
+
+- 材料页、候选页「按材料说话」的整套界面（用户：「还没有做，就不考虑」）。
+- 右侧分析面板（`apps/desktop/src/app/shell/agent_panel.rs:195`）仍按材料报页数/块数，
+  当前隐藏（`ui.json` 里 `agent_visible: false`），本次不动。
+- 累积式上下文（Agent 看到「这次聊过哪些材料」）——拍板取「现算」，未定是否要做。
+- 从材料页直接开一个新对话（带那份材料）——未定。
