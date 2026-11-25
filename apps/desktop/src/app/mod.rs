@@ -1809,9 +1809,10 @@ impl WorkspaceView {
                         blocks,
                     })
                     .collect();
-                if self.current_material.is_none() && !self.materials.is_empty() {
-                    self.current_material = Some(0);
-                }
+                // 这里**不**替人挑一份。「库里排第一」不是「你打开了它」：
+                // 早先这里无条件 `current_material = Some(0)`，于是对话页、
+                // 候选页、材料页都在说一份用户从来没打开过的材料。
+                // 选中只发生在两处：用户点了一份材料，或者刚导入了新书。
             }
             Err(e) => self.status = format!("加载材料失败: {e}"),
         }
@@ -7381,7 +7382,7 @@ impl WorkspaceView {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("还没有材料。左侧「选择文件…」导入 PDF。"),
+                        .child(materials_hint(!self.materials.is_empty())),
                 )
                 .into_any_element();
         }
@@ -8283,6 +8284,21 @@ fn hhmmss(at: chrono::DateTime<chrono::Utc>) -> String {
     at.with_timezone(&chrono::Local)
         .format("%H:%M:%S")
         .to_string()
+}
+
+/// 材料页空空如也时该说什么。两件事不能混：
+///
+/// - **库里有材料、只是这次没打开**：提示去左边选一份；
+/// - **库里真的什么都没有**：提示去导入。
+///
+/// 早先只有后一句，于是「启动不再自动选中第一份」（`reload_materials`）之后，
+/// 库里有五本书的用户会看到「还没有材料」——和他的库直接矛盾。
+fn materials_hint(has_materials: bool) -> &'static str {
+    if has_materials {
+        "左侧选一份材料开始读"
+    } else {
+        "还没有材料。左侧「选择文件…」导入 PDF。"
+    }
 }
 
 /// 把库里的消息排成上下文的块。纯函数，便于直接喂记录测。
@@ -10381,6 +10397,70 @@ mod ui_tests {
                     !view.materials.is_empty(),
                     "在看材料时就该带上（空库除外）"
                 );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 重载材料列表**不许**替人选中第 0 份：「库里排第一」不是「你打开了它」。
+    ///
+    /// bug 形状：`reload_materials` 里无条件 `current_material = Some(0)`，
+    /// 于是应用一启动，对话页/候选页/材料页都在说一份用户没打开的材料。
+    #[test]
+    fn reloading_materials_does_not_pick_one_for_you() {
+        let (mut cx, handle, dir) = ui("no-auto-select");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                assert!(!view.materials.is_empty(), "样本 PDF 应该导入进来了");
+                // 导入自己会打开新书（另一条路径），所以先手动清掉再重载。
+                view.current_material = None;
+                view.reload_materials(cx);
+                assert_eq!(view.current_material, None, "重载列表不许替人选中第 0 份");
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 材料页的空态要分清「库里有、只是没打开」与「库里真的没有」。
+    #[test]
+    fn the_materials_page_tells_the_two_empty_states_apart() {
+        assert_ne!(materials_hint(true), materials_hint(false));
+        assert!(
+            materials_hint(true).contains("选一份材料"),
+            "有书但没打开时该请人选一份: {}",
+            materials_hint(true)
+        );
+        assert!(
+            materials_hint(false).contains("导入"),
+            "库里真没有时才叫人导入: {}",
+            materials_hint(false)
+        );
+    }
+
+    /// 站在材料页但没打开任何材料时，请求也不该带上一份。
+    #[test]
+    fn a_material_page_without_an_open_material_carries_nothing() {
+        let (mut cx, handle, dir) = ui("material-page-focus");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.current_material = None;
+                view.go_to(WorkspacePage::Materials, window, cx);
+                view.center = CenterPane::Material;
+                assert_eq!(view.chat_focus().material_id, None, "没打开材料就不带");
+
+                // 自己选了一份才带。
+                view.current_material = Some(0);
+                assert!(view.chat_focus().material_id.is_some(), "打开了就该带上");
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
