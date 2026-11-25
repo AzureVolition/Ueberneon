@@ -1,75 +1,103 @@
-# 页签宽度上限 + 悬停看完整书名
+# 标签栏：标题限宽 + 悬停看全名 + 溢出可用性 + 删掉能力文案
 
 日期：2026-11-26
 分支：`agent/tab-title-width`
 worktree：`.worktrees/tab-title-width`
 来源：用户「页签弄一个宽度上限，不然书名过长会导致页签过长，同时加上鼠标悬停能看完成书名的功能」
+经过：四轮 grill（限宽 → 悬停 → 溢出 → 术语/文案），本文件是澄清后的定稿
+
+## 0. 一句话
+
+标题按**宽度**限到 180px、超了出省略号、悬停看全名；顺手把标签栏的**溢出可用性**一起治（右侧簇不滚、菜单成浮层、新标签自动滚进可视区）；右端那四句**能力文案整块删掉**。
 
 ## 1. 目标与验收
 
-**目标**：顶部文档页签的标题宽度有上限，超长书名不再把页签撑到别人看不见；鼠标悬停时能看到完整标题。
-
 **验收标准**：
 
-1. 打开一本书名很长的材料，页签总宽不超过上限（常量见 D1），标题以 `…` 收尾，`×` 仍然可见可点。
-2. 鼠标悬停在页签标题上，浮出完整标题（不截断）。
-3. 短标题的页签宽度与今天一致（不被撑满到上限）。
-4. 拖拽重排仍可用，拖动时的预览浮标同样不会无限长。
-5. 现有测试全绿：`cargo test -p ueberneon-desktop`。
+1. 打开书名很长的材料：标签总宽不超过上限，标题以 `…` 收尾，`×` 仍可见可点。
+2. 悬停标签标题：浮出完整标题。
+3. 短标题的标签宽度与今天一致（不被撑满到上限）。
+4. 开多个标签溢出时：`⋯` 菜单按钮**始终在可视区内**（不随标签一起被推到屏幕外），点开是贴着按钮的浮层。
+5. 新开 / 切到的标签若在可视区外，自动滚进来。
+6. 右端不再显示那四句能力文案（知识 / 学习者 / 提案 / 材料 四个页面上都没有）。
+7. 拖拽重排仍可用，拖动浮标同样不会无限长。
+8. `cargo test -p ueberneon-desktop` 全绿；`cargo check -p ueberneon` 不回归。
 
 ## 2. 现状（`rg` 核过）
 
 | # | 事实 | 位置 |
 |---|---|---|
-| S1 | 页签标题是裸 `div().child(title)`，没有宽度上限、没有省略号、没有 tooltip | `apps/desktop/src/app/shell/tabs.rs:143`–`:154` |
-| S2 | 页签容器只有 `flex_none()` + `h(px(28.))` + `px_2()`，宽度完全由标题文字决定 | `apps/desktop/src/app/shell/tabs.rs:125`–`:131` |
-| S3 | 页签栏本身横向滚动，子项按内在宽度排布，所以长标题会把整条栏撑满、后面的页签被推出去 | `apps/desktop/src/app/shell/tabs.rs:37`–`:46` |
-| S4 | 标题就是材料的完整 `title`（不加截断），从库里原样搬过来 | `apps/desktop/src/app/mod.rs:143`、`:579`–`:604` |
-| S5 | 拖拽预览 `TabDragPreview` 也是渲染完整标题，没有上限 | `apps/desktop/src/app/shell/tabs.rs:13`–`:28` |
-| S6 | 全仓库的 `.tooltip(` 目前只出现在 `Button` 上（`Button::tooltip`），页签这种裸 `div` 没有现成的悬停提示 | `apps/desktop/src/app/shell/app_bar.rs:82`、`:114`；`gpui-component-0.9.1/src/tooltip.rs:46` |
-| S7 | 导航侧栏的标题是**按字符数**截断的（`truncate_label`，汉字算 1 个），与页签现状不同 | `apps/desktop/src/app/shell/navigation.rs:561` |
-| S8 | 对话页签的标题在落库那一步就被截到 14 个字符（特殊情况，先于渲染） | `apps/desktop/src/app/mod.rs:3743`–`:3748` |
-| S9 | `capabilities.md` 里没有「顶部文档页签」这一行（只有 `:118` 的多对话页签），本轮不涉及能力表状态 | `docs/capabilities.md:118` |
+| S1 | 标签标题是裸 `div().child(title)`：无宽度上限、无省略号、无 tooltip | `apps/desktop/src/app/shell/tabs.rs:142`–`:154` |
+| S2 | 标签容器只有 `flex_none()` + `h(px(28.))` + `px_2()`，宽度完全由标题文字决定 | `apps/desktop/src/app/shell/tabs.rs:125`–`:131` |
+| S3 | 标签、`⋯` 菜单按钮、右侧能力文案、展开后的菜单**全在同一个** `overflow_x_scroll()` 容器里，即三者会一起被滚出屏幕 | `apps/desktop/src/app/shell/tabs.rs:36`–`:112` |
+| S4 | 菜单展开是**流内插入**（`when(view.tab_menu_open, …)` 追加一个 `h_flex`），不叠浮层 | `apps/desktop/src/app/shell/tabs.rs:69`–`:96` |
+| S5 | 右端四句能力文案按 `view.page` 切换，`flex_none()` 永久占宽约 24 个汉字；概览/对话/设置三页是空串 | `apps/desktop/src/app/shell/tabs.rs:97`–`:112` |
+| S6 | 全仓库**没有任何地方** `ScrollHandle` / `track_scroll` / `scroll_to_item` 用在标签栏（只有读者页的 `VirtualListScrollHandle`，`mod.rs:876`） | `apps/desktop/src/app/mod.rs:876`；`rg` 查询见 §9 |
+| S7 | 拖拽浮标 `TabDragPreview` 渲染完整标题，没有上限 | `apps/desktop/src/app/shell/tabs.rs:13`–`:28` |
+| S8 | 仓库已有浮层菜单写法：绝对定位捕获层（点外面关）+ 按点击点定位并靠边翻转 | `apps/desktop/src/app/shell/navigation.rs:201`–`:261`，捕获层 `:240`–`:252`，靠边翻转 `:230`–`:233`；由 `apps/desktop/src/app/shell/mod.rs:1053` 叠在最上层 |
+| S9 | 全仓库**没有** `Escape` 处理（`rg` 零命中）：现有菜单只能靠点外面关 | 见 §9 |
+| S10 | 悬停提示现成的路线：`Button::tooltip` 背后是 `gpui-component` 的 `Tooltip` | `apps/desktop/src/app/shell/app_bar.rs:82`；`gpui-component-0.9.1/src/tooltip.rs:46`、`:88` |
+| S11 | **垂直滚轮已经能横向滚**：x 可滚且未 `restrict_scroll_to_axis` 时，`delta.y` 被当成横向位移 | `gpui-pre-0.3.12/src/elements/div.rs:3414`–`:3422` |
+| S12 | 省略号写法可照抄 `gpui-component` 自己的 tab：`min_w_0().whitespace_nowrap().text_ellipsis()` | `gpui-component-0.9.1/src/tab/tab.rs:891`–`:898` |
+| S13 | `theme.rs` 没有任何尺寸 token（只有 `radius` / `radius_lg`）；`tokens.css` 只有 `--sidebar-width` 且那是 HTML 原型的 | `apps/desktop/src/app/theme.rs:247`–`:248`；`tokens.css:102` |
+| S14 | `capabilities.md` 没有标签栏这一行（只有 `:118` 的多对话页签） | `docs/capabilities.md:118` |
+| S15 | 「能力文案不指向任何操作，那是文档的活」——同一判断已经拍过板，当时删的是 Agent 左栏那份 | `docs/decisions/0004-chat-as-tabs.md:21` |
+| S16 | 四句文案没有被任何测试或文档引用 | 见 §9 |
 
-## 3. 拍板（**待用户确认**）
+## 3. 拍板（四轮 grill 的答复）
 
-| # | 问题 | 建议 | 理由 |
-|---|---|---|---|
-| D1 | 上限多少 | **标题 180px**（`text_sm` 下约 12 个汉字），页签总宽约 215px | 容纳「《线性代数》第 3 章」这类常见标题；要更宽就改这一个常量 |
-| D2 | 按宽度限还是按字数截 | **按宽度**：`max_w` + `min_w_0` + `whitespace_nowrap` + `text_ellipsis` | 中英混排（`Calculus: Early Transcendentals` vs `线性代数`）按字数截会一个撑爆一个太短；宽度由 CSS 语义保证 |
-| D3 | 悬停提示什么时候出现 | **永远出现**（不只在被截断时） | 只在截断时出现要量文字实际宽度、判断是否溢出，逻辑比收益贵；完整标题与页签显示一致时也不误导 |
-| D4 | 悬停提示走哪套 | `InteractiveElement::tooltip` + `gpui_kit::component::tooltip::Tooltip::new(完整标题)` | 与 `Button::tooltip` 同一套浮层（`gpui-component` 的 `Tooltip`），不自造浮层 |
-| D5 | 拖拽预览要不要一起限 | **一起限**（同一个常量） | 否则按着长书名拖动时，浮标还是横穿屏幕 |
-
-**需要用户拍板**：D1 的具体数值（或「就用 180」）、D3 是否接受「永远出现」。
+| # | 问题 | 决定 |
+|---|---|---|
+| D1 | 术语 | **就叫「标签」**（用户：不动）。代码既有注释与 `GLOSSARY.md:48` 里的「页签」字样不改，本次新增文字统一写「标签」；「书名」这个说法不进文档，只说「标签标题」 |
+| D2 | 上限手段 | **宽度上限 + 省略号**，不按字符数截断（中英混排按字数截会一个撑爆一个太短） |
+| D3 | 上限值 | **标题 180px**（`text_sm` 下约 12 个汉字，标签总宽约 215px） |
+| D4 | 常量位置 | **`tabs.rs` 本地 `const`**，不进 `theme.rs`（那里没有尺寸 token，见 S13） |
+| D5 | 悬停提示 | **永远显示**完整标题（不判断是否被截断）；用 `Tooltip`；**不显式设显示延迟** |
+| D6 | 改动范围 | **顶部标签 + 拖拽浮标**；导航会话标题、Agent 侧栏页签、窗口标题都不动 |
+| D7 | 溢出可用性 | **一起治**（用户）：外层不滚 / 内层标签区滚 / 右侧固定簇；菜单改浮层 |
+| D8 | 滚轮横滚 | **撤销**：gpui 已内置垂直轮→横向的兜底（S11），不需要写字 |
+| D9 | 新标签看不见 | 用 `ScrollHandle` + `scroll_to_item(ix)` 自动滚进可视区 |
+| D10 | 不做的溢出手段 | 不做常显横向滚动条、不做右边缘渐隐、不做「溢出时先压缩标签」 |
+| D11 | 能力文案 | **整块删除**（用户：「不要考虑能力文案，直接去掉」）。与 S15 已有判断一致；删除后右侧簇只剩 `⋯` |
+| D12 | 菜单浮层 | 抄 `navigation.rs` 那套：捕获层点外面关 + 按点击点定位靠边翻转 + 动作后关闭；**不加 `Escape`**（与现有两个菜单一致，缺口记进 `capabilities.md`） |
+| D13 | 能力表 | `capabilities.md` **新增一行**「标签栏」，状态 `半通`，证据填函数名与测试名 |
+| D14 | 测试 | ①②③ 自动化（见 §7）；④「新标签滚进可视区」人工验证 + 文档记「未验证」 |
 
 ## 4. 范围
 
 **做**：
 
-1. `tabs.rs`：新增 `TAB_TITLE_MAX_W` 常量；页签标题 div 加宽度上限 + 省略号 + `debug_selector`；加悬停 tooltip。
-2. `tabs.rs`：`TabDragPreview` 用同一常量限宽。
-3. `mod.rs` 的 UI 测试：长标题页签的宽度不超过上限、短标题页签不被撑满。
+1. `tabs.rs`：`const TAB_TITLE_MAX_W`；标签标题限宽 + 省略号 + `debug_selector`；悬停 `Tooltip`；`TabDragPreview` 同常量限宽。
+2. `tabs.rs`：删掉能力文案块（S5）。
+3. `tabs.rs`：结构拆成「外层 `h_flex` 不滚 / 内层 `flex_1 + overflow_x_scroll + track_scroll` / 右侧 `⋯` 固定簇」；菜单改成贴按钮的浮层；切/开标签后 `scroll_to_item`。
+4. `mod.rs` 的 UI 测试：三条（见 §7）。
+5. `docs/capabilities.md`：新增「标签栏」行（`半通`）+ 「菜单都没有 `Escape`」记进缺口。
 
 **不做**：
 
-- 不改 `DocTab.title` 的存储（库里/内存里仍是完整标题），不动 `mod.rs:3748` 那处 14 字截断。
-- 不动导航侧栏的 `truncate_label`（那是另一块 UI，按字符截断是它的既有约定）。
-- 不给页签加多行标题、不加 tooltip 里的「打开位置/页数」等额外信息。
-- 不涉及 `capabilities.md`（无对应行，见 S9）。
+- 不改 `DocTab.title` 的存储（库里与内存里仍是完整标题），不动 `mod.rs:3748` 那处 14 字截断。
+- 不动导航侧栏的 `truncate_label`（那里的列表宽度不固定，按字符截是既有约定）。
+- 不给标签加多行标题，不加 tooltip 里的页数/路径等额外信息。
+- 不给任何菜单加 `Escape`（统一治的时候一起做）。
+- 不把能力文案搬去状态栏（用户：直接去掉）。
 
 ## 5. 计划步骤
 
 | 步 | commit | 内容 | 验证 |
 |---|---|---|---|
-| 1 | `docs(scope): 页签宽度上限与悬停提示的变更文档` | 本文件 | — |
-| 2 | `feat(desktop): 页签标题限宽加省略号，悬停看完整书名` | `tabs.rs` + 测试 | 先让新测试在**无上限**时红（断言宽度 ≤ 上限会失败），再改实现使其绿 |
-| 3 | `docs: 变更文档收尾（实际改动/验证结果）` | 本文件 §7 | — |
+| 1 | `docs(scope)` | 本文件（重写 grill 后的定稿） | — |
+| 2 | `feat(desktop): 标签标题限宽加省略号，悬停看完整标题` | 常量 + 标题 div + tooltip + 浮标限宽；测试 ①②（先红后绿） | `cargo test -p ueberneon-desktop` |
+| 3 | `refactor(desktop): 标签栏删掉能力文案，右侧只留菜单按钮` | 删 S5 那一块 | 同上 |
+| 4 | `feat(desktop): 标签栏拆出不滚的右侧簇，菜单改浮层，新标签滚进可视区` | 结构拆分 + 浮层 + `ScrollHandle`；测试 ③ | 同上 |
+| 5 | `docs: 标签栏能力行与变更文档收尾` | `capabilities.md` + 本文件 §9 | `capabilities_evidence` / `docs_hygiene` |
+
+步 2 的「先红后绿」：先加测试并跑一次，确认在无上限时**失败**，把失败输出贴进 §9。
 
 ## 6. 涉及文件
 
-- `apps/desktop/src/app/shell/tabs.rs`（唯一实现改动）
-- `apps/desktop/src/app/mod.rs`（`mod tests` 里加一条 UI 测试）
+- `apps/desktop/src/app/shell/tabs.rs`（主体）
+- `apps/desktop/src/app/mod.rs`（`mod tests` 三条 UI 测试）
+- `docs/capabilities.md`（新增一行 + 缺口）
 - 本文件
 
 ## 7. 验证
@@ -81,10 +109,12 @@ cargo test -p ueberneon-desktop
 cargo check -p ueberneon
 ```
 
-| 测试 | 断言 |
-|---|---|
-| `long_tab_titles_stop_at_the_width_cap` | 一个 ~40 字标题的页签，`debug_bounds("workspace-tab-label-1")` 的宽度 ≤ `TAB_TITLE_MAX_W + 1px`；改回无限宽时该测试变红 |
-| `short_tab_titles_keep_their_own_width` | 「概览」这类短标题的页签宽度明显小于上限（不被撑满） |
+| # | 测试 | 断言 |
+|---|---|---|
+| ① | `long_tab_titles_stop_at_the_width_cap` | 约 40 字标题的标签，`debug_bounds("workspace-tab-label-1")` 宽度 ≤ `TAB_TITLE_MAX_W + 1px`；无上限时必红 |
+| ② | `short_tab_titles_keep_their_own_width` | 「概览」这类短标题宽度明显小于上限（不被撑满） |
+| ③ | `the_tab_menu_button_stays_inside_the_window` | 开足够多标签导致溢出后，`debug_bounds` 里 `⋯` 按钮仍在窗口可视区内 |
+| ④ | 人工 | 开 9 个以上标签 → 新开的那个自己滚进可视区 |
 
 手动验证（用户）：
 
@@ -93,17 +123,39 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/tab-title-width
 scripts/dev-desktop.sh
 ```
 
-导入/打开一本书名很长的材料 → 页签不超过上限、以 `…` 收尾、`×` 能点；悬停能看全名；拖着这个页签换位置，浮标也不长。
+打开一本长书名材料 → 标签不超上限、以 `…` 收尾、`×` 能点；悬停看全名；开十几个文档 → `⋯` 一直在右上、点开是浮层、点外面关；右端不再有四句文案；拖标签换位置浮标也不长。
 
 ## 8. 风险与回滚
 
 | 风险 | 处理 |
 |---|---|
-| 悬停 tooltip 与 `.on_drag` 争抢鼠标事件，导致拖不动 | 步 2 手动验证拖拽；真冲突就把 tooltip 挂到外层页签容器上（容器也是 `Stateful`），标题 div 保持干净 |
-| `text_ellipsis` 在 flex 子项里不生效（需要 `min_w_0`） | 跟着 `gpui-component` 自己的 tab 实现照抄（`gpui-component-0.9.1/src/tab/tab.rs:891`–`:898`：`min_w_0().whitespace_nowrap().text_ellipsis()`） |
-| 常量取太小，中文标题经常只剩 6~7 个字 | 只是一个常量，D1 数值定了就改这一处 |
-| 回滚 | 单文件改动，`git revert` 步 2 即可 |
+| 悬停 tooltip 与 `.on_drag` 争鼠标事件，拖不动 | 步 2 先手动验证拖拽；真冲突就把 tooltip 挂到外层容器（也是 `Stateful`），标题 div 保持干净 |
+| `text_ellipsis` 在 flex 子项里不生效 | 必须有 `min_w_0()`（S12 的写法就是这么来的） |
+| `scroll_to_item` 依赖 `child_bounds` 正确登记，可能根本不生效 | 步 4 先验证；不成就退回「滚到最右/最左」，并在 §9 记偏差 |
+| 拆结构后菜单浮层的定位/遮挡出问题 | 抄 S8 现成写法（靠边翻转 + 捕获层），不自己算 |
+| 三条 UI 测试写成恒真断言（仓库出过这种事故） | 每条测试都先确认「实现改回去会红」；红的证据贴进 §9 |
+| 回滚 | 一个文件的主体改动，按步 revert 对应 commit 即可；`capabilities.md` 那行同步删 |
 
 ## 9. 收尾（实现后补）
 
-（待实现）
+**实现摘要**：（待实现）
+
+**偏差**：（待实现）
+
+**验证结果**：（待实现）
+
+**仍未验证（只能人做）**：（待实现）
+
+**`rg` 证据**（对应 §2 的 S6 / S9 / S16）：
+
+```
+$ rg -n "track_scroll|scroll_to_item|ScrollHandle" apps/desktop/src
+apps/desktop/src/app/mod.rs:876:    reader_scroll: gpui_kit::component::VirtualListScrollHandle,
+apps/desktop/src/app/mod.rs:1265:            reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+
+$ rg -n "Escape|\"escape\"" apps/desktop/src
+（无输出）
+
+$ rg -n "双 Wiki · 知识为世界建模|未评估 ≠ 0：没有证据|材料是原文，不是 Wiki|Agent 只会提案，正式知识必须由你批准" apps/desktop/tests docs
+（无输出）
+```
