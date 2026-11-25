@@ -91,7 +91,39 @@ cargo check -p ueberneon-desktop
 
 手动验证（用户）：`scripts/dev-desktop.sh` —— 上下文里拖选能复制；流式期间过程块只有一行、不再滚出思考原文。
 
-## 8. 需要你拍板的点
+## 8. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| 上下文 | `trace_timeline` 改为方法，正文走 `chat_markdown` + `TextView::markdown(...).selectable(true)`；`trace_body_markdown` 决定"哪些围栏、要不要跑公式" |
+| 思考 | `fenced_markdown`：整段围成代码块（围栏比正文里最长反引号串更长），markdown 与公式都关在外面 |
+| 流式 | `live_block` 的 `Process` 只画一行标题；`process_title` 流式与落地共用 |
+| 文档 | `capabilities.md` 新增「思考当纯文本渲染」「对话与上下文可选中复制」，过程块行改成"流式只留状态行" |
+
+**偏差**：计划里没写的第 3 条——上下文缓存 key 原本用"提问前 24 字"，两轮同头会串内容，
+改成轮次下标（`trace-{round_index}-{step}`）。这是实现时发现的隐患，不是新增需求。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-desktop` → 171 passed（+2：`fenced_markdown_neutralises_thinking_syntax`、`process_title_says_what_is_happening`）
+- `capabilities_evidence` / `docs_hygiene` 通过；`cargo check` 无 warning
+
+**仍未验证（只有人能做）**：
+
+- 拖选是否真的能选中并复制（无头测试测不了选区）：对话正文、过程块里的思考、上下文每一步
+- 流式期间"只有一行状态"的实际观感
+
+所以两条能力都停在 `半通`。
+
+**未做**：
+
+- 跨消息多选（每个 `TextView` 各自选各自的）
+- "复制整条消息"按钮
+- 思考里若有四个反引号串，围栏会继续加长——理论上仍可能撞上，但没有实际模型会这么写
+
+## 9. 需要你拍板的点
 
 D3/D4：流式期间**连工具行也不铺开**，只体现在那一行标题里（`过程 · 调用 WebSearch · 运行中…`）。
 如果你希望流式期间工具调用单独列一行，说一声，我改成"只渲染工具行、不渲染思考"。
