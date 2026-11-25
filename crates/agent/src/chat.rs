@@ -1024,30 +1024,19 @@ mod tests {
 
     // ── conversations ──────────────────────────────────────────────────────
 
+    /// 会话不挂材料（migration 0013）：同一份材料可以开任意多段对话。
     #[test]
-    fn one_session_per_material_is_reused() {
+    fn sessions_are_not_tied_to_materials() {
         let f = fixture();
-        let a = f
-            .store
-            .get_or_create_session(Some(&f.material_id), "线性代数")
-            .unwrap();
-        let b = f
-            .store
-            .get_or_create_session(Some(&f.material_id), "线性代数")
-            .unwrap();
-        assert_eq!(a, b);
-
-        let other = f.store.get_or_create_session(None, "通用").unwrap();
-        assert_ne!(a, other, "global session is separate");
+        let a = f.store.new_session("线性代数").unwrap();
+        let b = f.store.new_session("线性代数").unwrap();
+        assert_ne!(a, b, "每段对话独立，不再被材料唯一索引合并");
     }
 
     #[test]
     fn messages_round_trip_with_citations() {
         let f = fixture();
-        let session = f
-            .store
-            .get_or_create_session(Some(&f.material_id), "线性代数")
-            .unwrap();
+        let session = f.store.new_session("线性代数").unwrap();
 
         let reply = ChatReply {
             answer: "特征值是…[1]".into(),
@@ -1082,7 +1071,7 @@ mod tests {
     #[test]
     fn empty_question_is_rejected() {
         let f = fixture();
-        assert!(f.store.get_or_create_session(None, "t").is_ok());
+        assert!(f.store.new_session("t").is_ok());
         // `ask` needs a provider, but the guard runs before any I/O.
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()

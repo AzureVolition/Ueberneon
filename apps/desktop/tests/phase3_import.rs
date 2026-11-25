@@ -296,9 +296,7 @@ fn chat_turns_persist_with_clickable_citations() {
     assert_eq!(parse_citations(answer).len(), 1);
 
     // Persist the turn; citations survive as JSON.
-    let session = store
-        .get_or_create_session(Some(&report.material.id), &report.material.title)
-        .unwrap();
+    let session = store.new_session(&report.material.title).unwrap();
     let reply = ChatReply {
         answer: answer.into(),
         sources: sources.clone(),
