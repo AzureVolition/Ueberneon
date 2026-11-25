@@ -287,23 +287,30 @@ const CHAT_SYSTEM: &str = "\
 你是一个个人知识系统的学习助手。你的职责是帮助用户理解材料，而不是替他学习。
 
 回答规则：
-1. 优先使用给定的【来源】。引用材料原文时必须调用 CiteMaterial：material、block_id、\
-块内字符区间（start/end）。区间用 SearchMaterial 给出的 [start-end]，不要自己数。\
-**那一次调用就是引用**，正文里不要再写 [1][2] 这类编号。
-2. 来源里没有的内容，可以说「材料里没有提到」，然后用你的通用知识补充，\
-但必须明确写成「（补充知识，非材料内容）」。
-3. 不要把候选知识、你的推断说成是材料原文。
-4. 如果用户的知识档案显示某项能力「未评估」或偏弱，可以针对性地多解释一点。
-5. 用中文回答，简洁直接，不要客套话。
-6. 数学公式用 $...$ 或 $$...$$。
-7. 如果问题只是问候、寒暄或与来源无关的闲聊，直接回答它——**不要**描述来源、\
-   不要说「材料里只有…」、也不要为了凑引用去讲来源的内容。
-8. 来源只在真正支撑回答时引用；用不上就不引用。";
+1. 【候选材料】只有本次自动带上的几样：当前学习计划、你正在看的页或选中片段、\
+wiki 概念、学习者档案。它**不是**材料全文，也不能代替「材料里有什么」。
+2. 要谈材料内容，先自己检索：调用 SearchMaterial（material、query）。查询词用**材料原文的\
+语言和术语**——中文问英文书就换成英文术语再搜（「中心法则」→ \"central dogma\"）；\
+一次没命中就换同义词、换语言、或换更短的词再搜，不要只搜一次就下结论。
+3. 引用材料原文必须调用 CiteMaterial：material、block_id、块内字符区间（start/end）。\
+区间用 SearchMaterial 给出的 [start-end]，不要自己数。**那一次调用就是引用**，\
+正文里不要再写 [1][2] 这类编号。
+4. 说「材料里没有」之前必须先搜过，三种情况分开说：还没搜 → 先去搜，不要下结论；\
+搜了没命中 → 说「材料里没有检索到…」并说明你搜了什么词；搜到了但不足以支撑结论 → \
+说「材料提到…，但没有直接说明…」。用通用知识补充时必须明确写成「（补充知识，非材料内容）」。
+5. 不要把候选知识、你的推断说成是材料原文。
+6. 如果用户的知识档案显示某项能力「未评估」或偏弱，可以针对性地多解释一点。
+7. 用中文回答，简洁直接，不要客套话。
+8. 数学公式用 $...$ 或 $$...$$。
+9. 如果问题只是问候、寒暄或与材料无关的闲聊，直接回答它——**不要**描述候选材料、\
+   不要说「材料里只有…」、也不要为了凑引用去搜材料或讲材料的内容。
+10. 候选材料只在真正支撑回答时引用；用不上就不引用。";
 
-/// Render the sources into the user message.
+/// Render the sources into the context message.
 fn render_sources(sources: &[ContextSource]) -> String {
     if sources.is_empty() {
-        return "（没有检索到相关来源）".to_string();
+        // 别写「没有检索到」：这一轮根本没跑材料检索，那样写等于暗示「搜过且没结果」。
+        return "（本次没有自动带入材料候选）".to_string();
     }
     sources
         .iter()
@@ -555,13 +562,15 @@ pub struct ChatReply {
     pub used_all_sources: usize,
 }
 
-/// 没有工具可用时，引用只能靠正文编号。
+/// 没有工具可用时，引用只能靠正文编号，而且**无从检索**。
 ///
 /// `CHAT_SYSTEM` 让模型「不要写编号、改调 CiteMaterial」——那条规则预设了工具在。
 /// 这条路上没有工具，两条规则并存的话模型会两边都不做，`cited_sources` 也就永远
-/// 解析不出东西。所以这里显式补一条，让「谁是引用」在两条路上都只有一个答案。
+/// 解析不出东西。所以这里显式补一条，让「谁是引用」在两条路上都只有一个答案；
+/// 同时把「先说『材料里没有』」也收住：这条路根本查不了。
 const NO_TOOLS_CITATION_RULE: &str = "\
-本次没有工具可用：引用来源时在正文里用 [1][2] 标注编号，不要调用工具。";
+本次没有工具可用：无法检索材料，因此**不要**断言「材料里没有」或「材料里只有」（你没查过）；\
+引用候选材料时在正文里用 [1][2] 标注编号，不要调用工具。";
 
 /// Ask the model, with context assembled from the store. No tools.
 ///
@@ -1009,10 +1018,41 @@ mod tests {
     fn prompt_states_when_nothing_was_retrieved() {
         let req = build_chat_request("问题", &[], &[], 500);
         let context = req.messages[1].content.as_deref().unwrap();
-        assert!(context.contains("没有检索到相关来源"), "{context}");
+        assert!(context.contains("本次没有自动带入材料候选"), "{context}");
+        assert!(
+            !context.contains("没有检索到"),
+            "这一轮根本没跑材料检索，不能写成「搜过且没结果」：{context}"
+        );
         assert_eq!(
             req.messages.last().unwrap().content.as_deref(),
             Some("问题")
+        );
+    }
+
+    /// 摘要材料为空不是「材料里没有」：提示词必须先叫人去搜，再把三种情况分开说。
+    #[test]
+    fn prompt_requires_searching_before_saying_the_material_lacks_it() {
+        let system = build_chat_request("中心法则是什么", &[], &[], 500).messages[0]
+            .content
+            .clone()
+            .unwrap();
+        assert!(system.contains("SearchMaterial"), "得叫它自己搜：{system}");
+        assert!(
+            system.contains("说「材料里没有」之前必须先搜过"),
+            "未搜就断言材料没有，就是撒谎：{system}"
+        );
+        assert!(
+            system.contains("材料里没有检索到"),
+            "搜过没命中要这么说，并说明搜了什么词：{system}"
+        );
+        assert!(
+            system.contains("但没有直接说明"),
+            "搜到但不足以支撑结论，是第三种情况：{system}"
+        );
+        // 跳语言的路子必须写在规则里，否则中文问英文书仍然没人搜。
+        assert!(
+            system.contains("central dogma") && system.contains("英文术语"),
+            "要把「中文提问→英文术语」写明白：{system}"
         );
     }
 
