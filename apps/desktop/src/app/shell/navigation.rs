@@ -10,6 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::overlay::AnchoredMenu;
 use super::{WorkspacePage, WorkspaceView};
 use crate::app::CenterPane;
 use crate::app::theme::DesignTokens as _;
@@ -227,44 +228,24 @@ pub(super) fn session_menu_overlay(
         .get(&session_id)
         .is_some_and(|chat| chat.asking);
 
-    // 靠边向内翻转：菜单宽 232、高约 116。
-    let size = window.viewport_size();
-    let x = view.chat_menu_at.x.min(size.width - px(240.)).max(px(4.));
-    let y = view.chat_menu_at.y.min(size.height - px(124.)).max(px(4.));
-
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            // 捕获层：点菜单外就关。放在菜单之前，所以菜单的点击不会被它吃掉。
-            div()
-                .id("chat-menu-dismiss")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.chat_menu = None;
-                        this.chat_delete_armed = None;
-                        cx.notify();
-                    }),
-                ),
-        )
-        .child(
+    AnchoredMenu::new(
+        "chat-menu",
+        "chat-menu-dismiss",
+        view.chat_menu_at,
+        // 宽 232、高约 116：只用于靠边翻转。
+        px(232.),
+        px(116.),
+    )
+    .build(
+        window,
+        cx,
+        cx.listener(|this, _, _, cx| {
+            this.chat_menu = None;
+            this.chat_delete_armed = None;
+            cx.notify();
+        }),
+        || {
             v_flex()
-                .id("chat-menu")
-                .absolute()
-                .left(x)
-                .top(y)
-                .w(px(232.))
-                .p_1()
-                .gap_0p5()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .occlude()
                 .child(
                     div()
                         .px_2()
@@ -323,9 +304,10 @@ pub(super) fn session_menu_overlay(
                             }
                         }))
                         .into_any_element()
-                }),
-        )
-        .into_any_element()
+                })
+                .into_any_element()
+        },
+    )
 }
 
 /// 分组 + 条目。单独拉出来是因为 `children` 需要一次性拿到所有节点。

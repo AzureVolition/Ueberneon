@@ -7,6 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::overlay::AnchoredMenu;
 use super::{TabDrag, WorkspaceView};
 use crate::app::theme::DesignTokens as _;
 
@@ -98,44 +99,24 @@ pub(super) fn tab_menu_overlay(
     }
     let theme = cx.theme().clone();
     let active = view.active_tab;
-    // 浮在点击处，靠边向内翻转（与 `session_menu_overlay` 同一套）：菜单宽 232、高约 96。
-    let size = window.viewport_size();
-    let x = view.tab_menu_at.x.min(size.width - px(240.)).max(px(4.));
-    let y = view.tab_menu_at.y.min(size.height - px(104.)).max(px(4.));
 
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            // 捕获层：点菜单外面就关。放在菜单之前，所以菜单的点击不会被它吃掉。
-            div()
-                .id("tab-menu-dismiss")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.tab_menu_open = false;
-                        cx.notify();
-                    }),
-                ),
-        )
-        .child(
+    AnchoredMenu::new(
+        "tab-menu",
+        "tab-menu-dismiss",
+        view.tab_menu_at,
+        // 宽 232、高约 96：只用于靠边翻转。
+        px(232.),
+        px(96.),
+    )
+    .build(
+        window,
+        cx,
+        cx.listener(|this, _, _, cx| {
+            this.tab_menu_open = false;
+            cx.notify();
+        }),
+        || {
             v_flex()
-                .id("tab-menu")
-                .debug_selector(|| "tab-menu".to_string())
-                .absolute()
-                .left(x)
-                .top(y)
-                .w(px(232.))
-                .p_1()
-                .gap_0p5()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .occlude()
                 .child(menu_action(
                     "close-others",
                     "关闭其他",
@@ -161,9 +142,10 @@ pub(super) fn tab_menu_overlay(
                         .text_xs()
                         .text_color(theme.text_muted())
                         .child("拖到正文区域可拆分为新窗口"),
-                ),
-        )
-        .into_any_element()
+                )
+                .into_any_element()
+        },
+    )
 }
 
 /// 标题文字的显示盒：超过上限就截断；完整内容由调用方挂 tooltip。

@@ -15,7 +15,7 @@ git 权限，其中 2 条经验证不成立，已标注）。
 | S-1 | P1：两个 docs commit 早于三个代码 commit，`capabilities_evidence` 当时应为红 | **不成立**。`git log 62c3261..HEAD --oneline` 是倒序，`9a66e53` / `6c06723` 在代码 commit **之后**；且当时 `capabilities_evidence` 实跑通过 |
 | S-2 | P2：`tabs.rs` 的 `.top(px(34.))` 按窗口坐标定位，没算 46px 顶栏，浮层压在顶栏底部与整条标签栏上；34 被硬编码两处 | **成立，已修**（见下「审查后修正」）。顶栏 46（`app_bar.rs:45`）、标签栏占 46–80，而浮层挂在窗口根，`top(34)` 确实盖住标签栏 |
 | S-3 | P2：`menu_action` 的 hover 用 `rgba(0x00000011)`，绕过 `theme.surface_hover()` 令牌，深色下几乎不可见 | **成立，已修** |
-| S-4 | P2（判断题）：捕获层 + 菜单盒这套形状现在是第三份（`navigation.rs`、`knowledge.rs`、`tabs.rs`），没抽共用 | **成立但不在本次范围**。三处各有各的锚点来源（行 / 会话行 / 点击点），抽公共件是另一件事；记在这里 |
+| S-4 | P2（判断题）：捕获层 + 菜单盒这套形状现在是第三份（`navigation.rs`、`knowledge.rs`、`tabs.rs`），没抽共用 | **成立，用户选择当场抽**（见下「审查后修正」）。公共件 `shell/overlay.rs::AnchoredMenu` 只收外壳，内容与各自的「上膛」状态留在调用点 |
 | S-5 | P2：术语未同步——`capabilities.md:120` 写「标签栏」，同表仍「多对话页签」，`GLOSSARY.md:48` 用「页签」 | **按 D1 有意为之**。用户拍板「就叫标签、既有字样不动」；新写文字一律「标签」，旧文不追改 |
 | S-6 | P2：`knowledgegraph.html` 只在索引里撤出，`.gitignore` 没有它，`git status` 永远脏 | **部分成立**。文件是用户自己的工作文件，加不加 `.gitignore` 由用户定，我没有替它做主 |
 | S-7 | P2：`6c06723` / `9a66e53` / `777c470` 缺 `<scope>` | **判为可接受**。仓库既有历史（如 `d53acc3 docs: …`）就是裸 `docs:`，不新开一套 |
@@ -42,12 +42,13 @@ S8/S10/S11/S12/S13 逐条核对成立；以下是不成立或需处理的部分�
 | 菜单浮层定位（S-2 / P-1） | 新增 `tab_menu_at: Point<Pixels>`，点 `⋯` 时记 `window.mouse_position()`；浮层照 `session_menu_overlay` 用点击点定位 + 靠边向内翻（菜单 232×~96） | 新测试 `the_tab_menu_opens_at_the_click_point`（固定 `top` 时红：y 不跟点击点） |
 | 菜单项 hover 色（S-3） | `menu_action` 收一个 `hover_bg: Hsla`，两处传 `theme.surface_hover()` | 深色主题下 hover 可辨（需人眼看） |
 | 术语（P-2） | 注释与留痕里的「书名」→「标题」 | `rg 书名` 只剩用户原话、D1 规则句、测试夹具字符串三处 |
+| 三处浮层抽公共件（S-4） | 新增 `apps/desktop/src/app/shell/overlay.rs::AnchoredMenu`（满屏捕获层 + 菜单盒样式 + 靠边翻转的夹取）；三处调用点只留锚点、尺寸、关闭动作、内容。原先每份手算的 `宽+8 / 高+12` 收成 `FLIP_PAD_X` / `FLIP_PAD_Y`；行/会话/标签三处净减 53 行 | `cargo test -p ueberneon-desktop` → 180 passed（行菜单、会话菜单、标签菜单三条既有测试全绿） |
 | 文档（P-3 … P-7） | §2 快照说明、§7 测试表、§9 commit 清单与 `rg` 命令、本文件 | `docs_hygiene` / `capabilities_evidence` 通过 |
 
-**仍未做**：三处菜单浮层抽公共件（S-4）；`knowledgegraph.html` 是否进 `.gitignore`（S-6，等用户定）。
+**仍未做**：`knowledgegraph.html` 是否进 `.gitignore`（S-6，等用户定）。
 
 ## 结论
 
-- Standards：7 条里 2 条成立并已修（菜单定位、hover 令牌），4 条判为可接受/不在范围，1 条不成立。
+- Standards：7 条里 3 条成立并已修（菜单定位、hover 令牌、浮层公共件），3 条判为可接受，1 条不成立。
 - Spec：7 条里 6 条成立并已修，0 条不成立（P-7 由本文件补齐）。
 - 两轴的最坏项都已修掉；**本文件提交后**可视为交付门通过。

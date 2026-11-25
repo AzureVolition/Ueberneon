@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::{CenterPane, PageMode, WorkspaceView};
+use crate::app::shell::overlay::AnchoredMenu;
 use crate::app::theme::DesignTokens as _;
 
 pub(in crate::app) fn render(
@@ -329,43 +330,23 @@ pub(in crate::app) fn row_menu_overlay(
     let evidence = view.rows[ix].evidence_count;
     let title = view.rows[ix].concept.title.clone();
 
-    // 靠边向内翻转：菜单宽 200、高约 96。
-    let size = window.viewport_size();
-    let x = view.row_menu_at.x.min(size.width - px(208.)).max(px(4.));
-    let y = view.row_menu_at.y.min(size.height - px(104.)).max(px(4.));
-
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            // 捕获层：点菜单外就关。放在菜单之前，所以菜单的点击不会被它吃掉。
-            div()
-                .id("row-menu-dismiss")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.row_menu = None;
-                        cx.notify();
-                    }),
-                ),
-        )
-        .child(
+    AnchoredMenu::new(
+        "row-menu",
+        "row-menu-dismiss",
+        view.row_menu_at,
+        // 宽 200、高约 96：只用于靠边翻转。
+        px(200.),
+        px(96.),
+    )
+    .build(
+        window,
+        cx,
+        cx.listener(|this, _, _, cx| {
+            this.row_menu = None;
+            cx.notify();
+        }),
+        || {
             v_flex()
-                .id("row-menu")
-                .absolute()
-                .left(x)
-                .top(y)
-                .w(px(200.))
-                .p_1()
-                .gap_0p5()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .occlude()
                 .child(
                     div()
                         .px_2()
@@ -390,7 +371,8 @@ pub(in crate::app) fn row_menu_overlay(
                             this.promote_concept_at(ix, cx);
                         }))
                         .into_any_element()
-                }),
-        )
-        .into_any_element()
+                })
+                .into_any_element()
+        },
+    )
 }

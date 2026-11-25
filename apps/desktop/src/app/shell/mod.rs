@@ -15,6 +15,7 @@ pub mod app_bar;
 pub mod command_palette;
 pub mod import_dialog;
 pub mod navigation;
+pub mod overlay;
 pub mod status_bar;
 pub mod tabs;
 
