@@ -122,6 +122,44 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-chat-tabs
 scripts/dev-desktop.sh
 ```
 
-## 8. 待用户拍板
+## 8. 收尾（实际改动 / 偏差 / 未做）
+
+**偏差 1（接口形状）**：`Store::delete_session` 返回 `Option<usize>` 而不是 `usize`。
+原计划写的是"返回连带删掉的消息数"，第一版就用 `0` 同时表示"没找到"和"空会话"——
+删一个空会话时状态栏报「没找到要删的对话」、页签也不关。桌面测试
+`deleting_a_conversation_closes_its_tab_and_falls_back` 抓住，storage 测试补了
+「空会话删掉是 `Some(0)`，不存在的会话是 `None`」这一条。
+
+**偏差 2（分叉边界）**：`fork_session_at` 第一版复制 `rows[start..end]`——只复制
+锚点所在那一轮。锚在第一轮时凑巧等于整段，锚在第二轮就丢一半。改为 `rows[..end]`
+（起点永远是会话开头），并补了"锚第二轮 → 8 行"的 storage 断言与桌面
+`forking_at_the_second_round_brings_both_rounds`。
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| storage | `round_bounds`（轮次边界只此一处）、`delete_session`、`fork_session_at`；`delete_round` 已删 |
+| desktop 状态 | `chat_menu` / `chat_menu_at` / `chat_delete_armed`（现在存会话 id） |
+| desktop 动作 | `open_chat_menu`、`last_round_anchor`、`delete_chat_session`、`fork_chat_at` |
+| desktop 界面 | 导航会话行的右键 + 「⋯」、顶层浮层 `session_menu_overlay`、对话每轮「从这里分叉」 |
+| 文档 | `capabilities.md` 新增「会话操作」行，「多对话页签」行补证据 |
+
+**验证结果**：
+
+- `cargo test -p ueberneon-storage` → 85 passed
+- `cargo test -p ueberneon-desktop` → 159 passed（含 4 条新测试）/ 各集成测试全绿
+- `cargo test -p ueberneon-desktop --test capabilities_evidence` → 1 passed
+- `cargo check -p ueberneon-desktop` → 无 warning
+
+**未做 / 留待以后**：
+
+- 手动验证（`scripts/dev-desktop.sh` 里点右键、删对话、分叉）：只能由用户做，
+  所以 `capabilities.md` 那一行停在 `半通`，`可用` 等留痕后再填
+- 分支血缘（`forked_from`）、分支对比/合并、撤销删除：本就不在范围内
+- 删对话时若该会话正被另一个窗口打开（多窗口）：没做跨窗口通知，另一个窗口
+  下次读库才会发现——当前应用只有单窗口，先记在这里
+
+## 9. 需要用户拍板的点
 
 无——D1..D12 已在 2026-11-25 的问答里定完。

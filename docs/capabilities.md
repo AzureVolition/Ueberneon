@@ -106,7 +106,8 @@
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view`；`apps/desktop/src/app/agent_loop.rs::drive`；`the_conversation_registers_exactly_the_two_web_tools` | |
 | 模型配置（provider / model / 任务路由） | 半通 | | `apps/desktop/src/app/model.rs::ModelSettings`；`tasks_resolve_independently`；`level_for_action_maps_each_workflow` | |
 | 行级右键菜单（与「⋯」按钮同一份菜单） | 可用 | | `apps/desktop/src/app/pages/knowledge.rs::row_menu_overlay`；`apps/desktop/src/app/mod.rs::open_row_menu`；`opening_the_row_menu_selects_that_row_and_reloads_the_editor` | 2026-11-13 我点：⋯/右键 → 菜单浮在鼠标位置不被行遮挡；点菜单外关闭；选中甲点乙行的⋯，菜单标题是乙 |
-| 多对话页签（每页签一个独立会话） | 半通 | | `apps/desktop/src/app/mod.rs::new_chat_tab`；`apps/desktop/src/app/mod.rs::ensure_chat_tab`；`each_chat_tab_keeps_its_own_messages`；`the_app_lands_on_a_chat_tab` | |
+| 多对话页签（每页签一个独立会话） | 半通 | | `apps/desktop/src/app/mod.rs::new_chat_tab`；`apps/desktop/src/app/mod.rs::ensure_chat_tab`；`apps/desktop/src/app/mod.rs::open_chat_session`；`each_chat_tab_keeps_its_own_messages`；`the_app_lands_on_a_chat_tab`；`the_session_list_opens_an_existing_conversation` | |
+| 会话操作：删除对话 / 从某一轮分叉 | 半通 | | `apps/desktop/src/app/shell/navigation.rs::session_menu_overlay`；`apps/desktop/src/app/mod.rs::delete_chat_session`；`apps/desktop/src/app/mod.rs::fork_chat_at`；`crates/storage/src/store.rs::delete_session`；`crates/storage/src/store.rs::fork_session_at`；`deleting_a_conversation_closes_its_tab_and_falls_back`；`the_chat_menu_arms_delete_before_deleting`；`forking_at_a_round_copies_up_to_that_round_only`；`forking_at_the_second_round_brings_both_rounds` | |
 | 策展三级：何时必须人工介入 | 半通 | | `crates/agent/src/lib.rs::decide`；`anything_touching_curated_wiki_needs_immediate_review` | |
 | Agent 只写候选与提案，不写正式知识 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/agent/src/lib.rs::NewProposal` | |
 | 元数据与知识都在本机 SQLite，断网可用 | 半通 | | `crates/storage/src/sqlite.rs`；`migrations_apply_on_fresh_db` | |
