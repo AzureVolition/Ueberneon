@@ -49,8 +49,52 @@ use ueberneon_knowledge::KnowledgeService;
 /// 否则一次提问可能变成几十次搜索。
 pub const MAX_ROUNDS: u32 = 6;
 
+/// 把循环的历史写进**新库**（`agent_messages`）。
+///
+/// 这是老版本 `SqliteHistorySink` 的对位实现：循环每产出一条消息就调一次，
+/// 所以我们按"条"落库，而不是等整轮跑完——中途崩溃/取消时已收到的内容不会丢。
+struct StoreHistorySink {
+    store: Arc<Store>,
+    session_id: String,
+}
+
+impl ueberneon_agent_loop::HistorySink for StoreHistorySink {
+    fn save_message(&self, _conversation_id: &str, message: &llm::Message) -> Result<()> {
+        let role = match message.role {
+            llm::Role::Assistant => "assistant",
+            llm::Role::Tool => "tool",
+            llm::Role::User => "user",
+            // system 由 `request` 行承载（它记录的是"这次发了什么"）。
+            llm::Role::System => return Ok(()),
+        };
+        let tool_calls = if message.tool_calls.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&message.tool_calls)?)
+        };
+        self.store.append_traced_message(
+            &self.session_id,
+            role,
+            message.content.as_deref().unwrap_or(""),
+            None,
+            message.reasoning_content.as_deref(),
+            tool_calls.as_deref(),
+            message.tool_call_id.as_deref(),
+            message.tool_name.as_deref(),
+        )?;
+        Ok(())
+    }
+
+    fn touch_conversation(&self, _conversation_id: &str) -> Result<()> {
+        // `append_traced_message` 已经更新了 updated_at，这里不必再写一次。
+        Ok(())
+    }
+}
+
 /// 老循环需要的运行参数。
 pub struct RunInput {
+    /// 这次对话属于哪个会话（落库与回读都靠它）。
+    pub session_id: String,
     pub question: String,
     pub focus: Focus,
     pub history: Vec<HistoryTurn>,
@@ -62,61 +106,6 @@ pub struct RunInput {
     pub work_dir: PathBuf,
 }
 
-/// 一轮对话真正发出去、收回来的东西。
-///
-/// 只活在内存里：它是调试视图，不是产品数据（消息本身已经落库了，再存一份
-/// prompt 等于把库变成 prompt 存档）。
-#[derive(Debug)]
-pub struct ChatTrace {
-    /// 发出去的消息：system + 历史 + 带【来源】的提问。
-    pub input: Vec<llm::Message>,
-    /// 模型与工具之间的往返：assistant（content / reasoning / tool_calls）与 tool 结果。
-    pub process: Vec<llm::Message>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl ChatTrace {
-    /// 这一轮调了几次工具。
-    pub fn tool_calls(&self) -> usize {
-        self.process
-            .iter()
-            .filter(|m| !m.tool_calls.is_empty())
-            .map(|m| m.tool_calls.len())
-            .sum()
-    }
-
-    /// 输入里那条用户消息带了几条来源（`【来源】` 段里的 `[n]`）。
-    pub fn source_count(&self) -> usize {
-        self.input
-            .iter()
-            .filter(|m| m.role == llm::Role::User)
-            .filter_map(|m| m.content.as_deref())
-            .last()
-            .map(|text| {
-                text.split("\n\n【问题】")
-                    .next()
-                    .unwrap_or("")
-                    .lines()
-                    .filter(|line| {
-                        let t = line.trim_start();
-                        t.starts_with('[') && t.contains("] ")
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-}
-
-/// 一轮对话的结果：回答 + 它的过程。
-///
-/// `trace` 只用于**落库**（`chat::save_exchange`）；界面显示的轨迹一律从库里读，
-/// 免得内存里留第二份、两边漂。
-#[derive(Debug)]
-pub struct RunResult {
-    pub reply: ChatReply,
-    pub trace: ChatTrace,
-}
-
 /// 跑完一轮对话，返回最后那段回答与它引用的本地来源。
 ///
 /// 必须在 tokio runtime 里调用：老循环的 `execute` 会 `tokio::spawn` 审批管道线程。
@@ -125,7 +114,7 @@ pub async fn ask(
     store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
     input: RunInput,
-) -> Result<RunResult> {
+) -> Result<ChatReply> {
     if input.question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
@@ -139,7 +128,7 @@ pub async fn ask_with_provider(
     store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
     input: RunInput,
-) -> Result<RunResult> {
+) -> Result<ChatReply> {
     if input.question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
@@ -172,16 +161,35 @@ pub async fn ask_with_provider(
         registry,
         input.work_dir,
         None,
-        format!("desktop-{}", Store::next_id("conv")),
+        input.session_id.clone(),
         0.3,
         Some(2000),
         64_000,
         "desktop-chat".to_string(),
         false,
-    );
-    // 不接 `HistorySink`：新桌面端有自己的库（`knowledge-os/`），这轮对话不写旧库。
-    // 发出去的那份先留一份：它就是「上下文」面板要显示的输入。
+    )
+    // 逐条落库：循环每产出一条消息调一次 sink（老版本的做法）。
+    .with_history(Arc::new(StoreHistorySink {
+        store: store.clone(),
+        session_id: input.session_id.clone(),
+    }));
+    // 发出去的那份先留一份：它就是「上下文」面板要显示的输入，也直接落库。
     let sent = request.messages.clone();
+    // 跑之前就把「这次发了什么」写进库：中途崩了也知道问的是什么、带了什么上下文。
+    if !sent.is_empty() {
+        let json = serde_json::to_string(&sent)?;
+        store.append_traced_message(
+            &input.session_id,
+            "request",
+            &json,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )?;
+    }
+    store.append_message(&input.session_id, "user", &input.question, None)?;
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -193,19 +201,11 @@ pub async fn ask_with_provider(
 
     let cited = chat::cited_sources(&answer, &sources);
     let used_all_sources = sources.len();
-    // 过程 = 跑完之后多出来的那些消息（assistant 轮 + tool 结果）。
-    let process = core.messages[sent.len().min(core.messages.len())..].to_vec();
-    Ok(RunResult {
-        reply: ChatReply {
-            answer,
-            sources,
-            cited,
-            used_all_sources,
-        },
-        trace: ChatTrace {
-            input: sent,
-            process,
-        },
+    Ok(ChatReply {
+        answer,
+        sources,
+        cited,
+        used_all_sources,
     })
 }
 
@@ -358,6 +358,7 @@ mod tests {
     #[test]
     fn a_run_keeps_what_was_sent_and_what_came_back() {
         let (store, knowledge, dir) = workspace_fixture("trace");
+        let session = store.get_or_create_session(None, "测试").unwrap();
         let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text(
             "你好，有什么想一起看的？".into(),
         )]]));
@@ -366,12 +367,13 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let run = runtime
+        let reply = runtime
             .block_on(ask_with_provider(
                 Box::new(SharedProvider(provider)),
-                store,
+                store.clone(),
                 knowledge,
                 RunInput {
+                    session_id: session.clone(),
                     question: "你好".into(),
                     focus: Focus::default(),
                     history: Vec::new(),
@@ -383,18 +385,22 @@ mod tests {
             ))
             .expect("应当跑通");
 
-        assert_eq!(run.reply.answer, "你好，有什么想一起看的？");
-        // 输入：system + 带【来源】的提问。
-        assert_eq!(run.trace.input.len(), 2, "{:?}", run.trace.input);
-        assert_eq!(run.trace.input[0].role, llm::Role::System);
-        let question = run.trace.input[1].content.clone().unwrap_or_default();
+        assert_eq!(reply.answer, "你好，有什么想一起看的？");
+
+        // 落库：整份请求 → 提问 → 回答（逐条写，不用等整轮）。
+        let rows = store.messages(&session).unwrap();
+        let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(roles, vec!["request", "user", "assistant"], "{roles:?}");
+
+        let req: serde_json::Value = serde_json::from_str(&rows[0].content).unwrap();
+        let req = req.as_array().cloned().unwrap_or_default();
+        assert_eq!(req.len(), 2, "请求里应当有 system + 提问");
+        assert_eq!(req[0]["role"], "system");
+        let question = req[1]["content"].as_str().unwrap_or_default();
         assert!(question.contains("【来源】"), "{question}");
         assert!(question.contains("【问题】"), "{question}");
-        // 过程：模型这一轮的回答。
-        assert_eq!(run.trace.process.len(), 1, "{:?}", run.trace.process);
-        assert_eq!(run.trace.process[0].role, llm::Role::Assistant);
-        assert_eq!(run.trace.tool_calls(), 0);
-        assert_eq!(run.trace.source_count(), 0, "空库不该有来源");
+        assert_eq!(rows[1].content, "你好");
+        assert_eq!(rows[2].content, "你好，有什么想一起看的？");
     }
 
     /// 真走一遍老循环：模型要 WebSearch → 循环执行工具 → 结果回灌 → 第二轮给答案。
@@ -404,6 +410,7 @@ mod tests {
     #[ignore = "需要网络"]
     fn the_legacy_loop_runs_a_real_web_search_and_returns_an_answer() {
         let (store, knowledge, dir) = workspace_fixture("real");
+        let session = store.get_or_create_session(None, "测试").unwrap();
         let provider = Arc::new(Scripted::new(vec![
             vec![llm::Chunk::ToolCallComplete(llm::ToolCall {
                 id: "c1".into(),
@@ -426,6 +433,7 @@ mod tests {
                 store,
                 knowledge,
                 RunInput {
+                    session_id: session.to_string(),
                     question: "什么是向量空间？".into(),
                     focus: Focus::default(),
                     history: Vec::new(),
@@ -437,7 +445,7 @@ mod tests {
             ))
             .expect("老循环应当跑通");
 
-        assert_eq!(reply.reply.answer, "向量空间是…");
+        assert_eq!(reply.answer, "向量空间是…");
         let seen = provider.seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "一轮工具 + 一轮回答");
         assert!(
@@ -487,6 +495,7 @@ mod tests {
         let knowledge: Arc<dyn KnowledgeService> = Arc::new(
             ueberneon_knowledge::SqliteKnowledgeService::new(store.clone()),
         );
+        let session = store.get_or_create_session(None, "测试").unwrap();
         let config = model::LlmConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             model: "m".into(),
@@ -498,6 +507,7 @@ mod tests {
                 store,
                 knowledge,
                 RunInput {
+                    session_id: session.to_string(),
                     question: "   ".into(),
                     focus: Focus::default(),
                     history: Vec::new(),

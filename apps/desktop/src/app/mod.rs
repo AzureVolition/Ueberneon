@@ -22,7 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ueberneon_agent::chat::{self, ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind};
+use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, HistoryTurn, SourceKind};
 use ueberneon_agent::deep::{self, DeepOptions};
 use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
@@ -3224,6 +3224,8 @@ impl WorkspaceView {
         let knowledge = self.knowledge.clone();
         let session = Some(session_id.clone());
         let asked_in = session_id.clone();
+        // 后台任务里要用一份自己的克隆：`asked_in` 之后还要在 UI 回调里用。
+        let run_session = session_id.clone();
         let work_dir = PathBuf::from(&self.workspace_root);
         // 搜索来源与 token 来自设置页（`~/.ueberneon/web-search.json`）。
         let search_provider = self.web_provider.clone();
@@ -3237,6 +3239,7 @@ impl WorkspaceView {
                         .enable_all()
                         .build()?;
                     let input = agent_loop::RunInput {
+                        session_id: run_session.clone(),
                         question: question.clone(),
                         focus,
                         history,
@@ -3245,27 +3248,21 @@ impl WorkspaceView {
                         search_token,
                         work_dir,
                     };
-                    let run = runtime.block_on(agent_loop::ask(
+                    let reply = runtime.block_on(agent_loop::ask(
                         config,
                         store.clone(),
                         knowledge.clone(),
                         input,
                     ))?;
-                    // 成功之后才落库，失败的对话不留痕。
-                    // 过程与「模型真正收到的输入」一起写：轨迹读库，不靠内存。
+                    // 提问与过程已经由循环逐条写进库了（`StoreHistorySink`）。
+                    // 这里只补两件它不知道的事：引用挂到回答上、页签标题回写。
                     if let Some(session) = &session {
-                        let _ = chat::save_exchange(
-                            &store,
-                            session,
-                            &question,
-                            &run.reply,
-                            &run.trace.process,
-                            &run.trace.input,
-                        );
-                        // 页签标题回写：不然库里一排「新对话」。
+                        if let Ok(citations) = serde_json::to_string(&reply.cited) {
+                            let _ = store.attach_citations(session, &citations);
+                        }
                         let _ = store.rename_session(session, &truncate(&question, 60));
                     }
-                    Ok::<_, anyhow::Error>(run)
+                    Ok::<_, anyhow::Error>(reply)
                 })
                 .await;
 
@@ -3275,26 +3272,23 @@ impl WorkspaceView {
                     chat.asking = false;
                 }
                 match result {
-                    Ok(run) => {
-                        this.status = if run.reply.cited.is_empty() {
+                    Ok(reply) => {
+                        this.status = if reply.cited.is_empty() {
                             "已回答（未引用来源）".into()
                         } else {
                             format!(
                                 "已回答 · 引用 {} 处来源（检索到 {} 条）",
-                                run.reply.cited.len(),
-                                run.reply.used_all_sources
+                                reply.cited.len(),
+                                reply.used_all_sources
                             )
                         };
-                        // 对话与轨迹都从库里读：`save_exchange` 刚写完，
-                        // 内存里不再留第二份。
+                        // 对话与轨迹都从库里读（循环逐条写完，内存不留第二份）。
                         this.reload_chat(&asked_in);
                     }
                     Err(e) => {
-                        // Roll back the optimistic user turn so the transcript
-                        // never contains a question that has no answer.
-                        if let Some(chat) = this.chat_tabs.get_mut(&asked_in) {
-                            chat.messages.pop();
-                        }
+                        // 提问已经入库了（跑之前就写），所以这里不是"撤回"，
+                        // 而是按库重画：你会看到问题、看不到回答——这就是发生的事。
+                        this.reload_chat(&asked_in);
                         this.record_failure("Agent 对话", e.to_string());
                     }
                 }

@@ -178,3 +178,29 @@ cargo test -p ueberneon-desktop    chat_rounds_group_flat_messages_into_turns（
 - 不再"变了才存"、不再拼装：**存的就是发出去的原文**
 
 代价：每轮请求里的历史会重复存一份（最近 6 轮）。这是"可回放"的价格，接受。
+
+## 11. 接回老版本的落库方式（用户选 a）
+
+之前是"整轮跑完一次性写"，中途崩溃/取消会把**整轮连提问一起丢**。改成老版本的做法：
+**循环每产出一条消息就落库一次**。
+
+- `StoreHistorySink`（`apps/desktop/src/app/agent_loop.rs`）：`HistorySink` 的新库实现，
+  逐条把 assistant / tool 写进 `agent_messages`（含 reasoning / tool_calls / 配对 id）
+- `AgentCore` 用 `.with_history(sink)` 接上；`conversation_id` 直接设为会话 id
+- 跑之前先写两行：`request`（整份请求原文）+ `user`（原始提问）→ 崩了也知道问的是什么
+- 跑完只补两件事：`attach_citations`（引用挂到最后一条回答）、`rename_session`（标题回写）
+- 失败时不再"撤回提问"，而是按库重画：**你会看到问题、看不到回答**——这就是发生的事
+- `ChatTrace` / `RunResult` / `chat::save_exchange` 全部删除（内存里不再留第二份）
+
+与老版本一致的一点：流式 token **不落库**，只在内存里拼；库里只有已完成的"条"。
+流式中断时循环会把已收内容作为一条 assistant 消息落库（`running.rs` 的 abort 路径）。
+
+### 验证
+
+```
+cargo test -p ueberneon-storage    81 passed（含 citations 挂到最后一条回答）
+cargo test -p ueberneon-agent      81 passed
+cargo test -p ueberneon-desktop    153 passed；真联网 agent_loop 也通过
+落库形状（测试 a_run_keeps_what_was_sent_and_what_came_back）：
+  request → user → assistant
+```

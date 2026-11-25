@@ -1189,6 +1189,30 @@ mod tests {
         Store::open_in_memory().unwrap()
     }
 
+    /// 引用挂到**最近一条** assistant 上：引用是跑完才知道的，
+    /// 而消息是逐条落库的，所以补一次更新。
+    #[test]
+    fn citations_attach_to_the_latest_answer() {
+        let s = store();
+        let session = s.get_or_create_session(None, "测试").unwrap();
+        s.append_message(&session, "user", "问题一", None).unwrap();
+        s.append_message(&session, "assistant", "回答一", None)
+            .unwrap();
+        s.append_message(&session, "user", "问题二", None).unwrap();
+        s.append_message(&session, "assistant", "回答二", None)
+            .unwrap();
+
+        s.attach_citations(&session, r#"[{"index":1,"title":"来源"}]"#)
+            .unwrap();
+        let rows = s.messages(&session).unwrap();
+        assert_eq!(rows[1].citations_json, "[]", "前一条回答不该被动到");
+        assert!(
+            rows[3].citations_json.contains("来源"),
+            "引用要挂到最后一条回答上：{}",
+            rows[3].citations_json
+        );
+    }
+
     /// 轨迹存在消息行里：思考 / 工具调用 / tool 配对 id 都要能读回来。
     #[test]
     fn traced_messages_round_trip_and_sessions_can_be_renamed() {
@@ -3779,6 +3803,21 @@ impl Store {
             )?;
         }
         Ok(record)
+    }
+
+    /// 把引用挂到**最近一条** assistant 消息上。
+    ///
+    /// 引用是跑完才有的（模型回答里引了哪些来源），而消息是逐条落库的——
+    /// 所以补一次更新，而不是把整轮重写一遍。
+    pub fn attach_citations(&self, session_id: &str, citations_json: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE agent_messages SET citations_json = ?1
+              WHERE id = (SELECT id FROM agent_messages
+                           WHERE session_id = ?2 AND role = 'assistant'
+                           ORDER BY created_at DESC, rowid DESC LIMIT 1)",
+            params![citations_json, session_id],
+        )?;
+        Ok(())
     }
 
     /// 会话改名（页签标题回写：不然库里一排「新对话」）。
