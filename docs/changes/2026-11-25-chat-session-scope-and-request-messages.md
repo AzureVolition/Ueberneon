@@ -112,3 +112,35 @@ cargo test -p ueberneon-desktop
 上一版（`request_messages` 新表 + `request_id`/`seq`）作废：用户指出 request 是由 message
 构建出来的派生结果，不该有"请求快照"这层存储。现在改为**只有 message 表**，`raw_content`
 一列换掉整张快照表。
+
+## 9. 收尾（实际改动 / 偏差 / 验证）
+
+**实现摘要**：
+
+| 层 | 内容 |
+|---|---|
+| migration `0013` | `DROP INDEX idx_agent_sessions_material` → `DROP COLUMN material_id` → `ADD COLUMN raw_content` |
+| storage | `ChatMessageRecord.raw_content`；`append_user_message`（content = 发出去的那段，raw = 原话）；`ensure_system_message`（文本没变不重复写）；`messages()` 过滤历史 `request` 行；`get_or_create_session` → `new_session` |
+| agent | `ask` 删掉 request JSON 落库，改写成 system 行 + user 行（双字段） |
+| desktop | 气泡读 `raw_content`；`context_entries` 增 `system`（围栏、不跑公式） |
+| 文档 | `capabilities.md` 新增两行、上下文行补证据 |
+
+**偏差**：
+
+1. 计划的 "User 行双字段" 用**先 append 再 UPDATE** 实现（`append_user_message`），而不是给 `append_message` 加参数——后者有 30 多个测试调用点，加参数纯属噪音。
+2. `messages()` 顺手过滤了 `role='request'`（计划里只写了"视图忽略"）。放在 storage 一处过滤，分叉/上下文/对话就不用各记一次。副作用：分叉不再复制历史 legacy request 行（本来也是日志）。
+3. 旧的 storage 分叉测试用 `request` 行当骨架，filter 上线后行数从 8 变 6，断言一并更新。
+
+**验证结果**：
+
+- `cargo test -p ueberneon-storage` → 91 passed（+4）
+- `cargo test -p ueberneon-desktop` → 175 passed（+2）
+- `capabilities_evidence` / `docs_hygiene` 通过；`cargo check` 无 warning
+
+**仍未验证（只能人做）**：真库迁移后重启的观感、上下文里「系统提示」的排版；能力表停在 `半通`。
+
+**未做**：
+
+- 老 `request` 行迁移成 message 行（历史数据只有 JSON，编造迁移等于假装知道当时发了什么）
+- 分叉复制历史请求行（现在 request 行不进 `messages()`）
+- 每次 LLM 调用（工具续跑那几跳）的 system 变化留痕——续跑用的仍是同一份 system
