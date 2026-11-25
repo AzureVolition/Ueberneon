@@ -6774,11 +6774,11 @@ impl WorkspaceView {
                                     this.child(h_flex().flex_wrap().gap_1().children(
                                         turn.citations.iter().enumerate().map(|(ci, source)| {
                                             let label = match source.kind {
-                                                SourceKind::MaterialPage => format!(
-                                                    "[{}] 材料 p.{}",
-                                                    source.index,
-                                                    source.page.unwrap_or(0)
-                                                ),
+                                                SourceKind::MaterialPage => {
+                                                    // 引用的标题与页码来自 CiteMaterial 的结果：
+                                                    // 「材料 p.N」会把不同材料混成一个。
+                                                    format!("[{}] {}", source.index, source.title)
+                                                }
                                                 SourceKind::WikiConcept => format!(
                                                     "[{}] Wiki · {}",
                                                     source.index, source.title
@@ -6793,6 +6793,13 @@ impl WorkspaceView {
                                             let material_id = source.material_id.clone();
                                             let page = source.page;
                                             let concept_id = source.concept_id.clone();
+                                            // 引用的精确位置在 `span.rects` 里（页面 pt、
+                                            // 原点左上），渲染期直接拿来画——不查库、不再算几何。
+                                            let citation_rects = source
+                                                .span
+                                                .as_ref()
+                                                .map(|span| span.rects.clone())
+                                                .filter(|rects| !rects.is_empty());
                                             div()
                                                 .id(format!("cite-{}-{}", turn.content.len(), ci))
                                                 .text_xs()
@@ -6806,6 +6813,14 @@ impl WorkspaceView {
                                                         if let (Some(mid), Some(page)) =
                                                             (&material_id, page)
                                                         {
+                                                            this.hit_highlight =
+                                                                citation_rects.as_ref().map(
+                                                                    |rects| HitHighlight {
+                                                                        material_id: mid.clone(),
+                                                                        page,
+                                                                        rects: rects.clone(),
+                                                                    },
+                                                                );
                                                             this.open_evidence(mid, page, cx);
                                                         } else if let Some(cid) = &concept_id
                                                             && let Ok(Some(concept)) =
@@ -6839,7 +6854,7 @@ impl WorkspaceView {
                                     .text_color(theme.muted_foreground)
                                     .child(
                                         "还没有对话。在下方提问，Agent 会结合当前页、\
-                                         Wiki 概念与你的学习档案回答，并用 [1][2] 标注来源。",
+                                         Wiki 概念与你的学习档案回答；引用材料原文时会记下页码与原文位置。",
                                     ),
                             )
                         })

@@ -32,6 +32,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
+use ueberneon_agent::tools::register_material_tools;
 use ueberneon_agent_loop::agent::{
     Agent, AgentCore, AgentHandler, InterruptState, Running, StreamResult, Streaming,
     UserApprovalGate,
@@ -166,15 +167,23 @@ pub async fn ask_with_provider(
         .collect();
     let request = chat::build_chat_request(&input.question, &sources, &history, 2000);
 
-    // 2. 工具注册表：只放网络工具。别的工具（bash / 文件编辑）不属于这个对话。
+    // 2. 工具注册表：网络工具 + 材料工具。别的工具（bash / 文件编辑）不属于这个对话。
+    //
+    //    材料工具是 Agent 唯一能主动「翻书」的路径：上下文里只有当前这一页，
+    //    要引用别处的原文就得自己去读。
     let registry = Registry::new();
     register_web_tools(
         &registry,
         WebSearch::new(input.search_provider.clone(), input.search_token.clone()),
     );
+    register_material_tools(&registry, store.clone());
     debug_assert!(
-        registry.get("WebSearch").is_some() && registry.get("WebFetch").is_some(),
-        "网络工具没进注册表"
+        registry.get("WebSearch").is_some()
+            && registry.get("WebFetch").is_some()
+            && registry.get("ReadMaterial").is_some()
+            && registry.get("SearchMaterial").is_some()
+            && registry.get("CiteMaterial").is_some(),
+        "工具没进注册表"
     );
 
     // 3. AgentCore：provider + registry + 消息历史。注意**不用** accept_message
@@ -225,7 +234,8 @@ pub async fn ask_with_provider(
         return Err(anyhow!("模型没有给出回答"));
     }
 
-    let cited = chat::cited_sources(&answer, &sources);
+    // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
+    let cited = chat::citations_from_messages(&core.messages);
     let used_all_sources = sources.len();
     Ok(ChatReply {
         answer,
@@ -301,17 +311,14 @@ fn interrupt_message(state: InterruptState) -> String {
 
 /// 给测试与调用方看的：这次对话会注册哪些工具。
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn tool_names() -> Vec<&'static str> {
+pub fn tool_names(store: Arc<Store>) -> Vec<String> {
     let registry = Registry::new();
     register_web_tools(&registry, WebSearch::defaults());
+    register_material_tools(&registry, store);
     registry
         .schemas()
         .into_iter()
-        .map(|schema| match schema.name.as_str() {
-            "WebSearch" => "WebSearch",
-            "WebFetch" => "WebFetch",
-            _ => "unknown",
-        })
+        .map(|schema| schema.name)
         .collect()
 }
 
@@ -320,14 +327,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_conversation_registers_exactly_the_two_web_tools() {
-        let mut names = tool_names();
-        names.sort_unstable();
+    fn the_conversation_registers_web_and_material_tools_only() {
+        let (store, _, _) = workspace_fixture("tools");
+        let mut names = tool_names(store);
+        names.sort();
         // 注册表按名字母序给 schema（前缀缓存友好），所以这里也排序比较。
         assert_eq!(
             names,
-            vec!["WebFetch", "WebSearch"],
-            "只要这两个，别的工具不该进这个对话"
+            vec![
+                "CiteMaterial",
+                "ReadMaterial",
+                "SearchMaterial",
+                "WebFetch",
+                "WebSearch"
+            ],
+            "只放网络工具与材料工具；bash / 文件编辑不属于这个对话"
         );
     }
 
@@ -335,7 +349,13 @@ mod tests {
     fn the_web_tools_do_not_need_approval() {
         use ueberneon_agent_loop::agent::ApprovalGate as _;
         let gate = UserApprovalGate;
-        for name in ["WebSearch", "WebFetch"] {
+        for name in [
+            "WebSearch",
+            "WebFetch",
+            "ReadMaterial",
+            "SearchMaterial",
+            "CiteMaterial",
+        ] {
             assert_eq!(
                 gate.decide(name, &serde_json::json!({}), true),
                 ueberneon_agent_loop::permission::Decision::Allow,
