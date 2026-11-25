@@ -881,8 +881,6 @@ pub struct WorkspaceView {
 
     /// 左侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
-    /// 已上膛的「删除这一轮」：存那一条 user 消息的 id，再点一次才真删。
-    chat_delete_armed: Option<String>,
     /// 全库待处理候选数（导航徽标用）。`candidates` 是按材料读的，不能当徽标。
     candidate_count: usize,
     /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
@@ -1204,7 +1202,6 @@ impl WorkspaceView {
             candidates: Vec::new(),
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
-            chat_delete_armed: None,
             candidate_count: 0,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
@@ -3198,29 +3195,6 @@ impl WorkspaceView {
             });
         if cancelled.is_some() {
             self.status = "已请求停止…".into();
-        }
-        cx.notify();
-    }
-
-    /// 删掉某个会话里的一轮（锚点是该轮任一消息 id）。二次确认在上膛状态里。
-    fn delete_chat_round(&mut self, session_id: &str, anchor: &str, cx: &mut Context<Self>) {
-        match self.material.store().delete_round(session_id, anchor) {
-            Ok(0) => self.status = "没找到要删的那一轮".into(),
-            Ok(n) => {
-                self.status = format!("已删除这一轮（{n} 条消息）");
-                self.chat_delete_armed = None;
-                self.reload_chat(session_id);
-                self.reload_chat_sessions();
-                // 标题可能来自这一轮（页签上是短标题，库里是原句），删完重读更准。
-                if let Some(row) = self.chat_sessions.iter().find(|s| s.id == session_id)
-                    && let Some(pos) = self.tabs.iter().position(
-                        |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id),
-                    )
-                {
-                    self.tabs[pos].title = row.title.clone();
-                }
-            }
-            Err(e) => self.status = format!("删除失败: {e}"),
         }
         cx.notify();
     }
@@ -6110,69 +6084,14 @@ impl WorkspaceView {
                         .gap_3()
                         .children(messages.iter().map(|turn| {
                             let is_user = turn.role == "user";
-                            let turn_id = turn.id.clone();
-                            let armed = self.chat_delete_armed.as_deref() == Some(turn.id.as_str());
-                            let session_for_delete = self.active_chat.clone();
                             v_flex()
                                 .w_full()
                                 .gap_1()
                                 .child(
-                                    h_flex()
-                                        .w_full()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(if is_user { "你" } else { "Agent" }),
-                                        )
-                                        // 删的粒度是**一整轮**（提问 + 思考 + 工具 + 回答）：
-                                        // 单条删会毁掉 tool 配对。入口挂在提问那一行。
-                                        .when(is_user && !turn.id.is_empty(), |this| {
-                                            this.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "delete-round-{turn_id}"
-                                                    )))
-                                                    .ml_auto()
-                                                    .text_xs()
-                                                    .cursor_pointer()
-                                                    .text_color(if armed {
-                                                        theme.danger
-                                                    } else {
-                                                        theme.text_muted()
-                                                    })
-                                                    .hover(|style| style.bg(theme.surface_hover()))
-                                                    .child(if armed {
-                                                        "再点一次确认删除"
-                                                    } else {
-                                                        "删除这一轮"
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            let Some(session) =
-                                                                session_for_delete.clone()
-                                                            else {
-                                                                return;
-                                                            };
-                                                            if this.chat_delete_armed.as_deref()
-                                                                == Some(turn_id.as_str())
-                                                            {
-                                                                this.delete_chat_round(
-                                                                    &session, &turn_id, cx,
-                                                                );
-                                                            } else {
-                                                                this.chat_delete_armed =
-                                                                    Some(turn_id.clone());
-                                                                this.status =
-                                                                    "再点一次就删掉这一整轮".into();
-                                                                cx.notify();
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                        }),
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(if is_user { "你" } else { "Agent" }),
                                 )
                                 .child(
                                     div()
@@ -8599,42 +8518,6 @@ mod ui_tests {
                     1,
                     "切回来消息还在"
                 );
-            })
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 删一轮是**整轮**：提问那一行的入口点两次才真删，且删完从库重画。
-    #[test]
-    fn deleting_a_round_needs_two_clicks_and_redraws_from_the_store() {
-        let (mut cx, handle, dir) = ui("chat-delete-round");
-        handle
-            .update(&mut cx, |view, _window, cx| {
-                let session = view.active_chat.clone().expect("启动就有一个对话");
-                let store = view.material.store_arc();
-                // 造一轮：提问 + 回答（走真实落库路径）。
-                store
-                    .append_message(&session, "user", "要删的问题", None)
-                    .unwrap();
-                store
-                    .append_message(&session, "assistant", "要删的回答", None)
-                    .unwrap();
-                view.reload_chat(&session);
-                assert_eq!(view.chat().unwrap().messages.len(), 2);
-
-                let anchor = view.chat().unwrap().messages[0].id.clone();
-                assert!(!anchor.is_empty(), "对话行要带库里的 id");
-
-                // 第一次点击只是上膛。
-                view.chat_delete_armed = Some(anchor.clone());
-                assert_eq!(store.messages(&session).unwrap().len(), 2, "上膛不删东西");
-
-                // 第二次（这里直接调删除）才真删。
-                view.delete_chat_round(&session, &anchor, cx);
-                assert!(view.chat().unwrap().messages.is_empty(), "删完按库重画");
-                assert!(store.messages(&session).unwrap().is_empty());
-                assert!(view.chat_delete_armed.is_none(), "删完解除上膛");
-                assert!(view.status.contains("已删除这一轮"), "{}", view.status);
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
