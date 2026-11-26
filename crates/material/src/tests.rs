@@ -1013,6 +1013,109 @@ fn a_char_span_maps_to_the_lines_it_covers() {
 
 /// 页码排在正文最前面的那种页：正文（取文流）第 0 个字符是页脚，
 /// 行几何里它在最后。区间一求交就对了——这正是旧世界做不到的。
+// ── 重新解析（老派生层 → 新派生层） ────────────────────────────────────────
+
+/// 老 locator（行在、区间没了）重解析后要补上区间，引用才能高亮。
+#[test]
+fn reparse_fills_the_line_ranges_back_in() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service.import(&fixture("sample-cjk.pdf")).unwrap();
+
+    // 把这一页改成「老版本解析器写的」形状：行几何在，字符区间全空。
+    let block = store
+        .blocks_in_page(&report.material.id, 1)
+        .unwrap()
+        .remove(0);
+    let content = block.content.clone().expect("有文字层");
+    let stale_lines: Vec<LineBox> = serde_json::from_str::<SourceLocator>(&block.locator_json)
+        .unwrap()
+        .lines()
+        .iter()
+        .cloned()
+        .map(|mut line| {
+            line.ranges.clear();
+            line
+        })
+        .collect();
+    assert_eq!(
+        map_span_to_lines(&content, &stale_lines, 0, 2),
+        Err(SpanError::StaleLines),
+        "老派生层只能降级"
+    );
+    let stale_locator =
+        serde_json::to_string(&SourceLocator::pdf_page_with_lines(1, stale_lines)).unwrap();
+    store
+        .replace_block_content(&block.id, &content, &stale_locator, false)
+        .unwrap();
+
+    service.reparse(&report.material.id).unwrap();
+
+    let stored = service
+        .parsed_page(&report.material.id, 1)
+        .unwrap()
+        .expect("重解析后仍有正文");
+    assert!(
+        stored.lines.iter().any(|line| !line.ranges.is_empty()),
+        "重解析必须把字符区间写回来，否则引用永远只能跳页"
+    );
+    // 区间真的能用：正文开头的两个字要落在第一行。
+    assert!(map_span_to_lines(&stored.text, &stored.lines, 0, 2).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// OCR 补写的页是花钱买来的：重解析不许把它弄丢（AGENTS 2.2 的例外）。
+#[test]
+fn reparse_keeps_ocr_text() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service.import(&fixture("sample-scanned.pdf")).unwrap();
+    let lines = vec![LineBox::new(
+        Rect {
+            x: 40.0,
+            y: 300.0,
+            width: 320.0,
+            height: 36.0,
+        },
+        "Hello OCR",
+        Vec::new(),
+    )];
+    assert!(
+        service
+            .fill_page_text_from_ocr(&report.material.id, 1, "Hello OCR", &lines)
+            .unwrap()
+    );
+
+    service.reparse(&report.material.id).unwrap();
+
+    let stored = service
+        .parsed_page(&report.material.id, 1)
+        .unwrap()
+        .expect("OCR 正文要留下来");
+    assert_eq!(stored.text, "Hello OCR");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 网页快照的原件不是 PDF：拒绝重解析，并说清原因。
+#[test]
+fn reparse_refuses_a_web_snapshot() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service
+        .import_web_snapshot(
+            br#"<html><body><p>hello</p></body></html>"#,
+            "https://example.com/",
+            Some("网页"),
+        )
+        .unwrap();
+    let error = service
+        .reparse(&report.material.id)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("网页快照"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 不变量：正文里每个非空白字符都正好被某一行覆盖。
 ///
 /// 这是「一页只有一份派生」的机器可验版本——四个 fixture 里

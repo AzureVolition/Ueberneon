@@ -1189,6 +1189,93 @@ impl MaterialService {
         self.write_parsed(material, version, parsed, false, "ueberneon-pdf/pdfium")
     }
 
+    /// 重新解析一份材料：丢掉当前派生层，从**原件**重跑一遍。
+    ///
+    /// 用它的场合：解析器升了版本（`PARSER_VERSION`），老块的 locator 里没有
+    /// 字符区间，引用只能降级成「只跳页」。
+    ///
+    /// 一条不可让步的例外（AGENTS 2.2）：**OCR 补写的页要留**。那是花钱买来的结果，
+    /// 重解析不会再产出来。做法是先把旧页块的正文与 locator 收下来，重解析后
+    /// 只补回那些新解析为空的页（`only_if_empty` 守着，绝不覆盖文字层）。
+    ///
+    /// 原件与 sha256 都不变，所以 version 不变，只是多一条 run。
+    pub fn reparse(&self, material_id: &str) -> Result<ImportReport> {
+        self.reparse_with_progress(material_id, &mut |_, _| {})
+    }
+
+    pub fn reparse_with_progress(
+        &self,
+        material_id: &str,
+        progress: ParseProgress<'_>,
+    ) -> Result<ImportReport> {
+        let material = self
+            .store
+            .material(material_id)?
+            .ok_or_else(|| anyhow!("材料不存在: {material_id}"))?;
+        let version = self
+            .store
+            .latest_version(material_id)?
+            .ok_or_else(|| anyhow!("材料没有版本记录: {material_id}"))?;
+        let original = self
+            .original_file(material_id)?
+            .ok_or_else(|| anyhow!("找不到原件，无法重新解析: {material_id}"))?;
+        // 只认 PDF：网页快照的派生层来自 HtmlParser，没有「重新解析」这条路
+        // （它连行几何都不存在，引用走的是降级那一条）。
+        if mime_for(&original).unwrap_or_default() != "application/pdf" {
+            return Err(anyhow!(
+                "只有 PDF 支持重新解析（网页快照没有可重跑的解析器）"
+            ));
+        }
+
+        // 先把旧派生层收下来：run id 用来丢弃，页块正文用来保住 OCR 结果。
+        let old_blocks = self.store.list_blocks(material_id)?;
+        let mut old_runs: Vec<String> = old_blocks
+            .iter()
+            .map(|block| block.processing_run_id.clone())
+            .collect();
+        old_runs.sort();
+        old_runs.dedup();
+        let carried: Vec<(i64, String, String)> = old_blocks
+            .iter()
+            .filter_map(|block| {
+                let content = block
+                    .content
+                    .clone()
+                    .filter(|text| !text.trim().is_empty())?;
+                Some((block.block_order, content, block.locator_json.clone()))
+            })
+            .collect();
+
+        let parsed = self
+            .parser
+            .parse_with_progress(&original, progress)
+            .map_err(|e| anyhow!("无法重新解析：{e}"))?;
+
+        for run_id in &old_runs {
+            self.store.discard_run(run_id)?;
+        }
+        let report = self.write_parsed(material, version, parsed, true, "ueberneon-pdf/pdfium")?;
+
+        // 把 OCR 补写的页补回新块上：只填空块，绝不覆盖文字层。
+        let fresh = self.store.list_blocks(material_id)?;
+        for block in fresh.iter().filter(|block| {
+            block
+                .content
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+        }) {
+            let Some((_, content, locator)) = carried
+                .iter()
+                .find(|(order, _, _)| *order == block.block_order)
+            else {
+                continue;
+            };
+            self.store
+                .replace_block_content(&block.id, content, locator, true)?;
+        }
+        Ok(report)
+    }
+
     /// 把一页网页落成材料：快照写文件、正文派生、元数据进库。
     ///
     /// 与 PDF 导入同一条纪律：解析失败不留半成品；原件永远是权威，

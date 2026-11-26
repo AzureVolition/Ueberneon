@@ -1980,6 +1980,28 @@ impl Store {
         Ok((material, version))
     }
 
+    /// 一份材料的元数据；不存在返回 `None`。
+    pub fn material(&self, material_id: &str) -> Result<Option<Material>> {
+        let conn = self.conn();
+        let material = conn
+            .query_row(
+                "SELECT id,title,material_type,created_at,updated_at
+                 FROM materials WHERE id = ?1",
+                params![material_id],
+                |row| {
+                    Ok(Material {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        material_type: row.get(2)?,
+                        created_at: parse_ts(&row.get::<_, String>(3)?),
+                        updated_at: parse_ts(&row.get::<_, String>(4)?),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(material)
+    }
+
     pub fn list_materials(&self) -> Result<Vec<(Material, u32, i64)>> {
         // (material, page count, block count) so the UI can show what was parsed.
         //
