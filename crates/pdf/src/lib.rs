@@ -101,6 +101,31 @@ pub struct TextChar {
     pub font_size: f64,
 }
 
+/// 一个字符的字符盒(PDF 用户空间坐标,原点左下)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharRect {
+    pub left: f64,
+    pub bottom: f64,
+    pub right: f64,
+    pub top: f64,
+    pub font_size: f64,
+}
+
+/// 一个字符，连同它在页面正文里的位置。
+///
+/// `index` 是这个字符在 [`PdfDocument::page_text`] 返回的字符串里的字符下标（0 起）。
+/// 正文与字符盒从同一次遍历出来，所以这个下标不可能对不上——引用映射靠的就是它
+/// （见 `docs/decisions/0006`）。
+///
+/// `rect` 为 `None` 表示 PDFium 拿不到这一格的字符盒（旋转文字、被裁掉的字形等）：
+/// 它照样在正文里，只是不能被高亮。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageChar {
+    pub ch: char,
+    pub index: u32,
+    pub rect: Option<CharRect>,
+}
+
 /// PDF 书签条目（目录树节点）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bookmark {
@@ -267,42 +292,16 @@ impl Pdfium {
         }
     }
 
-    fn page_text(&self, doc: FPDF_DOCUMENT, page_index: u32) -> Result<String, PdfiumError> {
-        unsafe {
-            let page = (self.bindings.load_page)(doc, page_index as c_int);
-            if page.is_null() {
-                return Err(PdfiumError::Text(format!(
-                    "FPDF_LoadPage({page_index}) 返回空句柄"
-                )));
-            }
-            let text_page = (self.bindings.text_load_page)(page);
-            if text_page.is_null() {
-                (self.bindings.close_page)(page);
-                return Err(PdfiumError::Text(format!(
-                    "FPDFText_LoadPage({page_index}) 返回空句柄"
-                )));
-            }
-
-            let count = (self.bindings.text_count_chars)(text_page);
-            let mut text = String::with_capacity(count.max(0) as usize);
-            for i in 0..count {
-                let cp = (self.bindings.text_get_unicode)(text_page, i);
-                if let Some(ch) = char::from_u32(cp) {
-                    text.push(ch);
-                }
-            }
-
-            (self.bindings.text_close_page)(text_page);
-            (self.bindings.close_page)(page);
-            Ok(text)
-        }
-    }
-
-    fn page_text_chars(
+    /// 一次遍历：每个字符连同它在正文里的下标与字符盒。
+    ///
+    /// 正文与字形必须共用这一次遍历。分成两次遍历，就等于允许两份结果各自漏字，
+    /// 而后面的引用映射要在这两份之间换算下标——那是引用失败的老根（见
+    /// `docs/decisions/0006`）。
+    fn page_chars(
         &self,
         doc: FPDF_DOCUMENT,
         page_index: u32,
-    ) -> Result<Vec<TextChar>, PdfiumError> {
+    ) -> Result<Vec<PageChar>, PdfiumError> {
         unsafe {
             let page = (self.bindings.load_page)(doc, page_index as c_int);
             if page.is_null() {
@@ -319,15 +318,13 @@ impl Pdfium {
             }
 
             let count = (self.bindings.text_count_chars)(text_page);
-            let mut chars = Vec::with_capacity(count.max(0) as usize);
+            let mut out = Vec::with_capacity(count.max(0) as usize);
+            let mut index: u32 = 0;
             for i in 0..count {
                 let cp = (self.bindings.text_get_unicode)(text_page, i);
                 let Some(ch) = char::from_u32(cp) else {
                     continue;
                 };
-                if ch == '\0' {
-                    continue;
-                }
                 let mut left = 0.0;
                 let mut right = 0.0;
                 let mut bottom = 0.0;
@@ -340,24 +337,49 @@ impl Pdfium {
                     &mut bottom,
                     &mut top,
                 );
-                if ok == 0 {
-                    continue;
-                }
-                let font_size = (self.bindings.text_get_font_size)(text_page, i);
-                chars.push(TextChar {
-                    ch,
+                let rect = (ok != 0).then(|| CharRect {
                     left,
                     bottom,
                     right,
                     top,
-                    font_size,
+                    font_size: (self.bindings.text_get_font_size)(text_page, i),
                 });
+                out.push(PageChar { ch, index, rect });
+                index += 1;
             }
 
             (self.bindings.text_close_page)(text_page);
             (self.bindings.close_page)(page);
-            Ok(chars)
+            Ok(out)
         }
+    }
+
+    fn page_text(&self, doc: FPDF_DOCUMENT, page_index: u32) -> Result<String, PdfiumError> {
+        let chars = self.page_chars(doc, page_index)?;
+        Ok(chars.into_iter().map(|c| c.ch).collect())
+    }
+
+    fn page_text_chars(
+        &self,
+        doc: FPDF_DOCUMENT,
+        page_index: u32,
+    ) -> Result<Vec<TextChar>, PdfiumError> {
+        let chars = self.page_chars(doc, page_index)?;
+        Ok(chars
+            .into_iter()
+            .filter(|c| c.ch != '\0')
+            .filter_map(|c| {
+                let rect = c.rect?;
+                Some(TextChar {
+                    ch: c.ch,
+                    left: rect.left,
+                    bottom: rect.bottom,
+                    right: rect.right,
+                    top: rect.top,
+                    font_size: rect.font_size,
+                })
+            })
+            .collect())
     }
 
     fn bookmarks(&self, doc: FPDF_DOCUMENT) -> Result<Vec<Bookmark>, PdfiumError> {
@@ -581,6 +603,19 @@ impl PdfDocument {
             )));
         }
         with_pdfium(|pdf| pdf.page_text_chars(self.handle, page_index))
+    }
+
+    /// 一次遍历拿到「每个字符 + 它在正文里的下标 + 字符盒」。
+    ///
+    /// `page_text` 与 `page_text_chars` 都是它的视图，所以两者不可能各自漏字。
+    pub fn page_chars(&self, page_index: u32) -> Result<Vec<PageChar>, PdfiumError> {
+        if page_index >= self.page_count {
+            return Err(PdfiumError::Text(format!(
+                "page {page_index} out of range (count={})",
+                self.page_count
+            )));
+        }
+        with_pdfium(|pdf| pdf.page_chars(self.handle, page_index))
     }
 
     /// 读取 PDF 书签树（目录），按文档顺序深度优先展开。

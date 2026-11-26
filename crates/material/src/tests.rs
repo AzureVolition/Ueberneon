@@ -179,15 +179,17 @@ fn ocr_backfill_makes_a_scanned_page_searchable_and_citable() {
         "扫描页导入后不应凭空有文本"
     );
 
-    let lines = vec![LineBox {
-        rect: Rect {
+    // OCR 补写没有字形下标，所以没有区间：引用仍成立，只是不能高亮。
+    let lines = vec![LineBox::new(
+        Rect {
             x: 40.0,
             y: 300.0,
             width: 320.0,
             height: 36.0,
         },
-        text: "Hello OCR".into(),
-    }];
+        "Hello OCR",
+        Vec::new(),
+    )];
     assert!(
         service
             .fill_page_text_from_ocr(&report.material.id, 1, "Hello OCR", &lines)
@@ -534,14 +536,17 @@ fn matching_lines_ignores_spacing_and_case() {
         LineBox {
             rect: rect(),
             text: "Linear  MAP is".to_string(),
+            ranges: Vec::new(),
         },
         LineBox {
             rect: rect(),
             text: "线性 无关".to_string(),
+            ranges: Vec::new(),
         },
         LineBox {
             rect: rect(),
             text: "别的内容".to_string(),
+            ranges: Vec::new(),
         },
     ];
     // PDFium splits words into runs; the index does not.
@@ -557,14 +562,17 @@ fn matching_lines_reports_both_lines_when_a_phrase_wraps() {
         LineBox {
             rect: rect(),
             text: "前面一句".to_string(),
+            ranges: Vec::new(),
         },
         LineBox {
             rect: rect(),
             text: "线性".to_string(),
+            ranges: Vec::new(),
         },
         LineBox {
             rect: rect(),
             text: "无关".to_string(),
+            ranges: Vec::new(),
         },
     ];
     // Nothing single-line matches, but the phrase wraps across the break.
@@ -689,6 +697,7 @@ impl page_text::OcrPageProvider for FakeOcr {
                     height: 36.0,
                 },
                 text: "Hello OCR".into(),
+                ranges: Vec::new(),
             }],
             source: PageTextSource::Ocr,
         })
@@ -914,7 +923,9 @@ fn a_page_without_body_text_records_a_warning_instead_of_pretending() {
 
 // ── 引用区间 → 行区间 · 只读读页 · 覆盖度 ──────────────────────────────────
 
-fn geo(text: &str, y: f32) -> LineBox {
+/// 一行：正文从 `start` 个字符处开始，占 `text` 那么多字符。
+fn geo(text: &str, y: f32, start: u32) -> LineBox {
+    let len = text.chars().count() as u32;
     LineBox {
         rect: Rect {
             x: 0.0,
@@ -923,7 +934,22 @@ fn geo(text: &str, y: f32) -> LineBox {
             height: 12.0,
         },
         text: text.to_string(),
+        ranges: vec![(start, start + len)],
     }
+}
+
+/// 没有区间的行：模拟老版本解析器写下的 locator。
+fn geo_stale(text: &str, y: f32) -> LineBox {
+    LineBox::new(
+        Rect {
+            x: 0.0,
+            y,
+            width: 200.0,
+            height: 12.0,
+        },
+        text,
+        Vec::new(),
+    )
 }
 
 /// 造一份材料：页块可以是 `None`（扫描页，`content` 为 NULL）。
@@ -950,7 +976,7 @@ fn material_with_pages(store: &Store, title: &str, pages: &[Option<&str>]) -> St
     for (index, content) in pages.iter().enumerate() {
         let page = index as u32 + 1;
         let locator = match content {
-            Some(text) => SourceLocator::pdf_page_with_lines(page, vec![geo(text, 10.0)]),
+            Some(text) => SourceLocator::pdf_page_with_lines(page, vec![geo(text, 10.0, 0)]),
             None => SourceLocator::pdf_page(page),
         };
         store
@@ -971,23 +997,135 @@ fn material_with_pages(store: &Store, title: &str, pages: &[Option<&str>]) -> St
 
 #[test]
 fn a_char_span_maps_to_the_lines_it_covers() {
-    // 正文来自 PDFium 的 page_text（这里多一个空行），行几何来自字形重排：
-    // 两份文本在空白上不同，字符序一致，所以仍然对得上。
+    // 正文是 PDFium 取文顺序（这里多一个空行），行几何是坐标顺序；
+    // 两种顺序不一致，靠每行自带的字符区间翻译。
     let text = "线性 无关 的\n\n两组向量";
-    let lines = vec![geo("线性 无关 的", 10.0), geo("两组向量", 30.0)];
+    let lines = vec![geo("线性 无关 的", 10.0, 0), geo("两组向量", 30.0, 9)];
     // 下标：线0 性1 空2 无3 关4 空5 的6 \n7 \n8 两9 组10 向11 量12
     assert_eq!(map_span_to_lines(text, &lines, 9, 13).unwrap(), 1..=1);
     assert_eq!(map_span_to_lines(text, &lines, 0, 7).unwrap(), 0..=0);
 
     // 跨行：第一行2 → 第二行6（含）
     let text = "第一行\n第二行";
-    let lines = vec![geo("第一行", 10.0), geo("第二行", 30.0)];
+    let lines = vec![geo("第一行", 10.0, 0), geo("第二行", 30.0, 4)];
     assert_eq!(map_span_to_lines(text, &lines, 2, 7).unwrap(), 0..=1);
+}
+
+/// 页码排在正文最前面的那种页：正文（取文流）第 0 个字符是页脚，
+/// 行几何里它在最后。区间一求交就对了——这正是旧世界做不到的。
+/// 不变量：正文里每个非空白字符都正好被某一行覆盖。
+///
+/// 这是「一页只有一份派生」的机器可验版本——四个 fixture 里
+/// `sample-searchable.pdf` 的正文顺序与行顺序本来就是反的，改之前这条必红。
+#[test]
+fn every_non_blank_char_in_the_text_belongs_to_a_line() {
+    for name in [
+        "sample.pdf",
+        "sample-cjk.pdf",
+        "sample-searchable.pdf",
+        "sample-outline.pdf",
+    ] {
+        let (store, dir) = temp_store();
+        let service = MaterialService::new(store.clone());
+        let report = service.import(&fixture(name)).expect(name);
+        for page in 1..=report.page_count {
+            let Some(stored) = service.parsed_page(&report.material.id, page).unwrap() else {
+                continue;
+            };
+            let mut covered: Vec<u32> = stored
+                .lines
+                .iter()
+                .flat_map(|line| line.ranges.iter())
+                .flat_map(|(from, to)| *from..*to)
+                .collect();
+            covered.sort_unstable();
+            covered.dedup();
+            assert!(
+                !covered.is_empty(),
+                "{name} 第 {page} 页有正文却一行区间都没有"
+            );
+            for (index, ch) in stored.text.chars().enumerate() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                let index = index as u32;
+                assert!(
+                    covered.binary_search(&index).is_ok(),
+                    "{name} 第 {page} 页第 {index} 个字符 {ch:?} 不在任何一行里"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 真实形状的回归：这一页的正文顺序与行顺序是反的
+/// （正文 `Hello OCR 你好 123` 在前，几何上 `scanned fixture` 在上）。
+/// 改之前 `map_span_to_lines` 只会报「对不上」。
+#[test]
+fn a_page_whose_stream_order_differs_from_its_visual_order_still_maps() {
+    let (store, dir) = temp_store();
+    let service = MaterialService::new(store.clone());
+    let report = service.import(&fixture("sample-searchable.pdf")).unwrap();
+    let stored = service
+        .parsed_page(&report.material.id, 1)
+        .unwrap()
+        .expect("这一页有文字层");
+
+    assert!(
+        stored.text.starts_with("Hello OCR"),
+        "正文是取文顺序：{:?}",
+        stored.text
+    );
+    assert!(
+        stored.lines[0].text.starts_with("scanned"),
+        "几何顺序第一行是页面上方那行：{:?}",
+        stored.lines[0].text
+    );
+
+    let start = stored.text.find("scanned").expect("正文里有这个词");
+    let start = stored.text[..start].chars().count();
+    let end = start + "scanned".chars().count();
+    assert_eq!(
+        map_span_to_lines(&stored.text, &stored.lines, start, end).unwrap(),
+        0..=0,
+        "引的是几何上第一行，映射就该落在第 0 行"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 行几何按坐标排、正文按取文流排：**两种顺序都在**，谁也不被强迫改成对方。
+#[test]
+fn trim_keeps_line_ranges_aligned() {
+    let text = "\r\n\r\n正文第一行\r\n第二行\r\n\r\n";
+    let (_, mut lines) = (text, {
+        // 行几何按坐标来：第二行在前（先不管为什么，只要跟正文不同序）
+        vec![geo("正文第一行", 10.0, 4), geo("第二行", 30.0, 10)]
+    });
+    let trimmed = trim_page_text(text, &mut lines);
+    assert_eq!(trimmed, "正文第一行\r\n第二行");
+    assert_eq!(lines[0].ranges, vec![(0, 5)], "前面的空白要一起挪");
+    assert_eq!(lines[1].ranges, vec![(6, 9)]);
+}
+
+#[test]
+fn a_footer_drawn_first_is_still_mapped_to_its_own_line() {
+    // 正文：页脚 "3089" 在最前，随后才是正文两行。
+    let text = "3089\r\n这是正文第一行\r\n第二行";
+    let lines = vec![
+        geo("这是正文第一行", 20.0, 6), // 0..0 后面按正文下标算
+        geo("第二行", 40.0, 13),
+        geo("3089", 780.0, 0),
+    ];
+    // 引页脚本身 → 落在最后那一行（几何顺序的最后），不是第一行。
+    assert_eq!(map_span_to_lines(text, &lines, 0, 4).unwrap(), 2..=2);
+    // 引正文第一行 → 落在第 0 行。
+    assert_eq!(map_span_to_lines(text, &lines, 6, 13).unwrap(), 0..=0);
 }
 
 #[test]
 fn spans_that_cannot_be_mapped_are_errors_not_guesses() {
-    let lines = vec![geo("甲乙", 10.0), geo("丙丁", 30.0)];
+    let lines = vec![geo("甲乙", 10.0, 0), geo("丙丁", 30.0, 2)];
     assert_eq!(
         map_span_to_lines("甲乙丙丁", &lines, 2, 2),
         Err(SpanError::Empty),
@@ -1003,12 +1141,18 @@ fn spans_that_cannot_be_mapped_are_errors_not_guesses() {
         Err(SpanError::NoLines),
         "没有行几何要说清楚，不能假装整页"
     );
-    // 正文与行几何不是同一次解析的产物：字符序本身就不一样。
-    let scrambled = vec![geo("甲丙", 10.0), geo("乙丁", 30.0)];
+    // 老版本解析器写的 locator：行里没有区间，只能请调用方重新解析。
+    let stale = vec![geo_stale("甲乙", 10.0), geo_stale("丙丁", 30.0)];
     assert_eq!(
-        map_span_to_lines("甲乙丙丁", &scrambled, 1, 3),
-        Err(SpanError::OutsideLines),
-        "对不上就报错，绝不 clamp 到最近的行"
+        map_span_to_lines("甲乙丙丁", &stale, 0, 2),
+        Err(SpanError::StaleLines),
+        "没有区间要说清楚该重新解析，不能猜"
+    );
+    // 有区间但覆盖不到目标：报错，绝不 clamp 到最近的行。
+    let partial = vec![geo("甲乙", 10.0, 0), geo("丙丁", 30.0, 2)];
+    assert_eq!(
+        map_span_to_lines("甲乙丙丁戊", &partial, 4, 5),
+        Err(SpanError::OutsideLines)
     );
 }
 
@@ -1111,7 +1255,7 @@ fn coverage_describes_the_latest_version_not_every_version_ever() {
         .unwrap();
     let locator = serde_json::to_string(&SourceLocator::pdf_page_with_lines(
         1,
-        vec![geo("旧版正文", 10.0)],
+        vec![geo_stale("旧版正文", 10.0)],
     ))
     .unwrap();
     store

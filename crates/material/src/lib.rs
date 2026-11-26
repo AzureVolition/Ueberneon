@@ -93,6 +93,32 @@ pub struct LineBox {
     pub rect: Rect,
     /// The line's text, with spaces where the glyph gaps look like word breaks.
     pub text: String,
+    /// 这一行的字形落在**块正文**里的字符区间（半开、已排序，可能多段）。
+    ///
+    /// 行按坐标排、正文按 PDFium 取文流排——两种顺序各自都对，但不一致。区间就是
+    /// 那张翻译表：引用映射用它求交，不再靠两份文本「碰巧同序」。
+    ///
+    /// 空表示没有区间：老版本解析器写的 locator，或者 OCR 补写的页（没有字形下标）。
+    /// 这时引用仍然成立，只是不能高亮。
+    #[serde(default)]
+    pub ranges: Vec<(u32, u32)>,
+}
+
+impl LineBox {
+    pub fn new(rect: Rect, text: impl Into<String>, ranges: Vec<(u32, u32)>) -> Self {
+        Self {
+            rect,
+            text: text.into(),
+            ranges,
+        }
+    }
+
+    /// 这一行是否覆盖正文的 `[start, end)`。
+    fn covers(&self, start: usize, end: usize) -> bool {
+        self.ranges
+            .iter()
+            .any(|(from, to)| (*from as usize) < end && start < (*to as usize))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,23 +187,49 @@ impl SourceLocator {
 
 // ── Line geometry ──────────────────────────────────────────────────────────
 
-/// Extract the page's text lines, in reading order, with their geometry.
+/// 一页的正文与行几何：**同一次字形遍历**的两个视图。
 ///
-/// Returns an empty vector when the page has no text layer (a scan) or PDFium
-/// fails: geometry is an enrichment, never a reason to reject an import.
-pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<LineBox> {
-    let Ok(glyphs) = doc.page_text_chars(page_index) else {
-        return Vec::new();
+/// 两份东西必须一起产出。分两次抽取，就允许它们各自漏字、各自排序，而引用映射要在
+/// 两份之间换算字符下标——那正是「区间与行几何对不上」的老根（`docs/decisions/0006`）。
+///
+/// 返回 `(text, lines)`：
+///
+/// * `text` 是块正文，PDFium 取文顺序，控制字符照原样保留（与 `page_text` 逐字相同）；
+///   检索与引用下标都以它为准。
+/// * `lines` 按坐标重排（上面的行在前），每行的 `ranges` 记着它在 `text` 里的字符区间。
+///   高亮要坐标，所以要这个顺序；两种顺序靠 `ranges` 翻译，谁也不胁迫谁。
+///
+/// 页面没有文字层（扫描件）时正文与行都空：几何是增强，不是导入的门槛。
+pub fn page_text_and_lines(
+    doc: &ueberneon_pdf::PdfDocument,
+    page_index: u32,
+) -> (String, Vec<LineBox>) {
+    let Ok(chars) = doc.page_chars(page_index) else {
+        return (String::new(), Vec::new());
     };
+    // 正文：与 `page_text` 同一套字符（含控制字符），下标就是这里的位置。
+    let text: String = chars.iter().map(|c| c.ch).collect();
     let Ok((_, height_pt)) = doc.page_size(page_index) else {
-        return Vec::new();
+        return (text, Vec::new());
     };
-    let mut glyphs: Vec<ueberneon_pdf::TextChar> = glyphs
+    // 字形：有字符盒的非控制字符；`index` 把它接回正文。
+    let mut glyphs: Vec<Glyph> = chars
         .into_iter()
-        .filter(|glyph| !glyph.ch.is_control())
+        .filter(|c| !c.ch.is_control())
+        .filter_map(|c| {
+            let rect = c.rect?;
+            Some(Glyph {
+                ch: c.ch,
+                index: c.index,
+                left: rect.left,
+                right: rect.right,
+                bottom: rect.bottom,
+                top: rect.top,
+            })
+        })
         .collect();
     if glyphs.is_empty() {
-        return Vec::new();
+        return (text, Vec::new());
     }
     // PDF space has y growing upward, so "top to bottom" is descending top.
     glyphs.sort_by(|a, b| {
@@ -191,7 +243,7 @@ pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<Line
             )
     });
 
-    let mut groups: Vec<Vec<ueberneon_pdf::TextChar>> = Vec::new();
+    let mut groups: Vec<Vec<Glyph>> = Vec::new();
     for glyph in glyphs {
         let center = (glyph.top + glyph.bottom) / 2.0;
         let height = (glyph.top - glyph.bottom).abs().max(1.0);
@@ -218,7 +270,7 @@ pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<Line
         }
     }
 
-    groups
+    let lines = groups
         .into_iter()
         .filter_map(|mut line| {
             line.sort_by(|a, b| {
@@ -233,6 +285,7 @@ pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<Line
             let mut bottom = first.bottom;
             let mut text = String::new();
             let mut previous_right: Option<f64> = None;
+            let mut indices: Vec<u32> = Vec::with_capacity(line.len());
             for glyph in &line {
                 left = left.min(glyph.left);
                 right = right.max(glyph.right);
@@ -246,12 +299,14 @@ pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<Line
                     text.push(' ');
                 }
                 text.push(glyph.ch);
+                indices.push(glyph.index);
                 previous_right = Some(glyph.right);
             }
             let text = text.trim().to_string();
             if text.is_empty() {
                 return None;
             }
+            indices.sort_unstable();
             Some(LineBox {
                 rect: Rect {
                     x: left as f32,
@@ -261,9 +316,63 @@ pub fn page_lines(doc: &ueberneon_pdf::PdfDocument, page_index: u32) -> Vec<Line
                     height: (top - bottom).max(0.0) as f32,
                 },
                 text,
+                ranges: coalesce(&indices),
             })
         })
-        .collect()
+        .collect();
+    (text, lines)
+}
+
+/// 一个带正文下标的字形。只在 [`page_text_and_lines`] 内部用。
+struct Glyph {
+    ch: char,
+    index: u32,
+    left: f64,
+    right: f64,
+    bottom: f64,
+    top: f64,
+}
+
+/// 把排好序的字符下标合成尽量少的半开区间。
+///
+/// 一行通常只要一段；多栏页面里同一视觉行由两栏的字拼成，就会得到两段——
+/// 这正是「区间列表」而不是 `(start,end)` 单值的原因。
+fn coalesce(indices: &[u32]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for &index in indices {
+        match out.last_mut() {
+            Some((_, last)) if *last == index => *last = index + 1,
+            _ => out.push((index, index + 1)),
+        }
+    }
+    out
+}
+
+/// 去掉页首页尾空白，并同步挪动每行的字符区间。
+///
+/// 落库的正文是 trim 过的：不挪区间的话，页首一个换行就能让所有引用差一格。
+pub fn trim_page_text(text: &str, lines: &mut [LineBox]) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() == text.len() {
+        return trimmed.to_string();
+    }
+    let leading = text
+        .chars()
+        .take(text.len() - text.trim_start().len())
+        .count() as u32;
+    let total = trimmed.chars().count() as u32;
+    for line in lines.iter_mut() {
+        line.ranges = line
+            .ranges
+            .iter()
+            .filter_map(|&(start, end)| {
+                let start = start.saturating_sub(leading);
+                let end = end.saturating_sub(leading).min(total);
+                (start < end).then_some((start, end))
+            })
+            .collect();
+    }
+    trimmed.to_string()
 }
 
 /// Which lines of a page contain `query`.
@@ -314,9 +423,11 @@ pub enum SpanError {
     Empty,
     /// `end` 超过块正文的字符数。
     OutOfRange { chars: usize },
-    /// 这份材料没有行几何（老导入或扫描页）。
+    /// 这份材料没有行几何（网页快照、没有文字层的扫描页）。
     NoLines,
-    /// 区间落在行覆盖之外：正文与行几何对不上，通常是材料被重新解析过。
+    /// 行几何里一个字符区间都没有：老版本解析器写的 locator，重新解析就会补上。
+    StaleLines,
+    /// 有区间，但目标区间落在所有行之外。
     OutsideLines,
 }
 
@@ -325,11 +436,10 @@ pub enum SpanError {
 /// `start`/`end` 是**块正文**（`document_blocks.content`）里的字符下标，半开区间：
 /// `start` 含、`end` 不含。返回值是 `locator.lines` 上的闭区间。
 ///
-/// 正文来自 PDFium 的 `page_text`，行几何来自字形重排＋补空格（`page_lines`），
-/// 两份字符串在空白上并不相同——所以这里**不比较文本位置，只数非空白字符**：
-/// 两侧去掉空白后的字符序是一致的，位置就能对上。对不上（正文与行几何来自
-/// 不同版本的解析）就报错，绝不 clamp 到最近的行——老世界那次静默 clamp 的
-/// 代价是引用指到别处却不报错。
+/// 两份文本是两种顺序（正文＝PDFium 取文流，行＝坐标重排），所以这里**不比较文本**：
+/// 每行自带它在正文里的字符区间（`LineBox::ranges`，由同一次抽取算出），求交即可。
+/// 没有区间就报 [`SpanError::StaleLines`]，让调用方重新解析或降级成「只跳页不高亮」；
+/// **绝不 clamp 到最近的行**——老世界那样做的代价是引用指到别处却不报错。
 pub fn map_span_to_lines(
     text: &str,
     lines: &[LineBox],
@@ -346,61 +456,29 @@ pub fn map_span_to_lines(
     if lines.is_empty() {
         return Err(SpanError::NoLines);
     }
-
-    // 正文里 [start, end) 这一段去掉空白后的字符数，就是它在「无空白字符序」里的位置。
-    let needle: String = text
+    // 只有空白也不是引用：它在页面上指不到东西。
+    if text
         .chars()
         .skip(start)
         .take(end - start)
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if needle.is_empty() {
+        .all(char::is_whitespace)
+    {
         return Err(SpanError::Empty);
     }
-    let norm_start = text
-        .chars()
-        .take(start)
-        .filter(|ch| !ch.is_whitespace())
-        .count();
-    let norm_end = norm_start + needle.chars().count();
-
-    // 逐行累积无空白偏移，同时拼出与正文同构的那串字符用于核对。
-    let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(lines.len());
-    let mut joined: Vec<char> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let chars: Vec<char> = line.text.chars().filter(|ch| !ch.is_whitespace()).collect();
-        if chars.is_empty() {
-            continue;
-        }
-        let from = joined.len();
-        joined.extend(chars);
-        spans.push((index, from, joined.len()));
-    }
-    if joined.get(norm_start..norm_end) != Some(needle.chars().collect::<Vec<_>>().as_slice()) {
-        // 位置算出来了，但那里的字不是要引的字：两份文本不是同一次解析的产物。
-        return Err(SpanError::OutsideLines);
+    if lines.iter().all(|line| line.ranges.is_empty()) {
+        return Err(SpanError::StaleLines);
     }
 
-    let first = spans
+    let first = lines
         .iter()
-        .find(|(_, from, to)| *from <= norm_start && norm_start < *to)
-        .map(|(index, _, _)| *index)
+        .position(|line| line.covers(start, end))
         .ok_or(SpanError::OutsideLines)?;
-    let last_char = norm_end - 1;
-    let last = spans
+    let last = lines
         .iter()
-        .rev()
-        .find(|(_, from, to)| *from <= last_char && last_char < *to)
-        .map(|(index, _, _)| *index)
+        .rposition(|line| line.covers(start, end))
         .ok_or(SpanError::OutsideLines)?;
     Ok(first..=last)
 }
-
-/// 在块正文里找出 `query` **所有**出现位置的字符区间（大小写与空白都不敏感）。
-///
-/// 检索结果只给「命中片段」，而引用要的是「块内字符区间」——这一步把前者变成后者，
-/// 让模型拷区间而不是数数。返回全部出现位置而不是第一个：同一个词在一页里出现
-/// 两次时，只报第一次就等于替模型指了另一个地方（D9 那条「不静默指错」的延伸）。
 /// 找不到返回空（命中可能来自分词差异或别名）。
 pub fn find_spans(text: &str, query: &str, limit: usize) -> Vec<(usize, usize)> {
     let needle: Vec<char> = query
@@ -651,6 +729,12 @@ fn sibling_index(node: scraper::ElementRef<'_>) -> usize {
 /// Page-level blocks are deliberate. Splitting into paragraphs/headings needs
 /// layout heuristics (Level 2, on-demand chapter analysis); doing it eagerly
 /// for an 800-page book would burn tokens and produce junk the user never reads.
+/// 解析器版本：写进 `processing_runs.parser_version`，用来判断派生层是否过期。
+///
+/// 改抽取/排序/区间逻辑时必须升版本——否则老块看起来「没问题」，而引用会走
+/// `StaleLines` 那条降级路径，没人知道为什么不高亮。
+pub const PARSER_VERSION: &str = "pdfium-stream-ranges-1";
+
 #[derive(Clone, Copy)]
 pub struct PdfParser;
 
@@ -676,23 +760,18 @@ impl DocumentParser for PdfParser {
         let mut empty_pages = 0;
 
         for index in 0..page_count {
-            let text = match doc.page_text(index) {
-                Ok(t) => t,
-                Err(e) => {
-                    warnings.push(format!("第 {} 页文本抽取失败: {e}", index + 1));
-                    String::new()
-                }
-            };
-            let trimmed = text.trim();
+            // 正文与行几何来自同一次遍历：两份东西的对应关系在产出时就定下了，
+            // 引用不再需要「两份文本碰巧同序」。
+            let (text, mut lines) = page_text_and_lines(&doc, index);
+            let trimmed = trim_page_text(&text, &mut lines);
             if trimmed.is_empty() {
                 empty_pages += 1;
             }
             // Line geometry travels with the block so a search hit can point at
             // the line it came from instead of making the reader re-find it.
-            let lines = page_lines(&doc, index);
             blocks.push(RawBlock {
                 block_type: BlockType::Page,
-                text: (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                text: (!trimmed.is_empty()).then_some(trimmed),
                 locator: SourceLocator::pdf_page_with_lines(index + 1, lines),
                 order: index as i64,
             });
@@ -1222,9 +1301,9 @@ impl MaterialService {
         reused: bool,
         parser_name: &str,
     ) -> Result<ImportReport> {
-        let run_id = self
-            .store
-            .start_processing_run(&version.id, parser_name, None)?;
+        let run_id =
+            self.store
+                .start_processing_run(&version.id, parser_name, Some(PARSER_VERSION))?;
 
         let mut parse_error = None;
         let mut warnings = parsed.warnings.clone();
