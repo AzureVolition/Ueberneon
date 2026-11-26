@@ -14,7 +14,8 @@
 //!
 //! 这一层只做三件事：把材料/知识上下文摆进 `messages`、把工具注册进
 //! `Registry`、把状态机推到 `Done` 并取出最后那段回答。**审批、事件、取消、
-//! 工具结果回灌、轮数控制全在老的 `running.rs` 里**，这里不重写。
+//! 工具结果回灌全在老的 `running.rs` 里**，这里不重写；**轮数没有任何上限**
+//! （见 `drive()` 的注释）。
 //!
 //! 老循环不碰旧库：`running.rs` 里没有任何 `crate::db` 调用。只有
 //! `AgentCore::push_message` / `persist_usage` 会写旧库，所以这里**不用**
@@ -47,12 +48,6 @@ use ueberneon_storage::Store;
 use super::model;
 use ueberneon_agent::chat::{self, ChatReply, ContextOptions, Focus, HistoryTurn};
 use ueberneon_knowledge::KnowledgeService;
-
-/// 一轮对话最多几次「模型请求」（首轮 + 工具续跑）。
-///
-/// 老循环自己不会停：模型一直要工具它就一直执行。桌面对话必须有上限，
-/// 否则一次提问可能变成几十次搜索。
-pub const MAX_ROUNDS: u32 = 6;
 
 /// 流式期间的句柄：视图靠它边跑边看，也靠它停下来。
 ///
@@ -276,27 +271,21 @@ async fn drive(
             cancel: cancel.clone(),
         });
     }
+    // 没有轮数上限：模型要工具就一直跑，直到它不再要（`Done`）、用户点停止
+    // （上面的取消令牌）或出错。
+    //
+    // 曾经有 `MAX_ROUNDS = 6`。它把正常的多步检索提前掉了：提示词要求「先搜再答、
+    // 一次没命中换词再搜」，一次问答很容易就要 6 次以上请求。代价是失控循环只能
+    // 靠用户点停止——这是有意的取舍，见 `docs/changes/2026-11-25-chat-unbounded-rounds.md`。
     let mut agent = Agent {
         running,
         agent: core,
     };
 
-    let mut rounds = 0u32;
     loop {
-        rounds += 1;
         match agent.stream_message().await {
             Ok(StreamResult::Done(done)) => return Ok(done.agent),
             Ok(StreamResult::Continue(executing)) => {
-                if rounds >= MAX_ROUNDS {
-                    // 到上限就把它已经说出来的话交出去，别把整轮对话判死。
-                    let core = executing.agent;
-                    let said = core.last_assistant_output();
-                    return if said.trim().is_empty() {
-                        Err(anyhow!("工具往返超过 {MAX_ROUNDS} 轮，模型仍未给出回答"))
-                    } else {
-                        Ok(core)
-                    };
-                }
                 agent = executing
                     .execute()
                     .await
@@ -594,6 +583,90 @@ mod tests {
         ) -> Result<llm::provider::ChunkStream, llm::ProviderError> {
             self.0.stream(req).await
         }
+    }
+
+    /// 轮数没有上限：模型连着要 9 次工具，循环也要跑到它自己给出答案。
+    ///
+    /// 上限 6 时这条必红——那时它会交出半成品或报「工具往返超过 6 轮」。
+    /// 工具用 `SearchMaterial`（本地、不联网）：查一个不存在的词，返回也是成功结果。
+    #[test]
+    fn a_run_is_not_cut_off_by_a_round_cap() {
+        use ueberneon_storage::store::MaterialVersionInput;
+        const ROUNDS: usize = 9;
+
+        let (store, knowledge, dir) = workspace_fixture("roundcap");
+        let session = store.new_session("测试").unwrap();
+        let material_id = Store::next_id("material");
+        let (_material, version) = store
+            .create_material(
+                &material_id,
+                "线性代数",
+                "pdf",
+                MaterialVersionInput {
+                    original_path: "materials/originals/x/original.pdf",
+                    file_name: "x.pdf",
+                    mime_type: Some("application/pdf"),
+                    file_size: 1,
+                    sha256: "roundcap",
+                },
+            )
+            .unwrap();
+        let run = store
+            .start_processing_run(&version.id, "test", None)
+            .unwrap();
+        store
+            .add_block(
+                &run,
+                "page",
+                Some("设 Av = λv，则 λ 是特征值。"),
+                r#"{"type":"pdf","page":125}"#,
+                0,
+            )
+            .unwrap();
+
+        let mut script: Vec<Vec<llm::Chunk>> = (0..ROUNDS)
+            .map(|i| {
+                vec![llm::Chunk::ToolCallComplete(llm::ToolCall {
+                    id: format!("c{i}"),
+                    name: "SearchMaterial".into(),
+                    arguments: format!(r#"{{"material":"{material_id}","query":"不存在的词"}}"#),
+                    diff: String::new(),
+                    added: 0,
+                    removed: 0,
+                })]
+            })
+            .collect();
+        script.push(vec![llm::Chunk::Text("第九轮之后才回答".into())]);
+        let provider = Arc::new(Scripted::new(script));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let reply = runtime
+            .block_on(ask_with_provider(
+                Box::new(SharedProvider(provider.clone())),
+                store,
+                knowledge,
+                RunInput {
+                    session_id: session,
+                    question: "特征值是什么".into(),
+                    focus: Focus::default(),
+                    options: ContextOptions::default(),
+                    search_provider: "wikipedia".into(),
+                    search_token: None,
+                    work_dir: dir,
+                    live: None,
+                },
+            ))
+            .expect("没有轮数上限，9 次工具往返也应当跑完");
+
+        assert_eq!(reply.answer, "第九轮之后才回答");
+        assert_eq!(
+            provider.seen.lock().unwrap().len(),
+            ROUNDS + 1,
+            "每次工具续跑都要真的发一次请求"
+        );
     }
 
     #[test]
