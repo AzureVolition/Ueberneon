@@ -194,7 +194,9 @@ pub async fn ask_with_provider(
         None,
         input.session_id.clone(),
         0.3,
-        Some(2000),
+        // 推理模型的思考 token 计入这个预算。2000 会在思考阶段就用完，
+        // 正文一个字都轮不到（2026-11-26 实机：4378 字思考、0 字正文）。
+        Some(8192),
         64_000,
         "desktop-chat".to_string(),
         false,
@@ -232,7 +234,24 @@ pub async fn ask_with_provider(
     let core = drive(core, input.live.clone()).await?;
     let answer = core.last_assistant_output();
     if answer.trim().is_empty() {
-        return Err(anyhow!("模型没有给出回答"));
+        // 「模型没有给出回答」什么都不说明。把能查的证据写出来：这一轮到底说了什么。
+        // 只写思考、不写正文，几乎总是输出预算被思考吃完（max_tokens）。
+        let said = core
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == llm::Role::Assistant && message.tool_calls.is_empty())
+            .and_then(|message| message.reasoning_content.as_deref())
+            .map(|reasoning| reasoning.chars().count())
+            .unwrap_or(0);
+        return if said > 0 {
+            Err(anyhow!(
+                "模型只输出了思考（{said} 字），没有正文——输出上限很可能被思考吃完了；\
+                 可以把它的思考压低，或提高输出上限"
+            ))
+        } else {
+            Err(anyhow!("模型没有给出回答（这一轮没有任何正文）"))
+        };
     }
 
     // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
@@ -667,6 +686,46 @@ mod tests {
             ROUNDS + 1,
             "每次工具续跑都要真的发一次请求"
         );
+    }
+
+    /// 只吐思考、不吐正文的模型：报错必须说出证据（思考字数 + 预算提示），
+    /// 而不是那句什么信息都没有的「模型没有给出回答」。
+    #[test]
+    fn a_reasoning_only_reply_says_the_thinking_ate_the_budget() {
+        let (store, knowledge, dir) = workspace_fixture("reasoning-only");
+        let session = store.new_session("测试").unwrap();
+        let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Reasoning {
+            text: "想了很久".into(),
+            signature: None,
+        }]]));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(ask_with_provider(
+                Box::new(SharedProvider(provider)),
+                store,
+                knowledge,
+                RunInput {
+                    session_id: session,
+                    question: "中心法则是什么".into(),
+                    focus: Focus::default(),
+                    options: ContextOptions::default(),
+                    search_provider: "wikipedia".into(),
+                    search_token: None,
+                    work_dir: dir.clone(),
+                    live: None,
+                },
+            ))
+            .expect_err("没有正文就是失败")
+            .to_string();
+
+        assert!(error.contains("只输出了思考"), "{error}");
+        assert!(error.contains('4'), "要报出思考字数：{error}");
+        assert!(error.contains("输出上限"), "要指向真正的原因：{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

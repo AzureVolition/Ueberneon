@@ -6798,6 +6798,12 @@ impl WorkspaceView {
                                                 .pb_2()
                                                 .max_h(px(320.))
                                                 .overflow_y_scroll()
+                                                // gpui 的滚动监听从 `should_handle_scroll`（纯命中测试）
+                                                // 派发：指针同时落在过程块和对话列表里，两个监听器
+                                                // 都会滚。这里在 Bubble 阶段截断，让外层收不到——
+                                                // 同一个元素的滚动监听先于这个 handler 注册，
+                                                // 所以自己已经滚过了（见 gpui-pre div.rs:390 / :2640）。
+                                                .on_scroll(|_, _, cx| cx.stop_propagation())
                                                 .child(self.process_steps_view(
                                                     &format!("turn-{}", turn.id),
                                                     &turn.process,
