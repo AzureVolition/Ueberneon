@@ -180,7 +180,10 @@ fn span_error(error: SpanError) -> String {
         SpanError::OutOfRange { chars } => {
             format!("end 超出本块正文长度（共 {chars} 字）")
         }
-        SpanError::NoLines => "该材料没有行级位置信息（重新扫描后可高亮命中）".to_string(),
+        SpanError::NoLines => "该材料没有行级位置信息（网页快照或未识别的扫描页）".to_string(),
+        SpanError::StaleLines => {
+            "行几何是老版本解析写的，重新解析这份材料后可以精确引用".to_string()
+        }
         SpanError::OutsideLines => {
             "区间与行几何对不上（材料可能被重新解析过，重新扫描后可精确引用）".to_string()
         }
@@ -533,19 +536,48 @@ impl CiteMaterial {
             ));
         };
         let lines = lines_of(&owned.block.locator_json);
-        let span =
-            map_span_to_lines(content, &lines, params.start, params.end).map_err(span_error)?;
+        let mapped = map_span_to_lines(content, &lines, params.start, params.end);
+        // 区间本身合法不合法，与「有没有几何」无关：空区间、越界一律先报错。
+        if let Err(error) = &mapped
+            && !matches!(error, SpanError::NoLines | SpanError::StaleLines)
+        {
+            return Err(span_error(*error));
+        }
         let chars: Vec<char> = content.chars().collect();
         let quote = params
             .quote
+            .clone()
             .filter(|quote| !quote.trim().is_empty())
             .unwrap_or_else(|| {
                 chars[params.start.min(chars.len())..params.end.min(chars.len())]
                     .iter()
                     .collect()
             });
-        let rects: Vec<ueberneon_material::Rect> =
-            lines[span.clone()].iter().map(|line| line.rect).collect();
+        // 几何是**可选**的：没有行、或者行没有字符区间（老版本解析器、OCR 补写），
+        // 引用仍然成立——它是「块 + 块内区间」这个事实，高亮只是附赠。
+        // 拿不到几何就说清楚，不要拿「无法高亮」把整条引用判死。
+        let (rects, note) = match mapped {
+            Ok(span) => (
+                lines[span.clone()]
+                    .iter()
+                    .map(|line| line.rect)
+                    .collect::<Vec<_>>(),
+                None,
+            ),
+            Err(SpanError::NoLines) => (
+                Vec::new(),
+                Some(
+                    "这份材料没有行级位置信息（网页快照或未识别的扫描页）：引用已记录，点开只跳页、不高亮",
+                ),
+            ),
+            Err(SpanError::StaleLines) => (
+                Vec::new(),
+                Some(
+                    "行几何是老版本解析写的（没有字符区间）：引用已记录，点开只跳页；重新解析这份材料后可高亮",
+                ),
+            ),
+            Err(error) => return Err(span_error(error)),
+        };
         let payload = serde_json::json!({
             "material_id": owned.material_id,
             "title": material.title,
@@ -555,6 +587,7 @@ impl CiteMaterial {
             "end": params.end,
             "quote": quote,
             "rects": rects,
+            "note": note,
         });
         serde_json::to_string(&payload).map_err(|error| format!("序列化引用失败：{error}"))
     }
@@ -640,15 +673,26 @@ mod tests {
             .unwrap();
         for (index, lines) in pages.iter().enumerate() {
             let page = index as u32 + 1;
+            // 真实的 PDF 长这样：页脚页码在**取文流**里排最前，行几何里它压根不是
+            // 正文的一部分。正文顺序与行顺序因此不一致——这正是引用要跨的那道沟，
+            // fixture 必须带着它，否则测试永远绿（上一版 fixture 就是这么恒真的）。
+            let sep = "\r\n";
             let (content, locator) = match lines {
-                Some(lines) => (
-                    Some(lines.join("\n")),
-                    SourceLocator::pdf_page_with_lines(
-                        page,
-                        lines
-                            .iter()
-                            .enumerate()
-                            .map(|(row, text)| LineBox {
+                Some(lines) => {
+                    let content = format!("{page}{sep}{}", lines.join(sep));
+                    let mut cursor = 0usize;
+                    let boxes = lines
+                        .iter()
+                        .enumerate()
+                        .map(|(row, text)| {
+                            let byte = content[cursor..]
+                                .find(text)
+                                .map(|at| cursor + at)
+                                .expect("行文本必须能在正文里找到");
+                            let start = content[..byte].chars().count() as u32;
+                            let end = start + text.chars().count() as u32;
+                            cursor = byte + text.len();
+                            LineBox {
                                 rect: Rect {
                                     x: 0.0,
                                     y: row as f32 * 14.0,
@@ -656,10 +700,15 @@ mod tests {
                                     height: 12.0,
                                 },
                                 text: text.to_string(),
-                            })
-                            .collect(),
-                    ),
-                ),
+                                ranges: vec![(start, end)],
+                            }
+                        })
+                        .collect();
+                    (
+                        Some(content),
+                        SourceLocator::pdf_page_with_lines(page, boxes),
+                    )
+                }
                 None => (None, SourceLocator::pdf_page(page)),
             };
             store
@@ -842,6 +891,90 @@ mod tests {
         assert!(error.contains(&first) && error.contains(&second), "{error}");
     }
 
+    /// 页码在取文流里排最前（Lehninger 那种页），引用仍然要落回它所在的行。
+    /// 上一版 fixture 把正文直接由行拼出来，这条永远绿——现在是真形状。
+    #[test]
+    fn a_page_whose_footer_comes_first_is_still_citable() {
+        let store = temp_store();
+        let id = material(&store, "页脚", &[Some(&["甲乙丙丁", "戊己庚辛"])]);
+        let block = store.blocks_in_page(&id, 1).unwrap().remove(0);
+        let content = block.content.clone().unwrap();
+        assert!(content.starts_with('1'), "正文以页码开头：{content}");
+
+        let start = content.find("戊己").expect("正文里有这个词");
+        let start = content[..start].chars().count();
+        let payload = cite(&store, &id, &block.id, start, start + 2).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            value["rects"].as_array().unwrap().len(),
+            1,
+            "几何要跟得上取文流里的位置：{payload}"
+        );
+        assert_eq!(value["quote"], "戊己");
+    }
+
+    /// 网页快照没有行几何：引用**仍然成立**，只是不高亮。
+    #[test]
+    fn a_citation_without_lines_still_lands() {
+        let store = temp_store();
+        let id = material(&store, "网页", &[Some(&["甲乙丙丁"])]);
+        let block = store.blocks_in_page(&id, 1).unwrap().remove(0);
+        let locator = serde_json::to_string(&SourceLocator::Html {
+            url: "https://example.com/".into(),
+            selector: None,
+        })
+        .unwrap();
+        assert!(
+            store
+                .replace_block_content(&block.id, "甲乙丙丁", &locator, false)
+                .unwrap()
+        );
+
+        let payload = cite(&store, &id, &block.id, 0, 2).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(
+            value["rects"].as_array().unwrap().is_empty(),
+            "没有几何就不给 rects：{payload}"
+        );
+        assert_eq!(value["quote"], "甲乙");
+        assert!(
+            value["note"].as_str().unwrap().contains("没有行级位置信息"),
+            "要说清楚为什么不高亮：{payload}"
+        );
+    }
+
+    /// 老版本解析器写的 locator（行没有字符区间）：引用保留，并提示重新解析。
+    #[test]
+    fn a_citation_on_stale_lines_keeps_the_reference() {
+        let store = temp_store();
+        let id = material(&store, "老库", &[Some(&["甲乙丙丁"])]);
+        let block = store.blocks_in_page(&id, 1).unwrap().remove(0);
+        let stale = vec![LineBox::new(
+            Rect {
+                x: 0.0,
+                y: 10.0,
+                width: 200.0,
+                height: 12.0,
+            },
+            "甲乙丙丁",
+            Vec::new(),
+        )];
+        let locator = serde_json::to_string(&SourceLocator::pdf_page_with_lines(1, stale)).unwrap();
+        assert!(
+            store
+                .replace_block_content(&block.id, "甲乙丙丁", &locator, false)
+                .unwrap()
+        );
+
+        let payload = cite(&store, &id, &block.id, 0, 2).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(value["rects"].as_array().unwrap().is_empty(), "{payload}");
+        assert!(
+            value["note"].as_str().unwrap().contains("重新解析"),
+            "要告诉用户怎么恢复高亮：{payload}"
+        );
+    }
+
     #[test]
     fn an_unknown_block_id_is_rejected() {
         let store = temp_store();
@@ -861,9 +994,28 @@ mod tests {
             .lines()
             .find(|line| line.contains("block: "))
             .expect("命中要有头部行");
-        // 「群」在「群的定义 先看群」里出现两次：下标 0 与 7。
-        assert!(header.contains("[0-1] [7-8]"), "两处都要报：{header}");
+        // 「群」在「群的定义 先看群」里出现两次，两处都要报（下标按块正文算）。
+        let spans: Vec<&str> = header
+            .split_whitespace()
+            .filter(|token| token.starts_with('[') && token.contains('-') && token.ends_with(']'))
+            .collect();
+        assert_eq!(spans.len(), 2, "两处都要报：{header}");
         assert!(header.contains("2 处"), "并说明有几处：{header}");
+        let block = store
+            .blocks_in_page(&id, 1)
+            .unwrap()
+            .remove(0)
+            .content
+            .unwrap();
+        let block_chars: Vec<char> = block.chars().collect();
+        for span in spans {
+            let (start, end) = span.trim_matches(['[', ']']).split_once('-').unwrap();
+            let slice: String = block_chars
+                [start.parse::<usize>().unwrap()..end.parse::<usize>().unwrap()]
+                .iter()
+                .collect();
+            assert_eq!(slice, "群", "报告的区间要正好框住这个词：{header}");
+        }
     }
 
     #[test]
