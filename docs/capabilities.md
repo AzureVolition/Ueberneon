@@ -68,7 +68,9 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| PDF 导入保留原件并抽出段落 | 半通 | | `crates/material/src/lib.rs::PdfParser`；`import_stores_original_and_extracts_page_blocks` | |
+| PDF 导入保留原件并抽出段落 | 半通 | | `crates/material/src/lib.rs::PdfParser`；`crates/material/src/lib.rs::page_text_and_lines`；`import_stores_original_and_extracts_page_blocks`；`every_non_blank_char_in_the_text_belongs_to_a_line` | |
+| 行几何带字符区间（正文＝取文流、行＝坐标，两种顺序靠区间翻译） | 半通 | | `crates/material/src/lib.rs::LineBox`；`crates/material/src/lib.rs::map_span_to_lines`；`crates/pdf/src/lib.rs::PageChar`；`a_page_whose_stream_order_differs_from_its_visual_order_still_maps`；`a_footer_drawn_first_is_still_mapped_to_its_own_line`；`every_non_blank_char_in_the_text_belongs_to_a_line` | |
+| 重新解析（从原件重跑派生层；OCR 页保留；老层补回区间） | 半通 | | `crates/material/src/lib.rs::MaterialService`；`apps/desktop/src/app/mod.rs::reparse_current_material`；`reparse_fills_the_line_ranges_back_in`；`reparse_keeps_ocr_text`；`reparse_needs_an_open_material_and_refuses_a_running_parse` | |
 | 章节树与段落归属 | 半通 | | `outline_becomes_a_section_tree_and_blocks_are_assigned`；`pdf_outline_produces_nested_sections` | |
 | 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/mod.rs::jump_to_page`；`apps/desktop/src/app/mod.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |
@@ -103,7 +105,7 @@
 | 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 今天只有 Agent 的 payload 与批准拒绝两种动作 | `crates/storage/src/store.rs::apply_proposal` | |
 | 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 半通 | | `crates/domain/src/lib.rs::KnowledgeCandidate`；`high_confidence_extraction_is_silent` | |
-| Agent 读材料（按页读 / 搜材料 / 记引用） | 半通 | | `crates/agent/src/tools/material.rs::ReadMaterial`；`crates/agent/src/tools/material.rs::SearchMaterial`；`crates/agent/src/tools/material.rs::CiteMaterial`；`crates/material/src/lib.rs::map_span_to_lines`；`apps/desktop/src/app/agent_loop.rs::ask`；`reading_a_page_carries_its_coverage_and_the_block_id`；`search_hands_out_a_span_that_cite_accepts`；`citing_outside_the_block_or_another_material_is_an_error`；`a_cite_call_is_the_citation` | |
+| Agent 读材料（按页读 / 搜材料 / 记引用；几何拿不到只降级不高亮） | 半通 | | `crates/agent/src/tools/material.rs::ReadMaterial`；`crates/agent/src/tools/material.rs::SearchMaterial`；`crates/agent/src/tools/material.rs::CiteMaterial`；`crates/material/src/lib.rs::map_span_to_lines`；`apps/desktop/src/app/agent_loop.rs::ask`；`reading_a_page_carries_its_coverage_and_the_block_id`；`search_hands_out_a_span_that_cite_accepts`；`citing_outside_the_block_or_another_material_is_an_error`；`a_cite_call_is_the_citation`；`a_citation_without_lines_still_lands`；`a_citation_on_stale_lines_keeps_the_reference` | |
 | Agent 对话与引用 chip | 半通 | | `apps/desktop/src/app/mod.rs::chat_view`；`apps/desktop/src/app/agent_loop.rs::drive`；`clearing_the_box_empties_the_input`；`the_conversation_registers_web_and_material_tools_only` | |
 | 思考与工具：一轮一个「过程」块，流式只留状态行、答后可展开 | 半通 | | `apps/desktop/src/app/mod.rs::live_blocks`；`apps/desktop/src/app/mod.rs::process_title`；`apps/desktop/src/app/mod.rs::process_steps_view`；`apps/desktop/src/app/mod.rs::chat_history`；`apps/desktop/src/app/mod.rs::toggle_process`；`live_blocks_put_thinking_and_tools_in_one_block`；`process_title_says_what_is_happening`；`chat_history_groups_a_round_into_one_process` | |
 | 思考当纯文本渲染（围栏挡住 markdown 与公式） | 半通 | | `apps/desktop/src/app/mod.rs::fenced_markdown`；`fenced_markdown_neutralises_thinking_syntax` | |
