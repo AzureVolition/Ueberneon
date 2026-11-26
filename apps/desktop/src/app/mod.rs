@@ -1798,6 +1798,78 @@ impl WorkspaceView {
 
     // ── Materials ──────────────────────────────────────────────────────────
 
+    /// 从**原件**重新解析当前材料：补上行字符区间，让引用能高亮。
+    ///
+    /// 用它的场合：材料是老版本解析器导进来的（`locator` 里的行没有字符区间），
+    /// 引用只能「跳页不高亮」。与导入同一条纪律——阻塞解析放后台线程，进度走
+    /// channel，状态栏说话；OCR 补写的页由 `MaterialService::reparse` 保住。
+    fn reparse_current_material(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            self.status = "先选一份材料，再重新解析".into();
+            cx.notify();
+            return;
+        };
+        let Some(material_id) = self.materials.get(ix).map(|row| row.material.id.clone()) else {
+            self.status = "先选一份材料，再重新解析".into();
+            cx.notify();
+            return;
+        };
+        if self.importing {
+            self.status = "上一份材料还在解析，请等一下".into();
+            cx.notify();
+            return;
+        }
+        self.importing = true;
+        self.status = "正在重新解析 …".into();
+        cx.notify();
+
+        let service = self.material.clone();
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, u32)>();
+        self.import_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let mut last_sent = 0u32;
+                    let mut report = |done: u32, total: u32| {
+                        if done == total || done.saturating_sub(last_sent) >= 25 {
+                            last_sent = done;
+                            let _ = progress_tx.send((done, total));
+                        }
+                    };
+                    service.reparse_with_progress(&material_id, &mut report)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.importing = false;
+                match result {
+                    Ok(report) => {
+                        this.status = report.summary();
+                        this.reload_materials(cx);
+                        // 块被整批重写过：命中列表与当前页文本都作废，重取。
+                        this.hits.clear();
+                        this.active_hit = None;
+                        let page = this.page_index;
+                        this.jump_to_page(page, cx);
+                    }
+                    Err(e) => this.record_failure("材料重新解析", e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+
+        self.import_progress_task = Some(cx.spawn(async move |this, cx| {
+            while let Some((done, total)) = progress_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.importing {
+                        return;
+                    }
+                    this.status = format!("正在重新解析 {done}/{total} 页 …");
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     fn reload_materials(&mut self, cx: &mut Context<Self>) {
         match self.material.list() {
             Ok(items) => {
@@ -11645,6 +11717,47 @@ mod ui_tests {
                     view.materials[0].pages > 0,
                     "parsed pages should be reported to the UI"
                 );
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「重新解析」的两个前置条件：得先选材料，不许和导入同时跑。
+    #[test]
+    fn reparse_needs_an_open_material_and_refuses_a_running_parse() {
+        let (mut cx, handle, dir) = ui("reparse");
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.current_material = None;
+                view.reparse_current_material(cx);
+                assert!(
+                    view.status.contains("先选一份材料"),
+                    "没选材料就说清楚，别静默什么都不做：{:?}",
+                    view.status
+                );
+
+                view.importing = true;
+                view.current_material = Some(0);
+                view.materials.push(MaterialRow {
+                    material: ueberneon_domain::Material {
+                        id: "mat-x".into(),
+                        title: "某本书".into(),
+                        material_type: "pdf".into(),
+                        created_at: chrono::Utc::now(),
+                        updated_at: chrono::Utc::now(),
+                    },
+                    pages: 1,
+                    blocks: 1,
+                });
+                view.reparse_current_material(cx);
+                assert!(
+                    view.status.contains("还在解析"),
+                    "同一时间只许跑一次解析：{:?}",
+                    view.status
+                );
+                view.importing = false;
             })
             .unwrap();
 

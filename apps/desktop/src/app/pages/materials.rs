@@ -221,6 +221,13 @@ fn toolbar(
             .label("导入")
             .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
     )
+    // 老派生层没有行字符区间，引用只能跳页：给一条从原件重跑的出路。
+    .child(
+        Button::new("material-reparse")
+            .xsmall()
+            .label("重新解析")
+            .on_click(cx.listener(|this, _, _, cx| this.reparse_current_material(cx))),
+    )
     .into_any_element()
 }
 

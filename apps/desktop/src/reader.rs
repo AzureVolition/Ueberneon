@@ -1715,7 +1715,10 @@ const OCR_RENDER_SCALE: f32 = 2.0;
 /// OCR 行几何 → 引用管线用的行框。
 ///
 /// `OcrLineBox` 已经是页面 pt 坐标、原点左上，与 `ueberneon_material::LineBox`
-/// 同一套约定（`page_lines` 也在出口处翻转过 y），所以这里只做平移与改名。
+/// 同一套约定（`page_text_and_lines` 也在出口处翻转过 y），所以这里只做平移与改名。
+///
+/// OCR 没有字形下标，所以行的 `ranges` 是空的：这类页的引用只能跳页、不能高亮
+/// （见 `map_span_to_lines` 的 `StaleLines`）。
 pub fn line_boxes_from_ocr(
     lines: &[ueberneon_page_ocr::OcrLineBox],
 ) -> Vec<ueberneon_material::LineBox> {
@@ -1729,6 +1732,7 @@ pub fn line_boxes_from_ocr(
                 height: (line.y1 - line.y0).max(0.0) as f32,
             },
             text: line.text.clone(),
+            ranges: Vec::new(),
         })
         .collect()
 }

@@ -49,6 +49,8 @@ fn ocr_first_page() -> Option<(String, Vec<LineBox>)> {
                 height: (line.y1 - line.y0) as f32,
             },
             text: line.text,
+            // OCR 没有字形下标：行的字符区间为空，引用只能跳页、不高亮。
+            ranges: Vec::new(),
         })
         .collect();
     Some((text, boxes))
