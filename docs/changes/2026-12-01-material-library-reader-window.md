@@ -513,3 +513,20 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 2. `jump_scroll_never_rereads_the_visible_page` 是**源码级守卫**，它 `include_str!` 的是
    `jump_to_page` 所在的文件。函数一搬家，守卫就会失效（找不到函数 → 红），
    必须把路径一起改到 `reading/load.rs`。
+
+### P2-4′ 选段交接：取消；P2-5 右键操作栏：已做（2026-12-01）
+
+用户先要「选段 → 发送到对话」，随后又撤回：「不要发送那个按钮，选区之类的保留」。
+按此执行：
+
+- **删掉**「让 Agent 解释 / 发送到对话」两处入口（阅读窗口选区条、材料页右栏）与
+  `explain_selection` 方法。阅读窗口里没有对话面板，点了没有落点；跨窗口交接整条线
+  （`Handoff`、窗口发现、草稿注入）**没有落地**，也不再留在代码里。
+- **保留**选区、复制、识别公式、翻译、按选区搜概念——都是就地动作。
+- **新增右键操作栏**：阅读区右键唤出与选区条同一组动作；没有选区时先整行选中
+  （同一基线 ±0.6 倍行高，与渲染用的几何一致），点在空白处什么也不做；点空白收起菜单。
+  实现：`app/reading/selection.rs::open_selection_menu` / `select_line_at`，
+  菜单画在 `app/shell/reader.rs::selection_menu`（绝对定位在指针处 + 透明挡板）。
+- 测试 `right_click_selects_the_line_under_the_pointer_and_opens_the_menu`：
+  右键整行选中、已有选区时不覆盖、点空白收起。
+  反向验证：把「扩到整行」改成只选一个字符 → 该测试红。

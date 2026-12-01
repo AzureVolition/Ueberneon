@@ -463,6 +463,16 @@ impl WorkspaceView {
                                     this.finish_selection(cx);
                                 }),
                             )
+                            // 右键唤出操作栏：没有选区就先选中指针所在的那一行，
+                            // 这样"右键 → 复制这一行"不用先拖一次。
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    let (x, y) =
+                                        page_local(&this.page_bounds, index, event.position);
+                                    this.open_selection_menu(index, x, y, event.position, cx);
+                                }),
+                            )
                             .child(canvas),
                     ),
             )

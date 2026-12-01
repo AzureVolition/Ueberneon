@@ -253,6 +253,59 @@ fn the_main_window_library_does_not_grow_reader_tabs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 右键：没有选区就整行选中，然后唤出操作栏；再点空白处收起。
+///
+/// 「先拖选再右键」是两次动作——读的时候想抄一行，右键一次就该够。
+#[test]
+fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
+    let (mut cx, handle, dir) = ui("right-click-menu");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let mut chars = Vec::new();
+            for (row, text) in ["abc", "def", "ghi"].iter().enumerate() {
+                for (col, ch) in text.chars().enumerate() {
+                    chars.push(crate::reader::CharBox {
+                        ch,
+                        x: col as f32 * 10.0,
+                        y: row as f32 * 20.0,
+                        w: 8.0,
+                        h: 12.0,
+                    });
+                }
+            }
+            view.reader_pages = vec![crate::reader::RenderedPage {
+                index: 0,
+                image: std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                    gpui_kit::ImageFormat::Png,
+                    Vec::new(),
+                )),
+                png: std::sync::Arc::new(Vec::new()),
+                scale: 1.0,
+                width: 100.0,
+                height: 200.0,
+                chars: std::sync::Arc::new(chars),
+            }];
+            view.selection = None;
+            view.selection_text.clear();
+
+            // 点在第二行的中间字符上：整行选中，不是单个字。
+            view.open_selection_menu(0, 15.0, 21.0, gpui::point(px(10.), px(20.)), cx);
+            assert!(view.selection_menu.is_some(), "右键要唤出操作栏");
+            assert_eq!(view.selection_text.trim(), "def", "选中要扩到整行");
+
+            // 已经有选区时不再重选：右键是"对这段做什么"，不是"换一段"。
+            view.selection_text = "abc".into();
+            view.selection = None;
+            view.open_selection_menu(0, 15.0, 21.0, gpui::point(px(10.), px(20.)), cx);
+            assert_eq!(view.selection_text, "abc", "已有选区时不覆盖");
+
+            view.close_selection_menu(cx);
+            assert!(view.selection_menu.is_none(), "点空白要收起");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 阅读窗口是单例：第二次打开只是加页签，不会开出第二个窗口。
 #[test]
 fn the_reader_window_is_a_singleton_with_material_tabs_only() {

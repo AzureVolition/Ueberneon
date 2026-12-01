@@ -294,3 +294,71 @@ impl WorkspaceView {
         cx.notify();
     }
 }
+
+impl WorkspaceView {
+    /// 右键：没有选区就把指针所在的那一行选上，然后在指针处唤出操作栏。
+    ///
+    /// 「先拖选再右键」是两次动作；读的时候想抄一行，右键一次就够。
+    pub(in crate::app) fn open_selection_menu(
+        &mut self,
+        page_index: u32,
+        x: f32,
+        y: f32,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection_text.trim().is_empty() {
+            self.select_line_at(page_index, x, y, cx);
+        }
+        self.selection_menu = Some(at);
+        cx.notify();
+    }
+
+    pub(in crate::app) fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+        if self.selection_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 把指针所在的那一行整行选中。
+    ///
+    /// 行的判定与渲染用同一套几何（同一基线 ±0.6 倍行高），所以选中的就是看到的
+    /// 那一行；点在空白处什么也不做——编造一个选区比不响应更糟。
+    pub(in crate::app) fn select_line_at(
+        &mut self,
+        page_index: u32,
+        x: f32,
+        y: f32,
+        _cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.reader_pages.iter().find(|p| p.index == page_index) else {
+            return;
+        };
+        let Some(hit) = crate::reader::hit_test(&page.chars, x, y) else {
+            return;
+        };
+        let chars = &page.chars;
+        let same_line = |a: &crate::reader::CharBox, b: &crate::reader::CharBox| {
+            (a.y - b.y).abs() <= a.h.max(8.0) * 0.6
+        };
+        let mut lo = hit;
+        while lo > 0 && same_line(&chars[lo - 1], &chars[hit]) {
+            lo -= 1;
+        }
+        let mut hi = hit;
+        while hi + 1 < chars.len() && same_line(&chars[hi + 1], &chars[hit]) {
+            hi += 1;
+        }
+        self.selection = Some(Selection {
+            start: Pos {
+                page: page_index,
+                ch: lo,
+            },
+            end: Pos {
+                page: page_index,
+                ch: hi + 1,
+            },
+        });
+        self.update_selection_text();
+    }
+}

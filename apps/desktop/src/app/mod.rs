@@ -946,6 +946,8 @@ pub struct WorkspaceView {
     image_cache: reader::ImageCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
+    /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
+    selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Drag anchor, set on mouse-down.
     sel_anchor: Option<Pos>,
     /// Layout bounds of each loaded page, captured during prepaint so mouse
@@ -1367,6 +1369,7 @@ impl WorkspaceView {
             pdf_cache: reader::PdfCache::default(),
             image_cache: reader::ImageCache::default(),
             selection: None,
+            selection_menu: None,
             sel_anchor: None,
             page_bounds: Default::default(),
             selection_text: String::new(),
