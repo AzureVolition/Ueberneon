@@ -16,6 +16,7 @@ pub mod command_palette;
 pub mod import_dialog;
 pub mod navigation;
 pub mod overlay;
+pub mod reader;
 pub mod status_bar;
 pub mod tabs;
 
@@ -494,6 +495,31 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 阅读窗口里开（或切到）一个材料页签。
+    pub(crate) fn open_reader_tab(
+        &mut self,
+        material_id: &str,
+        title: &str,
+        page: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|t| {
+            matches!(&t.kind, super::TabKind::Material { material_id: Some(id) } if id == material_id)
+        }) {
+            self.activate_tab(ix, window, cx);
+            return;
+        }
+        let mut tab = super::DocTab::new(
+            super::TabKind::Material {
+                material_id: Some(material_id.to_string()),
+            },
+            title.to_string(),
+        );
+        tab.page_index = page;
+        self.open_tab(tab, window, cx);
+    }
+
     /// 副窗口只保留一个标签。
     pub(crate) fn set_single_tab(
         &mut self,
@@ -570,6 +596,81 @@ impl WorkspaceView {
             window,
             cx,
         );
+    }
+
+    /// 在阅读窗口里打开一份材料。
+    ///
+    /// 阅读窗口是**单例**：已经开着就往里加一个材料页签，关掉了才新开一个。
+    /// 两套窗口各自持有自己的服务与标签，靠重读库保持一致（不做跨窗口广播）。
+    pub(crate) fn open_in_reader_window(
+        &mut self,
+        material_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self
+            .materials
+            .iter()
+            .find(|row| row.material.id == material_id)
+        else {
+            return;
+        };
+        let title = row.material.title.clone();
+        let page = self
+            .reading_positions
+            .get(material_id)
+            .copied()
+            .unwrap_or(0);
+        let id = material_id.to_string();
+
+        if let Some(handle) = self.reader_window {
+            if handle
+                .update(cx, |view, window, cx| {
+                    view.open_reader_tab(&id, &title, page, window, cx);
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                self.status = format!("已在阅读窗口打开「{title}」");
+                cx.notify();
+                return;
+            }
+            // 窗口被关掉了：换成新开。
+            self.reader_window = None;
+        }
+
+        let services = self.fork_services();
+        let options = WindowOptions {
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("阅读".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let title_in = title.clone();
+        let opened = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = WorkspaceView::new(services, window, cx);
+                view.chrome = super::ViewChrome::Reader;
+                view.is_secondary_window = true;
+                // 阅读窗口没有概览与对话：页签从空开始，只装材料。
+                view.tabs.clear();
+                view.active_tab = 0;
+                view
+            });
+            view.update(cx, |view, cx| {
+                view.open_reader_tab(&id, &title_in, page, window, cx);
+            });
+            view
+        });
+        match opened {
+            Ok(handle) => {
+                self.reader_window = Some(handle);
+                self.status = format!("已在新窗口打开「{title}」");
+            }
+            Err(e) => self.status = format!("打开阅读窗口失败：{e}"),
+        }
+        cx.notify();
     }
 
     pub(crate) fn open_material(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {

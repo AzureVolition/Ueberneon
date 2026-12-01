@@ -345,3 +345,26 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 - 详情栏：现有 `detail_panel`（`apps/desktop/src/app/pages/materials.rs:335`）已覆盖
   「元数据 + 处理状态 + 相关知识」，本阶段没有重复造；「去掉重复的目录段」按计划留在 P2
   （因为那时大纲才和详情同处一个窗口）。
+
+### P2-1 阅读窗口外壳（2026-12-01）
+
+- 新增 `ViewChrome { Full, Reader }`：同一个 `WorkspaceView` 换外壳。`Reader` 时
+  `render` 走 `apps/desktop/src/app/shell/reader.rs`（材料页签条 + 正文），
+  **没有**左导航、Agent 面板、状态栏；状态消息贴在页签条右端。
+- 正文区新增 `pages::materials::render_reader`：与库页共用 toolbar / 页级检索 / 大纲 /
+  详情 / 正文构件，只是去掉 264px 材料库栏。
+- 入口：`WorkspaceView::open_in_reader_window`，**单例**——已开着就加页签并激活窗口，
+  关掉了才新开；主窗口用 `reader_window: Option<WindowHandle<WorkspaceView>>` 记句柄。
+- 库里的材料行：**单击 = 选中看详情，双击 = 进阅读窗口**（`ClickEvent::click_count()`）。
+- 测试：`the_reader_window_is_a_singleton_with_material_tabs_only`（句柄不变、只有材料页签、
+  真的落到那份材料上、能画出一帧）。
+
+**与计划的偏差**：原计划 P2 第 1 步是「把阅读状态抽成独立的 `ReaderSession`」。实际做的是
+**同一个视图换外壳**：阅读状态本来就集中在 `WorkspaceView` 的一组字段里，抽成独立 Entity
+意味着把 `cx.listener` 的上下文一起搬家（目前有 40+ 处挂在 `WorkspaceView` 上），
+代价远大于收益；而"读者只在阅读窗口里出现阅读器"这个目标由渲染分支就达成了。
+`ReaderSession`（共享的页码/选区）仍按 Q3=2 在 P2-4 落地，但它只承载**跨窗口共享的那一份状态**，
+不再承担"把阅读器搬到一个新视图里"的职责。
+
+**未做（本步之后继续）**：主窗口材料页仍是「库栏 + 阅读器」，P2-2 才把它换成
+「树 + 封面墙 + 详情」；进度落库、共享会话、右键操作栏仍未开始。

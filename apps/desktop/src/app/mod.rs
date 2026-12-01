@@ -133,6 +133,16 @@ impl TabKind {
     }
 }
 
+/// 这个窗口穿什么外壳。
+///
+/// 主窗口是完整工作台（导航 + 正文 + Agent）；阅读窗口只装读材料需要的东西
+/// （材料页签 + 正文 + 大纲 + 详情），没有导航、对话与状态栏。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewChrome {
+    Full,
+    Reader,
+}
+
 /// 一个打开的标签，连同它自己的文档状态。
 ///
 /// `sub` / `page_index` / `draft` 是「切回来还在」的部分：知识标签记住正在看
@@ -1312,6 +1322,10 @@ pub struct WorkspaceView {
     tab_menu_at: gpui::Point<gpui::Pixels>,
     /// 拆出去的副窗口不写标签列表，避免覆盖主窗口的标签偏好。
     is_secondary_window: bool,
+    /// 这个窗口的外壳形态。阅读窗口在创建后立刻置为 `Reader`。
+    chrome: ViewChrome,
+    /// 主窗口记着那个阅读窗口的句柄：单例复用，关掉了再新开。
+    reader_window: Option<gpui::WindowHandle<WorkspaceView>>,
     // ── Reader ──
     /// 左侧章节大纲。
     reader_outline: bool,
@@ -1606,6 +1620,8 @@ impl WorkspaceView {
             tab_scroll: gpui::ScrollHandle::new(),
             tab_menu_at: gpui::Point::default(),
             is_secondary_window: false,
+            chrome: ViewChrome::Full,
+            reader_window: None,
             reader_outline: true,
             material_panel: MaterialPanel::None,
             reader_zoom: 1.5,
@@ -5217,7 +5233,10 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_shell(window, cx)
+        match self.chrome {
+            ViewChrome::Full => self.render_shell(window, cx),
+            ViewChrome::Reader => shell::reader::render(self, window, cx),
+        }
     }
 }
 
@@ -5683,10 +5702,13 @@ impl WorkspaceView {
                                 .cursor_pointer()
                                 .when(selected, |this| this.bg(theme.muted))
                                 .hover(|this| this.bg(theme.surface_hover()))
-                                .on_drag(MaterialDrag(material_id), move |drag, _, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.new(|_| MaterialDragPreview(drag.0.clone()))
-                                })
+                                .on_drag(
+                                    MaterialDrag(material_id.clone()),
+                                    move |drag, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.new(|_| MaterialDragPreview(drag.0.clone()))
+                                    },
+                                )
                                 .child(
                                     div()
                                         .w(px(cover_w))
@@ -5716,9 +5738,17 @@ impl WorkspaceView {
                                                 .child(progress),
                                         ),
                                 )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_material(ix, window, cx);
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        // 单击 = 选中看详情；双击 = 进阅读窗口。
+                                        // 阅读不再填进主窗口，那边是库。
+                                        this.current_material = Some(ix);
+                                        if event.click_count() >= 2 {
+                                            this.open_in_reader_window(&material_id, window, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
                         },
                     ))
                     .when(self.materials.is_empty(), |this| {
@@ -9496,6 +9526,56 @@ mod ui_tests {
             sort_order,
             created_at: chrono::Utc::now(),
         }
+    }
+
+    /// 阅读窗口是单例：第二次打开只是加页签，不会开出第二个窗口。
+    #[test]
+    fn the_reader_window_is_a_singleton_with_material_tabs_only() {
+        let (mut cx, handle, dir) = ui("reader-window");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        let (first_id, first_window) = handle
+            .update(&mut cx, |view, window, cx| {
+                let id = view.materials[0].material.id.clone();
+                view.open_in_reader_window(&id, window, cx);
+                let handle = view.reader_window.expect("阅读窗口要开起来");
+                (id, handle.window_id())
+            })
+            .unwrap();
+
+        // 再打开一次：句柄不变，页签不重复。
+        let second_window = handle
+            .update(&mut cx, |view, window, cx| {
+                view.open_in_reader_window(&first_id, window, cx);
+                view.reader_window.expect("窗口仍在").window_id()
+            })
+            .unwrap();
+        assert_eq!(first_window, second_window, "阅读窗口必须是单例");
+
+        // 阅读窗口里只有材料页签，没有概览与对话。
+        let reader = handle
+            .update(&mut cx, |view, _window, _cx| view.reader_window.unwrap())
+            .unwrap();
+        reader
+            .update(&mut cx, |view, _window, cx| {
+                assert_eq!(view.chrome, ViewChrome::Reader);
+                assert_eq!(view.tabs.len(), 1, "同一份材料只开一个页签");
+                assert!(matches!(
+                    view.tabs[0].kind,
+                    TabKind::Material {
+                        material_id: Some(_)
+                    }
+                ));
+                assert!(view.current_material.is_some(), "页签要真的落到那份材料上");
+                cx.notify();
+            })
+            .unwrap();
+        paint(reader, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 导入完就写封面，不用等用户点开材料；库里那一行能直接画缩略图。

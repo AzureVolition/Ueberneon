@@ -84,6 +84,67 @@ pub(in crate::app) fn render(
         .into_any_element()
 }
 
+/// 阅读窗口里的正文区：材料页签由外壳画，这里只有大纲 + 正文 + 右栏。
+///
+/// 与 [`render`] 的区别只有一点：**没有材料库栏**。库里选书是主窗口的事，
+/// 阅读窗口只负责读已经打开的那几份。
+pub(in crate::app) fn render_reader(
+    view: &mut WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let current = view.current_material.and_then(|ix| view.materials.get(ix));
+    let title = current
+        .map(|m| m.material.title.clone())
+        .unwrap_or_else(|| "未打开材料".to_string());
+    let pages = current.map(|m| m.pages).unwrap_or(0);
+    let is_snapshot = current
+        .map(|m| m.material.material_type == "web_snapshot")
+        .unwrap_or(false);
+    let blocks = current.map(|m| m.blocks).unwrap_or(0);
+
+    let outline = if view.reader_outline {
+        Some(outline_panel(view, cx))
+    } else {
+        None
+    };
+    let side = match view.material_panel {
+        MaterialPanel::None => None,
+        MaterialPanel::Detail => Some(detail_panel(view, cx)),
+        MaterialPanel::Context => Some(context_panel(view, cx)),
+    };
+
+    v_flex()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(toolbar(
+            view,
+            &title,
+            pages,
+            is_snapshot,
+            blocks,
+            &theme,
+            cx,
+        ))
+        .child(view.material_search_bar(cx))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .when_some(outline, |this, panel| this.child(panel))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .child(view.material_view(cx)),
+                )
+                .when_some(side, |this, panel| this.child(panel)),
+        )
+        .into_any_element()
+}
+
 fn toolbar(
     view: &WorkspaceView,
     title: &str,
