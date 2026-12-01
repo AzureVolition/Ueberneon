@@ -483,3 +483,33 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 
 能力表里的证据路径随搬迁同步（`jump_to_page`、`page_for_offset`、`ensure_covers`）——
 `capabilities_evidence` 是机械校验，路径写错它当场红。
+
+### P2-10 `mod.rs` 继续拆分（2026-12-01，用户：「现在做这个重构，mod 太大」）
+
+`apps/desktop/src/app/mod.rs`：**14227 → 2612 行（−82%）**。仍然是纯搬迁，函数体一字未改，
+只把可见性标成 `pub(in crate::app)`。
+
+| 文件 | 内容 |
+|---|---|
+| `app/ui_tests.rs`（4675） | 界面测试（原先挤在 mod.rs 末尾） |
+| `app/chat.rs`（1241） | 对话页：消息、过程块、上下文、提问 |
+| `app/chat_tabs.rs` | 会话页签的开/关/复制 |
+| `app/knowledge.rs`（988） | 知识空间页：列表、属性、正文编辑器、概念操作 |
+| `app/learning.rs`（964） | 学习者与学习计划 |
+| `app/library.rs`（672） | 材料库：分组树、封面墙、封面生成、导入 |
+| `app/settings.rs`（606） | 模型路由、网页 provider、模型拉取 |
+| `app/proposals.rs`（584） | 候选、待确认关系、提案审批 |
+| `app/services.rs`（148） | 服务装配 |
+| `app/reading/*`（1665） | 阅读器：加载、渲染、选区、检索、几何 |
+
+`mod.rs` 剩下的就是该待着的：状态类型定义、`WorkspaceView::new`、`build()`、
+`persist_ui` 这类横切方法，以及一批小工具函数。
+
+**两次踩到的同一类坑**（值得记住）：
+
+1. `capabilities.md` 的证据路径是**机械校验**的。每次搬文件，只要路径没跟着改，
+   `capabilities_evidence` 立刻红。这轮用脚本按符号名反查新位置修了十几处，
+   比手改可靠。
+2. `jump_scroll_never_rereads_the_visible_page` 是**源码级守卫**，它 `include_str!` 的是
+   `jump_to_page` 所在的文件。函数一搬家，守卫就会失效（找不到函数 → 红），
+   必须把路径一起改到 `reading/load.rs`。
