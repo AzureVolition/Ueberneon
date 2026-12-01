@@ -1328,6 +1328,30 @@ pub mod page_cache {
         }
     }
 
+    fn cover_file_name() -> &'static str {
+        "cover.png"
+    }
+
+    /// 封面：材料第 1 页的缩略图。
+    ///
+    /// 它走同一个 `prepare()`，所以原件一变，封面和页面缓存一起作废——不会
+    /// 出现"换了一版 PDF，库里还挂着旧封面"。
+    pub fn load_cover(workspace_root: &str, material_id: &str, source: &Path) -> Option<Vec<u8>> {
+        let dir = prepare(workspace_root, material_id, source)?;
+        std::fs::read(dir.join(cover_file_name())).ok()
+    }
+
+    pub fn save_cover(workspace_root: &str, material_id: &str, source: &Path, png: &[u8]) {
+        let Some(dir) = prepare(workspace_root, material_id, source) else {
+            return;
+        };
+        let path = dir.join(cover_file_name());
+        let tmp = dir.join(format!("{}.tmp-{}", cover_file_name(), std::process::id()));
+        if std::fs::write(&tmp, png).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
     pub fn save_chars(
         workspace_root: &str,
         material_id: &str,
@@ -1544,6 +1568,40 @@ pub mod page_cache {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// 封面缩略图的目标宽度（pt）。库里几十份材料要长得一样齐，尺寸必须统一。
+pub const COVER_WIDTH_PT: f32 = 160.0;
+
+/// 给一份材料渲染第 1 页当封面，写进页面缓存。返回是否真的写成了。
+///
+/// 失败不报错：原件缺失、PDF 打不开、渲染失败都只是"没有封面"，库里显示占位块。
+/// 封面是派生的派生，不能因为它挡住导入。
+pub fn generate_cover(workspace_root: &str, material_id: &str, source: &std::path::Path) -> bool {
+    let Ok(doc) = ueberneon_pdf::open(source) else {
+        return false;
+    };
+    let Ok((w_pt, _)) = doc.page_size(0) else {
+        return false;
+    };
+    if w_pt <= 1.0 {
+        return false;
+    }
+    let scale = (COVER_WIDTH_PT / w_pt).clamp(0.05, 2.0);
+    let Ok(png) = doc.render_page_png(0, scale) else {
+        return false;
+    };
+    page_cache::save_cover(workspace_root, material_id, source, &png);
+    true
+}
+
+/// 已有的封面（不渲染）：只从缓存读。
+pub fn load_cover(
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+) -> Option<Vec<u8>> {
+    page_cache::load_cover(workspace_root, material_id, source)
 }
 
 /// 页面 OCR 后端只初始化一次（模型加载有成本）。

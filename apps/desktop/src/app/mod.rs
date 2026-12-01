@@ -779,6 +779,34 @@ fn material_passes_filter(
     }
 }
 
+/// 材料库里的一张封面：解码后的位图 + 它的高宽比。
+///
+/// 高宽比从 PNG 头里读（`IHDR`），这样缩略图不会被拉扁——材料页尺寸各不相同，
+/// 用一个固定框会把 A4 和信纸都压成同一个比例。
+#[derive(Clone)]
+pub struct CoverThumb {
+    pub image: Arc<gpui_kit::Image>,
+    pub height_for_width: f32,
+}
+
+fn cover_thumb(cache: &reader::ImageCache, material_id: &str, png: &[u8]) -> Option<CoverThumb> {
+    let (width, height) = png_size(png)?;
+    Some(CoverThumb {
+        image: cache.get_or_decode((material_id, u32::MAX, 0), png),
+        height_for_width: height as f32 / width as f32,
+    })
+}
+
+/// PNG 的宽高：直接读 `IHDR`，不依赖解码器。
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[1..4] != b"PNG" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// 拖动中的材料。落到分组行上 = 把它放进那个分组；落到「未分组」= 移出来。
 #[derive(Clone, Debug)]
 pub struct MaterialDrag(pub String);
@@ -986,6 +1014,12 @@ pub struct WorkspaceView {
     folder_input_open: bool,
     /// 删除分组要按两次：子分组会跟着没，不能单击就执行。
     folder_pending_delete: Option<String>,
+    /// material_id → 封面。（`None` 表示试过但没有，渲染占位块。）
+    covers: std::collections::HashMap<String, Option<CoverThumb>>,
+    /// 正在后台生成封面的材料，避免同一份材料排两次队。
+    cover_jobs: std::collections::HashSet<String>,
+    /// 生成失败过的材料：不每帧重试，重开库才会再试一次。
+    cover_failed: std::collections::HashSet<String>,
     /// 现在看到第几页（0 起）。**只由虚拟列表回调写入**：它表示「实际可见的范围」，
     /// 不表示「想去哪一页」。跳转不写这个字段，走 `jump_to_page`。
     page_index: u32,
@@ -1406,6 +1440,9 @@ impl WorkspaceView {
             folder_renaming: None,
             folder_input_open: false,
             folder_pending_delete: None,
+            covers: std::collections::HashMap::new(),
+            cover_jobs: std::collections::HashSet::new(),
+            cover_failed: std::collections::HashSet::new(),
             page_index: 0,
             pdf_error: None,
             page_loading: false,
@@ -2050,7 +2087,72 @@ impl WorkspaceView {
             }
             Err(e) => self.status = format!("加载材料失败: {e}"),
         }
+        // 缺封面的材料在这里排队补（后台渲染，不挡界面）。
+        self.ensure_covers(cx);
         cx.notify();
+    }
+
+    /// 让库里的封面都就位：能读缓存就读，缺的排进后台补。
+    ///
+    /// 封面是「第 1 页的缩略图」，属于派生的派生：它缺席只影响好不好找，
+    /// 不影响材料能不能读。所以失败一律吞掉，只记在 `cover_failed` 里不重试。
+    fn ensure_covers(&mut self, cx: &mut Context<Self>) {
+        let mut jobs: Vec<(String, String, PathBuf)> = Vec::new();
+        for row in &self.materials {
+            let id = row.material.id.clone();
+            if self.covers.contains_key(&id) || self.cover_failed.contains(&id) {
+                continue;
+            }
+            let Some(source) = self.material.original_file(&id).ok().flatten() else {
+                self.cover_failed.insert(id);
+                continue;
+            };
+            if let Some(png) = reader::load_cover(&self.workspace_root, &id, &source) {
+                self.covers
+                    .insert(id.clone(), cover_thumb(&self.image_cache, &id, &png));
+                continue;
+            }
+            // 网页快照没有「页」，也就没有封面。
+            if row.material.material_type != "pdf" {
+                self.cover_failed.insert(id);
+                continue;
+            }
+            if !self.cover_jobs.insert(id.clone()) {
+                continue;
+            }
+            jobs.push((id, self.workspace_root.clone(), source));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for (id, root, source) in jobs {
+                let (root2, source2, id2) = (root.clone(), source.clone(), id.clone());
+                let wrote = cx
+                    .background_spawn(async move { reader::generate_cover(&root, &id, &source) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.cover_jobs.remove(&id2);
+                    let thumb = if wrote {
+                        reader::load_cover(&root2, &id2, &source2)
+                            .and_then(|png| cover_thumb(&this.image_cache, &id2, &png))
+                    } else {
+                        None
+                    };
+                    match thumb {
+                        Some(thumb) => {
+                            this.covers.insert(id2.clone(), Some(thumb));
+                        }
+                        None => {
+                            this.covers.insert(id2.clone(), None);
+                            this.cover_failed.insert(id2.clone());
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// 重新读分组树与「材料→分组」关系。
@@ -5267,7 +5369,7 @@ impl WorkspaceView {
                     .is_none()
             })
             .count();
-        let visible: Vec<(usize, String, String, u32, i64)> = self
+        let visible: Vec<(usize, String, String, u32, i64, Option<CoverThumb>, u32)> = self
             .materials
             .iter()
             .enumerate()
@@ -5280,12 +5382,20 @@ impl WorkspaceView {
                 )
             })
             .map(|(ix, row)| {
+                let cover = self.covers.get(&row.material.id).cloned().flatten();
+                let read_to = self
+                    .reading_positions
+                    .get(&row.material.id)
+                    .copied()
+                    .unwrap_or(0);
                 (
                     ix,
                     row.material.id.clone(),
                     row.material.title.clone(),
                     row.pages,
                     row.blocks,
+                    cover,
+                    read_to,
                 )
             })
             .collect();
@@ -5549,39 +5659,68 @@ impl WorkspaceView {
                     .flex_1()
                     .overflow_y_scroll()
                     .py_1()
-                    .children(
-                        visible
-                            .into_iter()
-                            .map(|(ix, material_id, title, pages, blocks)| {
-                                let selected = self.current_material == Some(ix);
-                                h_flex()
-                                    .id(("material", ix))
-                                    .w_full()
-                                    .px_3()
-                                    .py_1()
-                                    .gap_2()
-                                    .justify_between()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .when(selected, |this| this.bg(theme.muted))
-                                    .hover(|this| this.bg(theme.surface_hover()))
-                                    .on_drag(MaterialDrag(material_id), move |drag, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.new(|_| MaterialDragPreview(drag.0.clone()))
-                                    })
-                                    .child(
-                                        v_flex().child(div().child(title)).child(
+                    .children(visible.into_iter().map(
+                        |(ix, material_id, title, pages, blocks, cover, read_to)| {
+                            let selected = self.current_material == Some(ix);
+                            let cover_w = 40.0;
+                            let cover_h = cover
+                                .as_ref()
+                                .map(|c| (cover_w * c.height_for_width).clamp(40.0, 66.0))
+                                .unwrap_or(52.0);
+                            let progress = if pages > 0 && read_to > 0 {
+                                format!("读到 {}/{} 页", (read_to + 1).min(pages), pages)
+                            } else {
+                                format!("{pages} 页 · {blocks} 块")
+                            };
+                            h_flex()
+                                .id(("material", ix))
+                                .w_full()
+                                .px_3()
+                                .py_1()
+                                .gap_2()
+                                .items_start()
+                                .text_sm()
+                                .cursor_pointer()
+                                .when(selected, |this| this.bg(theme.muted))
+                                .hover(|this| this.bg(theme.surface_hover()))
+                                .on_drag(MaterialDrag(material_id), move |drag, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.new(|_| MaterialDragPreview(drag.0.clone()))
+                                })
+                                .child(
+                                    div()
+                                        .w(px(cover_w))
+                                        .h(px(cover_h))
+                                        .flex_none()
+                                        .rounded(px(2.))
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.muted)
+                                        .children(cover.map(|c| {
+                                            img(c.image)
+                                                .w(px(cover_w))
+                                                .h(px(cover_h))
+                                                .into_any_element()
+                                        })),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(div().child(title))
+                                        .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child(format!("{pages} 页 · {blocks} 块")),
+                                                .child(progress),
                                         ),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_material(ix, window, cx);
-                                    }))
-                            }),
-                    )
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_material(ix, window, cx);
+                                }))
+                        },
+                    ))
                     .when(self.materials.is_empty(), |this| {
                         this.child(
                             div()
@@ -9357,6 +9496,71 @@ mod ui_tests {
             sort_order,
             created_at: chrono::Utc::now(),
         }
+    }
+
+    /// 导入完就写封面，不用等用户点开材料；库里那一行能直接画缩略图。
+    #[test]
+    fn importing_a_pdf_writes_a_cover_right_away() {
+        let (mut cx, handle, dir) = ui("material-cover");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, cx| view.reload_materials(cx))
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                let id = view.materials[0].material.id.clone();
+                let source = view.material.original_file(&id).unwrap().unwrap();
+                let png = reader::load_cover(&view.workspace_root, &id, &source)
+                    .expect("导入后封面必须已经落盘");
+                let (w, h) = png_size(&png).expect("封面是 PNG");
+                assert!(w > 0 && h > 0);
+                // 固定宽度渲染，高宽比来自原页面：封面不该被压成方形。
+                assert!(
+                    (h as f32 / w as f32) > 1.0,
+                    "信纸/ A4 都是竖版，封面高宽比应大于 1：{w}x{h}"
+                );
+                assert!(
+                    view.covers.get(&id).cloned().flatten().is_some(),
+                    "库里那一行要能直接画缩略图"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没有「页」的材料（网页快照）不该反复排队渲染封面，也不该让界面报错。
+    #[test]
+    fn materials_without_pages_get_no_cover_and_are_not_retried() {
+        let (mut cx, handle, dir) = ui("material-cover-snapshot");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.material
+                    .import_web_snapshot(
+                        "<html><body><p>only one paragraph</p></body></html>".as_bytes(),
+                        "https://example.com/only",
+                        Some("只有一段话"),
+                    )
+                    .unwrap();
+                view.reload_materials(cx);
+                let id = view.materials[0].material.id.clone();
+                assert!(
+                    view.cover_failed.contains(&id),
+                    "没有页就没有封面，且要记下来别每帧重试"
+                );
+                assert!(
+                    view.covers.get(&id).cloned().flatten().is_none(),
+                    "占位块，不假装有封面"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 分组树是严格先序：子分组紧跟父分组，折叠的节点不带子行。

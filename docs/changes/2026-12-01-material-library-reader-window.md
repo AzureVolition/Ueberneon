@@ -325,3 +325,23 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
   （无 id 的 `Div` 上解析不到 `InteractiveElement::on_click`），行的点击挂在
   `h_flex()` + `.id()` 上。
 - 未做（P1-3）：封面墙、导入时预生成封面、详情栏。列表目前仍是标题行。
+
+### P1-3 材料封面（2026-12-01）
+
+- 封面 = 第 1 页按固定宽度 160pt 渲染的 PNG，落在 `page_cache` 的 `cover.png`；
+  它与页面缓存共用 `prepare()` 的源文件指纹，**原件一换封面一起作废**。
+  代码：`apps/desktop/src/reader.rs::generate_cover` / `load_cover`，
+  `page_cache::{save_cover,load_cover}`。
+- 导入完成 → `reload_materials` → `ensure_covers` 排队，后台线程渲染，界面不阻塞；
+  已导入但没封面的材料在第一次进库时补齐。失败只记在 `cover_failed` 里不重试。
+- 列表行现在是「缩略图 + 标题 + 页数/块数或读到第几页」，缩略图高宽比从 PNG 的
+  `IHDR` 读出（`png_size`），不把 A4 和信纸压成同一个比例。
+- 测试：`importing_a_pdf_writes_a_cover_right_away`、
+  `materials_without_pages_get_no_cover_and_are_not_retried`。
+  反向验证：`ensure_covers` 开头加 `return` → 前者红。
+- **与计划的偏差**：计划里 P1-3 写的是「封面墙（网格）」。P1 阶段中央区仍被阅读器占着
+  （P2 才搬走），所以在 264px 左栏里放网格没有意义。本步先落「列表缩略图 + 进度」，
+  **网格形式的封面墙放到 P2**，与「中央区改成库页」同一步做。这一点已在 P2 计划里注明。
+- 详情栏：现有 `detail_panel`（`apps/desktop/src/app/pages/materials.rs:335`）已覆盖
+  「元数据 + 处理状态 + 相关知识」，本阶段没有重复造；「去掉重复的目录段」按计划留在 P2
+  （因为那时大纲才和详情同处一个窗口）。
