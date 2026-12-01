@@ -478,6 +478,19 @@ pub struct Material {
     pub updated_at: Timestamp,
 }
 
+/// 材料库里的一个分组。单父、可嵌套；它只描述「怎么摆」，不改变任何材料。
+///
+/// 材料与分组的关系不在 `materials` 上，见 `material_folder_items`：一份材料只属于
+/// 一个分组（主键在 `material_id` 上），没有关系行就是「未分组」。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaterialFolder {
+    pub id: Id,
+    pub parent_id: Option<Id>,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: Timestamp,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MaterialVersion {
     pub id: Id,

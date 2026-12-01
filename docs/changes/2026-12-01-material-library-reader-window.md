@@ -284,3 +284,21 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 ## 12. 进度
 
 （实现过程中逐条更新：做了什么、与计划的偏差、测试结果、未做项。）
+
+### P1-1 分组两张表（2026-12-01）
+
+- 落地 `migrations/0015_material_folders.sql`：`material_folders` + `material_folder_items`，
+  `material_id` 为主键（单父），`materials` 表一字未动。
+- `Store` 新增：`create_material_folder` / `rename_material_folder` /
+  `move_material_folder` / `delete_material_folder` / `list_material_folders` /
+  `set_material_folder` / `material_folder_of` / `material_folder_items`。
+- 成环挡住的位置：`move_material_folder` 一次取出全部分组后在内存上溯，
+  不在循环里逐条查（`conn()` 不可重入，`AGENTS.md` §2.7）。
+- 测试：`crates/storage/src/store.rs::folder_tests` 8 条全绿；`cargo test -p ueberneon-storage` 99 条全绿。
+- 反向验证（把 bug 写回去会红）：
+  1. `delete_material_folder` 里加一句 `DELETE FROM materials` → `deleting_a_folder_keeps_the_material_and_its_original_file`
+     与 `deleting_a_parent_group_takes_the_child_folder_but_not_its_materials` 都红。
+  2. 删掉上溯里的 `current == id` 判断 → `a_folder_cannot_be_its_own_ancestor` 红。
+- 事实修正：把 `ON DELETE SET NULL` 改成 `CASCADE` **不会**让测试变红，因为两者对界面是同一个结果
+  （材料回到未分组）。所以测试锁住的是「材料行与原件不动」这条，不锁 "SET NULL 还是 CASCADE"——
+  保留 `SET NULL` 只是因为留一行"明确放在未分组"的痕。

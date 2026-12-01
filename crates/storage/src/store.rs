@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
     Ability, AbilityScore, CandidateStatus, CandidateType, Concept, ConceptStatus, EvidenceType,
     Id, KnowledgeCandidate, KnowledgeRelation, KnowledgeRelationType, LearnerState, LearnerStatus,
-    LearningEvidence, ProposalStatus, RelationStatus, Timestamp, WikiPage,
+    LearningEvidence, MaterialFolder, ProposalStatus, RelationStatus, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -37,6 +37,22 @@ fn parse_ts(s: &str) -> Timestamp {
     chrono::DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&chrono::Utc))
         .unwrap_or_else(|_| chrono::Utc::now())
+}
+
+/// 分组必须存在。外键会把"父分组不存在"报成一条难读的约束错误，这里给人话。
+fn require_folder(conn: &Connection, id: &str) -> Result<()> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT 1 FROM material_folders WHERE id = ?1",
+            params![id],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !exists {
+        return Err(anyhow!("分组不存在: {id}"));
+    }
+    Ok(())
 }
 
 fn new_id(prefix: &str) -> Id {
@@ -2037,6 +2053,195 @@ impl Store {
                     row.get::<_, i64>(5)?,
                 ))
             })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    // ── 材料库分组 ────────────────────────────────────────────────────────
+    //
+    //「怎么摆」不是「是什么」：分组全在这两张新表里，`materials` 一行不动。
+
+    /// 新建分组。`parent` 为 `None` 时是顶层分组；同一父下的 `sort_order` 顺延。
+    pub fn create_material_folder(
+        &self,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<MaterialFolder> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(anyhow!("分组名不能为空"));
+        }
+        let conn = self.conn();
+        if let Some(parent_id) = parent {
+            require_folder(&conn, parent_id)?;
+        }
+        let sort_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM material_folders
+              WHERE parent_id IS ?1",
+            params![parent],
+            |row| row.get(0),
+        )?;
+        let folder = MaterialFolder {
+            id: new_id("mfold"),
+            parent_id: parent.map(|p| p.to_string()),
+            name: name.to_string(),
+            sort_order,
+            created_at: now(),
+        };
+        conn.execute(
+            "INSERT INTO material_folders (id,parent_id,name,sort_order,created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                folder.id,
+                folder.parent_id,
+                folder.name,
+                folder.sort_order,
+                ts(folder.created_at),
+            ],
+        )?;
+        Ok(folder)
+    }
+
+    pub fn rename_material_folder(&self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(anyhow!("分组名不能为空"));
+        }
+        let changed = self.conn().execute(
+            "UPDATE material_folders SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("分组不存在: {id}"));
+        }
+        Ok(())
+    }
+
+    /// 把分组挂到另一个分组下面。成环必须在这里挡住：`parent_id` 只保证外键存在，
+    /// 不保证无环。
+    pub fn move_material_folder(&self, id: &str, parent: Option<&str>) -> Result<()> {
+        if parent == Some(id) {
+            return Err(anyhow!("分组不能成为自己的父分组"));
+        }
+        // 一次取出全部分组再在内存里上溯：`conn()` 不可重入（`AGENTS.md` §2.7），
+        // 循环里逐条查父会 panic。
+        let folders = self.list_material_folders()?;
+        let parent_of = |target: &str| {
+            folders
+                .iter()
+                .find(|f| f.id == target)
+                .map(|f| f.parent_id.clone())
+        };
+        if !folders.iter().any(|f| f.id == id) {
+            return Err(anyhow!("分组不存在: {id}"));
+        }
+        if let Some(target) = parent {
+            if !folders.iter().any(|f| f.id == target) {
+                return Err(anyhow!("父分组不存在: {target}"));
+            }
+            let mut cursor = Some(target.to_string());
+            let mut steps = 0;
+            while let Some(current) = cursor {
+                if current == id {
+                    return Err(anyhow!("不能把分组移进它自己的子分组"));
+                }
+                steps += 1;
+                if steps > folders.len() + 1 {
+                    return Err(anyhow!("分组父子关系成环"));
+                }
+                cursor = parent_of(&current).flatten();
+            }
+        }
+        self.conn().execute(
+            "UPDATE material_folders SET parent_id = ?1 WHERE id = ?2",
+            params![parent, id],
+        )?;
+        Ok(())
+    }
+
+    /// 删分组。子分组跟着走（外键 CASCADE），里面的材料退回未分组（SET NULL）。
+    /// **材料行与磁盘原件都不动。**
+    pub fn delete_material_folder(&self, id: &str) -> Result<()> {
+        let changed = self
+            .conn()
+            .execute("DELETE FROM material_folders WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            return Err(anyhow!("分组不存在: {id}"));
+        }
+        Ok(())
+    }
+
+    pub fn list_material_folders(&self) -> Result<Vec<MaterialFolder>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,parent_id,name,sort_order,created_at FROM material_folders
+             ORDER BY parent_id, sort_order, name",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(MaterialFolder {
+                    id: row.get(0)?,
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    created_at: parse_ts(&row.get::<_, String>(4)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 把材料放进分组；`folder` 为 `None` 表示退回未分组。
+    pub fn set_material_folder(&self, material_id: &str, folder: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        let material_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM materials WHERE id = ?1",
+                params![material_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !material_exists {
+            return Err(anyhow!("材料不存在: {material_id}"));
+        }
+        if let Some(folder_id) = folder {
+            require_folder(&conn, folder_id)?;
+        }
+        conn.execute(
+            "INSERT INTO material_folder_items (material_id,folder_id,sort_order,added_at)
+             VALUES (?1,?2,0,?3)
+             ON CONFLICT(material_id) DO UPDATE SET
+                 folder_id = excluded.folder_id,
+                 added_at = excluded.added_at",
+            params![material_id, folder, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    pub fn material_folder_of(&self, material_id: &str) -> Result<Option<Id>> {
+        let conn = self.conn();
+        let folder = conn
+            .query_row(
+                "SELECT folder_id FROM material_folder_items WHERE material_id = ?1",
+                params![material_id],
+                |row| row.get::<_, Option<Id>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(folder)
+    }
+
+    /// 全部「材料 → 分组」关系。界面一次性建索引，不要每份材料查一次
+    /// （`AGENTS.md` §2.7：循环里逐条查附加数据会撞上不可重入的锁）。
+    /// `folder_id` 为 `None` 的行是「明确放在未分组」，与「从来没有关系行」同义。
+    pub fn material_folder_items(&self) -> Result<Vec<(Id, Option<Id>)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT material_id, folder_id FROM material_folder_items ORDER BY sort_order, added_at",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -6560,5 +6765,168 @@ mod derivation_verdict_tests {
                 .collect()
         });
         assert_eq!(statuses, vec!["unverified", "unverified"]);
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    /// 一份最小材料：`materials` 一行 + `material_versions` 一行 + 磁盘上一个原件文件。
+    fn material_with_original(s: &Store, title: &str) -> (String, String, std::path::PathBuf) {
+        let id = Store::next_id("material");
+        let rel = format!("materials/originals/{id}/original.pdf");
+        let abs = s.workspace().root().join(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, b"%PDF-1.4 original bytes").unwrap();
+        s.create_material(
+            &id,
+            title,
+            "pdf",
+            MaterialVersionInput {
+                original_path: &rel,
+                file_name: "original.pdf",
+                mime_type: Some("application/pdf"),
+                file_size: 22,
+                sha256: "feedface",
+            },
+        )
+        .unwrap();
+        (id, rel, abs)
+    }
+
+    #[test]
+    fn material_moves_between_folders_and_back_to_unfiled() {
+        let s = Store::open_in_memory().unwrap();
+        let (material, _, _) = material_with_original(&s, "线性代数");
+        let algebra = s.create_material_folder(None, "代数").unwrap();
+        let linear = s.create_material_folder(Some(&algebra.id), "线性").unwrap();
+
+        assert_eq!(s.material_folder_of(&material).unwrap(), None, "默认未分组");
+
+        s.set_material_folder(&material, Some(&algebra.id)).unwrap();
+        assert_eq!(
+            s.material_folder_of(&material).unwrap(),
+            Some(algebra.id.clone())
+        );
+
+        // 移到子分组：单父，不产生第二行。
+        s.set_material_folder(&material, Some(&linear.id)).unwrap();
+        assert_eq!(
+            s.material_folder_of(&material).unwrap(),
+            Some(linear.id.clone())
+        );
+        assert_eq!(s.material_folder_items().unwrap().len(), 1);
+
+        // 退回未分组。
+        s.set_material_folder(&material, None).unwrap();
+        assert_eq!(s.material_folder_of(&material).unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_a_folder_keeps_the_material_and_its_original_file() {
+        let s = Store::open_in_memory().unwrap();
+        let (material, _, abs) = material_with_original(&s, "线性代数");
+        let folder = s.create_material_folder(None, "代数").unwrap();
+        s.set_material_folder(&material, Some(&folder.id)).unwrap();
+        let before = s.material(&material).unwrap().unwrap();
+        let version_before = s.latest_version(&material).unwrap().unwrap();
+
+        s.delete_material_folder(&folder.id).unwrap();
+
+        assert!(
+            s.material(&material).unwrap().is_some(),
+            "删分组不能删材料行"
+        );
+        assert_eq!(s.material(&material).unwrap().unwrap(), before);
+        assert_eq!(
+            s.latest_version(&material).unwrap().unwrap(),
+            version_before
+        );
+        assert!(abs.exists(), "原件文件必须原地留着");
+        assert_eq!(s.material_folder_of(&material).unwrap(), None, "退回未分组");
+    }
+
+    #[test]
+    fn deleting_a_parent_group_takes_the_child_folder_but_not_its_materials() {
+        let s = Store::open_in_memory().unwrap();
+        let (material, _, _) = material_with_original(&s, "线性代数");
+        let parent = s.create_material_folder(None, "代数").unwrap();
+        let child = s.create_material_folder(Some(&parent.id), "线性").unwrap();
+        s.set_material_folder(&material, Some(&child.id)).unwrap();
+
+        s.delete_material_folder(&parent.id).unwrap();
+
+        assert!(
+            s.list_material_folders().unwrap().is_empty(),
+            "子分组跟着父分组走"
+        );
+        assert!(s.material(&material).unwrap().is_some());
+        assert_eq!(s.material_folder_of(&material).unwrap(), None);
+    }
+
+    #[test]
+    fn a_folder_cannot_be_its_own_ancestor() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.create_material_folder(None, "A").unwrap();
+        let b = s.create_material_folder(Some(&a.id), "B").unwrap();
+
+        assert!(s.move_material_folder(&a.id, Some(&a.id)).is_err());
+        let err = s.move_material_folder(&a.id, Some(&b.id)).unwrap_err();
+        assert!(format!("{err}").contains("子分组"), "错误要说清原因: {err}");
+        // 拒绝之后树没被改坏。
+        let folders = s.list_material_folders().unwrap();
+        let a_now = folders.iter().find(|f| f.id == a.id).unwrap();
+        assert_eq!(a_now.parent_id, None);
+    }
+
+    #[test]
+    fn moving_a_folder_under_a_sibling_is_allowed() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.create_material_folder(None, "A").unwrap();
+        let b = s.create_material_folder(None, "B").unwrap();
+        s.move_material_folder(&a.id, Some(&b.id)).unwrap();
+        let folders = s.list_material_folders().unwrap();
+        let a_now = folders.iter().find(|f| f.id == a.id).unwrap();
+        assert_eq!(a_now.parent_id.as_deref(), Some(b.id.as_str()));
+    }
+
+    #[test]
+    fn an_empty_folder_name_is_refused() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.create_material_folder(None, "   ").is_err());
+        let f = s.create_material_folder(None, "代数").unwrap();
+        assert!(s.rename_material_folder(&f.id, "").is_err());
+        assert_eq!(
+            s.list_material_folders().unwrap()[0].name,
+            "代数",
+            "拒绝之后名字没被改成空"
+        );
+    }
+
+    #[test]
+    fn filing_a_missing_material_or_into_a_missing_folder_is_refused() {
+        let s = Store::open_in_memory().unwrap();
+        let (material, _, _) = material_with_original(&s, "线性代数");
+        assert!(s.set_material_folder("material-nope", None).is_err());
+        assert!(
+            s.set_material_folder(&material, Some("mfold-nope"))
+                .is_err()
+        );
+        assert_eq!(
+            s.material_folder_of(&material).unwrap(),
+            None,
+            "失败的移动不能留下半行"
+        );
+    }
+
+    #[test]
+    fn sort_order_follows_creation_within_one_parent() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.create_material_folder(None, "A").unwrap();
+        let b = s.create_material_folder(None, "B").unwrap();
+        let child = s.create_material_folder(Some(&a.id), "A1").unwrap();
+        assert_eq!((a.sort_order, b.sort_order), (0, 1));
+        assert_eq!(child.sort_order, 0, "层数不同各自从 0 起");
     }
 }

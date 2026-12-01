@@ -77,6 +77,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0014_drop_request_rows_and_raw_content",
         include_str!("../../../migrations/0014_drop_request_rows_and_raw_content.sql"),
     ),
+    (
+        "0015_material_folders",
+        include_str!("../../../migrations/0015_material_folders.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
