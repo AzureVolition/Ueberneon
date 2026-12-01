@@ -1,7 +1,7 @@
 # 材料库与阅读窗口
 
 日期：2026-12-01
-状态：**待用户确认**（确认后才开始实现）
+状态：**已完成并合并**（2026-12-01 用户亲手验证：「都可以」）
 分支：`agent/material-library-reader-window`
 worktree：`.worktrees/material-library-reader-window`
 
@@ -550,3 +550,14 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
   删掉另一个 worktree 的 `target/`（纯构建缓存，8.5G，源码未动）才继续。
 - 测试里想模拟"滚到第 3 页"做不到（无头环境没有真实偏移），改成测回退路径：
   页还没量出来时按可见页记；锚点本身由 `page_offset_roundtrip` 锁着。
+
+## 15. 收尾（2026-12-01）
+
+- 用户跑 `scripts/dev-desktop.sh` 亲手验证：材料库分组与封面、双击进阅读窗口、
+  右键操作栏、关掉重开页签与页码、网址导入——「都可以」。
+- 因此 `docs/capabilities.md` 的五行从 `半通` 升到 `可用`（材料分组、材料封面、
+  阅读窗口、阅读进度记忆、网页快照作为材料）。`阅读方式收口点` 仍是 `半通`：
+  它是架构项，没有对应的"点一下看到什么"，不靠这次验证升。
+- 合并方式：`git merge --ff-only agent/material-library-reader-window` → main；
+  合并后在 main 上重跑 `cargo check -p ueberneon`、`cargo test -p ueberneon-desktop`（203）、
+  `cargo test -p ueberneon-storage`（105），全绿。
