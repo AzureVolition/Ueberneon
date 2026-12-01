@@ -736,26 +736,78 @@ impl WorkspaceView {
                                                 })),
                                         );
                                     if thinking_open {
+                                        // 自己的滚动句柄：滚轮要读 offset/max 才能决定「留在里面
+                                        // 还是交给外层」，滚动条也要靠它定位。
+                                        let handle = self
+                                            .process_scroll
+                                            .borrow_mut()
+                                            .entry(body_key.clone())
+                                            .or_default()
+                                            .clone();
+                                        let wheel = handle.clone();
+                                        let offset_y = handle.offset().y.as_f32();
+                                        let max_y = handle.max_offset().y.as_f32();
+                                        // 滚动条必须是**兄弟**而不是滚动容器的子节点：
+                                        // 滚动容器的子节点跟着内容一起平移，滑块会当场
+                                        // 滑出视野（实机：一滚就没了）。
                                         block = block.child(
                                             div()
-                                                .id(SharedString::from(body_key))
-                                                .px_2()
-                                                .pb_2()
-                                                .max_h(px(320.))
-                                                .overflow_y_scroll()
-                                                // gpui 的滚动监听从 `should_handle_scroll`（纯命中测试）
-                                                // 派发：指针同时落在过程块和对话列表里，两个监听器
-                                                // 都会滚。这里在 Bubble 阶段截断，让外层收不到——
-                                                // 同一个元素的滚动监听先于这个 handler 注册，
-                                                // 所以自己已经滚过了（见 gpui-pre div.rs:390 / :2640）。
-                                                .on_scroll(|_, _, cx| cx.stop_propagation())
-                                                .child(self.process_steps_view(
-                                                    &format!("turn-{}", turn.id),
-                                                    &turn.process,
-                                                    &theme,
-                                                    &math_color,
-                                                    true,
-                                                )),
+                                                .relative()
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(body_key))
+                                                        .px_2()
+                                                        .pr_3()
+                                                        .pb_2()
+                                                        .max_h(px(PROCESS_MAX_H))
+                                                        .overflow_y_scroll()
+                                                        .track_scroll(&handle)
+                                                        .on_scroll(move |event, window, cx| {
+                                                            let delta = event
+                                                                .delta
+                                                                .pixel_delta(window.line_height())
+                                                                .y
+                                                                .as_f32();
+                                                            let offset =
+                                                                wheel.offset().y.as_f32();
+                                                            let max = wheel
+                                                                .max_offset()
+                                                                .y
+                                                                .as_f32();
+                                                            let keep = keep_wheel_inside(
+                                                                delta, offset, max,
+                                                            );
+                                                            if keep {
+                                                                cx.stop_propagation();
+                                                            }
+                                                        })
+                                                        .child(self.process_steps_view(
+                                                            &format!("turn-{}", turn.id),
+                                                            &turn.process,
+                                                            &theme,
+                                                            &math_color,
+                                                            true,
+                                                        )),
+                                                )
+                                                .children(
+                                                    scrollbar_thumb(
+                                                        PROCESS_MAX_H,
+                                                        offset_y,
+                                                        max_y,
+                                                    )
+                                                    .map(|(top, height)| {
+                                                        // gpui-pre 只为滚动条预留宽度、不画条
+                                                        // （style.rs:1200），所以自己画。
+                                                        div()
+                                                            .absolute()
+                                                            .top(px(top))
+                                                            .right(px(1.))
+                                                            .w(px(PROCESS_BAR_W))
+                                                            .h(px(height))
+                                                            .rounded_full()
+                                                            .bg(theme.scrollbar_thumb)
+                                                    }),
+                                                ),
                                         );
                                     }
                                     this.child(block)

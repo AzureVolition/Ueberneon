@@ -948,6 +948,10 @@ pub struct WorkspaceView {
     selection: Option<Selection>,
     /// 「从网址导入」的输入框。
     web_url: Entity<InputState>,
+    /// 每个「过程」块自己的滚动句柄（键是块的 body key）。
+    ///
+    /// `chat_view(&self)` 是不可变的，要在渲染里拿到/新建句柄只能靠内部可变性。
+    process_scroll: std::cell::RefCell<std::collections::HashMap<String, gpui::ScrollHandle>>,
     /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
     progress_task: Option<gpui::Task<()>>,
     /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
@@ -1374,6 +1378,7 @@ impl WorkspaceView {
             pdf_cache: reader::PdfCache::default(),
             image_cache: reader::ImageCache::default(),
             selection: None,
+            process_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
             progress_task: None,
             selection_menu: None,
             sel_anchor: None,
@@ -2488,6 +2493,45 @@ fn fenced_markdown(text: &str) -> String {
 /// 过程块的一行标题。流式与落地共用一份文案，免得两处慢慢走散。
 ///
 /// 收起时只说"有多少"；展开时（还在跑）说的是"正在干什么"。
+/// 过程块的最大高度：超过就出内部滚动条。
+const PROCESS_MAX_H: f32 = 320.0;
+/// 滚动条宽度（px）。
+const PROCESS_BAR_W: f32 = 4.0;
+
+/// 这一下滚轮要不要留在过程块里。
+///
+/// **符号约定**（实机日志校准过，别凭直觉）：gpui 的 `delta.y` 为**负**表示往下滚
+/// （内容上移、`offset` 减小），为正表示往上滚。`offset.y`：0 是顶部，`-max` 是底部；
+/// 滚动监听会先累加再交给绘制阶段夹取，所以现场可能读到越界的值（`-4684` 而
+/// `max` 只有 `4403`），这里先夹回 `[-max, 0]` 再判断。
+///
+/// 还有余量就截断（只动过程块），没有余量就放给外层。
+fn keep_wheel_inside(delta_y: f32, offset_y: f32, max_y: f32) -> bool {
+    if max_y <= 0.0 || delta_y == 0.0 {
+        return false;
+    }
+    let offset_y = offset_y.clamp(-max_y, 0.0);
+    if delta_y < 0.0 {
+        offset_y > -max_y
+    } else {
+        offset_y < 0.0
+    }
+}
+
+/// 滚动条滑块：`(距顶部, 高度)`；内容没溢出返回 `None`。
+///
+/// 高度按视口²/内容算（内容 = 视口 + 可滚距离），最矮 24px 保证能看见。
+fn scrollbar_thumb(view_h: f32, offset_y: f32, max_y: f32) -> Option<(f32, f32)> {
+    if view_h <= 0.0 || max_y <= 0.0 {
+        return None;
+    }
+    let content = view_h + max_y;
+    let height = (view_h * view_h / content).clamp(24.0_f32.min(view_h), view_h);
+    let travel = (view_h - height).max(0.0);
+    let progress = (-offset_y / max_y).clamp(0.0, 1.0);
+    Some((progress * travel, height))
+}
+
 fn process_title(steps: &[ProcessStep], collapsed: bool) -> String {
     let (thoughts, tools) = process_counts(steps);
     if collapsed {

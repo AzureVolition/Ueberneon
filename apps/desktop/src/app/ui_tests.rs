@@ -2144,6 +2144,57 @@ fn context_rows_are_collapsed_until_clicked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 滚轮留在过程块里，直到它真的滚到头；到顶/到底之后交给外层。
+#[test]
+fn wheel_stays_inside_until_the_block_hits_its_end() {
+    // 中间：上下都还有余量 → 截断，只动过程块。
+    // 负 delta ＝ 往下滚，正 delta ＝ 往上滚（实机日志校准）。
+    assert!(keep_wheel_inside(-10.0, -50.0, 200.0), "往下还有余量");
+    assert!(keep_wheel_inside(10.0, -50.0, 200.0), "往上还有余量");
+    // 已经到底，还往下 → 交给外层。
+    assert!(
+        !keep_wheel_inside(-10.0, -200.0, 200.0),
+        "滚到底之后外层要接手"
+    );
+    // 现场可能读到越界值（累加早于夹取）：夹回来一样判定到底。
+    assert!(
+        !keep_wheel_inside(-10.0, -260.0, 200.0),
+        "越过底部也要交给外层"
+    );
+    // 已经在顶，还往上 → 交给外层。
+    assert!(!keep_wheel_inside(10.0, 0.0, 200.0), "滚到顶之后外层要接手");
+    assert!(
+        !keep_wheel_inside(10.0, 62.0, 200.0),
+        "越过顶部也要交给外层"
+    );
+    // 内容不溢出：永远交给外层。
+    assert!(!keep_wheel_inside(10.0, 0.0, 0.0));
+    // 这一下没有垂直位移。
+    assert!(!keep_wheel_inside(0.0, -50.0, 200.0));
+}
+
+/// 滑块跟着偏移与内容长度走；内容不溢出时没有条。
+#[test]
+fn scrollbar_thumb_tracks_offset_and_content() {
+    assert_eq!(scrollbar_thumb(320.0, 0.0, 0.0), None, "没溢出就不画");
+
+    // 内容两屏：滑块半高、贴顶。
+    let (top, height) = scrollbar_thumb(320.0, 0.0, 320.0).expect("有溢出就该有滑块");
+    assert!(top.abs() < 0.01, "{top}");
+    assert!((height - 160.0).abs() < 0.01, "{height}");
+
+    // 滚到底：滑块贴底，长度不变。
+    let (top, height) = scrollbar_thumb(320.0, -320.0, 320.0).expect("有溢出就该有滑块");
+    assert!((height - 160.0).abs() < 0.01, "{height}");
+    assert!((top - 160.0).abs() < 0.01, "{top}");
+
+    // 内容极长时滑块有下限，否则看不见也抓不住。
+    let (_, height) = scrollbar_thumb(320.0, 0.0, 100_000.0).expect("有溢出就该有滑块");
+    assert!((height - 24.0).abs() < 0.01, "{height}");
+
+    assert_eq!(scrollbar_thumb(0.0, 0.0, 100.0), None, "没有视口就没有条");
+}
+
 /// 过程块标题：收起说数量，展开说正在干什么。
 #[test]
 fn process_title_says_what_is_happening() {
