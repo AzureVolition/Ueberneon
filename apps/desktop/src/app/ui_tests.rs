@@ -6,6 +6,7 @@
 //! 这里是 `app` 的子模块，所以 `use super::*;` 就能拿到被测的私有类型与私有方法。
 
 use super::*;
+use crate::app::services::math_module_root;
 
 // `app.rs` does `use gpui_kit::*;`, which brings gpui's own `test` proc macro
 // into scope and shadows the built-in `#[test]` — writing `#[test]` then
