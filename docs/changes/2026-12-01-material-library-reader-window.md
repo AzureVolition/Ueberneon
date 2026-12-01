@@ -461,3 +461,25 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 
 顺带：封面卡片补上 `on_drag`（否则网格里的材料拖不进分组，且 `MaterialDragPreview`
 成了死代码，编译会告警）；`detail_panel` 去掉多余的 `mut`。
+
+### P2-9 按 `mod.rs` 体积拆文件（2026-12-01，用户要求「先拆」）
+
+`apps/desktop/src/app/mod.rs` 从 **14227 行**降到 **11989 行**（−2238，−16%）。
+阅读器与材料库的代码搬到 `app` 的子模块，**纯搬迁**：函数体一字未改，只把可见性标成
+`pub(in crate::app)`（就是它们原来在 `app` 里的可见范围）。
+
+| 新文件 | 内容 | 行数 |
+|---|---|---|
+| `app/reading/load.rs` | 区间加载、跳页、缩放、翻页、进度记录 | 415 |
+| `app/reading/view.rs` | 连续滚动页槽、页面位图与高亮、选区条 | 479 |
+| `app/reading/selection.rs` | 拖动选区、复制、识别公式、翻译、问 Agent、按选区搜概念 | 330 |
+| `app/reading/search.rs` | 材料检索、命中跳转、检索条、网页快照段落视图 | 296 |
+| `app/reading/geometry.rs` | 页槽间距、页码步进、页码↔偏移、坐标换算（含 3 条纯测试） | 145 |
+| `app/library.rs` | 分组树、封面墙、封面生成、导入与重解析入口 | 654 |
+
+**没有**做计划里的 `ReaderSession` 实体，理由见 §12 P2-1 的偏差：那要改 59 处
+`cx.listener` 的类型，而这次的目标是文件体积。字段仍留在 `WorkspaceView` 上，
+子模块访问私有字段是合法的（可见性范围＝定义模块及其后代）。
+
+能力表里的证据路径随搬迁同步（`jump_to_page`、`page_for_offset`、`ensure_covers`）——
+`capabilities_evidence` 是机械校验，路径写错它当场红。

@@ -80,7 +80,7 @@
 | 阅读窗口（材料页签；主窗口不渲染正文） | 半通 | | `apps/desktop/src/app/shell/reader.rs`；`apps/desktop/src/app/shell/mod.rs::open_in_reader_window`；`apps/desktop/src/app/shell/mod.rs::open_reader_tab`；`the_reader_window_is_a_singleton_with_material_tabs_only`；`the_main_window_library_does_not_grow_reader_tabs` | |
 | 阅读进度记忆（存库，重启后回到原处） | 半通 | | `crates/storage/src/store.rs::set_material_progress`；`crates/storage/src/store.rs::adopt_legacy_positions`；`progress_survives_a_restart`；`never_read_material_has_no_progress_row`；`reading_position_lands_in_the_library_not_in_ui_prefs` | |
 | 材料分组（材料库自建树，单父、可嵌套） | 半通 | | `crates/storage/src/store.rs::list_material_folders`；`crates/storage/src/store.rs::set_material_folder`；`apps/desktop/src/app/mod.rs::folder_rows`；`material_moves_between_folders_and_back_to_unfiled`；`folders_and_filing_survive_a_restart`；`deleting_a_folder_needs_a_second_click_and_keeps_the_material` | |
-| 材料封面（第 1 页缩略图，导入时生成） | 半通 | | `apps/desktop/src/reader.rs::generate_cover`；`apps/desktop/src/app/mod.rs::ensure_covers`；`importing_a_pdf_writes_a_cover_right_away`；`materials_without_pages_get_no_cover_and_are_not_retried` | |
+| 材料封面（第 1 页缩略图，导入时生成） | 半通 | | `apps/desktop/src/reader.rs::generate_cover`；`apps/desktop/src/app/library.rs::ensure_covers`；`importing_a_pdf_writes_a_cover_right_away`；`materials_without_pages_get_no_cover_and_are_not_retried` | |
 | 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
