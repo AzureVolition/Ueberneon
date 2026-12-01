@@ -1,0 +1,1260 @@
+//! 对话页：会话页签、消息与技术过程、上下文开关、向模型提问。
+//!
+//! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
+//! 所以这里只换文件、不换数据归属。
+
+use super::*;
+
+impl WorkspaceView {
+    /// 确保某个会话有对话状态（输入框 + 记录），返回它的 id。
+    ///
+    /// 打开页签、恢复偏好、点「新建对话」都走这里：状态只建一次，切回来还是同一份。
+    pub(in crate::app) fn open_chat(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.active_chat = Some(session_id.to_string());
+        self.center = CenterPane::Chat;
+        if self.chat_tabs.contains_key(session_id) {
+            // 已经建过：**不重读库**。库里只反映「回答落地」的轮次，重读会把
+            // 还没落库的那一轮（提问中 / 正在思考）抹掉——切走再切回来就丢了。
+            cx.notify();
+            return false;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx));
+        // 回车即发送：订阅挂在**这个会话的**输入框上，不会串到别的对话。
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.ask(window, cx);
+            }
+        })
+        .detach();
+        let messages = self.chat_history(session_id);
+        // 库是唯一真相：这里问一次，重启恢复的草稿才不会把自己当成真会话。
+        let persisted = self
+            .material
+            .store()
+            .session_exists(session_id)
+            .unwrap_or(false);
+        self.chat_tabs.insert(
+            session_id.to_string(),
+            ChatState {
+                messages,
+                input,
+                persisted,
+                asking: false,
+                task: None,
+                preset: None,
+                live: None,
+                pane: ChatPane::Conversation,
+                context_open: std::collections::HashSet::new(),
+            },
+        );
+        cx.notify();
+        true
+    }
+
+    /// 从库里读某个会话的全部消息（含轨迹行）。
+    pub(in crate::app) fn session_messages(
+        &self,
+        session_id: &str,
+    ) -> Vec<ueberneon_storage::store::ChatMessageRecord> {
+        self.material
+            .store()
+            .messages(session_id)
+            .unwrap_or_default()
+    }
+
+    /// 对话视图要的那部分：人看的问答，**按轮**分组。
+    ///
+    /// 一轮 = 一条 `user` 到下一个 `user` 之前。中间带 `tool_calls` 的 assistant 行
+    /// 不单独成条：它的思考与工具调用都进这一轮的 `process`
+    /// ——否则对话里会堆满"思考块 + 工具块"（用户原话：堆叠不好看）。
+    ///
+    /// `tool` 行与 `request` 行一律不进对话：前者是工具返回（`process` 已经概括），
+    /// 后者是"这次请求发了什么"的日志，属于「上下文」视图。
+    pub(in crate::app) fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
+        let mut turns: Vec<RenderedTurn> = Vec::new();
+        let mut process: Vec<ProcessStep> = Vec::new();
+        for m in self.session_messages(session_id) {
+            match m.role.as_str() {
+                "user" => {
+                    // 上一轮没有最终回答（被取消）：过程单独落一条，别并到新问题里。
+                    if !process.is_empty() {
+                        turns.push(RenderedTurn {
+                            id: format!("round-{}", turns.len()),
+                            role: "assistant".into(),
+                            content: String::new(),
+                            citations: Vec::new(),
+                            process: std::mem::take(&mut process),
+                        });
+                    }
+                    turns.push(RenderedTurn {
+                        id: m.id,
+                        role: "user".into(),
+                        // user 行就是原话：检索结果已经是一条独立的 `context` 行。
+                        content: m.content,
+                        citations: Vec::new(),
+                        process: Vec::new(),
+                    });
+                }
+                "assistant" => {
+                    if let Some(reasoning) = m.reasoning.filter(|r| !r.trim().is_empty()) {
+                        process.push(ProcessStep::Thinking(reasoning));
+                    }
+                    let calls: Vec<llm::ToolCall> = m
+                        .tool_calls_json
+                        .as_deref()
+                        .and_then(|json| serde_json::from_str(json).ok())
+                        .unwrap_or_default();
+                    if calls.is_empty() {
+                        turns.push(RenderedTurn {
+                            id: m.id,
+                            role: "assistant".into(),
+                            content: m.content,
+                            citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                            process: std::mem::take(&mut process),
+                        });
+                    } else {
+                        for call in calls {
+                            let args: serde_json::Value = serde_json::from_str(&call.arguments)
+                                .unwrap_or(serde_json::Value::Null);
+                            process.push(ProcessStep::Tool {
+                                name: call.name,
+                                summary: tool_args_summary(&args),
+                                status: None,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !process.is_empty() {
+            turns.push(RenderedTurn {
+                id: format!("round-{}", turns.len()),
+                role: "assistant".into(),
+                content: String::new(),
+                citations: Vec::new(),
+                process,
+            });
+        }
+        turns
+    }
+
+    /// 读会话列表（导航用）。
+    pub(in crate::app) fn reload_chat_sessions(&mut self) {
+        self.chat_sessions = self
+            .material
+            .store()
+            .list_agent_sessions(50)
+            .unwrap_or_default();
+    }
+
+    /// 停止当前这一轮的生成。循环会把**已收到的内容**落库，然后正常收尾。
+    pub(in crate::app) fn stop_chat(&mut self, cx: &mut Context<Self>) {
+        let cancelled = self
+            .chat()
+            .and_then(|c| c.live.as_ref())
+            .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
+            .map(|handles| {
+                handles.cancel.cancel();
+            });
+        if cancelled.is_some() {
+            self.status = "已请求停止…".into();
+        }
+        cx.notify();
+    }
+
+    /// 会话最后一轮的锚点。列表菜单的 fork 锚在这里——列表说不出第几轮，
+    /// 于是它等于"整段复制"，与对话里逐轮的「从这里分叉」是同一次操作的粗细粒度。
+    pub(in crate::app) fn last_round_anchor(&self, session_id: &str) -> Option<String> {
+        self.session_messages(session_id)
+            .into_iter()
+            .filter(|m| m.role == "user")
+            .next_back()
+            .map(|m| m.id)
+    }
+
+    /// 关掉某个会话的所有页签、清掉内存里的对话状态。
+    ///
+    /// 激活会话跟着当前页签走：还站在对话上就切到那个，一个对话都不剩就清空
+    /// （对话区显示「还没有对话」空态，**不自动新建**——那会立刻多出一个空会话）。
+    pub(in crate::app) fn close_chat(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat_tabs.remove(session_id);
+        // 从后往前关：每关一个都会重算激活页签，倒序下标才不会错位。
+        let doomed: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id)
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in doomed.into_iter().rev() {
+            self.close_tab_at(ix, window, cx);
+        }
+        let on_chat = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.kind.clone())
+            .and_then(|kind| match kind {
+                TabKind::Chat { session_id } => Some(session_id),
+                _ => None,
+            });
+        self.active_chat = on_chat;
+        self.reload_chat_sessions();
+    }
+
+    /// 一条对话消息的 Markdown 与公式图（按 key 缓存，原文变了才重算）。
+    ///
+    /// `with_math = false` 时不跑 MathJax：公式渲染是同步子进程往返，
+    /// 流式期间每 60ms 一帧会把 UI 拖死（`markdown_with_formulas` 的注释）。
+    /// 没有 `$` 的文本直接原样返回，连切分都不做。
+    pub(in crate::app) fn chat_markdown(
+        &self,
+        key: &str,
+        text: &str,
+        with_math: bool,
+        color: &str,
+    ) -> (
+        String,
+        Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+    ) {
+        let mut cache = match self.chat_renders.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(hit) = cache.get(key)
+            && hit.source == text
+            && hit.with_math == with_math
+        {
+            return (hit.markdown.clone(), hit.images.clone());
+        }
+        let (markdown, images) = if with_math && text.contains('$') {
+            let mut renderer = match self.math.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let (markdown, images, _, _) = markdown_with_formulas(&mut **renderer, text, color);
+            (markdown, Arc::new(images))
+        } else {
+            (text.to_string(), Arc::new(std::collections::HashMap::new()))
+        };
+        cache.insert(
+            key.to_string(),
+            ChatRender {
+                source: text.to_string(),
+                with_math,
+                markdown: markdown.clone(),
+                images: images.clone(),
+            },
+        );
+        (markdown, images)
+    }
+
+    /// 从库里重读某个会话的对话（回答落地之后调用：库里是唯一真相）。
+    pub(in crate::app) fn reload_chat(&mut self, session_id: &str) {
+        let history = self.chat_history(session_id);
+        if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+            chat.messages = history;
+            chat.context_open.clear();
+        }
+    }
+
+    /// 这个对话是不是空的：库里一行消息都没有。
+    ///
+    /// 只看库，不看内存里的 `messages`——那个列表在回答落地前不重读，
+    /// 判定迟早会跟库里不一致（草稿在库里本来就没有行，自然是空的）。
+    pub(in crate::app) fn chat_is_empty(&self, session_id: &str) -> bool {
+        self.material
+            .store()
+            .messages(session_id)
+            .map(|m| m.is_empty())
+            .unwrap_or(true)
+    }
+
+    /// 把草稿对话落库（第一次提问之前调）。返回能不能继续发问。
+    ///
+    /// 落库之后**立刻**重读会话列表：条目要跟着"你开始问了"出现，而不是跟着回答
+    /// ——回答要好几秒，那几秒的空窗就是用户看到的"新对话迟迟不出现"。
+    pub(in crate::app) fn persist_chat(
+        &mut self,
+        session_id: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .chat_tabs
+            .get(session_id)
+            .is_some_and(|chat| chat.persisted)
+        {
+            return true;
+        }
+        match self.material.store().create_session(session_id, title) {
+            Ok(()) => {
+                if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+                    chat.persisted = true;
+                }
+                self.reload_chat_sessions();
+                true
+            }
+            Err(e) => {
+                self.status = format!("新建对话失败: {e}");
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// 展开/收起上下文里的一条消息。状态只在内存里，不落偏好。
+    pub(in crate::app) fn toggle_context(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut()
+            && !chat.context_open.remove(key)
+        {
+            chat.context_open.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    /// 展开/收起某条回答的思考过程。状态只在内存里，不落偏好。
+    pub(in crate::app) fn toggle_process(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if !self.chat_process_open.remove(message_id) {
+            self.chat_process_open.insert(message_id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// 清空对话输入框。**只在确定要发出去之后**调。
+    ///
+    /// 读值与清空分开，是因为模型配置检查夹在中间：配置缺失时提前返回，
+    /// 输入框必须原样留着，否则用户敲的问题就没了（`ask` 里的注释）。
+    pub(in crate::app) fn clear_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut() {
+            chat.input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    /// Ask the Agent about the current material, with the open page as focus.
+    pub(in crate::app) fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_busy() {
+            return;
+        }
+        let Some(session_id) = self.active_chat.clone() else {
+            return;
+        };
+        let question = match self.chat() {
+            Some(chat) => chat.input.read(cx).value().trim().to_string(),
+            None => return,
+        };
+        if question.is_empty() {
+            return;
+        }
+        let config = match self.llm_config(model::level_for(model::LlmAction::Ask), cx) {
+            Some(c) => c,
+            None => return,
+        };
+        // 到这里才清空输入框：读值在配置检查之前（要判空），清空放在这之后
+        // ——配置缺失会提前返回，那时清空等于把用户敲的问题吞掉。
+        self.clear_question(window, cx);
+        // 草稿到这一步才落库：消息一写就要外键对上，而且"点了新建对话"本身
+        // 不该在库里留痕（D2）。标题直接用这句提问，列表里立刻认得出。
+        if !self.persist_chat(&session_id, &truncate(question.trim(), 60), cx) {
+            return;
+        }
+
+        let focus = self.chat_focus();
+
+        if let Some(chat) = self.chat_mut() {
+            chat.asking = true;
+            chat.preset = None;
+            // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
+            chat.messages.push(RenderedTurn {
+                id: String::new(),
+                role: "user".into(),
+                content: question.clone(),
+                citations: Vec::new(),
+                process: Vec::new(),
+            });
+        }
+        // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
+        if let Some(pos) = self.tabs.iter().position(
+            |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == &session_id),
+        ) && self.tabs[pos].title == "新对话"
+        {
+            self.tabs[pos].title = truncate(question.trim(), 14);
+        }
+        self.center = CenterPane::Chat;
+        self.status = "正在思考…".into();
+        cx.notify();
+
+        let store = self.material.store_arc();
+        let knowledge = self.knowledge.clone();
+        // 流式句柄的落点：后台跑起来之后填进来，UI 每 50ms 读一次。
+        let live: std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        if let Some(chat) = self.chat_mut() {
+            chat.live = Some(live.clone());
+        }
+        let session = Some(session_id.clone());
+        let asked_in = session_id.clone();
+        // 后台任务里要用一份自己的克隆：`asked_in` 之后还要在 UI 回调里用。
+        let run_session = session_id.clone();
+        let live_for_run = live.clone();
+        let work_dir = PathBuf::from(&self.workspace_root);
+        // 搜索来源与 token 来自设置页（`~/.ueberneon/web-search.json`）。
+        let search_provider = self.web_provider.clone();
+        let search_token = self.web_saved_token.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    // 老循环的 `execute` 会 `tokio::spawn`，所以这里必须自带 runtime。
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let input = agent_loop::RunInput {
+                        session_id: run_session.clone(),
+                        question: question.clone(),
+                        focus,
+                        options: ContextOptions::default(),
+                        search_provider,
+                        search_token,
+                        work_dir,
+                        live: Some(live_for_run),
+                    };
+                    let reply = runtime.block_on(agent_loop::ask(
+                        config,
+                        store.clone(),
+                        knowledge.clone(),
+                        input,
+                    ))?;
+                    // 提问与过程已经由循环逐条写进库了（`StoreHistorySink`）。
+                    // 这里只补两件它不知道的事：引用挂到回答上、页签标题回写。
+                    if let Some(session) = &session
+                        && let Ok(citations) = serde_json::to_string(&reply.cited)
+                    {
+                        let _ = store.attach_citations(session, &citations);
+                    }
+                    Ok::<_, anyhow::Error>(reply)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                // 结果回到**发起提问的那个会话**，哪怕用户已经切了页签。
+                if let Some(chat) = this.chat_tabs.get_mut(&asked_in) {
+                    chat.asking = false;
+                }
+                match result {
+                    Ok(reply) => {
+                        this.status = if reply.cited.is_empty() {
+                            "已回答（未引用来源）".into()
+                        } else {
+                            format!(
+                                "已回答 · 引用 {} 处来源（检索到 {} 条）",
+                                reply.cited.len(),
+                                reply.used_all_sources
+                            )
+                        };
+                        // 对话与轨迹都从库里读（循环逐条写完，内存不留第二份）。
+                        this.reload_chat(&asked_in);
+                        this.reload_chat_sessions();
+                    }
+                    Err(e) => {
+                        // 提问已经入库了（跑之前就写），所以这里不是"撤回"，
+                        // 而是按库重画：你会看到问题、看不到回答——这就是发生的事。
+                        this.reload_chat(&asked_in);
+                        this.record_failure("Agent 对话", e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        });
+        if let Some(chat) = self.chat_tabs.get_mut(&session_id) {
+            chat.task = Some(task);
+        }
+
+        // 流式期间的重绘：每 60ms 摸一次 segments（只读内存），答完就自己退出。
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_spawn(async {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                })
+                .await;
+                let still_asking = this
+                    .update(cx, |this, cx| {
+                        let asking = this.chat().is_some_and(|c| c.asking);
+                        if asking {
+                            cx.notify();
+                        }
+                        asking
+                    })
+                    .unwrap_or(false);
+                if !still_asking {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Start a study session on the open plan.
+    pub(in crate::app) fn start_session(&mut self, cx: &mut Context<Self>) {
+        self.start_session_on(None, cx);
+    }
+
+    /// Start a session focused on one task, or on the plan as a whole.
+    ///
+    /// The task id is the difference between「我学了半小时」和「我推进了这一步」：
+    /// 历史里能看出时间是花在哪个任务上的。
+    pub(in crate::app) fn start_session_on(
+        &mut self,
+        task_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
+            return;
+        };
+        if self.active_session.is_some() {
+            self.status = "已经有一个进行中的会话，先结束它".into();
+            cx.notify();
+            return;
+        }
+        match self
+            .material
+            .store()
+            .start_session(&plan_id, task_id.as_deref())
+        {
+            Ok(session) => {
+                self.status = format!("学习会话已开始（{}）", session.id);
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("开始会话失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Close the running session on the open plan.
+    pub(in crate::app) fn end_active_session(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.open_plan else { return };
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        match self.material.store().end_session(&session_id, None, None) {
+            Ok(()) => {
+                self.status = "学习会话已结束".into();
+                self.reload_plan_detail(ix, cx);
+            }
+            Err(e) => self.status = format!("结束会话失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// Conversation view. Answers show citation chips that jump to the source.    /// Conversation view. Answers show citation chips that jump to the source.
+    pub(in crate::app) fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        // 没有激活对话时给一句「点左边新建」，而不是 panic 或空白。
+        let Some(chat) = self.chat() else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("还没有对话"),
+                )
+                .child(
+                    Button::new("chat-empty-new")
+                        .small()
+                        .label("＋ 新建对话")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
+                )
+                .into_any_element();
+        };
+        let input = chat.input.clone();
+        let messages = chat.messages.clone();
+        let asking = chat.asking;
+        let pane = chat.pane;
+
+        // 流式块：只在等回答时出现（数据在内存里，库里只有已完成的"条"）。
+        let math_color = color_hex(theme.foreground);
+        let live_key = format!("live-{}", self.active_chat.clone().unwrap_or_default());
+        let live_view = asking
+            .then(|| chat.live.clone())
+            .flatten()
+            .map(|slot| self.live_block(&live_key, &slot, &theme, &math_color));
+
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(self.chat_header_title()),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_color(theme.muted_foreground)
+                            .child(self.llm_fast.describe()),
+                    )
+                    // 切换视图：对话 / 上下文。上下文视图里**不显示对话**。
+                    .child(
+                        Button::new("chat-pane-conversation")
+                            .xsmall()
+                            .outline()
+                            .label(ChatPane::Conversation.label())
+                            .when(pane == ChatPane::Conversation, |b| b.primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Conversation;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("chat-pane-context")
+                            .xsmall()
+                            .outline()
+                            .label(ChatPane::Context.label())
+                            .when(pane == ChatPane::Context, |b| b.primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Context;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(pane == ChatPane::Conversation, |this| {
+                this.child(
+                    v_flex()
+                        .id("chat-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .p_3()
+                        .gap_3()
+                        .children(messages.iter().map(|turn| {
+                            let is_user = turn.role == "user";
+                            let turn_id = turn.id.clone();
+                            let session_for_fork = self.active_chat.clone();
+                            let thinking_open = self.chat_process_open.contains(&turn.id);
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(if is_user { "你" } else { "Agent" }),
+                                        )
+                                        // 分叉的粒度是**一整轮**（提问 + 思考 + 工具 + 回答）：
+                                        // 单条分出去会毁掉 tool 配对。入口挂在提问那一行。
+                                        // 分叉不动原对话，所以不像删除那样要二次确认。
+                                        .when(!asking && is_user && !turn.id.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "fork-round-{turn_id}"
+                                                    )))
+                                                    .ml_auto()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .text_color(theme.text_muted())
+                                                    .hover(|style| style.bg(theme.surface_hover()))
+                                                    .child("从这里分叉")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            let Some(session) =
+                                                                session_for_fork.clone()
+                                                            else {
+                                                                return;
+                                                            };
+                                                            this.fork_chat_at(
+                                                                &session,
+                                                                Some(&turn_id),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                // 这一轮的过程（思考 + 工具）：一轮只占一块，
+                                // 默认收起，点标题展开（D3/D7）。
+                                .when(!turn.process.is_empty(), |this| {
+                                    let key = turn.id.clone();
+                                    let body_key = format!("process-body-{key}");
+                                    let (thoughts, tools) = process_counts(&turn.process);
+                                    let mut block = v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("process-{key}")))
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .cursor_pointer()
+                                                .text_color(theme.text_muted())
+                                                .hover(|style| style.bg(theme.surface_hover()))
+                                                .child(format!(
+                                                    "{} 过程 · {thoughts} 段思考 · {tools} 次工具",
+                                                    if thinking_open { "▾" } else { "▸" }
+                                                ))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_process(&key, cx);
+                                                })),
+                                        );
+                                    if thinking_open {
+                                        block = block.child(
+                                            div()
+                                                .id(SharedString::from(body_key))
+                                                .px_2()
+                                                .pb_2()
+                                                .max_h(px(320.))
+                                                .overflow_y_scroll()
+                                                // gpui 的滚动监听从 `should_handle_scroll`（纯命中测试）
+                                                // 派发：指针同时落在过程块和对话列表里，两个监听器
+                                                // 都会滚。这里在 Bubble 阶段截断，让外层收不到——
+                                                // 同一个元素的滚动监听先于这个 handler 注册，
+                                                // 所以自己已经滚过了（见 gpui-pre div.rs:390 / :2640）。
+                                                .on_scroll(|_, _, cx| cx.stop_propagation())
+                                                .child(self.process_steps_view(
+                                                    &format!("turn-{}", turn.id),
+                                                    &turn.process,
+                                                    &theme,
+                                                    &math_color,
+                                                    true,
+                                                )),
+                                        );
+                                    }
+                                    this.child(block)
+                                })
+                                // 被取消的轮次只有过程、没有正文：不画空气泡。
+                                .when(!turn.content.trim().is_empty(), |this| {
+                                    let key = format!(
+                                        "turn-{}-{}",
+                                        turn.role,
+                                        if turn.id.is_empty() {
+                                            "pending"
+                                        } else {
+                                            turn.id.as_str()
+                                        }
+                                    );
+                                    let (markdown, images) =
+                                        self.chat_markdown(&key, &turn.content, true, &math_color);
+                                    this.child(
+                                        div()
+                                            .w_full()
+                                            .p_2()
+                                            .rounded(px(6.))
+                                            .bg(if is_user {
+                                                theme.muted
+                                            } else {
+                                                theme.background
+                                            })
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_sm()
+                                            .child(chat_markdown_element(
+                                                format!("md-{key}"),
+                                                markdown,
+                                                images,
+                                            )),
+                                    )
+                                })
+                                .when(!turn.citations.is_empty(), |this| {
+                                    this.child(h_flex().flex_wrap().gap_1().children(
+                                        turn.citations.iter().enumerate().map(|(ci, source)| {
+                                            let label = match source.kind {
+                                                SourceKind::MaterialPage => {
+                                                    // 引用的标题与页码来自 CiteMaterial 的结果：
+                                                    // 「材料 p.N」会把不同材料混成一个。
+                                                    format!("[{}] {}", source.index, source.title)
+                                                }
+                                                SourceKind::WikiConcept => format!(
+                                                    "[{}] Wiki · {}",
+                                                    source.index, source.title
+                                                ),
+                                                SourceKind::LearnerState => {
+                                                    format!("[{}] 学习者档案", source.index)
+                                                }
+                                                SourceKind::LearningContext => {
+                                                    format!("[{}] 学习计划", source.index)
+                                                }
+                                            };
+                                            let material_id = source.material_id.clone();
+                                            let page = source.page;
+                                            let concept_id = source.concept_id.clone();
+                                            // 引用的精确位置在 `span.rects` 里（页面 pt、
+                                            // 原点左上），渲染期直接拿来画——不查库、不再算几何。
+                                            let citation_rects = source
+                                                .span
+                                                .as_ref()
+                                                .map(|span| span.rects.clone())
+                                                .filter(|rects| !rects.is_empty());
+                                            div()
+                                                .id(format!("cite-{}-{}", turn.content.len(), ci))
+                                                .text_xs()
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .bg(theme.muted)
+                                                .cursor_pointer()
+                                                .child(label)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        if let (Some(mid), Some(page)) =
+                                                            (&material_id, page)
+                                                        {
+                                                            this.hit_highlight =
+                                                                citation_rects.as_ref().map(
+                                                                    |rects| HitHighlight {
+                                                                        material_id: mid.clone(),
+                                                                        page,
+                                                                        rects: rects.clone(),
+                                                                    },
+                                                                );
+                                                            this.open_evidence(mid, page, cx);
+                                                        } else if let Some(cid) = &concept_id
+                                                            && let Ok(Some(concept)) =
+                                                                this.knowledge.get_concept(cid)
+                                                        {
+                                                            this.status = format!(
+                                                                "回答引用了 Wiki 概念「{}」",
+                                                                concept.title
+                                                            );
+                                                            if let Some(ix) =
+                                                                this.rows.iter().position(|r| {
+                                                                    r.concept.id == concept.id
+                                                                })
+                                                            {
+                                                                this.open_concept(ix, window, cx);
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
+                                        }),
+                                    ))
+                                })
+                        }))
+                        .when_some(live_view, |this, block| this.child(block))
+                        .when(messages.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .p_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        "还没有对话。在下方提问，Agent 会结合当前页、\
+                                         Wiki 概念与你的学习档案回答；引用材料原文时会记下页码与原文位置。",
+                                    ),
+                            )
+                        })
+                        .when(asking, |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("正在思考…"),
+                            )
+                        }),
+                )
+            })
+            .when(pane == ChatPane::Conversation, |this| {
+                this.child(
+                    h_flex()
+                        .p_2()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(div().flex_1().child(Input::new(&input).small()))
+                        .child(if asking {
+                            // 流式期间给它一个出口：停止 = 取消令牌，循环会把
+                            // 已收到的内容落库，然后正常收尾。
+                            Button::new("chat-stop")
+                                .small()
+                                .outline()
+                                .label("停止")
+                                .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
+                                .into_any_element()
+                        } else {
+                            Button::new("send")
+                                .small()
+                                .label("发送")
+                                .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
+                                .into_any_element()
+                        }),
+                )
+            })
+            .when(pane == ChatPane::Context, |this| {
+                this.child(self.chat_context_view(&theme, cx))
+            })
+            .into_any_element()
+    }
+
+    /// 上下文视图：**一条 message 一块**，全部从库里读，默认收起只露一行。
+    ///
+    /// 不做"按轮分组"：模型交换的是 message，不是"轮"；`request` 行是请求日志
+    /// （每次带整段历史），列出来就是成片重复（见 `ContextEntry`）。
+    pub(in crate::app) fn chat_context_view(
+        &self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(session_id) = self.active_chat.clone() else {
+            return div().into_any_element();
+        };
+        let math_color = color_hex(theme.foreground);
+        let entries = context_entries(&self.session_messages(&session_id));
+        if entries.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("这个对话还没有消息"),
+                )
+                .child(div().text_xs().text_color(theme.text_muted()).child(
+                    "你问的、Agent 答的、工具返回的都会逐条列在这里，\
+                     发出第一条提问之后就能回放。",
+                ))
+                .into_any_element();
+        }
+
+        let open = self
+            .chat()
+            .map(|chat| chat.context_open.clone())
+            .unwrap_or_default();
+
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .gap_2()
+            .p_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} 条消息 · 点一行展开", entries.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("chat-context-back")
+                            .xsmall()
+                            .outline()
+                            .label("回到对话")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(chat) = this.chat_mut() {
+                                    chat.pane = ChatPane::Conversation;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("chat-context-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .children(entries.iter().map(|entry| {
+                                let is_open = open.contains(&entry.key);
+                                let key = entry.key.clone();
+                                let (markdown, images) = self.chat_markdown(
+                                    &format!("ctx-{}", entry.key),
+                                    &entry.body,
+                                    entry.with_math,
+                                    &math_color,
+                                );
+                                let mut block = v_flex()
+                                    .w_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            // `on_click` 挂在 stateful 元素上，先给 id。
+                                            .id(SharedString::from(format!(
+                                                "ctx-row-{}",
+                                                entry.key
+                                            )))
+                                            .w_full()
+                                            .gap_2()
+                                            .items_center()
+                                            .px_2()
+                                            .py_1()
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(theme.surface_hover()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted())
+                                                    .child(if is_open { "▾" } else { "▸" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(theme.foreground)
+                                                    .child(entry.label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(entry.preview.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted())
+                                                    .child(entry.at.clone()),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_context(&key, cx);
+                                            })),
+                                    );
+                                if is_open {
+                                    block = block.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ctx-body-{}",
+                                                entry.key
+                                            )))
+                                            .px_2()
+                                            .pb_2()
+                                            .max_h(px(480.))
+                                            .overflow_y_scroll()
+                                            .child(chat_markdown_element(
+                                                format!("ctx-md-{}", entry.key),
+                                                markdown,
+                                                images,
+                                            )),
+                                    );
+                                }
+                                block.into_any_element()
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 正在流式输出的那一块：文本 + 思考（折叠成字数）+ 已排队的工具调用。
+    ///
+    /// 数据来自循环的 `segments`（只读内存，不查库）；50ms 刷一次由 `ask` 启动的
+    /// 后台任务驱动，所以这里只管把当下这一刻画出来。
+    pub(in crate::app) fn live_block(
+        &self,
+        key: &str,
+        slot: &std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>,
+        theme: &gpui_kit::component::Theme,
+        math_color: &str,
+    ) -> AnyElement {
+        let Some(handles) = slot.lock().ok().and_then(|guard| guard.clone()) else {
+            return div().into_any_element();
+        };
+        let segments = handles
+            .segments
+            .lock()
+            .map(|segs| segs.clone())
+            .unwrap_or_default();
+        let blocks = live_blocks(&segments);
+
+        let mut block = v_flex().w_full().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Agent"),
+        );
+        if blocks.is_empty() {
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("正在等待模型输出…"),
+            );
+        }
+        for (ix, live) in blocks.into_iter().enumerate() {
+            block = block.child(match live {
+                LiveBlock::Process { steps, collapsed } => {
+                    // 流式期间**只留一行状态**（D3/D4）：还在长的思考与工具行
+                    // 都不铺开——半截 markdown 既晃眼又难看。落地后点开才有全文。
+                    let title = process_title(&steps, collapsed);
+                    v_flex()
+                        .w_full()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(if collapsed {
+                                    format!("▸ {title}")
+                                } else {
+                                    format!("▾ {title}")
+                                }),
+                        )
+                        .into_any_element()
+                }
+                LiveBlock::Text(text) => {
+                    let (markdown, images) =
+                        self.chat_markdown(&format!("{key}-text-{ix}"), &text, false, math_color);
+                    div()
+                        .w_full()
+                        .p_2()
+                        .rounded(px(6.))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .child(chat_markdown_element(
+                            format!("live-text-md-{ix}"),
+                            markdown,
+                            images,
+                        ))
+                        .into_any_element()
+                }
+            });
+        }
+        block.into_any_element()
+    }
+
+    /// 过程块的正文：按顺序列思考段与工具行。
+    ///
+    /// 流式与落地共用这一个：区别只在 `with_math`（流式不跑公式子进程）。
+    pub(in crate::app) fn process_steps_view(
+        &self,
+        key: &str,
+        steps: &[ProcessStep],
+        theme: &gpui_kit::component::Theme,
+        math_color: &str,
+        with_math: bool,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_1()
+            .children(steps.iter().enumerate().map(|(ix, step)| match step {
+                ProcessStep::Thinking(text) => {
+                    // 思考当纯文本（D7）：围栏挡住 markdown 语法与公式子进程。
+                    let _ = with_math;
+                    let (markdown, images) = self.chat_markdown(
+                        &format!("{key}-think-{ix}"),
+                        &fenced_markdown(text),
+                        false,
+                        math_color,
+                    );
+                    div()
+                        .id(SharedString::from(format!("step-think-{key}-{ix}")))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(chat_markdown_element(
+                            format!("step-md-{key}-{ix}"),
+                            markdown,
+                            images,
+                        ))
+                        .into_any_element()
+                }
+                ProcessStep::Tool {
+                    name,
+                    summary,
+                    status,
+                } => {
+                    let mut line = name.clone();
+                    if !summary.is_empty() {
+                        line.push_str(" · ");
+                        line.push_str(summary);
+                    }
+                    if let Some(status) = status {
+                        line.push_str(" · ");
+                        line.push_str(status);
+                    }
+                    div()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .child(line)
+                        .into_any_element()
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn list_block(
+        &self,
+        items: Vec<String>,
+        empty: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        v_flex()
+            .gap_1()
+            .when(items.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(empty),
+                )
+            })
+            .children(items.into_iter().map(|item| {
+                div()
+                    .text_sm()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.))
+                    .bg(theme.background)
+                    .child(item)
+            }))
+    }
+}
