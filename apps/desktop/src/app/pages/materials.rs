@@ -19,23 +19,6 @@ pub(in crate::app) fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let current = view.current_material.and_then(|ix| view.materials.get(ix));
-    let title = current
-        .map(|m| m.material.title.clone())
-        .unwrap_or_else(|| "未选择材料".to_string());
-    let pages = current.map(|m| m.pages).unwrap_or(0);
-    // 网页快照没有「页」：判定交给 material_type，不靠 pages == 0 去猜
-    // （解析失败的 PDF 也是 0 页，两件事不能混）。
-    let is_snapshot = current
-        .map(|m| m.material.material_type == "web_snapshot")
-        .unwrap_or(false);
-    let blocks = current.map(|m| m.blocks).unwrap_or(0);
-
-    let outline = if view.reader_outline {
-        Some(outline_panel(view, cx))
-    } else {
-        None
-    };
     let side = match view.material_panel {
         MaterialPanel::None => None,
         MaterialPanel::Detail => Some(detail_panel(view, cx)),
@@ -46,7 +29,7 @@ pub(in crate::app) fn render(
         .size_full()
         .child(
             div()
-                .w(px(264.))
+                .w(px(240.))
                 .h_full()
                 .flex_none()
                 .child(view.materials_pane(cx)),
@@ -56,31 +39,49 @@ pub(in crate::app) fn render(
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
-                .child(toolbar(
-                    view,
-                    &title,
-                    pages,
-                    is_snapshot,
-                    blocks,
-                    &theme,
-                    cx,
-                ))
-                .child(view.material_search_bar(cx))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .when_some(outline, |this, panel| this.child(panel))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h_full()
-                                .child(view.material_view(cx)),
-                        )
-                        .when_some(side, |this, panel| this.child(panel)),
-                ),
+                .child(library_header(view, &theme))
+                .child(view.library_grid(cx)),
         )
+        .when_some(side, |this, panel| this.child(panel))
+        .into_any_element()
+}
+
+/// 库页顶部：当前在哪个分组、几份材料、怎么进阅读窗口。
+fn library_header(view: &WorkspaceView, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let scope = match &view.material_filter {
+        crate::app::MaterialFilter::All => "全部材料".to_string(),
+        crate::app::MaterialFilter::Unfiled => "未分组".to_string(),
+        crate::app::MaterialFilter::Folder(id) => view
+            .material_folders
+            .iter()
+            .find(|f| &f.id == id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "分组已删除".to_string()),
+    };
+    let count = view.visible_material_count();
+    h_flex()
+        .w_full()
+        .min_h(px(36.))
+        .flex_none()
+        .px_3()
+        .py_1()
+        .gap_3()
+        .items_center()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .child(format!("{scope} · {count} 份")),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("单击选中看详情，双击在阅读窗口打开"),
+        )
+        .child(div().flex_1())
         .into_any_element()
 }
 

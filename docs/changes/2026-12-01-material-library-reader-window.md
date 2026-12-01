@@ -368,3 +368,22 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 
 **未做（本步之后继续）**：主窗口材料页仍是「库栏 + 阅读器」，P2-2 才把它换成
 「树 + 封面墙 + 详情」；进度落库、共享会话、右键操作栏仍未开始。
+
+### P2-2 主窗口材料页改成库页（2026-12-01）
+
+- `pages::materials::render` 现在是「树 + 封面墙 + 详情」：左栏只剩导入与分组树
+  （材料列表挪走了），中间是封面墙卡片（缩略图 / 标题 / 页数或读到第几页），
+  右侧详情/知识上下文按 `MaterialPanel` 开关。
+- `library_grid`：单击选中看详情，双击进阅读窗口；卡片宽 104pt，封面高按真实比例
+  （`cover_height_for_width`），没有封面给占位块。
+- **阅读不再进主窗口**：`open_material` / `open_material_at` 都改道阅读窗口；
+  证据与命中跳转因此落在阅读窗口的对应页上。修了一处真实的 off-by-one：
+  `open_material_at` 的入参是 1-based 页码，要减一才是 `page_index`。
+- 阅读窗口内部跳转（`jump_to_hit` → `open_evidence` → `open_material_at`）不再嵌套开新窗口：
+  `open_in_reader_window` 在 `ViewChrome::Reader` 下走就地开页签 `open_material_tab_at`。
+- 测试更新（行为契约随之改，不是放宽断言）：
+  `jumping_to_a_hit_switches_to_the_materials_book` 改到阅读窗口里搜/跳/断言，
+  并改成在同一帧断言"请求的加载区间"（加载完成后 `reader_loading_range` 会被清空）；
+  `evidence_in_a_proposal_opens_the_material_page` 改成断言阅读窗口打开了那份材料；
+  新增 `the_main_window_library_does_not_grow_reader_tabs`。
+  `cargo test -p ueberneon-desktop` 196 条全绿。

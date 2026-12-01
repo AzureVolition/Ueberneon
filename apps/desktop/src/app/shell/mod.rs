@@ -226,12 +226,21 @@ impl WorkspaceView {
     }
 
     /// 打开材料并定位到指定页。证据引用必须跳到它指向的页，而不是标签记住的页。
+    /// 打开材料并定位到指定页。
+    ///
+    /// 证据跳转落在**阅读窗口**的对应页上：主窗口不再渲染正文。
     pub(crate) fn open_material_at(
         &mut self,
         material_id: &str,
         page: u32,
         cx: &mut Context<Self>,
     ) {
+        // `page` 是 1-based（证据页码），阅读器的 `page_index` 是 0-based。
+        self.open_in_reader_window(material_id, Some(page.saturating_sub(1)), cx);
+    }
+
+    /// 就地开/切一个材料页签并落到指定页（1-based）。阅读窗口内部跳转用它。
+    fn open_material_tab_at(&mut self, material_id: &str, page: u32, cx: &mut Context<Self>) {
         let Some(mat_ix) = self
             .materials
             .iter()
@@ -500,7 +509,7 @@ impl WorkspaceView {
         &mut self,
         material_id: &str,
         title: &str,
-        page: u32,
+        page: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -508,6 +517,10 @@ impl WorkspaceView {
             matches!(&t.kind, super::TabKind::Material { material_id: Some(id) } if id == material_id)
         }) {
             self.activate_tab(ix, window, cx);
+            // 证据跳转要落在它指向的那一页，而不是标签记住的页。
+            if let Some(page) = page {
+                self.jump_to_page(page, cx);
+            }
             return;
         }
         let mut tab = super::DocTab::new(
@@ -516,7 +529,7 @@ impl WorkspaceView {
             },
             title.to_string(),
         );
-        tab.page_index = page;
+        tab.page_index = page.unwrap_or(0);
         self.open_tab(tab, window, cx);
     }
 
@@ -605,7 +618,7 @@ impl WorkspaceView {
     pub(crate) fn open_in_reader_window(
         &mut self,
         material_id: &str,
-        window: &mut Window,
+        page: Option<u32>,
         cx: &mut Context<Self>,
     ) {
         let Some(row) = self
@@ -616,17 +629,25 @@ impl WorkspaceView {
             return;
         };
         let title = row.material.title.clone();
-        let page = self
-            .reading_positions
-            .get(material_id)
-            .copied()
+
+        // 已经在阅读窗口里：就地开页签，别再开一个窗口（证据跳转走的就是这条）。
+        if self.chrome == super::ViewChrome::Reader {
+            let target = page
+                .or_else(|| self.reading_positions.get(material_id).copied())
+                .unwrap_or(0);
+            self.open_material_tab_at(material_id, target + 1, cx);
+            return;
+        }
+
+        let page = page
+            .or_else(|| self.reading_positions.get(material_id).copied())
             .unwrap_or(0);
         let id = material_id.to_string();
 
         if let Some(handle) = self.reader_window {
             if handle
                 .update(cx, |view, window, cx| {
-                    view.open_reader_tab(&id, &title, page, window, cx);
+                    view.open_reader_tab(&id, &title, Some(page), window, cx);
                     window.activate_window();
                 })
                 .is_ok()
@@ -659,7 +680,7 @@ impl WorkspaceView {
                 view
             });
             view.update(cx, |view, cx| {
-                view.open_reader_tab(&id, &title_in, page, window, cx);
+                view.open_reader_tab(&id, &title_in, Some(page), window, cx);
             });
             view
         });
@@ -673,7 +694,29 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(crate) fn open_material(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// 打开一份材料。**阅读在主窗口之外**：这里只把它送进阅读窗口。
+    ///
+    /// 主窗口的材料页是材料库（树 + 封面墙 + 详情），不渲染正文。
+    pub(crate) fn open_material(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        let id = row.material.id.clone();
+        self.open_in_reader_window(&id, None, cx);
+    }
+
+    #[allow(dead_code)]
+    fn open_material_tab_in_place(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.materials.get(ix) else {
             return;
         };

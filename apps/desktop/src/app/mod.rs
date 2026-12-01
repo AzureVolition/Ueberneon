@@ -4448,8 +4448,9 @@ impl WorkspaceView {
 
     /// Jump to the material page backing a proposed relation.
     fn open_evidence(&mut self, material_id: &str, page: u32, cx: &mut Context<Self>) {
+        // 阅读在主窗口之外：这里只负责把阅读窗口带到那一页。
         self.open_material_at(material_id, page, cx);
-        if self.current_material.is_some() {
+        if self.reader_window.is_some() || self.chrome == ViewChrome::Reader {
             self.status = format!("跳转到第 {page} 页");
         }
         cx.notify();
@@ -5371,24 +5372,25 @@ impl WorkspaceView {
             )
     }
 
-    fn materials_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let tree_rows = folder_rows(
-            &self.material_folders,
-            &self.material_folder_items,
-            &self.collapsed_folders,
-        );
-        let unfiled = self
-            .materials
+    /// 当前过滤条件下有几份材料（标题栏用）。
+    fn visible_material_count(&self) -> usize {
+        self.materials
             .iter()
             .filter(|row| {
-                self.material_folder_items
-                    .get(&row.material.id)
-                    .and_then(|f| f.clone())
-                    .is_none()
+                material_passes_filter(
+                    &self.material_filter,
+                    &row.material.id,
+                    &self.material_folders,
+                    &self.material_folder_items,
+                )
             })
-            .count();
-        let visible: Vec<(usize, String, String, u32, i64, Option<CoverThumb>, u32)> = self
+            .count()
+    }
+
+    /// 封面墙：库页的主区域。单击选中看详情，双击进阅读窗口。
+    fn library_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let cards: Vec<(usize, String, String, u32, i64, Option<CoverThumb>, u32)> = self
             .materials
             .iter()
             .enumerate()
@@ -5418,8 +5420,114 @@ impl WorkspaceView {
                 )
             })
             .collect();
-        let visible_empty = visible.is_empty();
+        let empty = cards.is_empty();
 
+        let mut grid = h_flex()
+            .id("library-grid")
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .items_start()
+            .content_start()
+            .flex_wrap()
+            .gap_3()
+            .p_3()
+            .overflow_y_scroll();
+
+        for (ix, material_id, title, pages, blocks, cover, read_to) in cards {
+            let selected = self.current_material == Some(ix);
+            let card_w = 104.0;
+            let cover_h = cover
+                .as_ref()
+                .map(|c| (card_w * c.height_for_width).clamp(104.0, 168.0))
+                .unwrap_or(140.0);
+            let progress = if pages > 0 && read_to > 0 {
+                format!("读到 {}/{} 页", (read_to + 1).min(pages), pages)
+            } else if pages > 0 {
+                format!("{pages} 页 · {blocks} 块")
+            } else {
+                format!("{blocks} 段")
+            };
+            grid = grid.child(
+                v_flex()
+                    .id(("card", ix))
+                    .w(px(card_w))
+                    .gap_1()
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
+                            this.current_material = Some(ix);
+                            if event.click_count() >= 2 {
+                                this.open_in_reader_window(&material_id, None, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(card_w))
+                            .h(px(cover_h))
+                            .rounded(px(3.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(if selected { theme.accent } else { theme.border })
+                            .bg(theme.muted)
+                            .children(cover.map(|c| {
+                                img(c.image).w(px(card_w)).h(px(cover_h)).into_any_element()
+                            })),
+                    )
+                    .child(div().text_xs().child(title))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(progress),
+                    ),
+            );
+        }
+
+        if empty {
+            grid = grid.child(
+                div()
+                    .p_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.materials.is_empty() {
+                        "还没有材料。左上角「选择文件…」导入一份 PDF。"
+                    } else {
+                        "这个分组里还没有材料。把材料拖到左侧分组上。"
+                    }),
+            );
+        }
+        grid
+    }
+
+    /// 打开「新建分组」的输入行（分组标题栏那一行按钮也走这里）。
+    fn start_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_renaming = None;
+        self.folder_input_open = true;
+        self.folder_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn materials_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let tree_rows = folder_rows(
+            &self.material_folders,
+            &self.material_folder_items,
+            &self.collapsed_folders,
+        );
+        let unfiled = self
+            .materials
+            .iter()
+            .filter(|row| {
+                self.material_folder_items
+                    .get(&row.material.id)
+                    .and_then(|f| f.clone())
+                    .is_none()
+            })
+            .count();
         let mut tree = v_flex()
             .px_2()
             .py_1()
@@ -5442,11 +5550,7 @@ impl WorkspaceView {
                         .outline()
                         .label("+ 分组")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.folder_renaming = None;
-                            this.folder_input_open = true;
-                            this.folder_input
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
+                            this.start_new_folder(window, cx);
                         })),
                 ),
         );
@@ -5672,106 +5776,6 @@ impl WorkspaceView {
                     ),
             )
             .child(tree)
-            .child(
-                v_flex()
-                    .id("material-list")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .py_1()
-                    .children(visible.into_iter().map(
-                        |(ix, material_id, title, pages, blocks, cover, read_to)| {
-                            let selected = self.current_material == Some(ix);
-                            let cover_w = 40.0;
-                            let cover_h = cover
-                                .as_ref()
-                                .map(|c| (cover_w * c.height_for_width).clamp(40.0, 66.0))
-                                .unwrap_or(52.0);
-                            let progress = if pages > 0 && read_to > 0 {
-                                format!("读到 {}/{} 页", (read_to + 1).min(pages), pages)
-                            } else {
-                                format!("{pages} 页 · {blocks} 块")
-                            };
-                            h_flex()
-                                .id(("material", ix))
-                                .w_full()
-                                .px_3()
-                                .py_1()
-                                .gap_2()
-                                .items_start()
-                                .text_sm()
-                                .cursor_pointer()
-                                .when(selected, |this| this.bg(theme.muted))
-                                .hover(|this| this.bg(theme.surface_hover()))
-                                .on_drag(
-                                    MaterialDrag(material_id.clone()),
-                                    move |drag, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.new(|_| MaterialDragPreview(drag.0.clone()))
-                                    },
-                                )
-                                .child(
-                                    div()
-                                        .w(px(cover_w))
-                                        .h(px(cover_h))
-                                        .flex_none()
-                                        .rounded(px(2.))
-                                        .overflow_hidden()
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.muted)
-                                        .children(cover.map(|c| {
-                                            img(c.image)
-                                                .w(px(cover_w))
-                                                .h(px(cover_h))
-                                                .into_any_element()
-                                        })),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .child(div().child(title))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(progress),
-                                        ),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, window, cx| {
-                                        // 单击 = 选中看详情；双击 = 进阅读窗口。
-                                        // 阅读不再填进主窗口，那边是库。
-                                        this.current_material = Some(ix);
-                                        if event.click_count() >= 2 {
-                                            this.open_in_reader_window(&material_id, window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                        },
-                    ))
-                    .when(self.materials.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("还没有材料。导入一份 PDF 就能开始阅读。"),
-                        )
-                    })
-                    .when(visible_empty && !self.materials.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("这个分组里还没有材料。把材料拖进来。"),
-                        )
-                    }),
-            )
     }
 
     /// Markdown source actually shown in `PageMode::Read`.
@@ -9528,6 +9532,34 @@ mod ui_tests {
         }
     }
 
+    /// 主窗口的材料页是「库」：打开材料只送去阅读窗口，不在这里加阅读标签。
+    #[test]
+    fn the_main_window_library_does_not_grow_reader_tabs() {
+        let (mut cx, handle, dir) = ui("library-page");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                let before = view.tabs.len();
+                view.open_material(0, window, cx);
+                assert!(
+                    view.reader_window.is_some(),
+                    "阅读要进阅读窗口，不是填进主窗口"
+                );
+                assert_eq!(view.tabs.len(), before, "主窗口不该多出材料页签");
+                assert_eq!(view.page, WorkspacePage::Materials);
+                assert!(view.materials[0].pages > 0, "封面墙要按真实页数画进度");
+            })
+            .unwrap();
+        // 主窗口画一帧：库页（树 + 封面墙 + 详情）不该 panic。
+        paint(handle, &mut cx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 阅读窗口是单例：第二次打开只是加页签，不会开出第二个窗口。
     #[test]
     fn the_reader_window_is_a_singleton_with_material_tabs_only() {
@@ -9541,7 +9573,7 @@ mod ui_tests {
         let (first_id, first_window) = handle
             .update(&mut cx, |view, window, cx| {
                 let id = view.materials[0].material.id.clone();
-                view.open_in_reader_window(&id, window, cx);
+                view.open_in_reader_window(&id, None, cx);
                 let handle = view.reader_window.expect("阅读窗口要开起来");
                 (id, handle.window_id())
             })
@@ -9550,7 +9582,7 @@ mod ui_tests {
         // 再打开一次：句柄不变，页签不重复。
         let second_window = handle
             .update(&mut cx, |view, window, cx| {
-                view.open_in_reader_window(&first_id, window, cx);
+                view.open_in_reader_window(&first_id, None, cx);
                 view.reader_window.expect("窗口仍在").window_id()
             })
             .unwrap();
@@ -12850,9 +12882,10 @@ mod ui_tests {
     #[test]
     fn jumping_to_a_hit_switches_to_the_materials_book() {
         let (mut cx, handle, dir) = ui("jump");
+        let mut reader_handle: Option<gpui::WindowHandle<WorkspaceView>> = None;
 
         handle
-            .update(&mut cx, |view, _window, cx| {
+            .update(&mut cx, |view, window, cx| {
                 let store = view.material.store_arc();
                 let (a, _) = store
                     .create_material(
@@ -12900,36 +12933,38 @@ mod ui_tests {
                 let a_ix = index_of(view, &a.id);
                 let b_ix = index_of(view, &b.id);
 
-                // Reading book A, where the search box is.
-                view.current_material = Some(a_ix);
-
-                // The hit belongs to book B.
-                view.hits = view.material.search_hits_in(&b.id, "特征值", 10).unwrap();
-                assert_eq!(view.hits.len(), 1);
-                assert_eq!(view.hits[0].page, Some(7));
-
-                view.jump_to_hit(0, cx);
-
-                assert_eq!(
-                    view.current_material,
-                    Some(b_ix),
-                    "the jump must switch to the hit's material"
-                );
-                assert!(
-                    view.reader_loading_range
-                        .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
-                    "跳转必须把第 7 页（索引 6）装进加载范围，实际 {:?}",
-                    view.reader_loading_range
-                );
-                assert_eq!(view.active_hit, Some(0));
-                assert_eq!(
-                    view.materials[b_ix].material.id, b.id,
-                    "sanity: we are on book B"
-                );
+                // 搜索框、命中列表与跳转都在阅读窗口里：先在第一本上打开它。
+                view.open_material(a_ix, window, cx);
+                let reader = view.reader_window.expect("阅读窗口要开起来");
+                reader
+                    .update(cx, |rv, _window, cx| {
+                        // 命中属于第二本。
+                        rv.hits = rv.material.search_hits_in(&b.id, "特征值", 10).unwrap();
+                        assert_eq!(rv.hits.len(), 1);
+                        assert_eq!(rv.hits[0].page, Some(7));
+                        rv.jump_to_hit(0, cx);
+                        assert_eq!(
+                            rv.current_material,
+                            Some(b_ix),
+                            "the jump must switch to the hit's material"
+                        );
+                        assert_eq!(rv.active_hit, Some(0));
+                        // 加载是异步的：这里查的是"请求了什么"，不是"渲染完了什么"。
+                        // 完成后 `reader_loading_range` 会被清空，所以必须在同一帧里断言。
+                        assert!(
+                            rv.reader_loading_range
+                                .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
+                            "跳转必须请求包含第 7 页（索引 6）的区间，实际 {:?}",
+                            rv.reader_loading_range
+                        );
+                    })
+                    .unwrap();
+                reader_handle = Some(reader);
             })
             .unwrap();
 
         cx.run_until_parked();
+        assert!(reader_handle.is_some(), "阅读窗口要一直开着");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13518,9 +13553,19 @@ mod ui_tests {
                 // 只能验证「跳进去了、页码被夹在有效范围内」；页码从 1 起换算
                 // 成从 0 起的索引由 `open_material_at` 负责。
                 view.open_evidence(&material_id, 1, cx);
-                assert_eq!(view.page, WorkspacePage::Materials);
-                assert_eq!(view.current_material, Some(0));
-                assert_eq!(view.page_index, 0);
+                // 阅读在主窗口之外：证据跳转落在阅读窗口的第一页。
+                let reader = view.reader_window.expect("证据跳转要在阅读窗口打开材料");
+                reader
+                    .update(cx, |rv, _window, _cx| {
+                        assert_eq!(
+                            rv.materials
+                                .get(rv.current_material.expect("要选中那份材料"))
+                                .map(|m| m.material.id.clone()),
+                            Some(material_id.clone())
+                        );
+                        assert_eq!(rv.tabs.len(), 1, "同一份材料只开一个页签");
+                    })
+                    .unwrap();
                 assert!(
                     view.materials[0].pages == 1,
                     "样本 PDF 单页，所以越界页码会被夹回 0：{}",
