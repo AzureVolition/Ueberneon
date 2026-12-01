@@ -946,6 +946,8 @@ pub struct WorkspaceView {
     image_cache: reader::ImageCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
+    /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
+    progress_task: Option<gpui::Task<()>>,
     /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
     selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Drag anchor, set on mouse-down.
@@ -1369,6 +1371,7 @@ impl WorkspaceView {
             pdf_cache: reader::PdfCache::default(),
             image_cache: reader::ImageCache::default(),
             selection: None,
+            progress_task: None,
             selection_menu: None,
             sel_anchor: None,
             page_bounds: Default::default(),

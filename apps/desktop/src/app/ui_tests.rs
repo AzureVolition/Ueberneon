@@ -4830,3 +4830,32 @@ fn reader_tabs_are_restored_after_restart() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 滚动/换页也要落进度：不能只在点目录跳转时写。
+///
+/// 视口锚点（`reader_top_anchor`）在有布局时才算得准，所以这里测的是它的回退：
+/// 页还没渲染出来时按可见页记。锚点本身由 `page_offset_roundtrip` 锁着。
+#[test]
+fn progress_falls_back_to_the_visible_page_before_pages_are_measured() {
+    let (mut cx, handle, dir) = ui("scroll-progress");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.current_material = Some(0);
+            // 无头环境里滚不出真实偏移：把可见页设成第 3 页（0-based 2），
+            // 让 record_progress 走"没有布局就用可见页"这条回退。
+            view.page_index = 2;
+            view.reader_metrics.clear();
+            view.record_progress(cx);
+            let saved = view.material.progress(&id).unwrap();
+            assert_eq!(saved.map(|p| p.page_index), Some(2), "滚动到的页码要落库");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

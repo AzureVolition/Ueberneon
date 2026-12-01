@@ -162,6 +162,8 @@ impl WorkspaceView {
                     if changed {
                         // 渲染期间不直接 notify；放到本帧结束后统一处理。
                         cx.defer_in(window, |this, _window, cx| {
+                            // 换页了就落一次进度：轮子滚过一页也算"读到这儿"。
+                            this.record_progress(cx);
                             this.persist_ui(cx);
                             cx.notify();
                         });
@@ -179,7 +181,18 @@ impl WorkspaceView {
         v_flex()
             .size_full()
             .child(self.selection_bar(cx))
-            .child(div().flex_1().min_h(px(0.)).child(list))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .relative()
+                    .child(list)
+                    // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
+                    // 监听挂在容器上，滚轮事件照样能到达。
+                    .on_scroll(cx.listener(|this, _event: &gpui::ScrollEvent, _, cx| {
+                        this.schedule_progress_write(cx);
+                    })),
+            )
             .into_any_element()
     }
 

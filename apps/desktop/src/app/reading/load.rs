@@ -338,6 +338,19 @@ impl WorkspaceView {
         }));
     }
 
+    /// 滚动停止后写一次进度。
+    ///
+    /// 每次滚动都换掉上一个任务——任务被丢弃就等于取消，所以只有"最后一次滚动
+    /// 之后 700ms"那一次会真的执行。逐帧写库既慢又没意义：滚动的中间位置没人要。
+    pub(in crate::app) fn schedule_progress_write(&mut self, cx: &mut Context<Self>) {
+        self.progress_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(700))
+                .await;
+            let _ = this.update(cx, |this, cx| this.record_progress(cx));
+        }));
+    }
+
     /// 视口顶部所在的页与页内比例。
     pub(in crate::app) fn reader_top_anchor(&self) -> (u32, f32) {
         let zoom = self.reader_zoom;
