@@ -946,6 +946,8 @@ pub struct WorkspaceView {
     image_cache: reader::ImageCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
+    /// 「从网址导入」的输入框。
+    web_url: Entity<InputState>,
     /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
     progress_task: Option<gpui::Task<()>>,
     /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
@@ -1225,6 +1227,7 @@ impl WorkspaceView {
         let new_concept = cx.new(|cx| InputState::new(window, cx));
         let new_prereq = cx.new(|cx| InputState::new(window, cx));
         let import_path = cx.new(|cx| InputState::new(window, cx));
+        let web_url = cx.new(|cx| InputState::new(window, cx));
         let material_search = cx.new(|cx| InputState::new(window, cx));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
@@ -1415,6 +1418,7 @@ impl WorkspaceView {
             new_concept,
             new_prereq,
             import_path,
+            web_url,
             material_search,
             hits: Vec::new(),
             active_hit: None,

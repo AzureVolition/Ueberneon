@@ -101,6 +101,13 @@ fn library_header(
         )
         .child(div().flex_1())
         .child(
+            Button::new("library-open-import")
+                .xsmall()
+                .outline()
+                .label("导入…")
+                .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
+        )
+        .child(
             Button::new("library-toggle-context")
                 .xsmall()
                 .outline()

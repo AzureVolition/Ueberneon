@@ -673,3 +673,60 @@ impl WorkspaceView {
         .detach();
     }
 }
+
+impl WorkspaceView {
+    /// 从输入框里的网址抓一份网页快照并导入。
+    ///
+    /// 抓回来的原始 HTML 就是原件（`web_snapshot`），解析出的段落是派生——
+    /// 和 PDF 一样，解析挂了也能用外部程序打开原件。
+    pub(in crate::app) fn import_web_url(&mut self, cx: &mut Context<Self>) {
+        let url = self.web_url.read(cx).value().trim().to_string();
+        if url.is_empty() {
+            self.status = "先填一个网址".into();
+            cx.notify();
+            return;
+        }
+        if self.importing {
+            self.status = "上一份材料还在导入，请等一下".into();
+            cx.notify();
+            return;
+        }
+        self.importing = true;
+        self.status = format!("正在抓取 {url} …");
+        cx.notify();
+
+        let service = self.material.clone();
+        self.import_task = Some(cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(async move {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| format!("创建运行时失败: {e}"))?;
+                    runtime.block_on(ueberneon_providers::fetch_page(&url))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.importing = false;
+                match fetched {
+                    Ok((bytes, final_url)) => {
+                        let title = final_url
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .to_string();
+                        match service.import_web_snapshot(&bytes, &final_url, Some(&title)) {
+                            Ok(report) => {
+                                this.status = report.summary();
+                                this.reload_materials(cx);
+                                this.reload_material_folders(cx);
+                            }
+                            Err(e) => this.record_failure("导入网页", e.to_string()),
+                        }
+                    }
+                    Err(e) => this.record_failure("抓取网页", e),
+                }
+                cx.notify();
+            });
+        }));
+    }
+}

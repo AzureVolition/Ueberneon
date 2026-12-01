@@ -88,6 +88,41 @@ pub(super) fn render(
                             this.import_from_field(window, cx);
                         })),
                 )
+                // 网页快照：URL 是用户自己敲的，抓回来的是快照原件（逃生口仍在）。
+                .child(
+                    v_flex()
+                        .pt_2()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .font_semibold()
+                                .text_color(theme.text_muted())
+                                .child("或者导入一个网页"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(Input::new(&view.web_url).small()),
+                                )
+                                .child(
+                                    Button::new("import-url")
+                                        .small()
+                                        .outline()
+                                        .label("抓取并导入")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_import_dialog(cx);
+                                            this.import_web_url(cx);
+                                        })),
+                                ),
+                        ),
+                )
                 .child(
                     v_flex()
                         .pt_2()

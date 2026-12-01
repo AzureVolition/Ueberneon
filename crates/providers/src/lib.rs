@@ -93,3 +93,32 @@ pub async fn search_default_reporting(
 ) -> Vec<(String, Result<Vec<MaterialCandidate>, ProviderError>)> {
     search_all(&default_providers(), query).await
 }
+
+/// 取一份网页的正文与**重定向之后**的地址。
+///
+/// 只给界面上的「从网址导入」用：URL 是用户自己敲的，不像 Agent 那样可能被模型
+/// 诱导去访问内网，所以这里不做 `WebFetch` 的私网拦截。
+pub async fn fetch_page(url: &str) -> Result<(Vec<u8>, String), String> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("网址要以 http:// 或 https:// 开头".into());
+    }
+    let response = reqwest::Client::builder()
+        .user_agent("UeberNeon/0.1 (+local-first reader)")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("准备请求失败: {e}"))?
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("抓取失败：HTTP {}", response.status()));
+    }
+    let final_url = response.url().to_string();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("读取正文失败: {e}"))?;
+    Ok((bytes.to_vec(), final_url))
+}

@@ -4859,3 +4859,45 @@ fn progress_falls_back_to_the_visible_page_before_pages_are_measured() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 网页快照有入口了：不再是"解析与导入都在，但没有一处调用它"。
+///
+/// 网络不去碰：直接验"导入这条路接上了"——`import_web_snapshot` 落成材料，
+/// 并且阅读方式由收口点判成 Text（走段落视图，不进 PDF 管线）。
+#[test]
+fn a_web_snapshot_can_be_imported_from_the_ui_and_reads_as_text() {
+    let (mut cx, handle, dir) = ui("web-import");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let report = view
+                .material
+                .import_web_snapshot(
+                    "<html><body><h1>向量空间</h1><p>对加法与数乘封闭。</p></body></html>"
+                        .as_bytes(),
+                    "https://example.com/vector-space",
+                    Some("向量空间 - example"),
+                )
+                .expect("网页快照导入应当成功");
+            view.reload_materials(cx);
+            let ix = view
+                .materials
+                .iter()
+                .position(|m| m.material.id == report.material.id)
+                .unwrap();
+            assert_eq!(
+                view.material
+                    .viewer_kind(&view.materials[ix].material.material_type),
+                Some(ueberneon_material::ViewerKind::Text),
+                "网页快照按段落读，不走 PDF 管线"
+            );
+            view.current_material = Some(ix);
+            let _ = view.material_view(cx);
+            assert!(
+                view.pdf_error.is_none(),
+                "不该被当成 PDF 渲染：{:?}",
+                view.pdf_error
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
