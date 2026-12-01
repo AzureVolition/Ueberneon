@@ -103,6 +103,45 @@ fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContex
         .update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// 一帧布局**不许**改写读者状态。
+///
+/// 这条锁的是「打开目录 → 页面变灰」的形状。`VirtualList::request_layout` 会先调
+/// `measure_item`，而它用**单元素区间 `0..1`** 去回调我们的渲染闭包（gpui-base
+/// `virtual_list.rs:459`、`:325`）。回调一旦把每次调用都当可视范围，就会写页码、
+/// 发加载请求；完成时 `reader_pages` 被整批换成第 1–2 页，正在看的页退化成灰块。
+///
+/// 为什么是源码守卫而不是行为断言：把这件事写成行为断言时，测试**不会红，会挂住**。
+/// 布局 pass 把 `page_index` 写成 1、prepaint 再写回真实页，两者不等 → `cx.defer_in`
+/// 排帧 → 下一帧重复 → `flush_effects → draw` 永不收敛（2026-12-01 实测，`sample()`
+/// 采样落在 `flush_effects`→`window.draw`）。这本身就是这条 bug 更重的一副面孔：
+/// 阅读器任何一帧都不会收敛。等 S2 把回调改成纯函数之后，行为断言才写得出来。
+#[test]
+fn layout_pass_must_not_touch_reader_state() {
+    let src = include_str!("reading/view.rs");
+    let callback = src
+        .split("v_virtual_list(")
+        .nth(1)
+        .expect("正文用虚拟列表画页")
+        .split(".track_scroll(")
+        .next()
+        .expect("虚拟列表带 track_scroll");
+    // 触发词拆开拼再查，否则断言会命中自己的注释与消息文本。
+    for forbidden in [
+        ["this.", "page_index"].concat(),
+        ["load_page", "_range("].concat(),
+        ["load_current", "_page("].concat(),
+        ["defer", "_in("].concat(),
+        ["record", "_progress("].concat(),
+        ["persist", "_ui("].concat(),
+    ] {
+        assert!(
+            !callback.contains(&forbidden),
+            "渲染回调必须只画不发状态：出现了 `{forbidden}`。\n\
+             布局 pass（measure_item）会用 0..1 调它，写进去的页码与加载范围都是假的。"
+        );
+    }
+}
+
 fn folder_row_fixture(
     id: &str,
     parent: Option<&str>,

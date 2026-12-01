@@ -55,6 +55,9 @@ worktree：`.worktrees/reader-render-and-resize`　分支：`agent/reader-render
 ```
 
 空闲时没有帧，循环停住；**任何 relayout 都会把它点着**——打开大纲、改窗口大小、切页签。
+
+还有更重的一层：布局 pass 写 `page_index = 0`、同帧 prepaint 写回真实页，两者不等就
+`cx.defer_in(… notify())`（`view.rs:166-172`）→ **下一帧重复，永不收敛**。S1 实测见下节。
 诊断见 `docs/reviews/2026-12-01-reader-render-and-resize.md`（交付时补）。
 
 ## 决策（已拍板）
@@ -124,7 +127,8 @@ cargo test  -p ueberneon-desktop
 
 | 测试 | 断言 | 今天 |
 |---|---|---|
-| `layout_pass_does_not_reset_the_reader` | 置 `page_index=2`、`reader_pages=[1,2,3]` 后 paint 一帧：`reader_loading_range != Some((0,1))`、页仍覆盖 1..3、页码仍是 2 | **红** |
+| `layout_pass_must_not_touch_reader_state`（源码守卫） | `reading/view.rs` 的渲染回调里不许出现 `this.page_index` / `load_page_range(` / `defer_in(` / `record_progress(` / `persist_ui(` | **红**（`this.page_index`） |
+| `layout_pass_does_not_reset_the_reader`（行为断言） | 置 `page_index=2`、`reader_pages=[1,2,3]` 后画一帧：页仍覆盖 1..3、页码仍是 2、`reader_loading_range != Some((0,1))` | **S2 之后才写得出**，见下 |
 | `visible_pages_matches_the_scroll_offset` | `visible_pages` 与 `page_for_offset` 互逆、两端夹住 | 新增 |
 | `width_change_keeps_the_page_and_its_progress` | 宽度变化后页码不变、进度不被写成 1 | 新增 |
 | `pages_arrive_one_by_one` | 慢页不阻塞快页上屏 | 新增 |
@@ -134,6 +138,30 @@ cargo test  -p ueberneon-desktop
 
 手动验证（用户）：打开一本长书翻到中间 → 反复点「隐藏大纲/大纲」→ 页面不灰、页码不跳；
 滚动时页面逐页出现；任务管理器里 RSS 在翻过几十页后不再单调上涨。
+
+## S1 结果（2026-12-01）：行为断言写不出来，因为它会挂住
+
+第一版 S1 写的是行为断言（造「稳定在第 3 页」的现场，画一帧，看状态有没有被动）。
+结果是**测试不红，而是挂住**：`sample()` 采样落在
+`App::finish_update → flush_effects → Window::draw → layout/prepaint`，永不出来。
+
+机制是振荡，而不是单次改写：
+
+1. 布局 pass 调 `measure_item` → 回调(`0..1`) → `page_index = 0`（与真实页不等 → `changed`）；
+2. 同一帧 prepaint 用真实可视范围 → `page_index = 2`（又不等于 0 → `changed`）；
+3. 两次都走 `cx.defer_in(… cx.notify())`（`view.rs:166-172`）→ 下一帧从 1 重来。
+
+这是同一个 bug **更重的一副面孔**：阅读器任何一帧都不会收敛，等于持续重绘。它对「卡顿」的
+解释力比「偶尔把页换掉」更强，也解释了为什么这一片从来没被无头测试覆盖——
+唯一画阅读窗口的 `the_reader_window_is_a_singleton_with_material_tabs_only` 用的是**单页**样张，
+`0..1` 与真实可视范围恰好重合，恰巧不振荡。
+
+处置：
+
+- S1 落**源码守卫** `layout_pass_must_not_touch_reader_state`（今天红：`this.page_index`）。
+  与仓库已有的 `jump_scroll_never_rereads_the_visible_page` 同一手法——无头环境对 bug 形状不敏感时用源码守卫。
+- **行为断言放到 S2**：回调纯化之后帧能收敛，那时才写得出来（测试表里那一行标成「S2 之后才写得出」）。
+- 本文件「变灰的机制」一节补上振荡这一层。
 
 ## 未决 / 待用户确认
 
