@@ -137,9 +137,9 @@ pub(in crate::app) fn render_reader(
         .map(|m| m.material.title.clone())
         .unwrap_or_else(|| "未打开材料".to_string());
     let pages = current.map(|m| m.pages).unwrap_or(0);
-    let is_snapshot = current
-        .map(|m| m.material.material_type == "web_snapshot")
-        .unwrap_or(false);
+    // 「有没有页」也由收口点决定，和正文用同一个判断。
+    let is_snapshot = current.map(|m| view.material.viewer_kind(&m.material.material_type))
+        == Some(Some(ueberneon_material::ViewerKind::Text));
     let blocks = current.map(|m| m.blocks).unwrap_or(0);
 
     let outline = if view.reader_outline {

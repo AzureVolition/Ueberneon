@@ -894,10 +894,68 @@ pub struct StoredPage {
     pub lines: Vec<LineBox>,
 }
 
+/// 一份材料**怎么被读**。类型是产品口径，读法是实现口径——两者在这里对上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerKind {
+    /// 有页：位图渲染、字符盒选区、页码定位。
+    Paged,
+    /// 按段落读：没有页，也没有行几何，引用只能落到段落。
+    Text,
+}
+
+/// 阅读方式的插件口。
+///
+/// 以前界面各处自己写 `material_type == "web_snapshot"`——再加一种材料就要改三处，
+/// 而且总会漏一处。现在只有 [`MaterialService::viewer_kind`] 一个判断点：
+/// 加新类型＝写一个 `MaterialViewer` 实现并挂进注册表。
+pub trait MaterialViewer: Send + Sync {
+    /// 稳定名字，用于日志与「解析器选择收口点」这类证据。
+    fn name(&self) -> &'static str;
+    fn supports(&self, material_type: &str) -> bool;
+    fn kind(&self) -> ViewerKind;
+}
+
+/// PDF：有页、有位图、有字符盒。
+pub struct PagedPdfViewer;
+
+impl MaterialViewer for PagedPdfViewer {
+    fn name(&self) -> &'static str {
+        "pdf"
+    }
+    fn supports(&self, material_type: &str) -> bool {
+        material_type == "pdf"
+    }
+    fn kind(&self) -> ViewerKind {
+        ViewerKind::Paged
+    }
+}
+
+/// 文字类：网页快照现在就走这条；`plain_text` / `html` 以后接同一实现即可。
+pub struct TextMaterialViewer;
+
+impl MaterialViewer for TextMaterialViewer {
+    fn name(&self) -> &'static str {
+        "text"
+    }
+    fn supports(&self, material_type: &str) -> bool {
+        matches!(material_type, "web_snapshot" | "plain_text" | "html")
+    }
+    fn kind(&self) -> ViewerKind {
+        ViewerKind::Text
+    }
+}
+
+fn default_viewers() -> Vec<Arc<dyn MaterialViewer>> {
+    vec![Arc::new(PagedPdfViewer), Arc::new(TextMaterialViewer)]
+}
+
 #[derive(Clone)]
 pub struct MaterialService {
     store: Arc<Store>,
     parser: PdfParser,
+    /// 阅读方式的注册表。用 `Arc` 是为了让 `MaterialService` 保持 `Clone`
+    /// （窗口之间、agent 与界面之间都要共享同一份）。
+    viewers: Vec<Arc<dyn MaterialViewer>>,
 }
 
 impl MaterialService {
@@ -905,6 +963,7 @@ impl MaterialService {
         Self {
             store,
             parser: PdfParser,
+            viewers: default_viewers(),
         }
     }
 
@@ -1472,6 +1531,22 @@ impl MaterialService {
         })
     }
 
+    /// 这份材料该怎么读。**唯一的收口点**：界面不许再自己判 `material_type`。
+    ///
+    /// 返回 `None` 表示"没有能读它的实现"——界面应当如实说明并给逃生口
+    /// （用外部程序打开原件），而不是假装能渲染。
+    pub fn viewer_kind(&self, material_type: &str) -> Option<ViewerKind> {
+        self.viewers
+            .iter()
+            .find(|viewer| viewer.supports(material_type))
+            .map(|viewer| viewer.kind())
+    }
+
+    /// 注册表里的实现名（按注册顺序），给证据与调试用。
+    pub fn viewer_names(&self) -> Vec<&'static str> {
+        self.viewers.iter().map(|v| v.name()).collect()
+    }
+
     pub fn list(&self) -> Result<Vec<(Material, u32, i64)>> {
         self.store.list_materials()
     }
@@ -1618,3 +1693,47 @@ fn mime_for(path: &Path) -> Result<&'static str> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn service() -> MaterialService {
+        MaterialService::new(Arc::new(Store::open_in_memory().unwrap()))
+    }
+
+    /// 读法是**一个**收口点定的：界面不再各处判 `material_type`。
+    #[test]
+    fn the_registry_decides_how_a_material_is_read() {
+        let m = service();
+        assert_eq!(m.viewer_kind("pdf"), Some(ViewerKind::Paged));
+        assert_eq!(m.viewer_kind("web_snapshot"), Some(ViewerKind::Text));
+        // 还没有实现的类型：如实返回 None，界面要显示逃生口而不是假装能读。
+        assert_eq!(m.viewer_kind("pptx"), None);
+        assert_eq!(m.viewer_kind("docx"), None);
+        assert_eq!(m.viewer_names(), vec!["pdf", "text"]);
+    }
+
+    /// 新增一种材料＝写一个实现挂进注册表，别处一行都不用改。
+    #[test]
+    fn adding_a_viewer_is_a_registry_entry() {
+        struct SlidesViewer;
+        impl MaterialViewer for SlidesViewer {
+            fn name(&self) -> &'static str {
+                "slides"
+            }
+            fn supports(&self, material_type: &str) -> bool {
+                material_type == "pptx"
+            }
+            fn kind(&self) -> ViewerKind {
+                ViewerKind::Paged
+            }
+        }
+        let mut m = service();
+        assert_eq!(m.viewer_kind("pptx"), None);
+        m.viewers.push(Arc::new(SlidesViewer));
+        assert_eq!(m.viewer_kind("pptx"), Some(ViewerKind::Paged));
+        assert_eq!(m.viewer_names(), vec!["pdf", "text", "slides"]);
+    }
+}

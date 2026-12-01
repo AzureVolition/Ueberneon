@@ -10,14 +10,47 @@ impl WorkspaceView {
     pub(in crate::app) fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
 
-        // 网页快照不是 PDF：走自己的段落视图，不进 PDF 渲染管线
-        // （进去只会得到一句「这份材料还没有可显示的页面」）。
-        if self
+        // 怎么读由一个收口点决定（`MaterialService::viewer_kind`）：
+        // 这里不再自己判 `material_type`，加新类型只要注册一个 viewer。
+        let viewer = self
             .current_material
             .and_then(|ix| self.materials.get(ix))
-            .is_some_and(|row| row.material.material_type == "web_snapshot")
-        {
-            return self.snapshot_view(cx);
+            .and_then(|row| self.material.viewer_kind(&row.material.material_type));
+        match viewer {
+            Some(ueberneon_material::ViewerKind::Text) => return self.snapshot_view(cx),
+            Some(ueberneon_material::ViewerKind::Paged) => {}
+            None => {
+                // 没有能读它的实现：如实说，并给逃生口（AGENTS.md §2.2）。
+                let title = self
+                    .current_material
+                    .and_then(|ix| self.materials.get(ix))
+                    .map(|row| row.material.title.clone())
+                    .unwrap_or_default();
+                let kind = self
+                    .current_material
+                    .and_then(|ix| self.materials.get(ix))
+                    .map(|row| row.material.material_type.clone())
+                    .unwrap_or_default();
+                return v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("《{title}》暂时不能在这里读")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "类型 \"{kind}\" 还没有阅读实现。原件仍在本地，可以用外部程序打开。"
+                            )),
+                    )
+                    .into_any_element();
+            }
         }
 
         if let Some(err) = &self.pdf_error {

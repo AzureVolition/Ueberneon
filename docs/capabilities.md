@@ -81,7 +81,8 @@
 | 阅读进度记忆（存库，重启后回到原处） | 半通 | | `crates/storage/src/store.rs::set_material_progress`；`crates/storage/src/store.rs::adopt_legacy_positions`；`progress_survives_a_restart`；`never_read_material_has_no_progress_row`；`reading_position_lands_in_the_library_not_in_ui_prefs` | |
 | 材料分组（材料库自建树，单父、可嵌套） | 半通 | | `crates/storage/src/store.rs::list_material_folders`；`crates/storage/src/store.rs::set_material_folder`；`apps/desktop/src/app/mod.rs::folder_rows`；`material_moves_between_folders_and_back_to_unfiled`；`folders_and_filing_survive_a_restart`；`deleting_a_folder_needs_a_second_click_and_keeps_the_material` | |
 | 材料封面（第 1 页缩略图，导入时生成） | 半通 | | `apps/desktop/src/reader.rs::generate_cover`；`apps/desktop/src/app/library.rs::ensure_covers`；`importing_a_pdf_writes_a_cover_right_away`；`materials_without_pages_get_no_cover_and_are_not_retried` | |
-| 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处 | `crates/material/src/lib.rs::MaterialService` | |
+| 阅读方式收口点（`MaterialViewer` 注册表） | 半通 | | `crates/material/src/lib.rs::MaterialViewer`；`crates/material/src/lib.rs::MaterialService`；`the_registry_decides_how_a_material_is_read`；`adding_a_viewer_is_a_registry_entry` | |
+| 解析器选择收口点 | 不存在 | 材料服务直接持有 PDF 解析器的具体类型，没有按类型分派的一处；阅读侧已有 `MaterialViewer` 注册表（上一行），解析侧还没有 | `crates/material/src/lib.rs::MaterialService` | |
 | 解析重建的判定（四元组，`parser_version` 必填） | 不存在 | `parser_version` 列存在但可空，且没有任何代码按它决定重建 | `crates/storage/src/store.rs::start_processing_run` | |
 | 从材料打开原件（逃生口） | 不存在 | 只有设置页能打开目录，材料没有打开原件的入口 | `apps/desktop/src/app/pages/settings.rs::open_in_file_manager` | |
 | PDF 页面位图渲染与缩放 | 半通 | | `crates/pdf/src/lib.rs::render_page_png`；`renders_real_pdf_page_with_selectable_glyphs` | |

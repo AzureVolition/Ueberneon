@@ -628,7 +628,10 @@ impl WorkspaceView {
                 continue;
             }
             // 网页快照没有「页」，也就没有封面。
-            if row.material.material_type != "pdf" {
+            // 只有"有页"的材料才有第 1 页可当封面；读法与正文共用同一个收口点。
+            if self.material.viewer_kind(&row.material.material_type)
+                != Some(ueberneon_material::ViewerKind::Paged)
+            {
                 self.cover_failed.insert(id);
                 continue;
             }
