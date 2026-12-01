@@ -427,7 +427,7 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
     };
     let material = &m.material;
 
-    let mut body = side_shell("材料详情", cx)
+    let body = side_shell("材料详情", cx)
         .child(
             v_flex()
                 .p_3()

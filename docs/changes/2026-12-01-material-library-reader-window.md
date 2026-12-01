@@ -447,3 +447,17 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 - 测试 `library_shows_context_only_and_the_reader_shows_detail_only`：两边的分工用纯函数锁住，
   外加一条源码级断言（详情面板里不许再出现「目录」段）。
   反向验证：把 `side_section("目录")` 加回详情面板 → 该测试红。
+
+### P2-8 修「点材料就弹阅读窗口」（2026-12-01，用户实测发现）
+
+现象：点左侧导航的「材料」会直接弹出一个阅读窗口。
+
+原因：`go_to(WorkspacePage::Materials)` 里还留着旧逻辑——"顺手打开当前材料，否则第一份"，
+调的是 `open_material`；而 P2-2 把 `open_material` 改成"送进阅读窗口"，于是点导航就开窗。
+
+修法：材料页 = 材料库，进这一页不需要打开任何材料，直接 `open_kind(Material { None })`。
+测试 `opening_the_materials_page_does_not_pop_a_reader_window`；反向验证：把那句
+"顺手打开第一份"写回去，测试红。
+
+顺带：封面卡片补上 `on_drag`（否则网格里的材料拖不进分组，且 `MaterialDragPreview`
+成了死代码，编译会告警）；`detail_panel` 去掉多余的 `mut`。

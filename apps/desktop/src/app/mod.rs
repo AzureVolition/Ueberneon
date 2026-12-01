@@ -5513,8 +5513,13 @@ impl WorkspaceView {
                     .w(px(card_w))
                     .gap_1()
                     .cursor_pointer()
+                    .on_drag(MaterialDrag(material_id.clone()), move |drag, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| MaterialDragPreview(drag.0.clone()))
+                    })
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
+                            // 单击 = 选中看详情；双击 = 进阅读窗口。
                             this.current_material = Some(ix);
                             if event.click_count() >= 2 {
                                 this.open_in_reader_window(&material_id, None, cx);
@@ -9593,6 +9598,38 @@ mod ui_tests {
         }
     }
 
+    /// 点左侧导航的「材料」只该进材料库，不该弹出一个阅读窗口。
+    ///
+    /// 回归：阅读搬进独立窗口后，`go_to(Materials)` 里那句"顺手打开当前/第一份材料"
+    /// 变成了"点导航就开窗"。
+    #[test]
+    fn opening_the_materials_page_does_not_pop_a_reader_window() {
+        let (mut cx, handle, dir) = ui("materials-nav");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.go_to(WorkspacePage::Materials, window, cx);
+                assert!(
+                    view.reader_window.is_none(),
+                    "点「材料」不该弹阅读窗口；阅读要双击材料才进"
+                );
+                assert_eq!(view.page, WorkspacePage::Materials);
+                assert!(
+                    view.tabs
+                        .iter()
+                        .any(|t| matches!(t.kind, TabKind::Material { material_id: None })),
+                    "要停在材料库那一页上"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 左右分工不能含糊：库页只给知识上下文，阅读窗口只给材料详情。
     ///
     /// 这条是产品口径（`docs/decisions/0007-reading-window.md`）。曾经的形状是两边都画
@@ -9707,7 +9744,7 @@ mod ui_tests {
         cx.run_until_parked();
 
         let (first_id, first_window) = handle
-            .update(&mut cx, |view, window, cx| {
+            .update(&mut cx, |view, _window, cx| {
                 let id = view.materials[0].material.id.clone();
                 view.open_in_reader_window(&id, None, cx);
                 let handle = view.reader_window.expect("阅读窗口要开起来");
@@ -9717,7 +9754,7 @@ mod ui_tests {
 
         // 再打开一次：句柄不变，页签不重复。
         let second_window = handle
-            .update(&mut cx, |view, window, cx| {
+            .update(&mut cx, |view, _window, cx| {
                 view.open_in_reader_window(&first_id, None, cx);
                 view.reader_window.expect("窗口仍在").window_id()
             })

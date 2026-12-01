@@ -115,21 +115,15 @@ impl WorkspaceView {
                 }
             }
             WorkspacePage::Materials => {
-                let ix = self.current_material.or(if self.materials.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                });
-                if let Some(ix) = ix {
-                    self.open_material(ix, window, cx);
-                } else {
-                    self.open_kind(
-                        super::TabKind::Material { material_id: None },
-                        "材料",
-                        window,
-                        cx,
-                    );
-                }
+                // 材料页就是材料库：进来不需要"打开某一份材料"。
+                // 以前这里会顺手 open_material(当前/第一份)，阅读搬进独立窗口之后
+                // 那条路会直接弹出一个阅读窗口。
+                self.open_kind(
+                    super::TabKind::Material { material_id: None },
+                    "材料",
+                    window,
+                    cx,
+                );
             }
             WorkspacePage::Learning => {
                 let ix = self
