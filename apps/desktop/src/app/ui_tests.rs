@@ -19,6 +19,13 @@ const SAMPLE_PDF: &str = concat!(
     "/../../tests/fixtures/sample-cjk.pdf"
 );
 
+/// 4 页、带书签目录。单页样张测不出「布局 pass 来问尺寸」那条路径：
+/// 它只有一页时，假可视范围 `0..1` 与真实可视范围恰好重合，引擎就恰巧不振荡。
+const OUTLINE_PDF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/sample-outline.pdf"
+);
+
 type Ui = (
     gpui::TestAppContext,
     gpui::WindowHandle<WorkspaceView>,
@@ -140,6 +147,106 @@ fn layout_pass_must_not_touch_reader_state() {
              布局 pass（measure_item）会用 0..1 调它，写进去的页码与加载范围都是假的。"
         );
     }
+}
+
+/// 一个只有几何的假页：测试只关心 `index`，不关心位图内容。
+fn fake_page(index: u32) -> crate::reader::RenderedPage {
+    crate::reader::RenderedPage {
+        index,
+        image: std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            Vec::new(),
+        )),
+        png: std::sync::Arc::new(Vec::new()),
+        scale: 1.5,
+        width: 918.0,
+        height: 1188.0,
+        chars: std::sync::Arc::new(Vec::new()),
+    }
+}
+
+/// 一帧布局**不许**改写读者状态。
+///
+/// 这条锁的是「打开目录 → 页面变灰」。`VirtualList::request_layout` 会先调
+/// `measure_item`，而它用**单元素区间 `0..1`** 去回调渲染闭包（gpui-base
+/// `virtual_list.rs:459`、`:325`）。闭包一旦把每次调用都当可视范围，页码就会被写成 1、
+/// `reader_pages` 被换成第 1–2 页，正在看的那页退化成灰块。
+///
+/// 更重的形态是振荡：布局写 0、prepaint 写回真实页，两者不等就排下一帧，永不收敛。
+/// 所以这条既要「状态没被动」，也要「一帧能收敛」——它必须跑完而不是挂住。
+///
+/// 不用真的开阅读窗口：`render` 只看 `chrome`（`app/mod.rs:1987-1992`），把主窗口的
+/// chrome 切成 Reader 就足以让真实布局走到 `material_view`，且不用泵异步任务。
+#[test]
+fn layout_pass_does_not_reset_the_reader() {
+    let (mut cx, handle, dir) = ui("layout-pass");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let material_id = handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            assert_eq!(view.materials.len(), 1, "样张该导入成一份材料");
+            assert_eq!(view.materials[0].pages, 4, "样张是 4 页");
+            let id = view.materials[0].material.id.clone();
+
+            // 造一个「稳定停在阅读第 3 页页顶」的现场。偏移必须与页码一致，
+            // 否则测的不是真实现场：真实阅读时两者都来自同一个滚动位置。
+            // 用 `scroll_to_item` 而不是直接 `set_offset`——虚拟列表在下一次 prepaint
+            // 里才会把偏移夹进自己的内容范围，直推句柄会被它覆盖回去。
+            let zoom = 1.5_f32;
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = zoom;
+            view.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id.clone());
+            view.reader_pages = (1..=3).map(fake_page).collect();
+            view.page_index = 2;
+            view.reader_scroll
+                .scroll_to_item(2, gpui::ScrollStrategy::Top);
+            id
+        })
+        .unwrap();
+
+    // 第一帧量出视口尺寸并把 `scroll_to_item(2)` 落到偏移上（此时 bounds 还是 0，
+    // 视口高为 0 → 什么也不判断）；第二帧才是真实布局下的可视范围。
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            let loaded: Vec<u32> = view.reader_pages.iter().map(|p| p.index).collect();
+            let mut problems = Vec::new();
+            if view.reader_pages_material.as_deref() != Some(material_id.as_str()) {
+                problems.push("材料没换，加载范围却被重设了".to_string());
+            }
+            if loaded != vec![1, 2, 3] {
+                problems.push(format!("已加载的页被换掉了：{loaded:?}"));
+            }
+            if view.page_index != 2 {
+                problems.push(format!("页码被改写：{}", view.page_index));
+            }
+            if view.reader_loading_range == Some((0, 1)) {
+                problems.push("布局 pass 请求了第 1-2 页".to_string());
+            }
+            if view.reader_metrics.len() != 4 {
+                problems.push(format!("页面尺寸被清了：{}", view.reader_metrics.len()));
+            }
+            assert!(
+                problems.is_empty(),
+                "一帧布局改写了读者状态（打开目录就会变灰）：{problems:?}"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn folder_row_fixture(

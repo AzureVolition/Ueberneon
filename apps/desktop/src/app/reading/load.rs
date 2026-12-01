@@ -387,6 +387,43 @@ impl WorkspaceView {
         self.load_current_page(cx);
     }
 
+    /// 记下「现在露出来的是哪几页」，并在需要时补齐加载。
+    ///
+    /// 调用点只有一个：`material_view` 算完可视范围、构建列表**之前**（`view.rs:105` 附近）。
+    /// 那里拿到的是滚动偏移 + 视口高度算出来的真范围；不再从绘制回调里拿——
+    /// 那个位置会收到 `measure_item` 的单元素区间 `0..1`，写进去的页码与加载范围都是假的。
+    ///
+    /// 这里不 notify：写 `page_index` 本身不需要重绘（下一帧工具栏自然会读到新值），
+    /// 而一旦在绘制路径上 notify，就是一帧排下一帧——阅读器将永远不收敛。
+    /// 进度落盘交给 `on_scroll` 的 700ms 防抖（`schedule_progress_write`）与翻页/跳转。
+    pub(in crate::app) fn sync_visible_pages(
+        &mut self,
+        first: usize,
+        last: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.reader_metrics.len();
+        if total == 0 || first >= total {
+            return;
+        }
+        let last = last.min(total - 1);
+        self.page_index = ((first + last) / 2) as u32;
+
+        let lo = (first as u32).saturating_sub(1);
+        let hi = ((last as u32) + 1).min((total - 1) as u32);
+        let covered = self
+            .reader_pages
+            .iter()
+            .filter(|p| p.index >= lo && p.index <= hi)
+            .count()
+            == (hi - lo + 1) as usize;
+        // 有加载在飞行时不要用「补齐可见范围」去顶掉它：
+        // 那个加载可能正是用户刚点的跳转（带 scroll_to）。
+        if !covered && !self.page_loading && self.reader_loading_range != Some((lo, hi)) {
+            self.load_page_range(lo, hi, false, None, cx);
+        }
+    }
+
     /// 记下读到哪儿。写库，不写界面偏好：两个窗口同时开也不会互相覆盖。
     ///
     /// 只在值真的变了才写（翻页会频繁触发）；失败静默——进度不是关键路径，

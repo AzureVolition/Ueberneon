@@ -18,6 +18,45 @@ pub(in crate::app) fn stepped_page(base: u32, delta: i64, pages: u32) -> u32 {
     (base as i64 + delta).clamp(0, pages.saturating_sub(1) as i64) as u32
 }
 
+/// 视口覆盖的页范围（两端闭，0 起）。
+///
+/// 阅读器里「我在第几页、该加载哪几页」必须从**滚动偏移 + 视口高度**算，而不是
+/// 问虚拟列表「这一帧你画了哪些项」。后者会把 `measure_item` 的单元素区间当可视范围
+/// （gpui-base `virtual_list.rs:459`、`:325`），于是页码与加载范围都变成假的。
+///
+/// `offset` 是内容坐标里视口顶部的位置（非负），`viewport_h` 必须 > 0——没有布局时
+/// 调用方不该调它，也不该用它下判断。
+pub(in crate::app) fn visible_pages(
+    metrics: &[(f32, f32)],
+    offset: f32,
+    viewport_h: f32,
+    zoom: f32,
+) -> (usize, usize) {
+    if metrics.is_empty() {
+        return (0, 0);
+    }
+    let viewport_h = viewport_h.max(1.0);
+    let bottom = offset + viewport_h;
+    let mut acc = 0.0;
+    let mut first: Option<usize> = None;
+    let mut last = 0usize;
+    for (index, (_, height_pt)) in metrics.iter().enumerate() {
+        let page_h = height_pt * zoom;
+        // 页底落在视口顶部之下 → 这一页露出来了。
+        if first.is_none() && acc + page_h > offset {
+            first = Some(index);
+        }
+        // 页顶落在视口底部之上 → 这一页还在可视范围里。
+        if acc < bottom {
+            last = index;
+        }
+        acc += page_h + READER_PAGE_GAP;
+    }
+    // 滚到内容之外（或整本书比视口短）：退到最后一页。
+    let first = first.unwrap_or(metrics.len() - 1);
+    (first, last.max(first))
+}
+
 /// `reader_offset_for` 的逆：滚动偏移 → (第几页, 页内比例)。
 ///
 /// 与 `reader_offset_for` 互为逆函数，这一点由 `page_offset_roundtrip` 守住。
@@ -150,5 +189,35 @@ mod tests {
         // (200*2 + 16) + 300*2*0.5 = 716
         assert!((offset - 716.0).abs() < 0.01, "got {offset}");
         assert_eq!(reader_offset_for(&metrics, 0, 0.0, 2.0).as_f32(), 0.0);
+    }
+
+    /// 可视页范围只看滚动偏移与视口高度——这是「我在第几页」的唯一依据。
+    ///
+    /// 它必须与 `page_for_offset` 同源：偏移落在某一页里，`visible_pages` 的第一页也必须是那一页。
+    #[test]
+    fn visible_pages_follows_offset_and_viewport() {
+        // 10 页，每页 100pt，间距 16pt：页顶依次是 0, 116, 232, 348...
+        let metrics: Vec<(f32, f32)> = (0..10).map(|_| (600.0, 100.0)).collect();
+
+        // 视口 250pt 从页顶开始：0..100、100..200 全露，200..250 露一半 → 0..=2
+        assert_eq!(visible_pages(&metrics, 0.0, 250.0, 1.0), (0, 2));
+        // 往下滚 150：页 1（100..200）盖住 150 → 首页 1；视口到 400，页 3（348..448）还在里面
+        assert_eq!(visible_pages(&metrics, 150.0, 250.0, 1.0), (1, 3));
+        // 视口比一页还矮，且正好落在一页中间 → 只露那一页
+        assert_eq!(visible_pages(&metrics, 130.0, 50.0, 1.0), (1, 1));
+        // 空书与越界偏移
+        assert_eq!(visible_pages(&[], 0.0, 500.0, 1.0), (0, 0));
+        assert_eq!(visible_pages(&metrics, 99_999.0, 500.0, 1.0), (9, 9));
+        // 视口高 0（还没布局）不许算出多页：调用方会先拦下，这里也不能 panic。
+        let (first, last) = visible_pages(&metrics, 0.0, 0.0, 1.0);
+        assert!(first <= last, "{first}..{last} 不能是倒的");
+
+        // 与 page_for_offset 同源：每一个页顶偏移都该落在同一页
+        for page in 0..metrics.len() as u32 {
+            let offset = reader_offset_for(&metrics, page, 0.0, 1.0).as_f32();
+            let (back, _) = page_for_offset(&metrics, offset, 1.0);
+            assert_eq!(back, page);
+            assert_eq!(visible_pages(&metrics, offset, 120.0, 1.0).0, page as usize);
+        }
     }
 }

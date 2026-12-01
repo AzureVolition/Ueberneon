@@ -120,6 +120,19 @@ impl WorkspaceView {
             px(760.)
         };
 
+        // 可视页范围只从滚动偏移与上一帧视口高度算——**不问虚拟列表这一帧画了哪些项**。
+        // 布局 pass 会先用单元素区间 `0..1` 问尺寸（gpui-base `virtual_list.rs:459`、`:325`），
+        // 拿那个当可视范围就会把页码写成 1、把 reader_pages 换成第 1–2 页，正在看的页成灰块。
+        //
+        // 视口高度为 0（还没布局）时什么都不判：没有布局就没有可视范围。
+        let viewport_h = self.reader_scroll.bounds().size.height;
+        if viewport_h > px(0.) {
+            let offset = (-self.reader_scroll.offset().y).max(px(0.)).as_f32();
+            let (first, last) =
+                visible_pages(&self.reader_metrics, offset, viewport_h.as_f32(), zoom);
+            self.sync_visible_pages(first, last, cx);
+        }
+
         // item 高度 = 页面高度 + 页间距；宽度取阅读区宽度，页面在 item 内居中。
         let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
             (0..total)
@@ -136,39 +149,9 @@ impl WorkspaceView {
             cx.entity(),
             "reader-pages",
             sizes,
-            move |this, range: std::ops::Range<usize>, window, cx| {
-                let total = this.reader_metrics.len();
-                if total > 0 && range.start < range.end && range.start < total {
-                    let first = range.start.min(total - 1);
-                    let last = range.end.saturating_sub(1).min(total - 1);
-                    let center = ((first + last) / 2) as u32;
-                    let changed = this.page_index != center;
-                    this.page_index = center;
-
-                    let lo = (first as u32).saturating_sub(1);
-                    let hi = ((last as u32) + 1).min(total.saturating_sub(1) as u32);
-                    let covered = this
-                        .reader_pages
-                        .iter()
-                        .filter(|p| p.index >= lo && p.index <= hi)
-                        .count()
-                        == (hi - lo + 1) as usize;
-                    // 有加载在飞行时不要用「补齐可见范围」去顶掉它：
-                    // 那个加载可能正是用户刚点的跳转（带 scroll_to）。
-                    if !covered && !this.page_loading && this.reader_loading_range != Some((lo, hi))
-                    {
-                        this.load_page_range(lo, hi, false, None, cx);
-                    }
-                    if changed {
-                        // 渲染期间不直接 notify；放到本帧结束后统一处理。
-                        cx.defer_in(window, |this, _window, cx| {
-                            // 换页了就落一次进度：轮子滚过一页也算"读到这儿"。
-                            this.record_progress(cx);
-                            this.persist_ui(cx);
-                            cx.notify();
-                        });
-                    }
-                }
+            // 只画，不发状态：页码与加载范围已在上面算完了。
+            // 这里写任何状态都会被 `measure_item` 的假范围污染。
+            move |this, range: std::ops::Range<usize>, _window, cx| {
                 range
                     .map(|index| this.reader_page_slot(index, cx))
                     .collect::<Vec<_>>()

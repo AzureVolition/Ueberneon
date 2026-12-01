@@ -163,6 +163,37 @@ cargo test  -p ueberneon-desktop
 - **行为断言放到 S2**：回调纯化之后帧能收敛，那时才写得出来（测试表里那一行标成「S2 之后才写得出」）。
 - 本文件「变灰的机制」一节补上振荡这一层。
 
+## S2 结果（2026-12-01）：回调纯化，帧收敛了
+
+改了三个文件的产品代码：
+
+| 文件 | 改什么 |
+|---|---|
+| `reading/geometry.rs` | 新增 `visible_pages(metrics, offset, viewport_h, zoom) -> (first, last)` 与 `visible_pages_follows_offset_and_viewport` |
+| `reading/view.rs` | `material_view` 先用「滚动偏移 + 上一帧视口高」算可视范围，再调 `sync_visible_pages`；渲染回调只剩 `range.map(reader_page_slot)` |
+| `reading/load.rs` | 新增 `sync_visible_pages(first, last, cx)`：写 `page_index`、算 `[lo,hi]`、不够就 `load_page_range`；**不 notify** |
+
+两个关键约束（写进代码注释了）：
+
+- **视口高度为 0 时什么都不判**。没有布局就没有可视范围，不能拿回退值下结论。
+- **这里不 notify**。写 `page_index` 不需要重绘（下一帧工具栏自己会读到），
+  而在绘制路径上 notify 就是一帧排下一帧。进度落盘改由 `on_scroll` 的 700ms 防抖与翻页/跳转负责
+  ——`record_progress` 本来就会同步页签页码，所以丢掉渲染里的 `persist_ui` 不损失语义。
+
+**结果**：
+
+- `layout_pass_must_not_touch_reader_state`：绿（源码守卫，回调里已无任何状态写入）。
+- `layout_pass_does_not_reset_the_reader`：绿，**1.04 s 跑完**（旧代码下同一场景挂住）。
+- `visible_pages_follows_offset_and_viewport`：绿。
+- 全包：`cargo test -p ueberneon-desktop` → **208 passed / 0 failed**，`cargo check` 干净。
+
+**反向验证**（把回调改回「按框架给的范围下判断」，即旧形状）：
+
+```
+一帧布局改写了读者状态（打开目录就会变灰）：["布局 pass 请求了第 1-2 页"]
+test result: FAILED. 0 passed; 1 failed
+```
+
 ## 未决 / 待用户确认
 
 - 本文件（S0）提交后**停下等确认**，确认了才开始 S1。
