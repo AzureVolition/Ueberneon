@@ -45,10 +45,15 @@ created: 2026-11-13
 - **一个 step 里跨多个 wiki 的边界**：一次能改几个页面、超了要不要拆 step
 - **批注的行号如何随正文变化重定位**
 - **状态工作区与编辑窗口之间的一致性**：编辑窗口保存后，右侧状态工作区何时刷新
-- **`app/mod.rs` 8930 行的拆分**：等 A–D 把职责搬出去再看剩什么
 
 ## Out of scope
 
 - 实时协同合并（CRDT / OT）
 - 跨窗口事件广播（`fork_services` 之后各窗口独立，靠重读库）
 - docx / epub / plain_text / 公式识别 / 来源下载（已降级）
+- **`app/mod.rs` 的拆分（已关）**：2026-12-01 拆完，14227 → 2612 行。阅读器进
+  `app/reading/{load,view,selection,search,geometry,tabs}.rs`，页面进
+  `app/{chat,chat_tabs,knowledge,learning,library,proposals,settings,services}.rs`，
+  界面测试进 `app/ui_tests.rs`。剩下的是状态类型、`WorkspaceView::new`、`build()`、
+  `persist_ui` 这类横切方法——再降就得拆类型与工具函数，收益不大，停在这里。
+  证据：`docs/changes/2026-12-01-material-library-reader-window.md` §12 P2-9 / P2-10。
