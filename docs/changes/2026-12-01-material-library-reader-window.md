@@ -1,0 +1,286 @@
+# 材料库与阅读窗口
+
+日期：2026-12-01
+状态：**待用户确认**（确认后才开始实现）
+分支：`agent/material-library-reader-window`
+worktree：`.worktrees/material-library-reader-window`
+
+## 1. 一句话
+
+材料从「平铺列表 + 挤在标签区里的阅读器」变成**两级东西**：主窗口是
+**材料库**（用户自建分组树 + 封面墙 + 预览），阅读整体搬到**独立的阅读窗口**
+（多材料页签、大纲、检索、划词与引用都在那里）。
+
+## 2. 目标与验收标准
+
+1. 库里材料能按**用户自建的分组树**组织：新建/重命名/删除分组、把材料拖进分组、
+   把材料从分组拖回「未分组」。删除分组**不删材料、不碰原件**。
+2. 材料列表不再是纯文本行，而是**封面墙**：每张卡显示第 1 页缩略图、标题、页数、
+   读到第几页；封面在**导入时预生成**。
+3. **阅读窗口**：独立窗口，内有材料页签（可多开几本）、大纲、页级检索、正文渲染、
+   划词选区与操作栏、材料详情栏。阅读窗口里**没有**左导航、没有 Agent 面板、没有状态栏。
+4. 主窗口材料页**不再渲染阅读正文**：选中材料只看到封面/缩略图、元数据、处理状态。
+   双击封面 → 在阅读窗口打开（阅读窗口已在则加一个页签并激活）。
+5. 阅读位置（页码 / 缩放 / 页内滚动）**存库**，关窗重开、重启后都回到原处；
+   阅读窗口开着的页签列表也恢复。
+6. 阅读窗口里划词 → **发送到对话**：主窗口 Agent 输入框出现一条待发送引用
+   （材料标题 + 页码 + 选区文本），用户自己按发送。
+7. 阅读能力按 **`MaterialViewer`** 分派：PDF 一个实现，网页快照（文字段落）一个实现；
+   以后 pptx / txt 只是新实现，不改窗口与页签逻辑。
+
+## 3. 现状（每条都核过，带 path:line）
+
+### 3.1 材料库是平的
+
+- 左侧材料面板就是把 `self.materials` 顺序铺开，无层级、无折叠：
+  `apps/desktop/src/app/mod.rs:4989`。
+- `materials` 表只有 `id / title / material_type / created_at / updated_at`：
+  `migrations/0001_init.sql:91-98`。`0001`–`0014` 没加过任何分组/集合/标签列。
+
+### 3.2 阅读空间被四层挤
+
+- 页内固定 264px 材料列表：`apps/desktop/src/app/pages/materials.rs:49`。
+- 页内可选大纲栏：`apps/desktop/src/app/pages/materials.rs:234`。
+- 页内可选右栏两个：材料详情 `pages/materials.rs:335`、知识上下文 `pages/materials.rs:506`。
+- 外壳还有左导航与 Agent 面板：`apps/desktop/src/app/shell/mod.rs:965`。
+- 剩下的正文才是 `material_view`（`apps/desktop/src/app/mod.rs:7444`）、
+  `reader_page_slot`（`:7588`）、`selection_bar`（`:7618`）。
+
+### 3.3 阅读已经是"带着标签状态的一大坨"，但边界还算清楚
+
+- 每份材料是一个标签：`TabKind::Material { material_id }`，`apps/desktop/src/app/mod.rs:102-104`。
+- 页码是标签自己的字段 `DocTab.page_index`：`apps/desktop/src/app/mod.rs:149`。
+- 跳页与页码↔偏移换算：`jump_to_page`（`mod.rs:4161`）、`page_for_offset`（`mod.rs:8102`）。
+- 选区与坐标换算的大头已经在独立模块 `apps/desktop/src/reader.rs`（1848 行，
+  `hit_test` / `selected_text` / `selection_rects` / `crop_selection_png` / `page_cache`）。
+  要搬的 UI 是 `material_view` + `reader_page_slot` + `selection_bar` 这一族，不是整个 12000 行的 `mod.rs`。
+
+### 3.4 已经有两件"看起来像要做的事"，但都不是这个
+
+- 专注模式 `cmd-shift-f` 收起导航与 Agent：`apps/desktop/src/app/shell/mod.rs:955`。
+- 拖标签拆窗：`tear_off_tab` `apps/desktop/src/app/shell/mod.rs:447`；
+  但 `set_single_tab`（`:498`）只是打了个 `is_secondary_window = true`（`:504`），
+  副窗口仍是完整 shell（导航 + Agent + 状态栏），不会自动变宽。
+
+### 3.5 阅读位置现在存在 UI 偏好文件里，两窗口会互相覆盖
+
+- 字段：`reading_positions`（`apps/desktop/src/app/mod.rs:880`），恢复自
+  `ui_prefs.positions`（`mod.rs:1271`）；读写点在
+  `apps/desktop/src/app/shell/mod.rs:581`（读）、`:701`（写）。
+- 偏好文件定义：`apps/desktop/src/app/prefs.rs:61`（`positions`）、`:63`（`outline_collapsed`）。
+- 落盘：`persist_ui`（`mod.rs:5845`）在副窗口只写布局/主题（`:5848` 起），
+  主窗口**整文件重写**（`:5878` 写入 `positions`）。两个窗口同时开着 = 后写覆盖前写。
+
+### 3.6 选区动作已经有一组，但入口是常驻选区条
+
+- 动作：复制 `copy_selection`（`mod.rs:4541`）、识别公式 `recognize_formula`（`:4556`）、
+  让 Agent 解释 `explain_selection`（`:4630`）、翻译 `translate_selection`（`:4662`）、
+  按选区搜索（`:4770`，会跳知识空间）。
+- 按钮渲染在 `selection_bar`（`mod.rs:7618`，复制 `:7722`、解释 `:7742`、翻译 `:7748`）。
+- 选区 → 对话的通道已经存在：`ensure_chat_tab`（`mod.rs:3403`）+ 预设提示（`mod.rs:618`）。
+
+### 3.7 类型分派是内联 match，不是缝
+
+- 正文里就地判断网页快照并走 `snapshot_view`（`mod.rs:7448-7458` → `snapshot_view` `:7353`）。
+- 服务直接持有 PDF 解析器：`MaterialService { store, parser: PdfParser }`
+  `crates/material/src/lib.rs:896-899`；导入入口 `import`（`:1058`），
+  网页快照 `import_web_snapshot`（`:1283`）。
+- `docs/capabilities.md:80` 已经把「解析器选择收口点」记为 `不存在`；
+  `:78` 把「网页快照作为材料」记为 `偏移`（解析与导入都在，没有入口调用）。
+
+## 4. 已拍板的判断（本轮 grill 的结论）
+
+| # | 问题 | 结论 |
+|---|---|---|
+| Q1 | 「太小」与「文件夹」各自对应什么 | 痛点是**阅读窗格窄**；分组是为了**书多到翻不动**；多本同时读靠**页签**；树由用户自建，**不镜像磁盘** |
+| Q2 | 新窗口形态 | 专用阅读窗口（近 B），阅读能力**整体搬过去**，主窗口只留预览；**不复制**实现 |
+| Q3 | 两个窗口共享什么 | 共享页码与选区；依据采集在阅读窗口，提问在主窗口 |
+| Q4 | 分组形状 | **单父树**，命名「分组」；嵌套不设硬限，UI 默认展开两层 |
+| Q5 | 库树放哪 | 只在主窗口；阅读窗口给一个**快速打开**（不依赖层级的跳转） |
+| Q6 | 主窗口"预览"形态 | **封面墙**（第 1 页缩略图 + 标题/页数/进度）+ 详情栏 |
+| Q7 | 阅读窗口内容清单 | 页签、大纲、检索、页码/缩放、选区与操作栏、详情栏；**无**导航/Agent/状态栏。非材料标签的拖拽拆窗**保留**；阅读窗口**单例** |
+| Q8 | 类型缝 | 定义 `MaterialViewer`，并且**现在就接第二种实现**（网页快照文字视图） |
+| Q9 | 阅读进度落在哪 | **存表**，且**不改 `materials` 表结构** |
+| Q10 | 是否开 ADR | 开 `docs/decisions/0007-reading-window.md` |
+| Q11 | 两个右栏归属 | 材料详情 → 阅读窗口（去掉重复的「目录」段）；知识上下文 → 留主窗口 |
+| Q12 | 分组关系落表 | **独立关联表**（主键在 `material_id`），不动 `materials` |
+| Q13 | 进度表形状 | 见 §6.2；防抖写 + 关窗兜底；`positions` 从 prefs 迁出 |
+| Q14 | 封面墙代价 | **导入时预生成**封面（不做懒渲染） |
+| Q15 | 主窗口材料标签 | **删掉每材料标签**，主窗口只留一个「材料库」页；阅读页签落 prefs |
+| Q16 | 选区 → 对话 | **发送到对话但不自动发送**；引用/依据只在阅读窗口产生 |
+| Q17 | 交付节奏 | P1 材料库 → P2 阅读窗口 → P3 类型缝，分别提交合并 |
+
+Q16 的补充要求：**PDF 阅读区支持右键唤出操作栏**（现有选区条保留，右键是第二个入口）。
+
+## 5. 领域词增补（写进 `GLOSSARY.md`）
+
+- **材料库 (Material library)**：用户自己组织的容器，把材料摆成组。它只描述"怎么摆"，
+  不改变任何材料的内容，也不是依据的来源。
+  _Avoid_: 书架, 知识库, 图书馆
+- **分组 (Folder)**：材料库里的一个节点，单父、可嵌套。删分组只让里面的材料回到「未分组」。
+  _Avoid_: 文件夹, 目录, 分类, 标签
+- **阅读窗口 (Reader window)**：只用来读材料的独立窗口，内有材料页签；不带导航与对话。
+  _Avoid_: 材料窗口, 独立窗口, 弹窗
+- **预览 (Preview)**：主窗口里对一份材料的缩略展示（封面、页数、处理状态）。
+  它不产生选区，也不产生依据。
+  _Avoid_: 缩略图, 小窗, 试读
+
+术语冲突要先记一笔：「材料」在 `GLOSSARY.md` 里是**单份原件**，本次**不改**这条；
+"材料是个知识库"这句口语落成领域里两件东西——`材料库`（容器）与 `材料`（原件）。
+
+## 6. 数据与迁移
+
+迁移只追加（`AGENTS.md` §2.8），已提交的迁移不改。两个新文件、分两次落地。
+
+### 6.1 `migrations/0015_material_folders.sql`（P1）
+
+```sql
+CREATE TABLE IF NOT EXISTS material_folders (
+    id         TEXT PRIMARY KEY,
+    parent_id  TEXT REFERENCES material_folders(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_material_folders_parent ON material_folders(parent_id);
+
+CREATE TABLE IF NOT EXISTS material_folder_items (
+    material_id TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+    folder_id   TEXT REFERENCES material_folders(id) ON DELETE SET NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    added_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_material_folder_items_folder ON material_folder_items(folder_id);
+```
+
+要点：
+
+- 主键在 `material_id` 上 → 结构上就是单父；`folder_id` 为 NULL 或没有行 = 未分组。
+- 删分组 `ON DELETE SET NULL`：材料留在库里；`ON DELETE CASCADE` 只用于父删子组。
+- **不碰 `materials` 表**。
+- 成环保护与 `AGENTS.md` §2.6 同理：`parent_id` 指到自己或后代必须在服务层拒绝（有测试）。
+
+### 6.2 `migrations/0016_material_progress.sql`（P2）
+
+```sql
+CREATE TABLE IF NOT EXISTS material_progress (
+    material_id   TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+    page_index    INTEGER NOT NULL,
+    scale         REAL NOT NULL,
+    scroll_offset REAL NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+```
+
+要点：
+
+- **没有行 = 没读过**；读过第 1 页是 `page_index = 0`。两者不混（`AGENTS.md` §2.3 的同一条精神）。
+- 写入：翻页/滚动**防抖 ~500ms** + 关窗兜底；不逐帧写。
+- prefs 的 `positions`（`prefs.rs:61`）在启动时**一次性迁入本表**；
+  迁移当次**先不删 prefs 字段**（回退 P2 也不丢页码），确认稳定后的一个 docs/refactor commit 再删。
+- `outline_collapsed`（`prefs.rs:63`）留在 prefs——它是界面习惯，不是领域状态。
+
+## 7. 计划步骤
+
+每一阶段内部按"一件事一个 commit"拆，阶段之间独立可合并可用。
+
+### P1 材料库（不改阅读器）
+
+1. `schema(storage): 材料分组两张表` — 0015 + `Store` 的分组 CRUD 与"材料→分组"移动；
+   测试：移动往返、删组回未分组且材料行不变、父子成环被拒。
+2. `feat(desktop): 材料库分组树` — 主窗口材料页左树（新建/重命名/删除/拖拽）；
+   材料行显示所属分组；空库与空组各有空状态。
+3. `feat(desktop): 封面墙与导入时预生成封面` — 卡片网格（缩略图/标题/页数/进度）、
+   右侧详情栏（元数据 + 处理状态 + 相关知识）；导入完成后渲染第 1 页缩略图写入
+   `page_cache`（固定宽度 360pt）；存量材料首次进库页时后台补；渲染失败只显示占位，
+   **不影响导入成功**。
+4. `docs: 能力表与规格同步` — `capabilities.md` 新增「材料分组」行（`半通`，
+   agent 最多只能标到这里）、`docs/product/capabilities-spec.md` 增补。
+
+### P2 阅读窗口
+
+1. `refactor(desktop): 阅读状态收拢成 ReaderSession` — 把 `material_view` /
+   `reader_page_slot` / `selection_bar` / `jump_to_page` / `page_for_offset` 及其依赖的
+   视图字段收进一个 `ReaderSession`，**行为不变**，现有测试全绿后才往下走。
+2. `feat(desktop): 专用阅读窗口` — 新 view（页签/大纲/检索/详情/正文）+ 单例窗口 +
+   双击封面进入 + 阅读页签落 prefs（`reader_tabs`）+ 关闭标签与关窗语义。
+3. `schema(storage): 阅读进度表` — 0016 + 读写 + 防抖 + prefs 一次性迁移；
+   测试：重启后仍在、防抖只写一次、没读过就是没有行。
+4. `feat(desktop): 共享会话与发送到对话` — 进程内共享的 `ReadingSession`（材料/页码/选区），
+   经 `WindowHandle::update` 把待发送引用推到主窗口 Agent 输入框
+   （`WindowHandle::update` 在 `gpui-pre-0.3.12/src/window.rs:7709`，不需要自建事件总线）。
+5. `feat(desktop): 右键操作栏` — PDF 阅读区右键唤出与选区条同一组动作。
+6. `docs: ADR 0007 + 能力表` — `docs/decisions/0007-reading-window.md`；
+   `capabilities.md` 行 73/76/78/80 的证据路径改到阅读窗口；新增「阅读窗口」与「阅读进度记忆」两行。
+
+### P3 类型缝
+
+1. `refactor(material): MaterialViewer 收口` — trait（`supports` / 渲染 / 检索 / 引用定位）
+   + PDF 实现 + 网页快照实现；把 `mod.rs:7448-7458` 的内联 match 与
+   `MaterialService` 里的 `PdfParser` 具体类型一并收口（`capabilities.md:80` 从 `不存在` 往上挪）。
+2. `feat(desktop): 网页快照入口` — 材料页「从网址导入」（`import_web_snapshot`，
+   `crates/material/src/lib.rs:1283` 已有实现）；`capabilities.md:78` 更新状态与缺口说明。
+3. `docs: 类型缝与入口的证据` — 补测试名与路径。
+
+## 8. 涉及的文件 / crate
+
+- `migrations/0015_material_folders.sql`、`migrations/0016_material_progress.sql`
+- `crates/storage/src/store.rs`（分组 CRUD、进度读写、迁移辅助）
+- `crates/domain/src/lib.rs`（`MaterialFolder`、`MaterialProgress` 模型；`material_type` 是否改枚举在 P3 定）
+- `crates/material/src/lib.rs`（`MaterialViewer` 缝，P3）
+- `apps/desktop/src/app/mod.rs`（材料页、`WorkspaceView` 字段；P2 起大幅减重）
+- `apps/desktop/src/app/pages/materials.rs`（库页：树 + 封面墙 + 详情；详情栏去「目录」段）
+- 新模块 `apps/desktop/src/app/pages/reader_window.rs`（P2）
+- `apps/desktop/src/app/shell/mod.rs`（拆窗分支、`fork_services`、`persist_ui`）
+- `apps/desktop/src/app/prefs.rs`（`reader_tabs`；`positions` 迁出后删字段）
+- `apps/desktop/src/reader.rs`（随迁，保持独立可测）
+- `docs/capabilities.md`、`docs/product/capabilities-spec.md`、`GLOSSARY.md`、`docs/decisions/0007-reading-window.md`
+
+## 9. 风险与回滚
+
+| 风险 | 处置 |
+|---|---|
+| 阅读器搬迁改动面大（`material_view` 一族 + 视图字段） | P2 第 1 步只做**机械搬迁**、行为不变，现有测试（`page_offset_roundtrip` `mod.rs:11468`、`a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages` `mod.rs:8694`）全绿才继续 |
+| 两窗口写 prefs 互相覆盖 | 进度进库；副窗口继续只写布局（`mod.rs:5848`）；`positions` 迁出后 prefs 不再有它 |
+| 封面预生成拖慢导入 | 渲染失败只落占位，不失败导入；缩略图走 `page_cache`（`reader.rs:1354/1365`），有 `MAX_PAGES` 上限 |
+| 删分组误删材料 | 外键 `ON DELETE SET NULL` + 服务层拒绝成环；测试锁住"删组后材料行与原件仍在" |
+| 阶段回退 | P1/P2/P3 各自可单独 revert；迁移只追加，回退代码后新表留着无害 |
+
+## 10. 验证命令
+
+```bash
+cargo fmt -p ueberneon-desktop
+cargo check -p ueberneon-storage && cargo test -p ueberneon-storage   # 迁移/约束/分组/进度
+cargo check -p ueberneon-desktop && cargo test -p ueberneon-desktop   # UI + 既有验收
+cargo check -p ueberneon                                              # 旧代码不回归
+cargo test  -p ueberneon-desktop --test docs_hygiene                  # 文档卫生
+cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据列机械校验
+```
+
+要加的测试（都要"在 bug 形状下会红"）：
+
+- `material_moves_between_folders_and_back_to_unfiled`
+- `deleting_a_folder_keeps_the_material_and_its_original_file`
+- `a_folder_cannot_be_its_own_ancestor`
+- `progress_survives_a_restart`
+- `progress_is_not_written_on_every_scroll_frame`（防抖）
+- `never_read_material_has_no_progress_row`（`NULL ≠ 0` 的同族断言）
+- `reader_tabs_are_restored_after_restart`
+- `cover_is_written_at_import_and_failure_degrades_to_placeholder`
+
+## 11. 需要你拍板的剩余小决定（括号内是我的默认）
+
+- **D1 右键无选区时**：取指针所在行作为作用对象；连行几何都没有（未 OCR 的扫描页）
+  就只给「发送到对话（带页码）」。（默认如此）
+- **D2「按选区搜索」**：它要跳知识空间，阅读窗口里**去掉**，只在主窗口保留。（默认去掉）
+- **D3「让 Agent 解释」**：在阅读窗口改名为**「发送到对话」**，复用现有 pending 提示通道
+  （`mod.rs:618` `:3403`），不自动发送。（默认如此）
+- **D4 关窗页签**：保留，重启恢复；提供「关闭全部页签」。（默认保留）
+- **D5 封面规格**：固定 360pt 宽、缓存在 `page_cache` 的 `p1@s<scale>` 文件里。（默认）
+- **D6 存量材料补封面**：首次进库页时后台补，不阻塞界面。（默认）
+- **D7「重新解析」入口**：跟着材料详情进阅读窗口。（默认跟过去）
+- **D8 分组层数**：不设硬限，UI 默认展开两层。（默认）
+
+## 12. 进度
+
+（实现过程中逐条更新：做了什么、与计划的偏差、测试结果、未做项。）
