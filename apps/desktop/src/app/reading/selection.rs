@@ -1,0 +1,330 @@
+//! 选区与选区动作：拖动选区、复制、识别公式、翻译、问 Agent、按选区搜概念。
+//!
+//! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
+//! 所以这里只换文件、不换数据归属。
+
+use super::super::*;
+
+impl WorkspaceView {
+    pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.sel_anchor = None;
+        self.selection_text.clear();
+        self.formula_latex = None;
+        cx.notify();
+    }
+
+    /// Begin a drag at a page-local point.
+    pub(in crate::app) fn begin_selection(
+        &mut self,
+        page: u32,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+            return;
+        };
+        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+            return;
+        };
+        let start = reader::snap_to_word(&rendered.chars, index);
+        let end = reader::snap_to_word_end(&rendered.chars, index);
+        let anchor = Pos { page, ch: start };
+        self.sel_anchor = Some(anchor);
+        self.selection = Some(Selection {
+            start: anchor,
+            end: Pos { page, ch: end },
+        });
+        self.update_selection_text();
+        cx.notify();
+    }
+
+    /// Extend the drag to a page-local point.
+    pub(in crate::app) fn extend_selection(
+        &mut self,
+        page: u32,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.sel_anchor else {
+            return;
+        };
+        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+            return;
+        };
+        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+            return;
+        };
+        // Snap outward: dragging left takes the word start, dragging right the
+        // word end. Compared in reading order so cross-page drags behave.
+        let candidate = Pos { page, ch: index };
+        let ch = if candidate >= anchor {
+            reader::snap_to_word_end(&rendered.chars, index)
+        } else {
+            reader::snap_to_word(&rendered.chars, index)
+        };
+        self.selection = Some(Selection::new(anchor, Pos { page, ch }));
+        self.update_selection_text();
+        cx.notify();
+    }
+
+    pub(in crate::app) fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        self.sel_anchor = None;
+        if self.selection_text.is_empty() {
+            self.selection = None;
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn update_selection_text(&mut self) {
+        self.selection_text = match self.selection {
+            Some(selection) => reader::selected_text(&selection, &self.reader_pages),
+            None => String::new(),
+        };
+    }
+
+    /// Copy the current selection to the system clipboard.
+    pub(in crate::app) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection_text.is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.selection_text.clone()));
+        self.status = format!("已复制 {} 字", self.selection_text.chars().count());
+        cx.notify();
+    }
+
+    /// Recognise the current selection as a formula (UniMERNet → LaTeX).
+    ///
+    /// Blocking ONNX inference runs on GPUI's background executor; the UI stays
+    /// responsive and the result lands in `formula_latex`.
+    pub(in crate::app) fn recognize_formula(&mut self, cx: &mut Context<Self>) {
+        if self.recognizing {
+            return;
+        }
+        let Some(selection) = self.selection else {
+            self.status = "先拖选公式".into();
+            cx.notify();
+            return;
+        };
+
+        // OCR the page that holds the selection's start.
+        let Some(page) = self
+            .reader_pages
+            .iter()
+            .find(|p| p.index == selection.start.page)
+        else {
+            self.status = "找不到对应页面".into();
+            cx.notify();
+            return;
+        };
+
+        // Selection may span pages; OCR only makes sense on one page's crop.
+        let cropped = reader::crop_selection_png(page, &selection, 6.0);
+        let Some((png, width, height)) = cropped else {
+            self.status = "选区太小，无法识别".into();
+            cx.notify();
+            return;
+        };
+
+        let backends = ueberneon_ocr::discover_models();
+        if backends.is_empty() {
+            self.status =
+                "未安装公式模型：把 UniMERNet 模型包放到 ~/.ueberneon/formula-models/".into();
+            cx.notify();
+            return;
+        }
+
+        self.recognizing = true;
+        self.formula_latex = None;
+        self.status = format!("正在识别公式（{}×{}）…", width, height);
+        cx.notify();
+
+        self.ocr_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let backend = ueberneon_ocr::backend_arc()
+                        .map_err(|e| anyhow::anyhow!("公式模型加载失败: {e}"))?;
+                    let image = image::load_from_memory(&png)
+                        .map_err(|e| anyhow::anyhow!("解码选区图像失败: {e}"))?;
+                    let rgba = image.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let raw = backend
+                        .recognize_rgba(rgba.as_raw(), w, h)
+                        .map_err(|e| anyhow::anyhow!("识别失败: {e}"))?;
+                    Ok::<String, anyhow::Error>(ueberneon_ocr::cleanup_latex(&raw))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.recognizing = false;
+                match result {
+                    Ok(latex) if !latex.trim().is_empty() => {
+                        this.status = "公式已识别，可复制 LaTeX".into();
+                        this.formula_latex = Some(latex);
+                    }
+                    Ok(_) => this.status = "模型没有返回内容".into(),
+                    Err(e) => this.status = format!("{e}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Send the selection to the Agent for explanation.
+    pub(in crate::app) fn explain_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection_text.trim().is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        let text = self.selection_text.clone();
+        let asked = format!(
+            "解释这段内容，并指出它在本章中的位置与作用。如果涉及前置知识，请点明。\n\n「{}」",
+            truncate(&text, 400)
+        );
+        // 问题直接填进**当前对话**的输入框，用户能看到、能改，再自己发送；
+        // 还没有对话就先开一个（默认落点就是对话）。
+        if self.active_chat.is_none() {
+            self.ensure_chat_tab(window, cx);
+        }
+        let input = self.chat().map(|c| c.input.clone());
+        if let Some(input) = input {
+            input.update(cx, |state, cx| state.set_value(&asked, window, cx));
+        }
+        if let Some(chat) = self.chat_mut() {
+            chat.preset = Some(text);
+        }
+        self.agent_tab = AgentPanelTab::Chat;
+        self.set_agent_visible(true, cx);
+        self.status = "已把选中内容带到 Agent 输入框，确认后发送".into();
+        cx.notify();
+    }
+
+    /// 翻译选区：用「任务路由」里配的翻译模型（fast 优先，缺则 advanced）。
+    ///
+    /// 结果就地显示在选区条下方（不做覆盖层）：用户刚选完就在看结果，少一次关闭动作。
+    pub(in crate::app) fn translate_selection(&mut self, cx: &mut Context<Self>) {
+        let source = self.selection_text.trim().to_string();
+        if source.is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+
+        let loaded = model::load_at(self.llm_path.as_deref());
+        self.llm_fast = loaded.fast.clone();
+        self.llm_advanced = loaded.advanced.clone();
+        let resolution = model::resolve_translation(&loaded.read, &model::EnvView::from_process());
+        let Some(config) = resolution.config.clone() else {
+            // 没配翻译模型要如实说，而不是静默什么也不做。
+            let reason = resolution.describe();
+            self.status = reason.clone();
+            self.llm_result = Some(Err(reason));
+            cx.notify();
+            return;
+        };
+
+        // 目标语言：按中文字符占比猜一次，用户可以在结果里改回来。
+        let han = source
+            .chars()
+            .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+            .count();
+        let target = if han * 2 >= source.chars().count() {
+            "English"
+        } else {
+            "中文"
+        };
+        let max_tokens = (source.chars().count() as u32 * 2).clamp(64, 1024);
+        let prompt = format!(
+            "把下面这段内容翻译成{target}。保持公式、术语与编号不变，只输出译文，不要解释。\n\n{source}"
+        );
+
+        self.translating = true;
+        self.translation = None;
+        self.status = format!("正在翻译（{target}）…");
+        cx.notify();
+
+        let target_label = target.to_string();
+        self.translate_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_with_llm(config, |provider| async move {
+                        let request = llm::Request {
+                            messages: vec![llm::Message {
+                                role: llm::Role::User,
+                                content: Some(prompt),
+                                ..Default::default()
+                            }],
+                            tools: Vec::new(),
+                            temperature: 0.0,
+                            max_tokens,
+                        };
+                        let stream = provider
+                            .stream(&request)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("模型请求失败: {e}"))?;
+                        let report = model::probe_text(stream)
+                            .await
+                            .map_err(anyhow::Error::msg)?;
+                        Ok::<String, anyhow::Error>(report.text)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.translating = false;
+                match result {
+                    Ok(text) => {
+                        this.status = format!("已翻译成{target_label}");
+                        this.translation = Some(Translation {
+                            source,
+                            target: target_label,
+                            text,
+                        });
+                    }
+                    Err(e) => this.record_failure("翻译", e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// 用选区第一行去知识空间搜概念。找不到就如实说找不到，不假装跳转成功。
+    pub(in crate::app) fn lookup_selection_in_knowledge(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query: String = self
+            .selection_text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(24)
+            .collect();
+        if query.is_empty() {
+            self.status = "先拖选一段文字".into();
+            cx.notify();
+            return;
+        }
+        self.search
+            .update(cx, |state, cx| state.set_value(&query, window, cx));
+        self.reload(window, cx);
+        self.go_to(WorkspacePage::Knowledge, window, cx);
+        self.status = if self.rows.is_empty() {
+            format!("没有找到与「{query}」相关的概念")
+        } else {
+            format!("按选区搜索：{query}（{} 个结果）", self.rows.len())
+        };
+        cx.notify();
+    }
+}
