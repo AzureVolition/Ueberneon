@@ -661,6 +661,145 @@ pub struct MaterialRow {
     pub blocks: i64,
 }
 
+/// 材料库左侧树的过滤条件。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum MaterialFilter {
+    /// 全部材料，不看分组。
+    #[default]
+    All,
+    /// 只看没有分组的材料。
+    Unfiled,
+    /// 某个分组——连同它的子分组。
+    Folder(String),
+}
+
+/// 分组树展开后的一行。渲染顺序就是树的先序，折叠的节点不带子行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderRow {
+    pub id: String,
+    pub name: String,
+    pub depth: usize,
+    /// 直接放在这个分组里的材料数。
+    pub direct: usize,
+    /// 含所有子分组的总数。
+    pub total: usize,
+    pub has_children: bool,
+}
+
+/// 一个分组连同它的所有后代。
+///
+/// 环路理论上被 `Store::move_material_folder` 挡住，这里仍然先看"加过了没"再入栈：
+/// 渲染路径不能因为一份坏数据就转不动。
+fn folder_with_descendants(
+    folders: &[ueberneon_domain::MaterialFolder],
+    root: &str,
+) -> Vec<String> {
+    let mut out = vec![root.to_string()];
+    let mut cursor = 0;
+    while cursor < out.len() {
+        let current = out[cursor].clone();
+        for folder in folders
+            .iter()
+            .filter(|f| f.parent_id.as_deref() == Some(current.as_str()))
+        {
+            if !out.contains(&folder.id) {
+                out.push(folder.id.clone());
+            }
+        }
+        cursor += 1;
+    }
+    out
+}
+
+fn push_folder_rows(
+    folders: &[ueberneon_domain::MaterialFolder],
+    items: &std::collections::HashMap<String, Option<String>>,
+    collapsed: &std::collections::HashSet<String>,
+    parent: Option<&str>,
+    depth: usize,
+    out: &mut Vec<FolderRow>,
+) {
+    let mut children: Vec<&ueberneon_domain::MaterialFolder> = folders
+        .iter()
+        .filter(|f| f.parent_id.as_deref() == parent)
+        .collect();
+    children.sort_by_key(|f| (f.sort_order, f.name.clone()));
+    for folder in children {
+        let subtree = folder_with_descendants(folders, &folder.id);
+        let total = items
+            .values()
+            .filter(|placed| placed.as_ref().is_some_and(|id| subtree.contains(id)))
+            .count();
+        let direct = items
+            .values()
+            .filter(|placed| placed.as_deref() == Some(folder.id.as_str()))
+            .count();
+        let has_children = folders
+            .iter()
+            .any(|f| f.parent_id.as_deref() == Some(folder.id.as_str()));
+        out.push(FolderRow {
+            id: folder.id.clone(),
+            name: folder.name.clone(),
+            depth,
+            direct,
+            total,
+            has_children,
+        });
+        if has_children && !collapsed.contains(&folder.id) {
+            push_folder_rows(folders, items, collapsed, Some(&folder.id), depth + 1, out);
+        }
+    }
+}
+
+/// 分组树的可见行：先序，折叠的节点不带子行。
+pub fn folder_rows(
+    folders: &[ueberneon_domain::MaterialFolder],
+    items: &std::collections::HashMap<String, Option<String>>,
+    collapsed: &std::collections::HashSet<String>,
+) -> Vec<FolderRow> {
+    let mut out = Vec::new();
+    push_folder_rows(folders, items, collapsed, None, 0, &mut out);
+    out
+}
+
+/// 这份材料在当前过滤条件下要不要显示。
+fn material_passes_filter(
+    filter: &MaterialFilter,
+    material_id: &str,
+    folders: &[ueberneon_domain::MaterialFolder],
+    items: &std::collections::HashMap<String, Option<String>>,
+) -> bool {
+    let placed = items.get(material_id).and_then(|f| f.clone());
+    match filter {
+        MaterialFilter::All => true,
+        MaterialFilter::Unfiled => placed.is_none(),
+        MaterialFilter::Folder(id) => {
+            placed.is_some_and(|folder| folder_with_descendants(folders, id).contains(&folder))
+        }
+    }
+}
+
+/// 拖动中的材料。落到分组行上 = 把它放进那个分组；落到「未分组」= 移出来。
+#[derive(Clone, Debug)]
+pub struct MaterialDrag(pub String);
+
+struct MaterialDragPreview(String);
+
+impl Render for MaterialDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.accent)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
 /// Build a provider and run `fut` on a fresh current-thread tokio runtime.
 ///
 /// `reqwest` needs a reactor and GPUI's executor is not tokio, so the runtime is
@@ -834,6 +973,19 @@ pub struct WorkspaceView {
 
     materials: Vec<MaterialRow>,
     current_material: Option<usize>,
+    /// 材料库分组树。分组是「怎么摆」，与材料行分开存（`material_folders`）。
+    material_folders: Vec<ueberneon_domain::MaterialFolder>,
+    /// material_id → folder_id（`None` = 明确放在未分组）。
+    material_folder_items: std::collections::HashMap<String, Option<String>>,
+    material_filter: MaterialFilter,
+    collapsed_folders: std::collections::HashSet<String>,
+    /// 新建或重命名分组共用的输入框；`folder_renaming` 有值表示正在改名。
+    folder_input: Entity<InputState>,
+    folder_renaming: Option<String>,
+    /// 新建分组的输入行是否展开（改名时无论真假都显示）。
+    folder_input_open: bool,
+    /// 删除分组要按两次：子分组会跟着没，不能单击就执行。
+    folder_pending_delete: Option<String>,
     /// 现在看到第几页（0 起）。**只由虚拟列表回调写入**：它表示「实际可见的范围」，
     /// 不表示「想去哪一页」。跳转不写这个字段，走 `jump_to_page`。
     page_index: u32,
@@ -1156,6 +1308,7 @@ impl WorkspaceView {
         let new_prereq = cx.new(|cx| InputState::new(window, cx));
         let import_path = cx.new(|cx| InputState::new(window, cx));
         let material_search = cx.new(|cx| InputState::new(window, cx));
+        let folder_input = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
         let palette_query = cx.new(|cx| InputState::new(window, cx));
         let page_jump = cx.new(|cx| InputState::new(window, cx));
@@ -1245,6 +1398,14 @@ impl WorkspaceView {
             selected: None,
             materials: Vec::new(),
             current_material: None,
+            material_folders: Vec::new(),
+            material_folder_items: std::collections::HashMap::new(),
+            material_filter: MaterialFilter::All,
+            collapsed_folders: std::collections::HashSet::new(),
+            folder_input,
+            folder_renaming: None,
+            folder_input_open: false,
+            folder_pending_delete: None,
             page_index: 0,
             pdf_error: None,
             page_loading: false,
@@ -1555,6 +1716,7 @@ impl WorkspaceView {
         }
 
         view.reload_materials(cx);
+        view.reload_material_folders(cx);
         view.reload_pending_relations(cx);
         view.reload_candidate_count();
         view.reload_chat_sessions();
@@ -1887,6 +2049,155 @@ impl WorkspaceView {
                 // 选中只发生在两处：用户点了一份材料，或者刚导入了新书。
             }
             Err(e) => self.status = format!("加载材料失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// 重新读分组树与「材料→分组」关系。
+    ///
+    /// 过滤条件指向的分组可能已经被删掉（或它的父被删），指向不存在的分组会让
+    /// 材料列表永远空着——所以这里顺手把悬空的过滤退回「全部」。
+    fn reload_material_folders(&mut self, cx: &mut Context<Self>) {
+        match (self.material.folders(), self.material.folder_items()) {
+            (Ok(folders), Ok(items)) => {
+                self.material_folders = folders;
+                self.material_folder_items = items;
+                if let MaterialFilter::Folder(id) = &self.material_filter {
+                    if !self.material_folders.iter().any(|f| &f.id == id) {
+                        self.material_filter = MaterialFilter::All;
+                    }
+                }
+                if let Some(pending) = &self.folder_pending_delete {
+                    if !self.material_folders.iter().any(|f| &f.id == pending) {
+                        self.folder_pending_delete = None;
+                    }
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => self.status = format!("加载分组失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    /// 输入框里那一个动作：正在改名就改名，否则新建（新建在选中的分组下面）。
+    fn submit_folder_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.folder_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.status = "分组名不能为空".into();
+            cx.notify();
+            return;
+        }
+        let result = match self.folder_renaming.clone() {
+            Some(id) => self.material.rename_folder(&id, &name),
+            None => {
+                let parent = match &self.material_filter {
+                    MaterialFilter::Folder(id) => Some(id.clone()),
+                    _ => None,
+                };
+                self.material
+                    .create_folder(parent.as_deref(), &name)
+                    .map(|_| ())
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.status = match &self.folder_renaming {
+                    Some(_) => format!("已改名为「{name}」"),
+                    None => format!("已新建分组「{name}」"),
+                };
+                self.folder_renaming = None;
+                self.folder_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.reload_material_folders(cx);
+            }
+            Err(e) => self.status = format!("分组操作失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn start_folder_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.material_folders.iter().find(|f| f.id == id) else {
+            return;
+        };
+        let name = folder.name.clone();
+        self.folder_renaming = Some(id.to_string());
+        // 输入框里先放原名：改名是一次编辑，不是重新打字。
+        self.folder_input
+            .update(cx, |state, cx| state.set_value(&name, window, cx));
+        self.folder_pending_delete = None;
+        cx.notify();
+    }
+
+    fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_renaming = None;
+        self.folder_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// 删除分组要按两次：子分组会跟着没，材料只是退回未分组。
+    ///
+    /// 第一步不删，只把按钮变成「确认删除」并说清后果；第二次才真的删。
+    fn delete_folder_step(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.folder_pending_delete.as_deref() != Some(id) {
+            let children = self
+                .material_folders
+                .iter()
+                .filter(|f| f.parent_id.as_deref() == Some(id))
+                .count();
+            let placed = self
+                .material_folder_items
+                .values()
+                .filter(|v| v.is_some())
+                .count();
+            self.folder_pending_delete = Some(id.to_string());
+            self.status = if children > 0 {
+                format!(
+                    "这个分组下有 {children} 个子分组；再点一次确认删除（{placed} 份材料会回到未分组，原件不动）"
+                )
+            } else {
+                format!("再点一次确认删除（材料会回到未分组，原件不动）")
+            };
+            cx.notify();
+            return;
+        }
+        match self.material.delete_folder(id) {
+            Ok(()) => {
+                self.status = "已删除分组；材料回到未分组，原件没动".into();
+                if self.material_filter == MaterialFilter::Folder(id.to_string()) {
+                    self.material_filter = MaterialFilter::All;
+                }
+                self.folder_pending_delete = None;
+                self.reload_material_folders(cx);
+            }
+            Err(e) => {
+                self.folder_pending_delete = None;
+                self.status = format!("删除分组失败: {e}");
+            }
+        }
+        cx.notify();
+    }
+
+    /// 把材料放进分组（`None` = 退回未分组）。
+    fn file_material(&mut self, material_id: &str, folder: Option<&str>, cx: &mut Context<Self>) {
+        match self.material.file_material(material_id, folder) {
+            Ok(()) => {
+                let name = folder
+                    .and_then(|id| self.material_folders.iter().find(|f| f.id == id))
+                    .map(|f| f.name.clone());
+                self.status = match name {
+                    Some(name) => format!("已放进「{name}」"),
+                    None => "已移出分组".into(),
+                };
+                self.reload_material_folders(cx);
+            }
+            Err(e) => self.status = format!("移动失败: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn toggle_folder_collapsed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_folders.remove(id) {
+            self.collapsed_folders.insert(id.to_string());
         }
         cx.notify();
     }
@@ -4941,6 +5252,257 @@ impl WorkspaceView {
 
     fn materials_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let tree_rows = folder_rows(
+            &self.material_folders,
+            &self.material_folder_items,
+            &self.collapsed_folders,
+        );
+        let unfiled = self
+            .materials
+            .iter()
+            .filter(|row| {
+                self.material_folder_items
+                    .get(&row.material.id)
+                    .and_then(|f| f.clone())
+                    .is_none()
+            })
+            .count();
+        let visible: Vec<(usize, String, String, u32, i64)> = self
+            .materials
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                material_passes_filter(
+                    &self.material_filter,
+                    &row.material.id,
+                    &self.material_folders,
+                    &self.material_folder_items,
+                )
+            })
+            .map(|(ix, row)| {
+                (
+                    ix,
+                    row.material.id.clone(),
+                    row.material.title.clone(),
+                    row.pages,
+                    row.blocks,
+                )
+            })
+            .collect();
+        let visible_empty = visible.is_empty();
+
+        let mut tree = v_flex()
+            .px_2()
+            .py_1()
+            .gap_0p5()
+            .border_b_1()
+            .border_color(theme.border);
+        tree = tree.child(
+            h_flex()
+                .justify_between()
+                .px_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("分组"),
+                )
+                .child(
+                    Button::new("new-folder")
+                        .xsmall()
+                        .outline()
+                        .label("+ 分组")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.folder_renaming = None;
+                            this.folder_input_open = true;
+                            this.folder_input
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                ),
+        );
+
+        // 新建 / 改名共用一行输入：位置固定在分组标题下，不跟着行跑。
+        if self.folder_input_open || self.folder_renaming.is_some() {
+            let renaming = self.folder_renaming.is_some();
+            tree = tree.child(
+                h_flex()
+                    .gap_1()
+                    .px_1()
+                    .child(div().flex_1().child(Input::new(&self.folder_input).small()))
+                    .child(
+                        Button::new("folder-submit")
+                            .xsmall()
+                            .label(if renaming { "改名" } else { "新建" })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_folder_input(window, cx);
+                                this.folder_input_open = false;
+                            })),
+                    )
+                    .child(
+                        Button::new("folder-cancel")
+                            .xsmall()
+                            .outline()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_folder_edit(window, cx);
+                                this.folder_input_open = false;
+                            })),
+                    ),
+            );
+        }
+
+        let all_active = self.material_filter == MaterialFilter::All;
+        tree = tree.child(
+            h_flex()
+                .id("folder-all")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .text_sm()
+                .cursor_pointer()
+                .when(all_active, |this| this.bg(theme.muted))
+                .hover(|this| this.bg(theme.surface_hover()))
+                .child(div().flex_1().child("全部材料"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.materials.len().to_string()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.material_filter = MaterialFilter::All;
+                    cx.notify();
+                })),
+        );
+
+        for (row_ix, row) in tree_rows.iter().enumerate() {
+            let active = self.material_filter == MaterialFilter::Folder(row.id.clone());
+            let collapsed = self.collapsed_folders.contains(&row.id);
+            let pending_delete = self.folder_pending_delete.as_deref() == Some(row.id.as_str());
+            let drop_id = row.id.clone();
+            let filter_id = row.id.clone();
+            let rename_id = row.id.clone();
+            let delete_id = row.id.clone();
+            let toggle_id = row.id.clone();
+            let has_children = row.has_children;
+            let depth = row.depth;
+            let total = row.total;
+            let direct = row.direct;
+            tree = tree.child(
+                h_flex()
+                    .id(("folder", row_ix))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .rounded(px(4.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(active, |this| this.bg(theme.muted))
+                    .hover(|this| this.bg(theme.surface_hover()))
+                    .on_drop(cx.listener(move |this, drag: &MaterialDrag, _, cx| {
+                        this.file_material(&drag.0, Some(&drop_id), cx);
+                    }))
+                    .child({
+                        // 叶子节点没有折叠可点：给个空位占住缩进，点击不出错也不变形。
+                        let caret = div()
+                            .id(("folder-caret", row_ix))
+                            .w(px(12.))
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child(if !has_children {
+                                " "
+                            } else if collapsed {
+                                "▸"
+                            } else {
+                                "▾"
+                            });
+                        if has_children {
+                            caret.on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_folder_collapsed(&toggle_id, cx);
+                            }))
+                        } else {
+                            caret
+                        }
+                    })
+                    .child(
+                        div()
+                            .id(("folder-name", row_ix))
+                            .ml(px(depth as f32 * 10.))
+                            .flex_1()
+                            .child(row.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.material_filter = MaterialFilter::Folder(filter_id.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_xs().text_color(theme.text_muted()).child(
+                        if total == direct {
+                            total.to_string()
+                        } else {
+                            format!("{direct}/{total}")
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id(("folder-rename", row_ix))
+                            .px_1()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child("✎")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_folder_rename(&rename_id, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("folder-delete", row_ix))
+                            .px_1()
+                            .text_xs()
+                            .text_color(if pending_delete {
+                                theme.danger
+                            } else {
+                                theme.text_muted()
+                            })
+                            .hover(|this| this.text_color(theme.danger))
+                            .child(if pending_delete { "确认删除" } else { "×" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_folder_step(&delete_id, cx);
+                            })),
+                    ),
+            );
+        }
+
+        let unfiled_active = self.material_filter == MaterialFilter::Unfiled;
+        tree = tree.child(
+            h_flex()
+                .id("folder-unfiled")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .text_sm()
+                .cursor_pointer()
+                .when(unfiled_active, |this| this.bg(theme.muted))
+                .hover(|this| this.bg(theme.surface_hover()))
+                .on_drop(cx.listener(|this, drag: &MaterialDrag, _, cx| {
+                    this.file_material(&drag.0, None, cx);
+                }))
+                .child(div().flex_1().child("未分组"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(unfiled.to_string()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.material_filter = MaterialFilter::Unfiled;
+                    cx.notify();
+                })),
+        );
 
         v_flex()
             .size_full()
@@ -4980,38 +5542,46 @@ impl WorkspaceView {
                             )),
                     ),
             )
+            .child(tree)
             .child(
                 v_flex()
                     .id("material-list")
                     .flex_1()
                     .overflow_y_scroll()
                     .py_1()
-                    .children(self.materials.iter().enumerate().map(|(ix, row)| {
-                        let selected = self.current_material == Some(ix);
-                        h_flex()
-                            .id(("material", ix))
-                            .w_full()
-                            .px_3()
-                            .py_1()
-                            .gap_2()
-                            .justify_between()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(selected, |this| this.bg(theme.muted))
-                            .child(
-                                v_flex()
-                                    .child(div().child(row.material.title.clone()))
+                    .children(
+                        visible
+                            .into_iter()
+                            .map(|(ix, material_id, title, pages, blocks)| {
+                                let selected = self.current_material == Some(ix);
+                                h_flex()
+                                    .id(("material", ix))
+                                    .w_full()
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
+                                    .justify_between()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(selected, |this| this.bg(theme.muted))
+                                    .hover(|this| this.bg(theme.surface_hover()))
+                                    .on_drag(MaterialDrag(material_id), move |drag, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.new(|_| MaterialDragPreview(drag.0.clone()))
+                                    })
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("{} 页 · {} 块", row.pages, row.blocks)),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_material(ix, window, cx);
-                            }))
-                    }))
+                                        v_flex().child(div().child(title)).child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{pages} 页 · {blocks} 块")),
+                                        ),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_material(ix, window, cx);
+                                    }))
+                            }),
+                    )
                     .when(self.materials.is_empty(), |this| {
                         this.child(
                             div()
@@ -5020,6 +5590,16 @@ impl WorkspaceView {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child("还没有材料。导入一份 PDF 就能开始阅读。"),
+                        )
+                    })
+                    .when(visible_empty && !self.materials.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("这个分组里还没有材料。把材料拖进来。"),
                         )
                     }),
             )
@@ -8762,6 +9342,217 @@ mod ui_tests {
     fn paint(handle: gpui::WindowHandle<WorkspaceView>, cx: &mut gpui::TestAppContext) {
         gpui::VisualTestContext::from_window(handle.into(), cx)
             .update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn folder_row_fixture(
+        id: &str,
+        parent: Option<&str>,
+        name: &str,
+        sort_order: i64,
+    ) -> ueberneon_domain::MaterialFolder {
+        ueberneon_domain::MaterialFolder {
+            id: id.to_string(),
+            parent_id: parent.map(|p| p.to_string()),
+            name: name.to_string(),
+            sort_order,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// 分组树是严格先序：子分组紧跟父分组，折叠的节点不带子行。
+    #[test]
+    fn folder_rows_are_preorder_and_collapsing_hides_children() {
+        let folders = vec![
+            folder_row_fixture("a", None, "代数", 0),
+            folder_row_fixture("a1", Some("a"), "线性", 0),
+            folder_row_fixture("b", None, "几何", 1),
+        ];
+        let mut items = std::collections::HashMap::new();
+        items.insert("m1".to_string(), Some("a1".to_string()));
+        items.insert("m2".to_string(), Some("a".to_string()));
+        items.insert("m3".to_string(), None);
+
+        let open = folder_rows(&folders, &items, &std::collections::HashSet::new());
+        let ids: Vec<&str> = open.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "a1", "b"], "先序，子分组紧跟父");
+        assert_eq!(open[0].direct, 1, "直接放在代数里的只有 m2");
+        assert_eq!(open[0].total, 2, "总数要含子分组里的材料");
+        assert_eq!(open[1].total, 1);
+        assert!(open[0].has_children && !open[2].has_children);
+
+        let collapsed: std::collections::HashSet<String> = ["a".to_string()].into_iter().collect();
+        let closed = folder_rows(&folders, &items, &collapsed);
+        assert_eq!(
+            closed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"],
+            "折叠只改显示"
+        );
+        assert_eq!(closed[0].total, 2, "折叠不该改变总数");
+    }
+
+    /// 选中父分组时子分组里的材料算「在这个分组里」，兄弟分组的不算。
+    #[test]
+    fn filtering_by_folder_takes_the_whole_subtree_only() {
+        let folders = vec![
+            folder_row_fixture("a", None, "代数", 0),
+            folder_row_fixture("a1", Some("a"), "线性", 0),
+            folder_row_fixture("b", None, "几何", 0),
+        ];
+        let mut items = std::collections::HashMap::new();
+        items.insert("in-child".to_string(), Some("a1".to_string()));
+        items.insert("in-self".to_string(), Some("a".to_string()));
+        items.insert("sibling".to_string(), Some("b".to_string()));
+        items.insert("unfiled".to_string(), None);
+
+        let subtree = MaterialFilter::Folder("a".to_string());
+        assert!(material_passes_filter(
+            &subtree, "in-child", &folders, &items
+        ));
+        assert!(material_passes_filter(
+            &subtree, "in-self", &folders, &items
+        ));
+        assert!(!material_passes_filter(
+            &subtree, "sibling", &folders, &items
+        ));
+        assert!(!material_passes_filter(
+            &subtree, "unfiled", &folders, &items
+        ));
+
+        assert!(material_passes_filter(
+            &MaterialFilter::Unfiled,
+            "unfiled",
+            &folders,
+            &items
+        ));
+        assert!(!material_passes_filter(
+            &MaterialFilter::Unfiled,
+            "in-self",
+            &folders,
+            &items
+        ));
+        assert!(material_passes_filter(
+            &MaterialFilter::All,
+            "unfiled",
+            &folders,
+            &items
+        ));
+    }
+
+    /// 拖进分组、再拖回未分组：位置跟着变，材料行本身不动。
+    #[test]
+    fn filing_a_material_moves_it_between_groups() {
+        use ueberneon_storage::store::MaterialVersionInput;
+        let (mut cx, handle, root) = ui("folder-file");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let store = view.material.store();
+                store
+                    .create_material(
+                        "mat-folder",
+                        "线性代数",
+                        "pdf",
+                        MaterialVersionInput {
+                            original_path: "materials/originals/mat-folder/original.pdf",
+                            file_name: "x.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "abc",
+                        },
+                    )
+                    .unwrap();
+                view.reload_materials(cx);
+                view.reload_material_folders(cx);
+                let folder = view.material.create_folder(None, "代数").unwrap();
+
+                view.file_material("mat-folder", Some(&folder.id), cx);
+                assert_eq!(
+                    view.material_folder_items
+                        .get("mat-folder")
+                        .cloned()
+                        .flatten(),
+                    Some(folder.id.clone()),
+                    "拖进分组后关系要立刻可见"
+                );
+                assert_eq!(
+                    view.material_folders
+                        .iter()
+                        .find(|f| f.id == folder.id)
+                        .map(|f| f.name.clone()),
+                    Some("代数".to_string())
+                );
+
+                view.file_material("mat-folder", None, cx);
+                assert_eq!(
+                    view.material_folder_items
+                        .get("mat-folder")
+                        .cloned()
+                        .flatten(),
+                    None,
+                    "拖回未分组后关系要清掉"
+                );
+                assert!(
+                    view.materials.iter().any(|m| m.material.id == "mat-folder"),
+                    "移动分组不该让材料从库里消失"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 删分组要两次：第一次只警告并说清后果，第二次才真的删，材料退回未分组。
+    #[test]
+    fn deleting_a_folder_needs_a_second_click_and_keeps_the_material() {
+        use ueberneon_storage::store::MaterialVersionInput;
+        let (mut cx, handle, root) = ui("folder-delete");
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.material
+                    .store()
+                    .create_material(
+                        "mat-del",
+                        "线性代数",
+                        "pdf",
+                        MaterialVersionInput {
+                            original_path: "materials/originals/mat-del/original.pdf",
+                            file_name: "x.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: "abc",
+                        },
+                    )
+                    .unwrap();
+                view.reload_materials(cx);
+                view.reload_material_folders(cx);
+                let folder = view.material.create_folder(None, "代数").unwrap();
+                view.file_material("mat-del", Some(&folder.id), cx);
+                view.material_filter = MaterialFilter::Folder(folder.id.clone());
+
+                view.delete_folder_step(&folder.id, cx);
+                assert!(
+                    view.material_folders.iter().any(|f| f.id == folder.id),
+                    "第一次点击只警告，不删"
+                );
+                assert!(view.status.contains("再点一次"), "状态栏要说清下一步");
+
+                view.delete_folder_step(&folder.id, cx);
+                assert!(view.material_folders.is_empty(), "第二次才真的删");
+                assert_eq!(
+                    view.material_filter,
+                    MaterialFilter::All,
+                    "悬空过滤退回全部"
+                );
+                assert!(
+                    view.materials.iter().any(|m| m.material.id == "mat-del"),
+                    "材料留在库里"
+                );
+                assert_eq!(
+                    view.material_folder_items.get("mat-del").cloned().flatten(),
+                    None,
+                    "材料退回未分组"
+                );
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 标签标题有宽度上限：标题再长，标签也不越过 `TAB_TITLE_MAX_W`。

@@ -1,7 +1,7 @@
 //! 临时探针：拿真实库里那本 Lehninger 重解析一遍，统计行区间的覆盖情况。
 //! 只读原件，写临时工作区。
 use std::sync::Arc;
-use ueberneon_material::{map_span_to_lines, MaterialService, SourceLocator};
+use ueberneon_material::{MaterialService, SourceLocator, map_span_to_lines};
 use ueberneon_storage::Store;
 
 #[test]

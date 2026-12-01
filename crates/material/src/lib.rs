@@ -19,7 +19,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use ueberneon_domain::{Material, MaterialBlock, MaterialVersion, ProcessingStatus, Timestamp};
+use ueberneon_domain::{
+    Material, MaterialBlock, MaterialFolder, MaterialVersion, ProcessingStatus, Timestamp,
+};
 // Re-exported so callers (the UI) do not need to depend on `ueberneon-storage`
 // just to name a search result.
 pub use ueberneon_storage::store::{BlockHit, DocumentSection, SearchMode};
@@ -1472,6 +1474,40 @@ impl MaterialService {
 
     pub fn list(&self) -> Result<Vec<(Material, u32, i64)>> {
         self.store.list_materials()
+    }
+
+    // ── 材料库分组 ────────────────────────────────────────────────────────
+    //
+    // 分组只是「怎么摆」：这些方法都不碰 `materials` 行，也不碰磁盘原件。
+
+    pub fn folders(&self) -> Result<Vec<MaterialFolder>> {
+        self.store.list_material_folders()
+    }
+
+    /// material_id → folder_id（None = 明确放在未分组）。界面一次性建索引。
+    pub fn folder_items(&self) -> Result<std::collections::HashMap<String, Option<String>>> {
+        Ok(self.store.material_folder_items()?.into_iter().collect())
+    }
+
+    pub fn create_folder(&self, parent: Option<&str>, name: &str) -> Result<MaterialFolder> {
+        self.store.create_material_folder(parent, name)
+    }
+
+    pub fn rename_folder(&self, id: &str, name: &str) -> Result<()> {
+        self.store.rename_material_folder(id, name)
+    }
+
+    pub fn move_folder(&self, id: &str, parent: Option<&str>) -> Result<()> {
+        self.store.move_material_folder(id, parent)
+    }
+
+    pub fn delete_folder(&self, id: &str) -> Result<()> {
+        self.store.delete_material_folder(id)
+    }
+
+    /// 把材料放进分组；`folder` 为 `None` 表示退回未分组。
+    pub fn file_material(&self, material_id: &str, folder: Option<&str>) -> Result<()> {
+        self.store.set_material_folder(material_id, folder)
     }
 
     pub fn blocks(&self, material_id: &str) -> Result<Vec<MaterialBlock>> {

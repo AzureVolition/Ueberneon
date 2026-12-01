@@ -302,3 +302,26 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 - 事实修正：把 `ON DELETE SET NULL` 改成 `CASCADE` **不会**让测试变红，因为两者对界面是同一个结果
   （材料回到未分组）。所以测试锁住的是「材料行与原件不动」这条，不锁 "SET NULL 还是 CASCADE"——
   保留 `SET NULL` 只是因为留一行"明确放在未分组"的痕。
+
+### P1-2 材料库分组树（2026-12-01）
+
+- 材料页左栏从平铺列表变成「分组树 + 过滤后的材料列表」：全部材料 / 自建分组（可嵌套、
+  可折叠）/ 未分组。分组行显示直接数与子树总数（`3` / `2/4`）。
+- 新建（在选中的分组下）、重命名、删除（**两次点击**，第一次说清后果）都在一栏里完成；
+  材料可拖到分组行或「未分组」行上。
+- 落地 `MaterialService` 的 `folders` / `folder_items` / `create_folder` / `rename_folder` /
+  `move_folder` / `delete_folder` / `file_material`，界面只经服务层。
+- 纯函数 `folder_rows`（先序 + 折叠）与 `material_passes_filter`（子树过滤）单独可测。
+- 测试：`folder_rows_are_preorder_and_collapsing_hides_children`、
+  `filtering_by_folder_takes_the_whole_subtree_only`、
+  `filing_a_material_moves_it_between_groups`、
+  `deleting_a_folder_needs_a_second_click_and_keeps_the_material`；
+  `folders_and_filing_survive_a_restart`（storage，文件库关掉再开）。
+  `cargo test -p ueberneon-desktop` 192 条全绿，`-p ueberneon-storage` 100 条全绿。
+- 反向验证：
+  1. 把「第一次点击只警告」改成直接删 → `deleting_a_folder_needs_...` 红。
+  2. 把 `file_material` 改成不落库 → `filing_a_material_moves_it_between_groups` 红。
+- 踩到的坑：`gpui-pre` 里 `div()` 要挂 `on_click` 必须先 `.id(...)`
+  （无 id 的 `Div` 上解析不到 `InteractiveElement::on_click`），行的点击挂在
+  `h_flex()` + `.id()` 上。
+- 未做（P1-3）：封面墙、导入时预生成封面、详情栏。列表目前仍是标题行。

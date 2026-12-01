@@ -6920,6 +6920,33 @@ mod folder_tests {
         );
     }
 
+    /// 分组与「材料放在哪个分组」必须扛得住重启：关掉库再打开，树还在。
+    #[test]
+    fn folders_and_filing_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pkos-folders-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder_id = {
+            let store = Store::open(Workspace::open(&dir).unwrap()).unwrap();
+            let (material, _, _) = material_with_original(&store, "线性代数");
+            let folder = store.create_material_folder(None, "代数").unwrap();
+            store
+                .set_material_folder(&material, Some(&folder.id))
+                .unwrap();
+            folder.id.clone()
+        };
+
+        let reopened = Store::open(Workspace::open(&dir).unwrap()).unwrap();
+        let folders = reopened.list_material_folders().unwrap();
+        assert_eq!(folders.len(), 1, "分组要落盘，不是内存里的临时树");
+        assert_eq!(folders[0].id, folder_id);
+        let items = reopened.material_folder_items().unwrap();
+        assert_eq!(items.len(), 1, "材料与分组的关系也要落盘");
+        assert_eq!(items[0].1.as_ref(), Some(&folder_id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sort_order_follows_creation_within_one_parent() {
         let s = Store::open_in_memory().unwrap();
