@@ -1074,6 +1074,8 @@ pub struct WorkspaceView {
     reader_width_pending: bool,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
+    /// 上次写库的进度，用来避免同值重复写。
+    progress_last: std::collections::HashMap<String, (u32, f32, f32)>,
     /// 同一份材料的 PDF 只打开一次。
     pdf_cache: reader::PdfCache,
     /// 已解码页面位图的小缓存，减少 PNG 反复解码。
@@ -1429,6 +1431,22 @@ impl WorkspaceView {
         });
 
         let ui_prefs = prefs::load(&services.workspace_root);
+        // 进度以库为准：旧偏好里的页码先搬一次（先到先得），再整表读进内存。
+        let legacy: Vec<(String, u32)> = ui_prefs
+            .positions
+            .iter()
+            .map(|(id, page)| (id.clone(), *page))
+            .collect();
+        if let Err(e) = services.material.adopt_legacy_positions(&legacy) {
+            eprintln!("[pkos] 迁移阅读进度失败: {e}");
+        }
+        let reading_positions: std::collections::HashMap<String, u32> = services
+            .material
+            .all_progress()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.material_id, p.page_index))
+            .collect();
         let shell_state = cx.new(|_| gpui_kit::component::ResizableState::default());
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
@@ -1480,7 +1498,8 @@ impl WorkspaceView {
             requested_page: None,
             reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
             reader_width_pending: false,
-            reading_positions: ui_prefs.positions.clone(),
+            reading_positions,
+            progress_last: std::collections::HashMap::new(),
             pdf_cache: reader::PdfCache::default(),
             image_cache: reader::ImageCache::default(),
             selection: None,
@@ -4607,6 +4626,7 @@ impl WorkspaceView {
         let lo = target.saturating_sub(1);
         let hi = (target + 1).min(pages_total - 1);
         self.load_page_range(lo, hi, true, Some(target), cx);
+        self.record_progress(cx);
     }
 
     fn load_current_page(&mut self, cx: &mut Context<Self>) {
@@ -4891,6 +4911,45 @@ impl WorkspaceView {
                 cx.notify();
             });
         }));
+    }
+
+    /// 记下读到哪儿。写库，不写界面偏好：两个窗口同时开也不会互相覆盖。
+    ///
+    /// 只在值真的变了才写（翻页会频繁触发）；失败静默——进度不是关键路径，
+    /// 不能因为它弹错。
+    fn record_progress(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let Some(id) = self.materials.get(ix).map(|m| m.material.id.clone()) else {
+            return;
+        };
+        let (anchor_page, fraction) = if self.reader_metrics.is_empty() {
+            (self.page_index, 0.0)
+        } else {
+            self.reader_top_anchor()
+        };
+        let scale = self.reader_zoom;
+        if self.progress_last.get(&id).copied() == Some((anchor_page, fraction, scale)) {
+            return;
+        }
+        self.progress_last
+            .insert(id.clone(), (anchor_page, fraction, scale));
+        self.reading_positions.insert(id.clone(), anchor_page);
+        if let Err(e) = self
+            .material
+            .set_progress(&id, anchor_page, scale, fraction)
+        {
+            eprintln!("[pkos] 写阅读进度失败: {e}");
+        }
+        // 页签页码跟着走：切回来时用的是同一个数。
+        let active = self.active_tab;
+        if let Some(tab) = self.tabs.get_mut(active) {
+            if matches!(tab.kind, TabKind::Material { .. }) {
+                tab.page_index = anchor_page;
+            }
+        }
+        let _ = cx;
     }
 
     /// 视口顶部所在的页与页内比例。
@@ -6628,7 +6687,9 @@ impl WorkspaceView {
             agent_width: self.agent_width,
             tabs: self.tabs.iter().map(DocTab::pref).collect(),
             active_tab: self.active_tab,
-            positions: self.reading_positions.clone(),
+            // 页码已经搬进 `material_progress`：偏好文件不再写它，两个窗口同时开
+            // 也就不会再互相覆盖。
+            positions: std::collections::HashMap::new(),
             outline_collapsed: self
                 .outline_collapsed
                 .iter()
@@ -9530,6 +9591,40 @@ mod ui_tests {
             sort_order,
             created_at: chrono::Utc::now(),
         }
+    }
+
+    /// 阅读进度落库、不落界面偏好：两个窗口同时开也不会互相覆盖。
+    #[test]
+    fn reading_position_lands_in_the_library_not_in_ui_prefs() {
+        let (mut cx, handle, dir) = ui("progress");
+        let pdf = PathBuf::from(SAMPLE_PDF);
+        handle
+            .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                let id = view.materials[0].material.id.clone();
+                view.current_material = Some(0);
+                view.reader_zoom = 1.5;
+                view.jump_to_page(0, cx);
+                let saved = view.material.progress(&id).unwrap();
+                assert_eq!(
+                    saved.map(|p| p.page_index),
+                    Some(0),
+                    "读到第 1 页要在库里留一行（0 = 第一页，不是「没读过」）"
+                );
+                view.persist_ui(cx);
+            })
+            .unwrap();
+
+        let prefs = prefs::load(dir.to_str().unwrap());
+        assert!(
+            prefs.positions.is_empty(),
+            "页码搬进表以后，偏好文件不该再留一份（两个窗口会互相覆盖）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 主窗口的材料页是「库」：打开材料只送去阅读窗口，不在这里加阅读标签。

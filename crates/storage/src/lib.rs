@@ -81,6 +81,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0015_material_folders",
         include_str!("../../../migrations/0015_material_folders.sql"),
     ),
+    (
+        "0016_material_progress",
+        include_str!("../../../migrations/0016_material_progress.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

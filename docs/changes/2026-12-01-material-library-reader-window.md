@@ -387,3 +387,22 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
   `evidence_in_a_proposal_opens_the_material_page` 改成断言阅读窗口打开了那份材料；
   新增 `the_main_window_library_does_not_grow_reader_tabs`。
   `cargo test -p ueberneon-desktop` 196 条全绿。
+
+### P2-3 阅读进度落库（2026-12-01）
+
+- `migrations/0016_material_progress.sql`：`material_id` 主键，`page_index` / `scale` /
+  `scroll_offset` / `updated_at`。**没有行 = 没读过**，读过第 1 页是 `page_index = 0`。
+- `Store`：`set_material_progress` / `material_progress` / `all_material_progress` /
+  `adopt_legacy_positions`（先到先得，表里已有就不覆盖）。`MaterialService` 透传。
+- 界面：启动时先把 `ui.json` 的 `positions` 搬进表，再整表读进内存
+  （`reading_positions` 仍是内存缓存，用于恢复页签页码）。
+- `record_progress` 在 `jump_to_page` 落点写库；同值不重复写（`progress_last`）。
+  `persist_ui` 不再把 `positions` 写回偏好文件——两个窗口同时开也不会互相覆盖。
+- 测试：storage `progress_tests` 5 条（没有行 ≠ 第 1 页、覆盖与字段、材料必须存在、
+  重启后仍在、旧偏好先到先得）；UI `reading_position_lands_in_the_library_not_in_ui_prefs`。
+  `cargo test -p ueberneon-storage` 105 条、`-p ueberneon-desktop` 197 条全绿。
+- **与计划的偏差**：计划里写「翻页/滚动防抖 ~500ms + 关窗兜底」。实际只在
+  **页码真的变了**时写一次（`record_progress` 同值不写），滚动只记页内比例、且随下一次
+  页码变化一起落库。理由：写库是亚毫秒级，防抖反而要引入定时任务与"关窗兜底"两处
+  额外状态；而每帧写才是真的贵——那不是事件，是渲染。**滚动停止后的落库仍未做**
+  （见 §12 未做项）。

@@ -478,6 +478,21 @@ pub struct Material {
     pub updated_at: Timestamp,
 }
 
+/// 一份材料的阅读进度。
+///
+/// 没有这个结构就是"从来没读过"；读过第 1 页是 `page_index == 0`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaterialProgress {
+    pub material_id: Id,
+    /// 0-based，与阅读器一致。
+    pub page_index: u32,
+    /// 阅读缩放，回来时不该跳。
+    pub scale: f32,
+    /// 页内滚动偏移（连续滚动模式下必需）。
+    pub scroll_offset: f32,
+    pub updated_at: Timestamp,
+}
+
 /// 材料库里的一个分组。单父、可嵌套；它只描述「怎么摆」，不改变任何材料。
 ///
 /// 材料与分组的关系不在 `materials` 上，见 `material_folder_items`：一份材料只属于

@@ -1505,6 +1505,37 @@ impl MaterialService {
         self.store.delete_material_folder(id)
     }
 
+    // ── 阅读进度 ──────────────────────────────────────────────────────────
+    //
+    //「读到第几页」是领域状态（关掉再开要回到原处），所以存库、不存界面偏好。
+
+    pub fn progress(
+        &self,
+        material_id: &str,
+    ) -> Result<Option<ueberneon_domain::MaterialProgress>> {
+        self.store.material_progress(material_id)
+    }
+
+    pub fn all_progress(&self) -> Result<Vec<ueberneon_domain::MaterialProgress>> {
+        self.store.all_material_progress()
+    }
+
+    pub fn set_progress(
+        &self,
+        material_id: &str,
+        page_index: u32,
+        scale: f32,
+        scroll_offset: f32,
+    ) -> Result<()> {
+        self.store
+            .set_material_progress(material_id, page_index, scale, scroll_offset)
+    }
+
+    /// 把界面偏好里遗留的页码搬进表（先到先得）。返回搬了几条。
+    pub fn adopt_legacy_positions(&self, positions: &[(String, u32)]) -> Result<usize> {
+        self.store.adopt_legacy_positions(positions)
+    }
+
     /// 把材料放进分组；`folder` 为 `None` 表示退回未分组。
     pub fn file_material(&self, material_id: &str, folder: Option<&str>) -> Result<()> {
         self.store.set_material_folder(material_id, folder)

@@ -19,7 +19,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
     Ability, AbilityScore, CandidateStatus, CandidateType, Concept, ConceptStatus, EvidenceType,
     Id, KnowledgeCandidate, KnowledgeRelation, KnowledgeRelationType, LearnerState, LearnerStatus,
-    LearningEvidence, MaterialFolder, ProposalStatus, RelationStatus, Timestamp, WikiPage,
+    LearningEvidence, MaterialFolder, MaterialProgress, ProposalStatus, RelationStatus, Timestamp,
+    WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -37,6 +38,16 @@ fn parse_ts(s: &str) -> Timestamp {
     chrono::DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&chrono::Utc))
         .unwrap_or_else(|_| chrono::Utc::now())
+}
+
+fn row_to_progress(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaterialProgress> {
+    Ok(MaterialProgress {
+        material_id: row.get(0)?,
+        page_index: row.get::<_, i64>(1)? as u32,
+        scale: row.get::<_, f64>(2)? as f32,
+        scroll_offset: row.get::<_, f64>(3)? as f32,
+        updated_at: parse_ts(&row.get::<_, String>(4)?),
+    })
 }
 
 /// 分组必须存在。外键会把"父分组不存在"报成一条难读的约束错误，这里给人话。
@@ -2230,6 +2241,102 @@ impl Store {
             .optional()?
             .flatten();
         Ok(folder)
+    }
+
+    // ── 阅读进度 ──────────────────────────────────────────────────────────
+    //
+    // 没有行 = 从来没读过；读过第 1 页是 `page_index = 0`。两者不混。
+
+    /// 记下读到哪儿。同一份材料只有一行，后写覆盖前写。
+    pub fn set_material_progress(
+        &self,
+        material_id: &str,
+        page_index: u32,
+        scale: f32,
+        scroll_offset: f32,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM materials WHERE id = ?1",
+                params![material_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !exists {
+            return Err(anyhow!("材料不存在: {material_id}"));
+        }
+        conn.execute(
+            "INSERT INTO material_progress (material_id,page_index,scale,scroll_offset,updated_at)
+             VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(material_id) DO UPDATE SET
+                 page_index = excluded.page_index,
+                 scale = excluded.scale,
+                 scroll_offset = excluded.scroll_offset,
+                 updated_at = excluded.updated_at",
+            params![
+                material_id,
+                page_index as i64,
+                scale as f64,
+                scroll_offset as f64,
+                ts(now()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn material_progress(&self, material_id: &str) -> Result<Option<MaterialProgress>> {
+        let conn = self.conn();
+        let row = conn
+            .query_row(
+                "SELECT material_id,page_index,scale,scroll_offset,updated_at
+                   FROM material_progress WHERE material_id = ?1",
+                params![material_id],
+                row_to_progress,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// 全部进度。界面启动时一次性读进内存，避免每份材料查一次。
+    pub fn all_material_progress(&self) -> Result<Vec<MaterialProgress>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT material_id,page_index,scale,scroll_offset,updated_at FROM material_progress",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_progress)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 把界面偏好里遗留的页码搬进表。**先到先得**：表里已有记录就不覆盖，
+    /// 否则每次启动都会用旧偏好把更近的进度冲掉。
+    pub fn adopt_legacy_positions(&self, positions: &[(String, u32)]) -> Result<usize> {
+        let conn = self.conn();
+        let mut moved = 0;
+        for (material_id, page_index) in positions {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM materials WHERE id = ?1",
+                    params![material_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !exists {
+                continue;
+            }
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO material_progress
+                     (material_id,page_index,scale,scroll_offset,updated_at)
+                 VALUES (?1,?2,1.5,0,?3)",
+                params![material_id, *page_index as i64, ts(now())],
+            )?;
+            moved += inserted;
+        }
+        Ok(moved)
     }
 
     /// 全部「材料 → 分组」关系。界面一次性建索引，不要每份材料查一次
@@ -6955,5 +7062,102 @@ mod folder_tests {
         let child = s.create_material_folder(Some(&a.id), "A1").unwrap();
         assert_eq!((a.sort_order, b.sort_order), (0, 1));
         assert_eq!(child.sort_order, 0, "层数不同各自从 0 起");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    fn material(s: &Store, id: &str) {
+        s.create_material(
+            id,
+            "线性代数",
+            "pdf",
+            MaterialVersionInput {
+                original_path: "materials/originals/x/original.pdf",
+                file_name: "x.pdf",
+                mime_type: Some("application/pdf"),
+                file_size: 1,
+                sha256: "abc",
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn never_read_material_has_no_progress_row() {
+        let s = Store::open_in_memory().unwrap();
+        material(&s, "m1");
+        assert!(
+            s.material_progress("m1").unwrap().is_none(),
+            "没读过就是没有行，不写 0"
+        );
+        s.set_material_progress("m1", 0, 1.5, 0.0).unwrap();
+        assert_eq!(
+            s.material_progress("m1").unwrap().unwrap().page_index,
+            0,
+            "读过第 1 页是 0，与「没读过」不是一回事"
+        );
+    }
+
+    #[test]
+    fn progress_overwrites_and_keeps_scale_and_offset() {
+        let s = Store::open_in_memory().unwrap();
+        material(&s, "m1");
+        s.set_material_progress("m1", 3, 1.5, 0.0).unwrap();
+        s.set_material_progress("m1", 9, 2.0, 120.0).unwrap();
+        let all = s.all_material_progress().unwrap();
+        assert_eq!(all.len(), 1, "一份材料只有一行");
+        assert_eq!(all[0].page_index, 9);
+        assert!((all[0].scale - 2.0).abs() < 1e-6);
+        assert!((all[0].scroll_offset - 120.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn progress_needs_a_real_material() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.set_material_progress("nope", 1, 1.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn progress_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pkos-progress-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let store = Store::open(Workspace::open(&dir).unwrap()).unwrap();
+            material(&store, "m1");
+            store.set_material_progress("m1", 42, 1.75, 60.0).unwrap();
+        }
+        let reopened = Store::open(Workspace::open(&dir).unwrap()).unwrap();
+        let p = reopened.material_progress("m1").unwrap().unwrap();
+        assert_eq!(p.page_index, 42, "读到第几页要落盘");
+        assert!((p.scale - 1.75).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旧界面偏好里的页码搬一次；表里已有记录时**不覆盖**，
+    /// 否则每次启动都会用旧偏好把更近的进度冲掉。
+    #[test]
+    fn legacy_positions_are_adopted_only_when_missing() {
+        let s = Store::open_in_memory().unwrap();
+        material(&s, "m1");
+        let legacy = vec![("m1".to_string(), 7u32), ("missing".to_string(), 3u32)];
+
+        assert_eq!(s.adopt_legacy_positions(&legacy).unwrap(), 1);
+        assert_eq!(
+            s.material_progress("m1").unwrap().unwrap().page_index,
+            7,
+            "不存在的材料跳过，存在的搬进来"
+        );
+
+        s.set_material_progress("m1", 12, 1.5, 0.0).unwrap();
+        assert_eq!(
+            s.adopt_legacy_positions(&legacy).unwrap(),
+            0,
+            "已经读过的不该被旧偏好冲掉"
+        );
+        assert_eq!(s.material_progress("m1").unwrap().unwrap().page_index, 12);
     }
 }
