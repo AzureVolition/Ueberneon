@@ -4,6 +4,7 @@
 //! 所以这里只换文件、不换数据归属。
 
 use super::super::*;
+use super::geometry::*;
 
 impl WorkspaceView {
     pub(in crate::app) fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {

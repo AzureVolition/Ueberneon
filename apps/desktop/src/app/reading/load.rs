@@ -4,6 +4,7 @@
 //! 所以这里只换文件、不换数据归属。
 
 use super::super::*;
+use super::geometry::*;
 
 impl WorkspaceView {
     /// Load a window of pages around the current one: previous, current, next.
