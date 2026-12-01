@@ -307,14 +307,6 @@ impl WorkspaceView {
                         )
                     })
                     .child(
-                        Button::new("explain-selection")
-                            .small()
-                            .label("让 Agent 解释")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.explain_selection(window, cx)
-                            })),
-                    )
-                    .child(
                         Button::new("translate-selection")
                             .small()
                             .outline()

@@ -174,40 +174,6 @@ impl WorkspaceView {
         }));
     }
 
-    /// Send the selection to the Agent for explanation.
-    pub(in crate::app) fn explain_selection(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selection_text.trim().is_empty() {
-            self.status = "先拖选一段文字".into();
-            cx.notify();
-            return;
-        }
-        let text = self.selection_text.clone();
-        let asked = format!(
-            "解释这段内容，并指出它在本章中的位置与作用。如果涉及前置知识，请点明。\n\n「{}」",
-            truncate(&text, 400)
-        );
-        // 问题直接填进**当前对话**的输入框，用户能看到、能改，再自己发送；
-        // 还没有对话就先开一个（默认落点就是对话）。
-        if self.active_chat.is_none() {
-            self.ensure_chat_tab(window, cx);
-        }
-        let input = self.chat().map(|c| c.input.clone());
-        if let Some(input) = input {
-            input.update(cx, |state, cx| state.set_value(&asked, window, cx));
-        }
-        if let Some(chat) = self.chat_mut() {
-            chat.preset = Some(text);
-        }
-        self.agent_tab = AgentPanelTab::Chat;
-        self.set_agent_visible(true, cx);
-        self.status = "已把选中内容带到 Agent 输入框，确认后发送".into();
-        cx.notify();
-    }
-
     /// 翻译选区：用「任务路由」里配的翻译模型（fast 优先，缺则 advanced）。
     ///
     /// 结果就地显示在选区条下方（不做覆盖层）：用户刚选完就在看结果，少一次关闭动作。

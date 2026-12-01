@@ -617,19 +617,6 @@ fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                 .pb_3()
                 .gap_1()
                 .child(
-                    Button::new("context-explain")
-                        .xsmall()
-                        .outline()
-                        .label(if view.selection_text.trim().is_empty() {
-                            "先选中一段文字"
-                        } else {
-                            "解释选中内容"
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.explain_selection(window, cx)),
-                        ),
-                )
-                .child(
                     Button::new("context-scan")
                         .xsmall()
                         .outline()
