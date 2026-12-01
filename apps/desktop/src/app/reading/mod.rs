@@ -7,4 +7,5 @@ pub mod geometry;
 pub mod load;
 pub mod search;
 pub mod selection;
+pub mod tabs;
 pub mod view;

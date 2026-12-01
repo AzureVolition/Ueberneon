@@ -2028,6 +2028,9 @@ impl WorkspaceView {
             };
             p.nav_width = self.nav_width;
             p.agent_width = self.agent_width;
+            // 页签是界面状态：关窗后再开，还是那几本。
+            p.reader_tabs = self.reader_tab_ids();
+            p.reader_active = self.active_tab;
             prefs::save(&self.workspace_root, &p);
             return;
         }
@@ -2048,6 +2051,8 @@ impl WorkspaceView {
             // 页码已经搬进 `material_progress`：偏好文件不再写它，两个窗口同时开
             // 也就不会再互相覆盖。
             positions: std::collections::HashMap::new(),
+            reader_tabs: self.reader_tab_ids(),
+            reader_active: self.active_tab,
             outline_collapsed: self
                 .outline_collapsed
                 .iter()

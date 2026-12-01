@@ -4726,3 +4726,107 @@ fn saving_the_editor_bumps_the_page_version() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阅读窗口的页签跨重启：关掉应用再开，还是上次那几本。
+///
+/// 前提是同一个工作区——所以这里自己建两次视图（`ui()` 每次都给新目录）。
+#[test]
+fn reader_tabs_are_restored_after_restart() {
+    let dir = std::env::temp_dir().join(format!(
+        "ueberneon-reader-tabs-{}",
+        ueberneon_storage::Store::next_id("t")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cx = gpui::TestAppContext::single();
+    cx.update(gpui_kit::init);
+
+    let ids: Vec<String> = {
+        let services = Services::at(
+            ueberneon_storage::filesystem::Workspace::open(&dir).unwrap(),
+            None,
+        )
+        .unwrap();
+        let store = services.material.store();
+        ["mat-a", "mat-b"]
+            .iter()
+            .map(|id| {
+                store
+                    .create_material(
+                        id,
+                        &format!("书 {id}"),
+                        "pdf",
+                        ueberneon_storage::store::MaterialVersionInput {
+                            original_path: "materials/originals/x/original.pdf",
+                            file_name: "x.pdf",
+                            mime_type: Some("application/pdf"),
+                            file_size: 1,
+                            sha256: id,
+                        },
+                    )
+                    .unwrap();
+                id.to_string()
+            })
+            .collect()
+    };
+
+    // 第一次：开两本书，然后像关窗一样落一次偏好。
+    let first = cx.add_window(|window, cx| {
+        let services = Services::at(
+            ueberneon_storage::filesystem::Workspace::open(&dir).unwrap(),
+            None,
+        )
+        .unwrap();
+        WorkspaceView::new(services, window, cx)
+    });
+    first
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            for id in &ids {
+                let ix = view
+                    .materials
+                    .iter()
+                    .position(|r| &r.material.id == id)
+                    .unwrap();
+                view.open_material(ix, window, cx);
+            }
+            let reader = view.reader_window.expect("阅读窗口要开起来");
+            reader
+                .update(cx, |rv, _window, cx| {
+                    assert_eq!(rv.tabs.len(), 2, "两本书两个页签");
+                    rv.persist_ui(cx);
+                })
+                .unwrap();
+        })
+        .unwrap();
+
+    // 第二次：新视图 + 新阅读窗口，页签应当自己回来。
+    let second = cx.add_window(|window, cx| {
+        let services = Services::at(
+            ueberneon_storage::filesystem::Workspace::open(&dir).unwrap(),
+            None,
+        )
+        .unwrap();
+        WorkspaceView::new(services, window, cx)
+    });
+    second
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let ix = view
+                .materials
+                .iter()
+                .position(|r| r.material.id == ids[0])
+                .unwrap();
+            view.open_material(ix, window, cx);
+            let reader = view.reader_window.expect("阅读窗口要开起来");
+            reader
+                .update(cx, |rv, _window, _cx| {
+                    let restored: Vec<String> = rv.reader_tab_ids();
+                    assert_eq!(restored.len(), 2, "上次开着两本，回来还是两本");
+                    assert!(restored.contains(&ids[0]) && restored.contains(&ids[1]));
+                })
+                .unwrap();
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

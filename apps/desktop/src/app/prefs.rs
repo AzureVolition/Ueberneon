@@ -61,6 +61,11 @@ pub struct UiPrefs {
     pub positions: HashMap<String, u32>,
     /// 每份材料的大纲折叠节点（按标题）。
     pub outline_collapsed: HashMap<String, Vec<String>>,
+    /// 阅读窗口开着哪些材料（材料 id，按页签顺序），以及激活的是第几个。
+    ///
+    /// 页签是界面状态，不是领域状态：页码在 `material_progress` 里，这里只记"开着哪几本"。
+    pub reader_tabs: Vec<String>,
+    pub reader_active: usize,
 }
 
 impl Default for UiPrefs {
@@ -78,6 +83,8 @@ impl Default for UiPrefs {
             active_tab: 0,
             positions: HashMap::new(),
             outline_collapsed: HashMap::new(),
+            reader_tabs: Vec::new(),
+            reader_active: 0,
         }
     }
 }
@@ -171,6 +178,8 @@ mod tests {
                 sub: Some("wiki".into()),
             }],
             active_tab: 1,
+            reader_tabs: vec!["m1".into(), "m2".into()],
+            reader_active: 1,
             positions: HashMap::from([("m1".to_string(), 12)]),
             outline_collapsed: HashMap::from([("m1".to_string(), vec!["第二章".to_string()])]),
         };

@@ -655,6 +655,7 @@ impl WorkspaceView {
         }
 
         let services = self.fork_services();
+        let root_in = self.workspace_root.clone();
         let options = WindowOptions {
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("阅读".into()),
@@ -674,6 +675,9 @@ impl WorkspaceView {
                 view
             });
             view.update(cx, |view, cx| {
+                // 先按偏好恢复上次开着的书，再把这次点的这本打开/激活。
+                let prefs = super::prefs::load(&root_in);
+                view.restore_reader_tabs(&prefs.reader_tabs, prefs.reader_active, window, cx);
                 view.open_reader_tab(&id, &title_in, Some(page), window, cx);
             });
             view
@@ -870,7 +874,12 @@ impl WorkspaceView {
     }
 
     /// 载入标签对应的文档状态。不负责保存当前标签。
-    fn apply_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn apply_tab(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.get(ix) else {
             return;
         };
