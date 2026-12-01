@@ -530,3 +530,23 @@ cargo test  -p ueberneon-desktop --test capabilities_evidence         # 证据�
 - 测试 `right_click_selects_the_line_under_the_pointer_and_opens_the_menu`：
   右键整行选中、已有选区时不覆盖、点空白收起。
   反向验证：把「扩到整行」改成只选一个字符 → 该测试红。
+
+## 14. 后续三件全部落地（2026-12-01）
+
+| 提交 | 内容 |
+|---|---|
+| `575b7e6` | **P3 类型缝**：`MaterialViewer` 注册表 + `ViewerKind::{Paged,Text}`；界面三处 `material_type == "web_snapshot"` 收口到 `MaterialService::viewer_kind`；没有实现的类型给逃生口提示 |
+| `8dc27c2` | **阅读页签跨重启**：`ui.json` 记 `reader_tabs` / `reader_active`，开窗先恢复 |
+| `c99f486` | **滚动停止后落进度**：滚轮 700ms 防抖 + 跨页立即写 |
+| `74190d0` | **网页快照入口**：「从网址导入」接上 `fetch_page` + `import_web_snapshot` |
+
+一路的坑：
+
+- 给 `MaterialService` 加注册表时，`Vec<Box<dyn Viewer>>` 让 `Clone` 没了（agent 那边
+  `service.clone()` 直接编译失败）；改成 `Vec<Arc<dyn Viewer>>` 并补回 `#[derive(Clone)]`。
+- `VirtualList` 没有 `on_scroll_wheel`，滚轮监听要挂在外层容器上；`on_scroll_wheel` 已废弃，
+  用 `on_scroll`。
+- **磁盘满了**（剩 257MB）导致链接失败，报错看起来像代码问题，实际是 `ld` 写不出产物。
+  删掉另一个 worktree 的 `target/`（纯构建缓存，8.5G，源码未动）才继续。
+- 测试里想模拟"滚到第 3 页"做不到（无头环境没有真实偏移），改成测回退路径：
+  页还没量出来时按可见页记；锚点本身由 `page_offset_roundtrip` 锁着。
