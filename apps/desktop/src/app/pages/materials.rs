@@ -19,10 +19,11 @@ pub(in crate::app) fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let side = match view.material_panel {
-        MaterialPanel::None => None,
-        MaterialPanel::Detail => Some(detail_panel(view, cx)),
-        MaterialPanel::Context => Some(context_panel(view, cx)),
+    // 库页只看「知识上下文」：材料详情（处理状态、相关知识、目录）属于阅读窗口，
+    // 在主窗口里重复一遍就是两处要维护的同一件事。
+    let side = match library_side(view.material_panel) {
+        Some(MaterialPanel::Context) => Some(context_panel(view, cx)),
+        _ => None,
     };
 
     h_flex()
@@ -39,15 +40,32 @@ pub(in crate::app) fn render(
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
-                .child(library_header(view, &theme))
+                .child(library_header(view, &theme, cx))
                 .child(view.library_grid(cx)),
         )
         .when_some(side, |this, panel| this.child(panel))
         .into_any_element()
 }
 
+/// 库页右栏只显示「知识上下文」：材料详情（处理状态、相关知识）属于阅读窗口。
+///
+/// 这条是产品口径（`docs/decisions/0007-reading-window.md`）：同一个东西不要在两个
+/// 窗口里各维护一遍，否则总会有一边落后。
+pub(in crate::app) fn library_side(panel: MaterialPanel) -> Option<MaterialPanel> {
+    matches!(panel, MaterialPanel::Context).then_some(MaterialPanel::Context)
+}
+
+/// 阅读窗口右栏只显示「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
+pub(in crate::app) fn reader_side(panel: MaterialPanel) -> Option<MaterialPanel> {
+    matches!(panel, MaterialPanel::Detail).then_some(MaterialPanel::Detail)
+}
+
 /// 库页顶部：当前在哪个分组、几份材料、怎么进阅读窗口。
-fn library_header(view: &WorkspaceView, theme: &gpui_kit::component::Theme) -> AnyElement {
+fn library_header(
+    view: &WorkspaceView,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
     let scope = match &view.material_filter {
         crate::app::MaterialFilter::All => "全部材料".to_string(),
         crate::app::MaterialFilter::Unfiled => "未分组".to_string(),
@@ -82,6 +100,26 @@ fn library_header(view: &WorkspaceView, theme: &gpui_kit::component::Theme) -> A
                 .child("单击选中看详情，双击在阅读窗口打开"),
         )
         .child(div().flex_1())
+        .child(
+            Button::new("library-toggle-context")
+                .xsmall()
+                .outline()
+                .label("知识上下文")
+                .when(view.material_panel == MaterialPanel::Context, |b| {
+                    b.primary()
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.material_panel = if this.material_panel == MaterialPanel::Context {
+                        MaterialPanel::None
+                    } else {
+                        MaterialPanel::Context
+                    };
+                    if this.material_panel == MaterialPanel::Context {
+                        this.reload_candidates(cx);
+                    }
+                    cx.notify();
+                })),
+        )
         .into_any_element()
 }
 
@@ -109,10 +147,10 @@ pub(in crate::app) fn render_reader(
     } else {
         None
     };
-    let side = match view.material_panel {
-        MaterialPanel::None => None,
-        MaterialPanel::Detail => Some(detail_panel(view, cx)),
-        MaterialPanel::Context => Some(context_panel(view, cx)),
+    // 阅读窗口只看「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
+    let side = match reader_side(view.material_panel) {
+        Some(MaterialPanel::Detail) => Some(detail_panel(view, cx)),
+        _ => None,
     };
 
     v_flex()
@@ -254,26 +292,6 @@ fn toolbar(
                 } else {
                     MaterialPanel::Detail
                 };
-                cx.notify();
-            })),
-    )
-    .child(
-        Button::new("toggle-context")
-            .xsmall()
-            .outline()
-            .label("知识上下文")
-            .when(view.material_panel == MaterialPanel::Context, |b| {
-                b.primary()
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.material_panel = if this.material_panel == MaterialPanel::Context {
-                    MaterialPanel::None
-                } else {
-                    MaterialPanel::Context
-                };
-                if this.material_panel == MaterialPanel::Context {
-                    this.reload_candidates(cx);
-                }
                 cx.notify();
             })),
     )
@@ -475,59 +493,7 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                     },
                     &theme,
                 )),
-        )
-        .child(side_section("目录", &theme));
-
-    if view.outline.is_empty() {
-        body = body.child(
-            div()
-                .px_3()
-                .text_xs()
-                .text_color(theme.text_muted())
-                .child("没有目录"),
         );
-    } else {
-        body =
-            body.child(
-                v_flex()
-                    .px_2()
-                    .children(outline_rows(view).into_iter().take(30).enumerate().map(
-                        |(ix, row)| {
-                            let page = row.page;
-                            h_flex()
-                                .id(("detail-section", ix))
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .gap_2()
-                                .justify_between()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_xs()
-                                .hover(|style| style.bg(theme.surface_hover()))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .pl(px(row.indent))
-                                        .child(row.title),
-                                )
-                                .when_some(page, |this, page| {
-                                    this.child(
-                                        div()
-                                            .text_color(theme.text_muted())
-                                            .child(page.to_string()),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(page) = page {
-                                        this.jump_to_page(page.saturating_sub(1), cx);
-                                    }
-                                }))
-                        },
-                    )),
-            );
-    }
 
     body.child(side_section("相关知识", &theme))
         .child(

@@ -9593,6 +9593,47 @@ mod ui_tests {
         }
     }
 
+    /// 左右分工不能含糊：库页只给知识上下文，阅读窗口只给材料详情。
+    ///
+    /// 这条是产品口径（`docs/decisions/0007-reading-window.md`）。曾经的形状是两边都画
+    /// `detail_panel`，于是「目录」同时出现在库页右栏和阅读器大纲里——两处维护同一件事。
+    #[test]
+    fn library_shows_context_only_and_the_reader_shows_detail_only() {
+        use crate::app::pages::materials::{library_side, reader_side};
+        assert_eq!(
+            library_side(MaterialPanel::Detail),
+            None,
+            "库页不画材料详情"
+        );
+        assert_eq!(
+            library_side(MaterialPanel::Context),
+            Some(MaterialPanel::Context)
+        );
+        assert_eq!(
+            reader_side(MaterialPanel::Detail),
+            Some(MaterialPanel::Detail)
+        );
+        assert_eq!(
+            reader_side(MaterialPanel::Context),
+            None,
+            "阅读窗口不画知识上下文"
+        );
+
+        // 详情面板里不许再有「目录」段：阅读窗口本来就有大纲，重复一次就会走样。
+        let src = include_str!("pages/materials.rs");
+        let body = src
+            .split("fn detail_panel(")
+            .nth(1)
+            .expect("detail_panel 存在")
+            .split("\nfn ")
+            .next()
+            .expect("函数体以下一个函数声明结束");
+        assert!(
+            !body.contains("side_section(\"目录\""),
+            "材料详情不该重复大纲的目录段（大纲在阅读窗口里）"
+        );
+    }
+
     /// 阅读进度落库、不落界面偏好：两个窗口同时开也不会互相覆盖。
     #[test]
     fn reading_position_lands_in_the_library_not_in_ui_prefs() {
