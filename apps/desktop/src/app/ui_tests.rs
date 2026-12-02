@@ -290,6 +290,51 @@ fn jumping_persists_the_target_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 大纲必须是树：层级来自章节的 `parent_id` 链，不能一律 0。
+///
+/// `sample-outline.pdf` 的书签是三级结构（第1章 → 1.1 → 第2章 → 2.1），
+/// 导进库后 `document_sections` 带 `parent_id`。大纲若把层级写死 0，
+/// 「有没有子节点」永远为假，展开/收起箭头根本不出现——这是用户报的「不是树」。
+#[test]
+fn the_outline_keeps_the_section_tree_depth() {
+    let (mut cx, handle, dir) = ui("outline-tree");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.load_current_page(cx);
+        })
+        .unwrap();
+    for _ in 0..8 {
+        cx.run_until_parked();
+    }
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            assert!(
+                view.outline.len() >= 3,
+                "样张有 4 条书签，大纲不该是空的：{:?}",
+                view.outline.len()
+            );
+            assert!(
+                view.outline.iter().any(|entry| entry.level > 0),
+                "子章节的 level 必须大于 0（否则大纲不成树）：{:?}",
+                view.outline
+                    .iter()
+                    .map(|e| (e.title.clone(), e.level))
+                    .collect::<Vec<_>>()
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 大纲必须虚拟化：条目数上千时也只建视口那几行。
 ///
 /// 带章节树的书（`sections` 转 `outline` 全是 level 0，一条都不折叠）动辄上千条，

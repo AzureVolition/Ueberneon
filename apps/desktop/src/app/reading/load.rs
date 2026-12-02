@@ -198,15 +198,20 @@ impl WorkspaceView {
                             })
                             .collect()
                     } else {
+                        // 层级必须从 `parent_id` 链算出来。以前这里一律写 `level: 0`，
+                        // 于是「有没有子节点」永远是假——大纲退化成平铺列表，
+                        // 展开/收起箭头根本不出现。
+                        let levels = section_levels(&sections);
                         sections
                             .iter()
-                            .map(|section| OutlineEntry {
+                            .zip(levels)
+                            .map(|(section, level)| OutlineEntry {
                                 title: section
                                     .title
                                     .clone()
                                     .unwrap_or_else(|| format!("第 {} 节", section.order + 1)),
                                 page: section.start_page,
-                                level: 0,
+                                level,
                             })
                             .collect()
                     };
@@ -728,4 +733,33 @@ impl PageSource {
         }
         boxes
     }
+}
+
+/// 章节树的层级（0 起）：沿 `parent_id` 往上走。
+///
+/// 大纲要靠它判断「这一条有没有子节点」，进而决定要不要画展开箭头。
+/// 环或悬空 parent 都夹住（`guard`），坏数据不能让这里死循环。
+fn section_levels(sections: &[ueberneon_storage::store::DocumentSection]) -> Vec<u32> {
+    use std::collections::HashMap;
+    let parent: HashMap<&str, Option<&str>> = sections
+        .iter()
+        .map(|section| (section.id.as_str(), section.parent_id.as_deref()))
+        .collect();
+    sections
+        .iter()
+        .map(|section| {
+            let mut level = 0u32;
+            let mut cursor = section.parent_id.as_deref();
+            let mut guard = 0usize;
+            while let Some(id) = cursor {
+                level += 1;
+                guard += 1;
+                if guard > sections.len() {
+                    break;
+                }
+                cursor = parent.get(id).copied().flatten();
+            }
+            level
+        })
+        .collect()
 }
