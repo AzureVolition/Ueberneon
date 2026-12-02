@@ -40,7 +40,7 @@ worktree：`.worktrees/reader-render-and-resize`　分支：`agent/reader-render
 | V12 | `page_cache::prepare()` 每次取全局 `CACHE_LOCK` + stat + 读 `source.json` | `apps/desktop/src/reader.rs:1116`、`:1193-1210` |
 | V13 | 每存一页就 `prune()` 扫一遍目录 | `reader.rs:1413-1440` |
 | V14 | 阅读区宽度**直接**进列表项尺寸，没有任何护栏；`reader_width_pending` 置真后永不重置 | `view.rs:105-134`、`apps/desktop/src/app/mod.rs:938-939` |
-| V15 | 解码后的位图进 GPUI 资产缓存，而该缓存**没有淘汰**，全仓库从没调过 `remove_asset` | `~/.cargo/registry/src/*/gpui-pre-0.3.12/src/asset_cache.rs:20-66`；`elements/img.rs:548`；`platform.rs:3448`（id = 字节哈希） |
+| V15 | 解码后的位图进 GPUI 资产缓存，而该缓存**没有淘汰**，全仓库从没调过 `remove_asset` | `gpui-pre/src/app.rs:949`（`loading_assets`）、`:3124`（`remove_asset`）、`elements/img.rs:548`、`platform.rs:3448`（id = 字节哈希） |
 | V16 | `ImageCache` 只缓存 16 份**压缩字节**（省的是 0.3–0.7 ms 哈希），不是内存 | `reader.rs:1801-1845`、`:1811` |
 | V17 | 老项目（Dioxus 版）对同一类问题加过护栏：宽度一变就跳过重算 + 跳转后 800–1200 ms 内不重算当前页 | `src/ui/components/reader_panel.rs:3981-3993`、`:4110`、`:4169`；来自提交 `ab8165e`（2026-09-10「解决打开/关闭目录导致跳页的bug」） |
 | V18 | 新版没有 V17 那两条护栏 | `rg -n "last_width\|jump_lock" apps/desktop/src` 无结果 |
@@ -98,7 +98,8 @@ worktree：`.worktrees/reader-render-and-resize`　分支：`agent/reader-render
 | `apps/desktop/src/app/reading/load.rs` | 分批交付（`:221-283`）、latest-wins（`:121`、`:285`）、OCR 分线（`:236-266`）、`pages.json` 内存化（`:199-213`）、进度窗口锁（`:394-424`） |
 | `apps/desktop/src/reader.rs` | `prepare` 内存化（`:1193`）、`prune` 降频（`:1413`）、`ImageCache` 缩容（`:1811`）、新增释放入口 |
 | `apps/desktop/src/app/mod.rs` | `reader_width_pending` 语义（`:938`）、页缓存保留窗口常量 |
-| `apps/desktop/src/app/ui_tests.rs` | 新增约 6 条测试 |
+| `apps/desktop/src/app/pages/materials.rs` | 第三/四轮：大纲虚拟化（`v_virtual_list`）、章节树层级（`section_levels`）、折叠默认与选中标识 |
+| `apps/desktop/src/app/ui_tests.rs` | 新增 10 条测试 |
 | `docs/capabilities.md` | 一行状态与证据 |
 
 **crate**：只动 `ueberneon-desktop`。`ueberneon-pdf`、`ueberneon-material`、`ueberneon-storage` 一行不改。
@@ -125,8 +126,10 @@ cargo test  -p ueberneon-desktop
 
 新增测试（每条都要求「改回旧行为会红」）：
 
-| 测试 | 断言 | 今天 |
-|---|---|---|
+**实际落地的测试**（审查时发现原表里有 4 条没写或改了名，按实际重写）：
+
+| 测试 | 断言 |
+|---|---|
 | `layout_pass_must_not_touch_reader_state`（源码守卫） | `reading/view.rs` 的渲染回调里不许出现 `this.page_index` / `load_page_range(` / `defer_in(` / `record_progress(` / `persist_ui(` | **红**（`this.page_index`） |
 | `layout_pass_does_not_reset_the_reader`（行为断言） | 置 `page_index=2`、`reader_pages=[1,2,3]` 后画一帧：页仍覆盖 1..3、页码仍是 2、`reader_loading_range != Some((0,1))` | **S2 之后才写得出**，见下 |
 | `visible_pages_matches_the_scroll_offset` | `visible_pages` 与 `page_for_offset` 互逆、两端夹住 | 新增 |
@@ -433,3 +436,15 @@ GPUI 的资产缓存**只进不出**：`Image::from_bytes` 以内容哈希为 ke
 - 本文件（S0）提交后**停下等确认**，确认了才开始 S1。
 - S4/S5 会改动 `reading/load.rs` 的加载骨架，若过程中发现与 V17 的老护栏（`last_width`/`jump_lock_until`）语义冲突，
   回写本文件的「决策」并重新确认。
+
+## 审查结论（2026-12-02）
+
+双轴审查（`/skill:code-review 85a778b`）报告见 `docs/reviews/2026-12-01-reader-render-and-resize.md`。
+报告里 2 条 P1 + 5 条 P2 已在本票收尾时修掉：
+
+- **P1 扫描页 OCR 覆盖面**：OCR 只覆盖「本批渲染出来的页」，磁盘缓存命中或预热过的扫描页
+  永远不跑 `ocr_focus_page`——滚过去 `covered` 成立、不加载、选区永不到来。已补：焦点页若
+  已在 `reader_pages` 且 `chars` 为空，也跑一次。
+- **P1 `ImageCache` 缩容**：计划写 16 → 8，代码没改。已改。
+- P2 阶段注释顺序、`sync_visible_pages` 自引用行号、V15 引用（资产缓存真正的落点是
+  `gpui-pre/src/app.rs:949`/`:3124`，不是 `asset_cache.rs`）、测试表与「涉及的文件」表，均已更正。

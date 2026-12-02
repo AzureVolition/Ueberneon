@@ -417,12 +417,12 @@ impl WorkspaceView {
                 });
             }
 
-            // ── 阶段三：扫描页 OCR，只补当前页，且**不挡上屏** ──
+            // ── 阶段四：扫描页 OCR，只补当前页，且**不挡上屏** ──
             //
             // 页面已经在屏幕上了（位图 + 布局），缺的只是字符盒（选区/引用要用）。
             // 所以这一步放在最后、脱离主流程；OCR 慢只是「选区晚点能拖」，
             // 不是「页面晚点出现」。
-            // ── 阶段四：预热接下来几页的位图与文字层（只写磁盘缓存） ──
+            // ── 阶段三：预热接下来几页的位图与文字层（只写磁盘缓存） ──
             //
             // 滚动是「到哪才渲染到哪」，所以永远在等：冷页文字页 4–10ms、图文页 20–130ms，
             // 再加 PNG 编码 5–11ms。提前把它们渲进缓存，用户滚过去时只剩读文件 + 解码。
@@ -447,6 +447,24 @@ impl WorkspaceView {
                         job.render_one(index).map(|_| ())
                     })
                     .await;
+            }
+
+            // 焦点页也可能**不是**这一批渲染出来的（磁盘缓存命中、或上一轮预热过）：
+            // 它同样需要 OCR，否则滚到这种扫描页时选区永远不来。
+            if ocr_job.is_none() {
+                let focus = source.focus_page;
+                let cached = this
+                    .update(cx, |this, _cx| {
+                        this.reader_pages
+                            .iter()
+                            .find(|page| page.index == focus && page.chars.is_empty())
+                            .map(|page| (page.png.clone(), page.width, page.height))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((png, width, height)) = cached {
+                    ocr_job = Some((focus, png, width, height));
+                }
             }
 
             if let Some((index, png, width, height)) = ocr_job {
@@ -524,7 +542,7 @@ impl WorkspaceView {
 
     /// 记下「现在露出来的是哪几页」，并在需要时补齐加载。
     ///
-    /// 调用点只有一个：`material_view` 算完可视范围、构建列表**之前**（`view.rs:105` 附近）。
+    /// 调用点只有一个：`material_view` 算完可视范围、构建列表**之前**（`view.rs:134`）。
     /// 那里拿到的是滚动偏移 + 视口高度算出来的真范围；不再从绘制回调里拿——
     /// 那个位置会收到 `measure_item` 的单元素区间 `0..1`，写进去的页码与加载范围都是假的。
     ///

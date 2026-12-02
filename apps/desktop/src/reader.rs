@@ -1864,7 +1864,7 @@ struct ImageCacheState {
 }
 
 /// 最多保留 16 页解码后的位图。
-const MAX_DECODED_IMAGES: usize = 16;
+const MAX_DECODED_IMAGES: usize = 8;
 
 impl Default for ImageCache {
     fn default() -> Self {
