@@ -98,3 +98,61 @@ cargo test  -p ueberneon-pdf -p ueberneon-desktop
 ## 需要用户拍板
 
 - 无（两项均已在 2026-12-02 明确要做）。若 S1 的 `Frame` 构造验证失败，按「风险」一节回退到 B 方案。
+
+## 收尾（2026-12-02 实做记录）
+
+### 实际改动
+
+| 步 | 落地 | commit |
+|---|---|---|
+| S1 | `crates/pdf`：光栅化抽成 `rasterize()`，`render_page_png` 与 `render_page_bgra` 同源；新增彩色样张 `tests/fixtures/sample-color.pdf`（+ `make_color_pdf.py`） | `041ff75` |
+| S2 | `page_cache` 换 `.bgra`（16 字节头：魔数/版本/宽/高）；`RenderedPage` 只留 `Arc<RenderImage>`；`Raster` 供 OCR 与裁切；±24 页释放改 `cx.drop_image`；`[page]` 埋点 | `be906aa` |
+| S3 | `ImageCache` 删除；封面交 `img(Arc<Image>)` 由 GPUI 资产系统解码 | `df56450` |
+| S4 | `low_stage_scale` + `load_page_staged` + `schedule_highres_swap`（200ms 去抖，原地换位图） | `e6c4500` |
+
+偏离计划的两处，均已写进上面的决策表：
+
+1. **`.bgra` 头是 16 字节不是 12**（4 魔数 + 1 版本 + 3 保留 + 4 宽 + 4 高），D2 已更正。
+2. **补渲高清不按 `page_load_gen` 一刀切**：滚动每一小步都会再发一次
+   `load_page_range`（可见范围变化），代号一路往上走，一刀切等于永远补不上高清。
+   判据改成「这一页还在手里、还在等这一档」+ 材料一致。
+
+### 测试结果
+
+```
+cargo test -p ueberneon-pdf        # 2 passed
+cargo test -p ueberneon-desktop    # 226 passed, 1 ignored
+cargo check -p ueberneon           # 旧代码不回归
+```
+
+反向验证（每条都真的跑过、真的红过）：
+
+| 测试 | 反向改动 | 结果 |
+|---|---|---|
+| `bgra_matches_png_pixels` | PNG 路径不换通道 | 30000 个像素不一致，红 |
+| `page_cache_roundtrips_bgra` | `file_name` 忽略档位 | 红（两档串味） |
+| `page_cache_rejects_corrupt_rasters` | 去掉魔数校验 | 红（坏文件被当像素） |
+| `crop_uses_raster_size_not_display_size` | `kx` 改回 1.0 | 红（裁出 8×6 且越界） |
+| `render_image_can_be_built_from_raw_bgra` | 构造时换通道 | 红（字节不再原样） |
+| `low_res_shows_before_high_res` | `low_stage_scale` 恒 `None` | 红（第一眼就是 918×1188） |
+| `low_res_shows_before_high_res` | `schedule_highres_swap` 直接返回 | 红（停在 612×792） |
+
+一条过程中的教训：`bgra_matches_png_pixels` 第一版用 `sample-cjk.pdf`，
+反向改通道仍然全绿——白底黑字三通道恒等，断言是恒真的。换成彩色样张后才有牙。
+用 perl 做反向改动的那一次也静默没匹配上，差点当成「验证过了」。
+
+### 未做（缺口，留档）
+
+- **印刷页码映射**：用户 2026-12-02 明确不做。
+- **缩放档位调整**：用户 2026-12-01 明确不做。
+- **手感验证**：`可用` 门槛要人手留痕（翻页是否真的更快、换档有没有闪动），
+  只能由用户在 `scripts/dev-desktop.sh` 里验；agent 最多标到 `半通`。
+- **磁盘占用实测**：raw BGRA 每页约 4.5MB（原 PNG 约 900KB），上限仍是
+  `MAX_PAGES = 120` 个文件。没做实际目录大小的前后对比。
+
+### 后续建议
+
+1. `prune` 的上限按文件数算，两档（低清 + 高清）各占一份；如果实测目录过大，
+   把低清档单独给一个小得多的上限，而不是把总数砍半。
+2. 低清 → 高清是整帧替换，没有交叉淡入；「闪一下」若被用户判定为问题，
+   再考虑在换档那一帧做一次 60ms 的透明度过渡。
