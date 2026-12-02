@@ -432,6 +432,75 @@ fn the_outline_virtualizes_its_rows() {
     );
 }
 
+/// 冷页先出低清档，停手 200ms 后同一页换成高清档。
+///
+/// 两条断言各管一件事：
+///  1. 第一眼拿到的是低清（`s10`，612×792），**不是空灰块**；
+///  2. 定时器到点后**同一页**变成高清（`s15`，918×1188），显示尺寸不变。
+/// 把 `low_stage_scale` 改成恒 `None`（不做两段式），第一条立刻红；
+/// 把 `schedule_highres_swap` 去掉，第二条红。只测档位计算的话两条都测不到。
+#[test]
+fn low_res_shows_before_high_res() {
+    let (mut cx, handle, _dir) = ui("two-stage");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.current_material = Some(0);
+            view.reader_zoom = 1.5;
+            view.load_page_range(0, 0, false, None, cx);
+        })
+        .unwrap();
+    for _ in 0..12 {
+        cx.run_until_parked();
+    }
+
+    let first = handle
+        .update(&mut cx, |view, _window, _cx| {
+            let page = view
+                .reader_pages
+                .iter()
+                .find(|p| p.index == 0)
+                .expect("第一页要上屏");
+            (page.raster().width, page.raster().height, page.width)
+        })
+        .unwrap();
+    assert_eq!(
+        (first.0, first.1),
+        (612, 792),
+        "冷页第一眼必须是低清档（1.0x），不是空灰块也不是高清"
+    );
+
+    // 停手 200ms：定时器到点，补渲高清并原地换位图。
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(200));
+    for _ in 0..12 {
+        cx.run_until_parked();
+    }
+
+    let after = handle
+        .update(&mut cx, |view, _window, _cx| {
+            let page = view
+                .reader_pages
+                .iter()
+                .find(|p| p.index == 0)
+                .expect("换档不能把页撤下去");
+            (page.raster().width, page.raster().height, page.width)
+        })
+        .unwrap();
+    assert_eq!(
+        (after.0, after.1),
+        (918, 1188),
+        "停手后必须换成高清档（1.5x）"
+    );
+    assert_eq!(after.2, first.2, "换的是位图，不是显示尺寸");
+}
+
 /// 当前窗口之后的几页要提前渲进磁盘缓存——滚动时只剩读文件 + 解码。
 ///
 /// 判据用 `load_cached_page`：它只在磁盘缓存命中时返回 `Some`。加载完 0..=1 之后，

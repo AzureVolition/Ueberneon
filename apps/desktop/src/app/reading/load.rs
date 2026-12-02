@@ -20,6 +20,9 @@ pub(in crate::app) fn take_load_counter() -> u32 {
 /// 预热只写磁盘缓存，不占 `reader_pages`，所以不增加内存。
 const PREFETCH_PAGES: u32 = 4;
 
+/// 滚动停手多久之后把低清页换成高清。人眼能容忍的「糊一下」大约就是这么久。
+const HIGHRES_DELAY_MS: u64 = 200;
+
 impl WorkspaceView {
     /// Load a window of pages around the current one: previous, current, next.
     ///
@@ -304,6 +307,11 @@ impl WorkspaceView {
                 this.reader_item_sizes = None;
                 this.reader_metrics_material = Some(material_id.clone());
                 this.reader_pages = staged.ready;
+                // 上一批的待办高清档不再有意义：那些页已经不在手里了。
+                let live: std::collections::HashSet<u32> =
+                    this.reader_pages.iter().map(|p| p.index).collect();
+                this.reader_pending_highres
+                    .retain(|page, _| live.contains(page));
                 this.reader_pages_material = Some(material_id.clone());
                 // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
                 // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
@@ -372,16 +380,27 @@ impl WorkspaceView {
                 if stale {
                     return;
                 }
-                let job = source.clone();
+                let job = HighResJob {
+                    doc: source.doc.clone(),
+                    workspace_root: source.workspace_root.clone(),
+                    material_id: source.material_id.clone(),
+                    file: source.file.clone(),
+                };
+                let render_source = source.clone();
                 let page = cx
-                    .background_spawn(async move { job.render_one(index) })
+                    .background_spawn(async move { render_source.render_one(index) })
                     .await;
                 // 扫描页没有文字层：记下这一页的位图，等所有页都上屏后再补 OCR。
-                if let Ok(page) = page.as_ref()
+                if let Ok(staged) = page.as_ref()
                     && index == source.focus_page
-                    && page.chars.is_empty()
+                    && staged.page.chars.is_empty()
                 {
-                    ocr_job = Some((index, page.image.clone(), page.width, page.height));
+                    ocr_job = Some((
+                        index,
+                        staged.page.image.clone(),
+                        staged.page.width,
+                        staged.page.height,
+                    ));
                 }
                 let last = index == *source.missing.last().unwrap();
                 let _ = this.update(cx, |this, cx| {
@@ -389,11 +408,22 @@ impl WorkspaceView {
                         return;
                     }
                     match page {
-                        Ok(page) => {
+                        Ok(staged) => {
+                            let page = staged.page;
+                            // 低清已上屏、高清还在路上：记成待办，等滚动停手 200ms 再补。
+                            match staged.high_res_pending {
+                                Some(scale) => {
+                                    this.reader_pending_highres.insert(page.index, scale);
+                                }
+                                None => {
+                                    this.reader_pending_highres.remove(&page.index);
+                                }
+                            }
                             // 只增删同一页，不重排整批：已经上屏的页不能被撤下去。
                             this.reader_pages.retain(|p| p.index != page.index);
                             this.reader_pages.push(page);
                             this.reader_pages.sort_by_key(|p| p.index);
+                            this.schedule_highres_swap(job.clone(), cx);
                             cx.notify();
                         }
                         Err(e) => {
@@ -441,7 +471,7 @@ impl WorkspaceView {
                 let _ = cx
                     .background_spawn(async move {
                         // 结果直接丢掉：它的作用就是写进页面缓存。
-                        job.render_one(index).map(|_| ())
+                        job.prewarm_one(index)
                     })
                     .await;
             }
@@ -500,6 +530,84 @@ impl WorkspaceView {
                 .timer(std::time::Duration::from_millis(700))
                 .await;
             let _ = this.update(cx, |this, cx| this.record_progress(cx));
+        }));
+    }
+
+    /// 停手 200ms 后把低清页换成高清。
+    ///
+    /// 与 `progress_task` 同形（换任务即取消），但**不复用**：写进度是 700ms，
+    /// 换画质是 200ms，共用一个字段会让写进度被换画质顶掉。
+    ///
+    /// 只换位图、原地改 `image`：显示尺寸与字形坐标与位图档无关，整条替换
+    /// 会把正在拖的 `selection` 判成过期（`load_page_range` 开头就清它）。
+    pub(in crate::app) fn schedule_highres_swap(
+        &mut self,
+        job: HighResJob,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reader_pending_highres.is_empty() {
+            self.reader_highres_task = None;
+            return;
+        }
+
+        self.reader_highres_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(HIGHRES_DELAY_MS))
+                .await;
+
+            // 定时器到点才取待办：这 200ms 里可能又落地了几页（或用户又滚走了）。
+            //
+            // 这里**不**按 `page_load_gen` 一刀切：同一份材料在滚动的每一小步里都会
+            // 再发一次 `load_page_range`（可见范围变化），代号一路往上走，一刀切就等于
+            // 永远补不上高清。真正的判据是「这一页还在手里、还在等这一档」。
+            let pending = this
+                .update(cx, |this, _cx| {
+                    let current = this
+                        .current_material
+                        .and_then(|ix| this.materials.get(ix))
+                        .map(|row| row.material.id.clone());
+                    if current.as_deref() != Some(job.material_id.as_str()) {
+                        return Vec::new();
+                    }
+                    let mut pending: Vec<(u32, f32)> = this
+                        .reader_pending_highres
+                        .iter()
+                        .map(|(page, scale)| (*page, *scale))
+                        .collect();
+                    pending.sort_by_key(|(page, _)| *page);
+                    pending
+                })
+                .unwrap_or_default();
+            if pending.is_empty() {
+                return;
+            }
+
+            for (page, scale) in pending {
+                let doc = job.doc.clone();
+                let root = job.workspace_root.clone();
+                let id = job.material_id.clone();
+                let file = job.file.clone();
+                let rendered = cx
+                    .background_spawn(async move {
+                        reader::load_page_bitmap_at(&doc, page, &root, &id, &file, scale)
+                    })
+                    .await;
+                let Ok(image) = rendered else {
+                    continue;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    // 待办已被别的档位顶掉（换页/换缩放）就别再套旧的。
+                    if this.reader_pending_highres.get(&page) != Some(&scale) {
+                        return;
+                    }
+                    this.reader_pending_highres.remove(&page);
+                    if let Some(target) = this.reader_pages.iter_mut().find(|p| p.index == page) {
+                        target.image = image;
+                        this.touch_page_images(cx);
+                        cx.notify();
+                    }
+                });
+            }
         }));
     }
 
@@ -705,17 +813,43 @@ struct PageSource {
     service: Arc<MaterialService>,
 }
 
+/// 补渲高清档需要的一切：与 `PageSource` 里那几项同源，只是活得更久一点
+/// （要活到 200ms 定时器到点之后）。
+#[derive(Clone)]
+pub(in crate::app) struct HighResJob {
+    doc: Arc<ueberneon_pdf::PdfDocument>,
+    workspace_root: String,
+    material_id: String,
+    file: std::path::PathBuf,
+}
+
 impl PageSource {
-    fn render_one(&self, index: u32) -> Result<reader::RenderedPage, String> {
-        let (page, _) = reader::load_page(
+    /// 要上屏的一页：冷页先给低清档，高清记成待办（停手后补）。
+    fn render_one(&self, index: u32) -> Result<reader::StagedPage, String> {
+        reader::load_page_staged(
             &self.doc,
             index,
             self.zoom,
             &self.workspace_root,
             &self.material_id,
             &self.file,
-        )?;
-        Ok(page)
+        )
+    }
+
+    /// 预热：**只写高清**。
+    ///
+    /// 预热的目的就是「滚过去时立刻是最终画质」。走两段式的话预热会把低清档
+    /// 写进缓存，滚过去照样得再等 200ms，等于白预热。
+    fn prewarm_one(&self, index: u32) -> Result<(), String> {
+        reader::load_page(
+            &self.doc,
+            index,
+            self.zoom,
+            &self.workspace_root,
+            &self.material_id,
+            &self.file,
+        )
+        .map(|_| ())
     }
 
     /// 扫描页 OCR：**不挡任何页上屏**，只在页都渲染完之后补一次。

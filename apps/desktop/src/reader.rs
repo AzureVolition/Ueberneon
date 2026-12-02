@@ -284,7 +284,6 @@ pub fn load_page(
         .page_size(index)
         .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
     let render_scale = render_scale_for(width_pt, display_scale);
-    let page_no = index + 1;
 
     let (image, bitmap_cached) = load_bitmap(
         doc,
@@ -295,32 +294,131 @@ pub fn load_page(
         render_scale,
     )?;
 
-    let cached_chars = page_cache::load_chars(workspace_root, material_id, source, page_no);
-    let chars_cached = cached_chars.is_some();
-    let raw_chars = match cached_chars {
-        Some(records) => records.into_iter().map(|r| r.into_text_char()).collect(),
-        None => {
-            let chars = doc
-                .page_text_chars(index)
-                .map_err(|e| format!("读取文字层失败: {e}"))?;
-            page_cache::save_chars(
-                workspace_root,
-                material_id,
-                source,
-                page_no,
-                &chars
-                    .iter()
-                    .map(page_cache::CachedChar::from_text_char)
-                    .collect::<Vec<_>>(),
-            );
-            chars
-        }
-    };
+    let (raw_chars, chars_cached) =
+        load_chars_for(doc, index, workspace_root, material_id, source)?;
 
     Ok((
         build_page(index, display_scale, width_pt, height_pt, image, raw_chars),
         bitmap_cached && chars_cached,
     ))
+}
+
+/// 文字层：缓存优先，未命中就问 PDFium 并落盘。返回 `(字符, 是否命中)`。
+fn load_chars_for(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+) -> Result<(Vec<ueberneon_pdf::TextChar>, bool), String> {
+    let page_no = index + 1;
+    if let Some(records) = page_cache::load_chars(workspace_root, material_id, source, page_no) {
+        return Ok((
+            records.into_iter().map(|r| r.into_text_char()).collect(),
+            true,
+        ));
+    }
+    let chars = doc
+        .page_text_chars(index)
+        .map_err(|e| format!("读取文字层失败: {e}"))?;
+    page_cache::save_chars(
+        workspace_root,
+        material_id,
+        source,
+        page_no,
+        &chars
+            .iter()
+            .map(page_cache::CachedChar::from_text_char)
+            .collect::<Vec<_>>(),
+    );
+    Ok((chars, false))
+}
+
+/// 两段式的低清档：`min(1.0, render_scale)`。
+///
+/// 返回 `None` 表示不值得分段——显示倍率本身不超过 1.0 时，低清与高清是同一档，
+/// 多渲一次只是白花时间。
+pub fn low_stage_scale(render_scale: f32) -> Option<f32> {
+    (render_scale > 1.0 + 1e-3).then_some(1.0)
+}
+
+/// 冷页的两段式加载结果。
+pub struct StagedPage {
+    pub page: RenderedPage,
+    /// 还欠一个高清档：有值就是它的渲染比例，停手后据此补渲。
+    pub high_res_pending: Option<f32>,
+}
+
+/// 冷页优先：高清已在盘上就直接用，否则先上低清、把高清记成待办。
+///
+/// 两段式占的是**同一套缓存**：低清档也是一个正常档位（`s10`），第二次翻到
+/// 同一页时它就是磁盘命中，不必再渲染一遍。
+pub fn load_page_staged(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    display_scale: f32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+) -> Result<StagedPage, String> {
+    let (width_pt, height_pt) = doc
+        .page_size(index)
+        .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
+    let render_scale = render_scale_for(width_pt, display_scale);
+    let page_no = index + 1;
+
+    // 高清已经渲过（例如预热过）：直接上高清，不存在第二段。
+    if let Some(image) = cached_bitmap(workspace_root, material_id, source, page_no, render_scale) {
+        trace_page(index, 0.0, true);
+        let (raw_chars, _) = load_chars_for(doc, index, workspace_root, material_id, source)?;
+        return Ok(StagedPage {
+            page: build_page(index, display_scale, width_pt, height_pt, image, raw_chars),
+            high_res_pending: None,
+        });
+    }
+
+    let Some(low_scale) = low_stage_scale(render_scale) else {
+        let (page, fully_cached) = load_page(
+            doc,
+            index,
+            display_scale,
+            workspace_root,
+            material_id,
+            source,
+        )?;
+        let _ = fully_cached;
+        return Ok(StagedPage {
+            page,
+            high_res_pending: None,
+        });
+    };
+
+    let (image, _) = load_bitmap(doc, index, workspace_root, material_id, source, low_scale)?;
+    let (raw_chars, _) = load_chars_for(doc, index, workspace_root, material_id, source)?;
+    Ok(StagedPage {
+        page: build_page(index, display_scale, width_pt, height_pt, image, raw_chars),
+        high_res_pending: Some(render_scale),
+    })
+}
+
+/// 补渲高清档：只要位图，同一份磁盘缓存。
+pub fn load_page_bitmap_at(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    render_scale: f32,
+) -> Result<Arc<RenderImage>, String> {
+    let (image, _) = load_bitmap(
+        doc,
+        index,
+        workspace_root,
+        material_id,
+        source,
+        render_scale,
+    )?;
+    Ok(image)
 }
 
 fn build_page(
@@ -2246,6 +2344,22 @@ mod pdf_cache_tests {
 #[cfg(test)]
 mod scale_tests {
     use super::*;
+
+    /// 两段式只在「高清真的比低清细」时才值得做。
+    ///
+    /// 显示倍率 ≤ 1.0 时两档是同一张图，硬做两段式等于白渲一遍再换一张一样的。
+    #[test]
+    fn low_stage_exists_only_when_there_is_something_to_gain() {
+        assert_eq!(low_stage_scale(1.5), Some(1.0));
+        assert_eq!(low_stage_scale(2.0), Some(1.0));
+        assert_eq!(low_stage_scale(1.0), None);
+        assert_eq!(low_stage_scale(0.8), None);
+        assert_eq!(
+            low_stage_scale(f32::NAN),
+            None,
+            "NaN 不许当成「需要两段式」"
+        );
+    }
 
     #[test]
     fn wide_pages_are_downsampled_but_never_below_1x() {

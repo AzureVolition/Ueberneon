@@ -1014,6 +1014,10 @@ pub struct WorkspaceView {
     process_scroll: std::cell::RefCell<std::collections::HashMap<String, gpui::ScrollHandle>>,
     /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
     progress_task: Option<gpui::Task<()>>,
+    /// 停手后补高清的定时器（200ms）。与 `progress_task`（700ms）并列，互不顶掉。
+    reader_highres_task: Option<gpui::Task<()>>,
+    /// 已经低清上屏、还欠一个高清档的页 → 高清档的渲染比例。
+    reader_pending_highres: std::collections::HashMap<u32, f32>,
     /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
     selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Drag anchor, set on mouse-down.
@@ -1439,6 +1443,8 @@ impl WorkspaceView {
             selection: None,
             process_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
             progress_task: None,
+            reader_highres_task: None,
+            reader_pending_highres: std::collections::HashMap::new(),
             selection_menu: None,
             sel_anchor: None,
             page_bounds: Default::default(),
