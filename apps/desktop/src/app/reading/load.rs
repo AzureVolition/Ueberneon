@@ -249,7 +249,7 @@ impl WorkspaceView {
                 .await;
 
             // ── 先把元数据与「已经能看的页」交上去，并立刻消费跳转意图 ──
-            let Ok(Some(source)) = this.update(cx, |this, cx| {
+            let Ok(source) = this.update(cx, |this, cx| {
                 // A newer range was requested while this one rendered.
                 if this.page_load_gen != generation {
                     return None;
@@ -308,6 +308,21 @@ impl WorkspaceView {
                 // 缺页一页一页补，还没补完时 `page_loading` 保持为真（不抢新范围）。
                 staged.source.filter(|_| !missing.is_empty())
             }) else {
+                // 被更新的加载顶掉了：`page_loading` / `reader_loading_range` 归新加载所有，
+                // 这里一个也不能清——清了会让 `sync_visible_pages` 再发出第三个请求。
+                return;
+            };
+
+            // 全命中：这一批到收尾了。必须亲手把标志放下来，否则 `page_loading` 永远为真，
+            // `sync_visible_pages` 从此再也发不出加载（滚动到没缓存的页就一直是灰的）。
+            let Some(source) = source else {
+                let _ = this.update(cx, |this, cx| {
+                    if this.page_load_gen == generation {
+                        this.page_loading = false;
+                        this.reader_loading_range = None;
+                        cx.notify();
+                    }
+                });
                 return;
             };
 

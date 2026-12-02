@@ -290,6 +290,61 @@ fn jumping_persists_the_target_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 全命中缓存的那一批加载必须自己收尾：`page_loading` 要放下来。
+///
+/// 这一条锁的是 S4 拆两段时差点留下的坑：阶段一没有缺页就直接 `return`，
+/// 标志位永远停在 true，于是 `sync_visible_pages` 被自己的闸门挡住——
+/// 滚动到没缓存的页就一直是灰的，而且不会有任何报错。
+#[test]
+fn a_fully_cached_load_clears_the_loading_flag() {
+    let (mut cx, handle, dir) = ui("cached-load-flag");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 先真正加载一次，把 0..=1 两页写进磁盘缓存。
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.current_material = Some(0);
+            view.load_page_range(0, 1, false, None, cx);
+        })
+        .unwrap();
+    for _ in 0..8 {
+        cx.run_until_parked();
+    }
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            assert!(
+                !view.page_loading,
+                "预热那一批都没收尾的话，后面测的就不是全命中"
+            );
+            // 再请求同一个范围：此时两页都在磁盘缓存里，阶段一应当是零缺页。
+            view.load_page_range(0, 1, false, None, cx);
+            assert!(view.page_loading, "请求发出后标志应当为真");
+        })
+        .unwrap();
+    for _ in 0..8 {
+        cx.run_until_parked();
+    }
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            assert!(
+                !view.page_loading,
+                "全命中缓存的那一批没有收尾：page_loading 卡在 true，之后再也加载不了新页"
+            );
+            assert!(
+                view.reader_loading_range.is_none(),
+                "同上：reader_loading_range 也该清掉"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 开/关大纲（阅读区宽度变化）不能把正在看的页弄丢。
 ///
 /// 这是用户报的那一手动作本身：虚拟列表会因宽度变化全量重算，旧代码借那个时机
