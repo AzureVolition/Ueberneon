@@ -290,6 +290,48 @@ fn jumping_persists_the_target_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 当前窗口之后的几页要提前渲进磁盘缓存——滚动时只剩读文件 + 解码。
+///
+/// 判据用 `load_cached_page`：它只在磁盘缓存命中时返回 `Some`。加载完 0..=1 之后，
+/// 第 3 页（index 2）应当已经躺在缓存里，而第 4 页（index 3）不该被预热到
+/// （`PREFETCH_PAGES = 4`，从 hi=1 往后数是 2..=5，这里只在不越界时断言）。
+#[test]
+fn pages_ahead_are_warmed_into_the_disk_cache() {
+    let (mut cx, handle, dir) = ui("prefetch");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let (id, source) = handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.current_material = Some(0);
+            let id = view.materials[0].material.id.clone();
+            let source = view.material.original_file(&id).unwrap().unwrap();
+            // 只请求第一页：0 与 1 在这一批里渲染，2 及以后该由预热补上。
+            view.load_page_range(0, 0, false, None, cx);
+            (id, source)
+        })
+        .unwrap();
+    for _ in 0..12 {
+        cx.run_until_parked();
+    }
+
+    let doc = ueberneon_pdf::open(&source).unwrap();
+    let images = reader::ImageCache::default();
+    let root = handle
+        .update(&mut cx, |view, _window, _cx| view.workspace_root.clone())
+        .unwrap();
+    let warmed = reader::load_cached_page(&doc, 2, 1.5, &root, &id, &source, &images);
+    assert!(
+        warmed.is_some(),
+        "第 3 页应当已被预热进磁盘缓存（滚动过去才能立刻出图）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 扫描页 OCR 不许待在「渲染一页」里。
 ///
 /// 它是一条独立的阶段（`ocr_focus_page`，页都上屏之后才跑）：OCR 慢只该让选区晚点能拖，

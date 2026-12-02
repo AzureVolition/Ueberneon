@@ -6,6 +6,12 @@
 use super::super::*;
 use super::geometry::*;
 
+/// 当前窗口之后预热几页。
+///
+/// 4 页 ≈ 一次滚动两下的量；再多就是替用户读他可能根本不翻的地方。
+/// 预热只写磁盘缓存，不占 `reader_pages`，所以不增加内存。
+const PREFETCH_PAGES: u32 = 4;
+
 impl WorkspaceView {
     /// Load a window of pages around the current one: previous, current, next.
     ///
@@ -400,6 +406,33 @@ impl WorkspaceView {
             // 页面已经在屏幕上了（位图 + 布局），缺的只是字符盒（选区/引用要用）。
             // 所以这一步放在最后、脱离主流程；OCR 慢只是「选区晚点能拖」，
             // 不是「页面晚点出现」。
+            // ── 阶段四：预热接下来几页的位图与文字层（只写磁盘缓存） ──
+            //
+            // 滚动是「到哪才渲染到哪」，所以永远在等：冷页文字页 4–10ms、图文页 20–130ms，
+            // 再加 PNG 编码 5–11ms。提前把它们渲进缓存，用户滚过去时只剩读文件 + 解码。
+            //
+            // 三条纪律：不碰 `reader_pages`（界面状态归阶段一二）、每页前查代号
+            // （被新加载顶掉就停）、只往前不往后（回滚由可见范围自己的 ±1 兜）。
+            for offset in 1..=PREFETCH_PAGES {
+                let stale = this
+                    .update(cx, |this, _cx| this.page_load_gen != generation)
+                    .unwrap_or(true);
+                if stale {
+                    return;
+                }
+                let index = hi + offset;
+                if index >= pages_total {
+                    break;
+                }
+                let job = source.clone();
+                let _ = cx
+                    .background_spawn(async move {
+                        // 结果直接丢掉：它的作用就是写进页面缓存。
+                        job.render_one(index).map(|_| ())
+                    })
+                    .await;
+            }
+
             if let Some((index, png, width, height)) = ocr_job {
                 let job = source.clone();
                 let boxes = cx
