@@ -1605,9 +1605,12 @@ fn panel_widths_follow_visible_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 长目录默认只展开当前页所在的一级分支；短目录保持全展开。
+/// 长目录默认**全部折叠**；短目录保持全展开。
+///
+/// 目录是用来跳转的，不是用来读的。以前「只展开当前页那一支」在本子上等于全展开
+/// ——一本书往往只有一个一级章节，那一支一开就是上千行。
 #[test]
-fn long_outlines_only_expand_the_current_branch_by_default() {
+fn long_outlines_start_fully_collapsed() {
     let mut outline = Vec::new();
     for chapter in 0..3u32 {
         let base = chapter * 20 + 1;
@@ -1626,7 +1629,7 @@ fn long_outlines_only_expand_the_current_branch_by_default() {
     }
     let collapsed = default_collapsed(&outline, Some(25));
     assert!(collapsed.contains("第 1 章"));
-    assert!(!collapsed.contains("第 2 章"), "current branch stays open");
+    assert!(collapsed.contains("第 2 章"), "默认不替用户展开任何一支");
     assert!(collapsed.contains("第 3 章"));
 
     let short = &outline[..6];
