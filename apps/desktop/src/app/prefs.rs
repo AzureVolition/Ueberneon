@@ -60,12 +60,7 @@ pub struct UiPrefs {
     /// 每份材料上次读到的页码（0-based）。
     pub positions: HashMap<String, u32>,
     /// 每份材料的大纲折叠节点（按标题）。
-    /// 用户亲手点过的大纲折叠选择：material_id → (标题 → 是否折叠)。
-    ///
-    /// **只存用户改动**。默认折叠是 `(目录, 当前页)` 的纯函数，每次现算、不落盘——
-    /// 两层混在一起的话，改一次默认规则就会和旧记录打架（旧默认值冒充用户意图）。
-    #[serde(default)]
-    pub outline_overrides: HashMap<String, HashMap<String, bool>>,
+
     /// 阅读窗口开着哪些材料（材料 id，按页签顺序），以及激活的是第几个。
     ///
     /// 页签是界面状态，不是领域状态：页码在 `material_progress` 里，这里只记"开着哪几本"。
@@ -87,7 +82,6 @@ impl Default for UiPrefs {
             tabs: Vec::new(),
             active_tab: 0,
             positions: HashMap::new(),
-            outline_overrides: HashMap::new(),
             reader_tabs: Vec::new(),
             reader_active: 0,
         }
@@ -186,10 +180,6 @@ mod tests {
             reader_tabs: vec!["m1".into(), "m2".into()],
             reader_active: 1,
             positions: HashMap::from([("m1".to_string(), 12)]),
-            outline_overrides: HashMap::from([(
-                "m1".to_string(),
-                HashMap::from([("第二章".to_string(), true)]),
-            )]),
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

@@ -1416,8 +1416,8 @@ impl WorkspaceView {
             snapshot_blocks_material: None,
             snapshot_focus: None,
             outline: Vec::new(),
-            // 只恢复用户**亲手点过**的条目；默认折叠每次现算，不进持久化。
-            outline_overrides: ui_prefs.outline_overrides.clone(),
+            // 大纲折叠**不跨会话保存**：重开就是「当前页那一支展开、其余折叠」。
+            outline_overrides: std::collections::HashMap::new(),
             reader_metrics: Vec::new(),
             reader_metrics_material: None,
             reader_loading_range: None,
@@ -2123,7 +2123,6 @@ impl WorkspaceView {
             positions: std::collections::HashMap::new(),
             reader_tabs: self.reader_tab_ids(),
             reader_active: self.active_tab,
-            outline_overrides: self.outline_overrides.clone(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }

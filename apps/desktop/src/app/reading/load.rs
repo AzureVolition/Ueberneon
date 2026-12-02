@@ -315,8 +315,14 @@ impl WorkspaceView {
                 this.requested_page = None;
                 match (jump_target, anchor) {
                     (Some(target), _) => {
+                        // **贴顶**要自己算偏移。`ScrollStrategy::Top` 在这个 gpui 分叉里
+                        // 只在目标不可见时滚最小距离，于是目标页落在视口底部——
+                        // 就是「跳到第 7 页，看到的是第 6 页」。
+                        let offset =
+                            reader_offset_for(&this.reader_metrics, target, 0.0, this.reader_zoom);
                         this.reader_scroll
-                            .scroll_to_item(target as usize, ScrollStrategy::Top);
+                            .base_handle()
+                            .set_offset(point(px(0.), px(-offset.as_f32())));
                         // 跳转落地即落进度：偏移此刻还没被列表夹好，不能靠 anchor 读。
                         this.record_progress_at(target, 0.0, cx);
                     }

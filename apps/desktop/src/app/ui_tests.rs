@@ -209,8 +209,11 @@ fn layout_pass_does_not_reset_the_reader() {
             view.reader_pages_material = Some(id.clone());
             view.reader_pages = (1..=3).map(fake_page).collect();
             view.page_index = 2;
+            // 贴顶到第 3 页：每页 792*1.5 + 16 间距，两页的累计高度。
+            let offset = 2.0 * (792.0 * view.reader_zoom + 16.0);
             view.reader_scroll
-                .scroll_to_item(2, gpui::ScrollStrategy::Top);
+                .base_handle()
+                .set_offset(gpui::point(px(0.), px(-offset)));
             id
         })
         .unwrap();
@@ -584,8 +587,11 @@ fn toggling_the_outline_keeps_the_page() {
             view.reader_pages_material = Some(id.clone());
             view.reader_pages = (1..=3).map(fake_page).collect();
             view.page_index = 2;
+            // 贴顶到第 3 页：每页 792*1.5 + 16 间距，两页的累计高度。
+            let offset = 2.0 * (792.0 * view.reader_zoom + 16.0);
             view.reader_scroll
-                .scroll_to_item(2, gpui::ScrollStrategy::Top);
+                .base_handle()
+                .set_offset(gpui::point(px(0.), px(-offset)));
         })
         .unwrap();
     for _ in 0..3 {
