@@ -278,6 +278,36 @@ S4 拆两段时留了一个坑，这一步抓出来并锁住：
 **未验证**：OCR 到底慢多少属于运行时行为，无头环境里 OCR 后端未配置、走的是空实现，
 所以「不再阻塞上屏」只有结构保证 + 手动清单（打开扫描件滚一页，位图先出、选区后到）。
 
+## S7 / S8 结果（2026-12-01）
+
+### S7：不再重复读同一份东西
+
+| 改动 | 位置 | 省什么 |
+|---|---|---|
+| 页面尺寸优先用手里那份 | `load.rs`（`known_metrics`） | 每次范围变化少读一次 `pages.json`（5064 页 = 77KB / 1.1ms） |
+| `prepare` 的指模校验记在内存 | `reader.rs`（`PREPARED`） | 每页 3 次 `prepare` → 只剩 1 次 stat，不再读 `source.json` |
+| `prune` 每 32 次存盘才扫一次目录 | `reader.rs`（`SAVES`） | 每存一页一次 `read_dir` → 1/32 |
+
+现有测试 `source_change_invalidates_the_whole_cache` 正好守住第一条备忘的正确性（换源必须失效）。
+
+### S8：解压后的页图自己释放
+
+GPUI 的资产缓存**只进不出**：`Image::from_bytes` 以内容哈希为 key，`use_asset` 解压出的
+`Arc<RenderImage>` 只在显式 `remove_asset` 时消失（全仓库此前一次都没调过）。1 页 A4 @1.5x
+≈ 1.13M px ≈ **4.5MB**，读 100 页 ≈ 450MB 常驻——这是「越读越卡」最贵的一笔。
+
+做法：
+
+- `WorkspaceView::reader_page_images`（`mod.rs`）：`page → Arc<Image>`，只留最近一批。
+- `touch_page_images`（`load.rs`）：每次可视范围更新时登记当前页的图，按
+  `pages_to_release(pages, current)` 把离当前页 > `PAGE_IMAGE_KEEP`（24）的还回去。
+- 换材料时清空句柄表——页号在不同材料之间会撞。
+
+**测试**：`page_images_are_released_outside_the_window`（纯策略：±24 留、更远释放、不分方向）。
+**未验证**：`remove_asset` 之后的缓存状态在无头环境里没有断言（`Image::is_asset_cached` 仅在
+`test-support` 下可见，且要先经过一次真实绘制才会入缓存）。这一条列入手动清单：
+打开一本长书从第 1 页滚到第 100 页左右，看进程 RSS 是否稳定而不是单调上涨。
+
 ## 未决 / 待用户确认
 
 - 本文件（S0）提交后**停下等确认**，确认了才开始 S1。

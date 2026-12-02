@@ -118,6 +118,8 @@ impl WorkspaceView {
 
         if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
             self.reader_metrics.clear();
+            // 换材料了：旧材料的页图句柄按页号索引，混在一起会释放错页。
+            self.reader_page_images.clear();
         }
 
         self.page_load_gen = self.page_load_gen.wrapping_add(1);
@@ -142,6 +144,15 @@ impl WorkspaceView {
             self.reader_pages.clone()
         } else {
             Vec::new()
+        };
+        // 页面尺寸只跟材料有关：手里已有同一份材料的就别再读一遍 pages.json
+        // （5064 页那份是 77KB / 1.1ms，每次范围变化都重来一次全是白做的）。
+        let known_metrics = if self.reader_metrics_material.as_deref() == Some(material_id.as_str())
+            && !self.reader_metrics.is_empty()
+        {
+            Some(self.reader_metrics.clone())
+        } else {
+            None
         };
         self.page_task = Some(cx.spawn(async move |this, cx| {
             // ── 阶段一（后台）：目录 + 页面尺寸 + **已经能看的页** ──
@@ -184,23 +195,29 @@ impl WorkspaceView {
                             .collect()
                     };
 
-                    // 全书页面尺寸：命中缓存就直接用，否则读一遍并落盘。
-                    let metrics =
-                        reader::page_cache::load_metrics(&workspace_root, &load_material_id, &file)
-                            .unwrap_or_else(|| {
-                                let mut metrics = Vec::with_capacity(pages_total as usize);
-                                for index in 0..pages_total {
-                                    let (w, h) = doc.page_size(index).unwrap_or((612.0, 792.0));
-                                    metrics.push((w, h));
-                                }
-                                reader::page_cache::save_metrics(
-                                    &workspace_root,
-                                    &load_material_id,
-                                    &file,
-                                    &metrics,
-                                );
-                                metrics
-                            });
+                    // 全书页面尺寸：手里有 → 磁盘缓存 → 真读一遍并落盘。
+                    let metrics = known_metrics
+                        .or_else(|| {
+                            reader::page_cache::load_metrics(
+                                &workspace_root,
+                                &load_material_id,
+                                &file,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            let mut metrics = Vec::with_capacity(pages_total as usize);
+                            for index in 0..pages_total {
+                                let (w, h) = doc.page_size(index).unwrap_or((612.0, 792.0));
+                                metrics.push((w, h));
+                            }
+                            reader::page_cache::save_metrics(
+                                &workspace_root,
+                                &load_material_id,
+                                &file,
+                                &metrics,
+                            );
+                            metrics
+                        });
 
                     // 已经在手里的页 + 磁盘缓存命中的页 = 立刻能看；剩下的才算缺。
                     let mut ready = Vec::new();
@@ -490,6 +507,26 @@ impl WorkspaceView {
         // 那个加载可能正是用户刚点的跳转（带 scroll_to）。
         if !covered && !self.page_loading && self.reader_loading_range != Some((lo, hi)) {
             self.load_page_range(lo, hi, false, None, cx);
+        }
+        self.touch_page_images(cx);
+    }
+
+    /// 登记手里这几页的位图句柄，并把离当前页太远的解压结果还给资产缓存。
+    ///
+    /// GPUI 那边**没有淘汰**：`Image::from_bytes` 以内容哈希为 key，`use_asset`
+    /// 解压出来的 `Arc<RenderImage>` 只在被显式 `remove_asset` 时才消失。
+    /// 一本 500 页的书从头读到尾就是 500 × 4.5MB——必须自己放。
+    pub(in crate::app) fn touch_page_images(&mut self, cx: &mut Context<Self>) {
+        for page in &self.reader_pages {
+            self.reader_page_images
+                .insert(page.index, page.image.clone());
+        }
+        let current = self.page_index;
+        let held: Vec<u32> = self.reader_page_images.keys().copied().collect();
+        for page in pages_to_release(&held, current) {
+            if let Some(image) = self.reader_page_images.remove(&page) {
+                image.remove_asset(cx);
+            }
         }
     }
 

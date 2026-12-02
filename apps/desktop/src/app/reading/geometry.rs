@@ -18,6 +18,24 @@ pub(in crate::app) fn stepped_page(base: u32, delta: i64, pages: u32) -> u32 {
     (base as i64 + delta).clamp(0, pages.saturating_sub(1) as i64) as u32
 }
 
+/// 页图在内存里留多远：可见页 ±这个数，再远的解压后位图就该还回去。
+///
+/// 1 页 A4 @1.5x ≈ 1.13M px ≈ 4.5MB（BGRA）。GPUI 的资产缓存只进不出，
+/// 不主动还就是「越读越吃内存」——这是阅读器最贵的一笔常驻。
+pub(in crate::app) const PAGE_IMAGE_KEEP: u32 = 24;
+
+/// 哪些页的位图可以还给资产缓存：离当前页超过 [`PAGE_IMAGE_KEEP`] 的。
+///
+/// 抽成纯函数是为了让「保留窗口」能被测——真正释放时调的 `remove_asset`
+/// 在无头环境里观察不到。
+pub(in crate::app) fn pages_to_release(pages: &[u32], current: u32) -> Vec<u32> {
+    pages
+        .iter()
+        .copied()
+        .filter(|page| page.abs_diff(current) > PAGE_IMAGE_KEEP)
+        .collect()
+}
+
 /// 视口覆盖的页范围（两端闭，0 起）。
 ///
 /// 阅读器里「我在第几页、该加载哪几页」必须从**滚动偏移 + 视口高度**算，而不是
@@ -211,6 +229,17 @@ mod tests {
         // 视口高 0（还没布局）不许算出多页：调用方会先拦下，这里也不能 panic。
         let (first, last) = visible_pages(&metrics, 0.0, 0.0, 1.0);
         assert!(first <= last, "{first}..{last} 不能是倒的");
+
+        /// 保留窗口的边界：±`PAGE_IMAGE_KEEP` 留，再远就还。
+        #[test]
+        fn page_images_are_released_outside_the_window() {
+            assert_eq!(pages_to_release(&[0, 24, 25, 30], 0), vec![25, 30]);
+            assert_eq!(pages_to_release(&[24, 26], 25), Vec::<u32>::new());
+            // 往前翻也一样：离得远就是远，不分方向。
+            assert_eq!(pages_to_release(&[1, 50], 26), vec![1, 50]);
+            // 空输入不 panic。
+            assert_eq!(pages_to_release(&[], 0), Vec::<u32>::new());
+        }
 
         // 与 page_for_offset 同源：每一个页顶偏移都该落在同一页
         for page in 0..metrics.len() as u32 {

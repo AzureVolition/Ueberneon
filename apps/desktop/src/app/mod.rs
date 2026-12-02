@@ -936,6 +936,11 @@ pub struct WorkspaceView {
     reader_scroll: gpui_kit::component::VirtualListScrollHandle,
     /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
     reader_width_pending: bool,
+    /// 用过的页位图句柄（page → Arc<Image>），按页号保留最近一批。
+    ///
+    /// GPUI 的资产缓存只进不出：`Image::from_bytes` 的内容哈希是 key，解压后的
+    /// `Arc<RenderImage>` 一旦进去就再没人挪走。所以要自己攥着句柄、主动还。
+    reader_page_images: std::collections::HashMap<u32, std::sync::Arc<gpui_kit::Image>>,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
     /// 上次写库的进度，用来避免同值重复写。
@@ -1373,6 +1378,7 @@ impl WorkspaceView {
             requested_page: None,
             reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
             reader_width_pending: false,
+            reader_page_images: std::collections::HashMap::new(),
             reading_positions,
             progress_last: std::collections::HashMap::new(),
             pdf_cache: reader::PdfCache::default(),

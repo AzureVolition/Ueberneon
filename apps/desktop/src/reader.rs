@@ -1222,10 +1222,27 @@ pub mod page_cache {
     }
 
     /// 确保缓存目录与当前源文件一致；不一致就清空重建。
+    /// 上一轮校验通过的指模：同一个 (dir, 指模) 不必再读一遍 `source.json`。
+    ///
+    /// 每次取页要调 `prepare` 三次（位图、字符盒、页面尺寸），一页就是三次
+    /// 「锁 + stat + 读小文件」。指模一致就只剩 stat。
+    static PREPARED: Mutex<Option<(PathBuf, SourceStamp)>> = Mutex::new(None);
+
     fn prepare(workspace_root: &str, material_id: &str, source: &Path) -> Option<PathBuf> {
         let stamp = stamp(source)?;
         let _guard = CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = cache_dir(workspace_root, material_id);
+        {
+            let memo = PREPARED.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((known_dir, known_stamp)) = memo.as_ref()
+                && *known_dir == dir
+                && *known_stamp == stamp
+            {
+                // 目录可能被人手删了：一次幂等的 create_dir_all 比「信备忘录」便宜得多。
+                let _ = std::fs::create_dir_all(&dir);
+                return Some(dir);
+            }
+        }
         let manifest_path = dir.join("source.json");
         let valid = std::fs::read_to_string(&manifest_path)
             .ok()
@@ -1239,6 +1256,7 @@ pub mod page_cache {
                 let _ = std::fs::rename(&tmp, &manifest_path);
             }
         }
+        *PREPARED.lock().unwrap_or_else(|p| p.into_inner()) = Some((dir.clone(), stamp));
         Some(dir)
     }
 
@@ -1438,7 +1456,13 @@ pub mod page_cache {
         if std::fs::write(&tmp, png).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
-        prune(&dir);
+        // 每存一页就扫一遍目录是白扫的：上限 120 页，溢出一次就该一次，
+        // 每 32 次才检查一次（最多超 32 个文件）。
+        static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let nth = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if nth % 32 == 0 {
+            prune(&dir);
+        }
     }
 
     /// 超出上限时按修改时间删除最旧的页面，保留最近读过的。
