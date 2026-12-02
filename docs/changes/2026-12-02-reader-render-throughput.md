@@ -44,7 +44,7 @@ worktree：`.worktrees/reader-render-and-resize`　分支：`agent/reader-render
 | # | 决策 |
 |---|---|
 | D1 | **raw BGRA 优先**：`crates/pdf` 新增 `render_page_bgra`，`render_page_png` 保留（封面、OCR、3 个集成测试还在用） |
-| D2 | 缓存格式换名：`pNNNN@s{档}.bgra`。头部 = `b"PKBG"` + `u8 version(=1)` + 3 字节保留 + `u32 LE width` + `u32 LE height`；magic/version 不符或长度 ≠ `12 + w*h*4` 一律按未命中处理。旧 `.png` 不迁移，靠换名自然失效（符合「派生层可重建」） |
+| D2 | 缓存格式换名：`pNNNN@s{档}.bgra`。头部 = `b"PKBG"` + `u8 version(=1)` + 3 字节保留 + `u32 LE width` + `u32 LE height`；magic/version 不符或长度 ≠ `16 + w*h*4` 一律按未命中处理。旧 `.png` 不迁移，靠换名自然失效（符合「派生层可重建」） |
 | D3 | 交图走 `ImageSource::Render(RenderImage::new(Frame))`，**不再经过 PNG 解码**；`RenderedPage` 用 `image: Arc<RenderImage>` 取代 `image + png` 两个字节字段 |
 | D4 | 两段式位图用**同一套缓存**：低清档 = `min(1.0, render_scale)`（1.0x 落成 `s10`），高清档 = `render_scale`（1.5x 落成 `s15`）。滚动中用低清，停手 200ms 后换高清。`render_scale <= 1.0` 时只渲一档，不做两段式 |
 | D5 | 低清档只在「高清还没渲出来」时使用，不写盘两份常驻内存（低清也走磁盘缓存，所以第二次滚动就是读文件） |

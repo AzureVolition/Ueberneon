@@ -150,7 +150,6 @@ impl WorkspaceView {
         let zoom = self.reader_zoom;
         let workspace_root = self.workspace_root.clone();
         let pdf_cache = self.pdf_cache.clone();
-        let image_cache = self.image_cache.clone();
         let load_material_id = material_id.clone();
         // 只为当前页跑扫描页 OCR；相邻页等成为当前页再处理，避免一次加载卡很久。
         // 跳转时以目标页为准；纯重载（scroll_to 为 None）才读当前可见页。
@@ -258,7 +257,6 @@ impl WorkspaceView {
                             &workspace_root,
                             &load_material_id,
                             &file,
-                            &image_cache,
                         ) {
                             Some(page) => ready.push(page),
                             None => missing.push(index),
@@ -275,7 +273,6 @@ impl WorkspaceView {
                             file,
                             workspace_root,
                             material_id: load_material_id,
-                            images: image_cache,
                             zoom,
                             focus_page,
                             missing,
@@ -367,7 +364,7 @@ impl WorkspaceView {
 
             // ── 阶段二：逐页渲染，落地一页 notify 一次 ──
             let mut first_error: Option<String> = None;
-            let mut ocr_job: Option<(u32, Arc<Vec<u8>>, f32, f32)> = None;
+            let mut ocr_job: Option<(u32, Arc<gpui_kit::RenderImage>, f32, f32)> = None;
             for index in source.missing.clone() {
                 let stale = this
                     .update(cx, |this, _cx| this.page_load_gen != generation)
@@ -384,7 +381,7 @@ impl WorkspaceView {
                     && index == source.focus_page
                     && page.chars.is_empty()
                 {
-                    ocr_job = Some((index, page.png.clone(), page.width, page.height));
+                    ocr_job = Some((index, page.image.clone(), page.width, page.height));
                 }
                 let last = index == *source.missing.last().unwrap();
                 let _ = this.update(cx, |this, cx| {
@@ -458,19 +455,21 @@ impl WorkspaceView {
                         this.reader_pages
                             .iter()
                             .find(|page| page.index == focus && page.chars.is_empty())
-                            .map(|page| (page.png.clone(), page.width, page.height))
+                            .map(|page| (page.image.clone(), page.width, page.height))
                     })
                     .ok()
                     .flatten();
-                if let Some((png, width, height)) = cached {
-                    ocr_job = Some((focus, png, width, height));
+                if let Some((image, width, height)) = cached {
+                    ocr_job = Some((focus, image, width, height));
                 }
             }
 
-            if let Some((index, png, width, height)) = ocr_job {
+            if let Some((index, image, width, height)) = ocr_job {
                 let job = source.clone();
                 let boxes = cx
-                    .background_spawn(async move { job.ocr_focus_page(index, &png, width, height) })
+                    .background_spawn(
+                        async move { job.ocr_focus_page(index, &image, width, height) },
+                    )
                     .await;
                 if !boxes.is_empty() {
                     let _ = this.update(cx, |this, cx| {
@@ -584,11 +583,12 @@ impl WorkspaceView {
         self.touch_page_images(cx);
     }
 
-    /// 登记手里这几页的位图句柄，并把离当前页太远的解压结果还给资产缓存。
+    /// 登记手里这几页的位图句柄，并把离当前页太远的纹理还给 GPU。
     ///
-    /// GPUI 那边**没有淘汰**：`Image::from_bytes` 以内容哈希为 key，`use_asset`
-    /// 解压出来的 `Arc<RenderImage>` 只在被显式 `remove_asset` 时才消失。
-    /// 一本 500 页的书从头读到尾就是 500 × 4.5MB——必须自己放。
+    /// 交图走的是 `ImageSource::Render`，不经 GPUI 的资产系统：sprite atlas 里
+    /// 那一格只由 `Window::drop_image` 移除，`remove_asset` 对 `Render` 是空实现
+    /// （`gpui-pre` `elements/img.rs:578`）。所以这本账单得自己结：不调
+    /// `drop_image`，一本 500 页的书就是 500 × 4.5MB 的显卡内存，永不回收。
     pub(in crate::app) fn touch_page_images(&mut self, cx: &mut Context<Self>) {
         for page in &self.reader_pages {
             self.reader_page_images
@@ -598,7 +598,7 @@ impl WorkspaceView {
         let held: Vec<u32> = self.reader_page_images.keys().copied().collect();
         for page in pages_to_release(&held, current) {
             if let Some(image) = self.reader_page_images.remove(&page) {
-                image.remove_asset(cx);
+                cx.drop_image(image, None);
             }
         }
     }
@@ -698,7 +698,6 @@ struct PageSource {
     file: std::path::PathBuf,
     workspace_root: String,
     material_id: String,
-    images: reader::ImageCache,
     zoom: f32,
     /// 只有这一页才跑扫描页 OCR：相邻页等成为当前页再处理。
     focus_page: u32,
@@ -715,7 +714,6 @@ impl PageSource {
             &self.workspace_root,
             &self.material_id,
             &self.file,
-            &self.images,
         )?;
         Ok(page)
     }
@@ -732,17 +730,22 @@ impl PageSource {
     fn ocr_focus_page(
         &self,
         index: u32,
-        png: &[u8],
+        image: &Arc<gpui_kit::RenderImage>,
         width: f32,
         height: f32,
     ) -> Vec<reader::CharBox> {
         let (pw_pt, ph_pt) = self.doc.page_size(index).unwrap_or((612.0, 792.0));
+        let size = image.size(0);
         let boxes = reader::ocr_page_chars(
             &self.workspace_root,
             &self.material_id,
             &self.file,
             index + 1,
-            png,
+            reader::Raster {
+                width: size.width.0.max(0) as u32,
+                height: size.height.0.max(0) as u32,
+                bgra: image.as_bytes(0).unwrap_or(&[]),
+            },
             width,
             height,
             pw_pt,

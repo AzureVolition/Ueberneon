@@ -153,11 +153,7 @@ fn layout_pass_must_not_touch_reader_state() {
 fn fake_page(index: u32) -> crate::reader::RenderedPage {
     crate::reader::RenderedPage {
         index,
-        image: std::sync::Arc::new(gpui_kit::Image::from_bytes(
-            gpui_kit::ImageFormat::Png,
-            Vec::new(),
-        )),
-        png: std::sync::Arc::new(Vec::new()),
+        image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
         scale: 1.5,
         width: 918.0,
         height: 1188.0,
@@ -466,11 +462,10 @@ fn pages_ahead_are_warmed_into_the_disk_cache() {
     }
 
     let doc = ueberneon_pdf::open(&source).unwrap();
-    let images = reader::ImageCache::default();
     let root = handle
         .update(&mut cx, |view, _window, _cx| view.workspace_root.clone())
         .unwrap();
-    let warmed = reader::load_cached_page(&doc, 2, 1.5, &root, &id, &source, &images);
+    let warmed = reader::load_cached_page(&doc, 2, 1.5, &root, &id, &source);
     assert!(
         warmed.is_some(),
         "第 3 页应当已被预热进磁盘缓存（滚动过去才能立刻出图）"
@@ -794,11 +789,7 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
             }
             view.reader_pages = vec![crate::reader::RenderedPage {
                 index: 0,
-                image: std::sync::Arc::new(gpui_kit::Image::from_bytes(
-                    gpui_kit::ImageFormat::Png,
-                    Vec::new(),
-                )),
-                png: std::sync::Arc::new(Vec::new()),
+                image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
                 scale: 1.0,
                 width: 100.0,
                 height: 200.0,

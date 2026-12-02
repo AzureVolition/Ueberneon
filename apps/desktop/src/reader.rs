@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::Image;
+use gpui_kit::{Image, ImageSource, RenderImage};
 
 /// One glyph box in **page-local CSS pixels**, origin top-left.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,9 +65,9 @@ impl Selection {
 #[derive(Clone)]
 pub struct RenderedPage {
     pub index: u32,
-    pub image: Arc<Image>,
-    /// Raw PNG bytes, kept so a selection can be cropped and sent to OCR.
-    pub png: Arc<Vec<u8>>,
+    /// 页面位图。`RenderImage` 内部就是 BGRA，PDFium 的 BGRx 可以直接交进来，
+    /// 交图走 `ImageSource::Render`——不经过 PNG 编解码（每页省 11–27ms）。
+    pub image: Arc<RenderImage>,
     /// Displayed size in CSS pixels.
     pub width: f32,
     pub height: f32,
@@ -78,6 +78,64 @@ pub struct RenderedPage {
     pub scale: f32,
 }
 
+impl RenderedPage {
+    /// 这页的裸像素（BGRA）与光栅尺寸。
+    ///
+    /// 注意光栅尺寸**不等于** `width`/`height`：宽页会被降采样、两段式先上低清档。
+    /// 拿显示坐标换算成像素坐标时要除的因子是 `raster_w / width`，不是 1。
+    pub fn raster(&self) -> Raster<'_> {
+        let size = self.image.size(0);
+        Raster {
+            width: size.width.0.max(0) as u32,
+            height: size.height.0.max(0) as u32,
+            bgra: self.image.as_bytes(0).unwrap_or(&[]),
+        }
+    }
+
+    /// 交图用的源：GPUI 直接拿这张位图上屏，不再解码。
+    pub fn image_source(&self) -> ImageSource {
+        ImageSource::Render(self.image.clone())
+    }
+}
+
+/// 一页的裸像素：BGRA，4 字节/像素，alpha 恒 255。
+///
+/// OCR 与选区裁切要的是像素，不是「PNG 字节」——存 PNG 就要多一次编码
+/// （渲染侧）和一次解码（消费侧），而这层语义在两边都不需要。
+#[derive(Clone, Copy)]
+pub struct Raster<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: &'a [u8],
+}
+
+impl Raster<'_> {
+    /// 转成 `image` 的 RGBA 缓冲（OCR 后端与裁切都吃这个）。
+    ///
+    /// 只在这里换一次通道：`image` 的 `RgbaImage` 按名字存的是红绿蓝，
+    /// 而光栅是蓝绿红。
+    pub fn to_rgba(&self) -> Option<image::RgbaImage> {
+        let mut rgba = self.bgra.to_vec();
+        if rgba.len() != self.width as usize * self.height as usize * 4 {
+            return None;
+        }
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        image::RgbaImage::from_raw(self.width, self.height, rgba)
+    }
+}
+
+/// 裸 BGRA → GPUI 的 `RenderImage`。
+///
+/// `RenderImage` 存的字节布局就是 BGRA（`gpui-pre` 解 PNG 时把 RGBA 的 0/2 互换后才塞进去），
+/// 所以这里不需要任何通道变换；`Frame` 只接受带类型的 `RgbaImage`，名字是 RGBA、
+/// 实际内容按 BGRA 解释。尺寸与缓冲区长度不匹配时返回 `None`（当作未命中重渲）。
+pub fn render_image_from_bgra(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
 /// 页面位图的最大渲染宽度。超过这个宽度没有显示收益，只吃内存。
 const MAX_RENDER_WIDTH_PX: f32 = 2400.0;
 
@@ -85,6 +143,76 @@ const MAX_RENDER_WIDTH_PX: f32 = 2400.0;
 pub fn render_scale_for(page_width_pt: f32, display_scale: f32) -> f32 {
     let cap = MAX_RENDER_WIDTH_PX / page_width_pt.max(1.0);
     cap.clamp(1.0, display_scale.max(1.0))
+}
+
+/// `PKOS_FRAME_TRACE=1` 时每页打一行：这页是渲的还是读缓存、渲染花了多久。
+///
+/// 冷页的代价全在「渲染完 → 可上屏」之间，PNG 编解码已经不在那条路上，
+/// 所以人工核对要看的是这一行而不是帧耗时。
+fn page_trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PKOS_FRAME_TRACE").is_some())
+}
+
+fn trace_page(index: u32, render_ms: f32, cached: bool) {
+    if !page_trace_enabled() {
+        return;
+    }
+    eprintln!(
+        "[page] index={index} render={render_ms:.1}ms cache={}",
+        if cached { "hit" } else { "miss" }
+    );
+}
+
+/// 一页的位图：磁盘缓存优先，未命中才渲染并落盘。返回 `(位图, 是否命中)`。
+///
+/// 命中与未命中走的是**同一条**构造路径（`render_image_from_bgra`），
+/// 所以两条路上屏的位图形态完全一致——这正是不再存 PNG 的直接好处。
+fn load_bitmap(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    render_scale: f32,
+) -> Result<(Arc<RenderImage>, bool), String> {
+    let page_no = index + 1;
+    if let Some(image) = cached_bitmap(workspace_root, material_id, source, page_no, render_scale) {
+        trace_page(index, 0.0, true);
+        return Ok((image, true));
+    }
+
+    let started = std::time::Instant::now();
+    let (width, height, bgra) = doc
+        .render_page_bgra(index, render_scale)
+        .map_err(|e| format!("渲染第 {page_no} 页失败: {e}"))?;
+    let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+    page_cache::save(
+        workspace_root,
+        material_id,
+        source,
+        page_no,
+        render_scale,
+        width,
+        height,
+        &bgra,
+    );
+    let image = render_image_from_bgra(width, height, bgra)
+        .ok_or_else(|| format!("第 {page_no} 页的位图尺寸与像素数不匹配"))?;
+    trace_page(index, elapsed_ms, false);
+    Ok((image, false))
+}
+
+/// **只读磁盘**的位图：没缓存或缓存损坏就返回 `None`，绝不渲染。
+fn cached_bitmap(
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    page_no: u32,
+    render_scale: f32,
+) -> Option<Arc<RenderImage>> {
+    let raster = page_cache::load(workspace_root, material_id, source, page_no, render_scale)?;
+    render_image_from_bgra(raster.width, raster.height, raster.bgra)
 }
 
 /// 渲染一页（不走缓存）。测试与需要直接控制缩放时使用。
@@ -98,15 +226,16 @@ pub fn render_page(
         .page_size(index)
         .map_err(|e| format!("读取页面尺寸失败: {e}"))?;
     let render_scale = render_scale_for(width_pt, scale);
-    let png = doc
-        .render_page_png(index, render_scale)
+    let (width, height, bgra) = doc
+        .render_page_bgra(index, render_scale)
         .map_err(|e| format!("渲染第 {} 页失败: {e}", index + 1))?;
+    let image = render_image_from_bgra(width, height, bgra)
+        .ok_or_else(|| format!("第 {} 页的位图尺寸与像素数不匹配", index + 1))?;
     let raw_chars = doc
         .page_text_chars(index)
         .map_err(|e| format!("读取文字层失败: {e}"))?;
-    let image = Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone()));
     Ok(build_page(
-        index, scale, width_pt, height_pt, png, image, raw_chars,
+        index, scale, width_pt, height_pt, image, raw_chars,
     ))
 }
 
@@ -121,22 +250,19 @@ pub fn load_cached_page(
     workspace_root: &str,
     material_id: &str,
     source: &std::path::Path,
-    images: &ImageCache,
 ) -> Option<RenderedPage> {
     let (width_pt, height_pt) = doc.page_size(index).ok()?;
     let render_scale = render_scale_for(width_pt, display_scale);
     let page_no = index + 1;
-    let png = page_cache::load(workspace_root, material_id, source, page_no, render_scale)?;
+    let image = cached_bitmap(workspace_root, material_id, source, page_no, render_scale)?;
+    trace_page(index, 0.0, true);
     let chars = page_cache::load_chars(workspace_root, material_id, source, page_no)?;
     let raw_chars = chars.into_iter().map(|r| r.into_text_char()).collect();
-    let scale_key = (render_scale * 10.0).round().max(1.0) as u32;
-    let image = images.get_or_decode((material_id, page_no, scale_key), &png);
     Some(build_page(
         index,
         display_scale,
         width_pt,
         height_pt,
-        png,
         image,
         raw_chars,
     ))
@@ -145,7 +271,7 @@ pub fn load_cached_page(
 /// 带磁盘缓存的页面加载。
 ///
 /// 显示比例 `display_scale` 决定页面尺寸与字形坐标；位图按页宽自适应降采样。
-/// PNG 与文字层分别缓存，任一命中都会省掉对应的 PDFium 调用。
+/// 位图与文字层分别缓存，任一命中都会省掉对应的 PDFium 调用。
 pub fn load_page(
     doc: &ueberneon_pdf::PdfDocument,
     index: u32,
@@ -153,7 +279,6 @@ pub fn load_page(
     workspace_root: &str,
     material_id: &str,
     source: &std::path::Path,
-    images: &ImageCache,
 ) -> Result<(RenderedPage, bool), String> {
     let (width_pt, height_pt) = doc
         .page_size(index)
@@ -161,25 +286,14 @@ pub fn load_page(
     let render_scale = render_scale_for(width_pt, display_scale);
     let page_no = index + 1;
 
-    let cached_png = page_cache::load(workspace_root, material_id, source, page_no, render_scale);
-    let png_cached = cached_png.is_some();
-    let png = match cached_png {
-        Some(png) => png,
-        None => {
-            let png = doc
-                .render_page_png(index, render_scale)
-                .map_err(|e| format!("渲染第 {} 页失败: {e}", page_no))?;
-            page_cache::save(
-                workspace_root,
-                material_id,
-                source,
-                page_no,
-                render_scale,
-                &png,
-            );
-            png
-        }
-    };
+    let (image, bitmap_cached) = load_bitmap(
+        doc,
+        index,
+        workspace_root,
+        material_id,
+        source,
+        render_scale,
+    )?;
 
     let cached_chars = page_cache::load_chars(workspace_root, material_id, source, page_no);
     let chars_cached = cached_chars.is_some();
@@ -203,19 +317,9 @@ pub fn load_page(
         }
     };
 
-    let scale_key = (render_scale * 10.0).round().max(1.0) as u32;
-    let image = images.get_or_decode((material_id, page_no, scale_key), &png);
     Ok((
-        build_page(
-            index,
-            display_scale,
-            width_pt,
-            height_pt,
-            png,
-            image,
-            raw_chars,
-        ),
-        png_cached && chars_cached,
+        build_page(index, display_scale, width_pt, height_pt, image, raw_chars),
+        bitmap_cached && chars_cached,
     ))
 }
 
@@ -224,8 +328,7 @@ fn build_page(
     display_scale: f32,
     width_pt: f32,
     height_pt: f32,
-    png: Vec<u8>,
-    image: Arc<Image>,
+    image: Arc<RenderImage>,
     raw_chars: Vec<ueberneon_pdf::TextChar>,
 ) -> RenderedPage {
     // PDFium reports boxes in PDF space: points, origin bottom-left. Flip to
@@ -248,7 +351,6 @@ fn build_page(
     RenderedPage {
         index,
         image,
-        png: Arc::new(png),
         width: width_pt * display_scale,
         height: height_pt * display_scale,
         chars: Arc::new(chars),
@@ -569,24 +671,27 @@ pub fn looks_like_formula(text: &str) -> bool {
 
 /// Crop the selection out of the page bitmap.
 ///
-/// `dpi_scale` converts page-local CSS pixels back to bitmap pixels — the
-/// bitmap is rendered at exactly the display size, so they match, but the
-/// parameter keeps the intent explicit.
+/// 选区是**显示坐标**（`page.width`/`page.height`），位图不一定同尺寸：宽页会被
+/// `MAX_RENDER_WIDTH_PX` 降采样，两段式在冷页的头 200ms 用低清档。所以换算除数
+/// 必须取「光栅宽 / 显示宽」，不能假设两者相等——否则裁出来的是别处的字。
 pub fn crop_selection_png(
     page: &RenderedPage,
     selection: &Selection,
     padding: f32,
 ) -> Option<(Vec<u8>, u32, u32)> {
     let (x, y, w, h) = selection_bounds(page, selection)?;
-    let image = image::load_from_memory(page.png.as_slice())
-        .ok()?
-        .to_rgba8();
+    let image = page.raster().to_rgba()?;
     let (img_w, img_h) = image.dimensions();
+    if page.width <= 0.0 || page.height <= 0.0 {
+        return None;
+    }
+    let kx = img_w as f32 / page.width;
+    let ky = img_h as f32 / page.height;
 
-    let x0 = (x - padding).max(0.0) as u32;
-    let y0 = (y - padding).max(0.0) as u32;
-    let x1 = ((x + w + padding).min(img_w as f32)).max(0.0) as u32;
-    let y1 = ((y + h + padding).min(img_h as f32)).max(0.0) as u32;
+    let x0 = ((x - padding).max(0.0) * kx) as u32;
+    let y0 = ((y - padding).max(0.0) * ky) as u32;
+    let x1 = (((x + w + padding).min(page.width)) * kx) as u32;
+    let y1 = (((y + h + padding).min(page.height)) * ky) as u32;
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
@@ -651,6 +756,13 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
 
 #[cfg(test)]
 mod tests {
+    /// 不需要像素的调用（命中缓存、失败路径）用这个。
+    const EMPTY_RASTER: super::Raster<'static> = super::Raster {
+        width: 0,
+        height: 0,
+        bgra: &[],
+    };
+
     use super::*;
 
     /// 宿主 provider 这条胶水是唯一还没被测试覆盖的部分：渲染、缓存、坐标换算。
@@ -739,7 +851,7 @@ mod tests {
         // 页码 3 用 1-based 传给缓存。
         page_cache::save_ocr_page(&root, "mat-cache", &source, 3, &chars, &lines);
 
-        let hit = ocr_page(&root, "mat-cache", &source, 3, &[], 612.0, 792.0)
+        let hit = ocr_page(&root, "mat-cache", &source, 3, EMPTY_RASTER, 612.0, 792.0)
             .expect("缓存命中应返回字符几何（不需要模型）");
         assert_eq!(hit.chars, chars, "字符几何必须与缓存一致");
         assert_eq!(hit.lines, lines, "行几何也要一并返回");
@@ -750,7 +862,7 @@ mod tests {
             "mat-cache",
             &source,
             3,
-            &[],
+            EMPTY_RASTER,
             612.0,
             792.0,
             612.0,
@@ -763,14 +875,14 @@ mod tests {
         );
 
         // 没有缓存的页：返回空（不 panic、不静默编造）。
-        assert!(ocr_page(&root, "mat-cache", &source, 4, &[], 612.0, 792.0).is_none());
+        assert!(ocr_page(&root, "mat-cache", &source, 4, EMPTY_RASTER, 612.0, 792.0).is_none());
         assert!(
             ocr_page_chars(
                 &root,
                 "mat-cache",
                 &source,
                 4,
-                &[],
+                EMPTY_RASTER,
                 612.0,
                 792.0,
                 612.0,
@@ -873,8 +985,7 @@ mod tests {
     fn page(index: u32, chars: Vec<CharBox>) -> RenderedPage {
         RenderedPage {
             index,
-            image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
-            png: Arc::new(Vec::new()),
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
             scale: 1.0,
             width: 100.0,
             height: 200.0,
@@ -1109,8 +1220,7 @@ mod column_tests {
         let ordered = in_reading_order(two_columns(), 560.0);
         let page = RenderedPage {
             index: 0,
-            image: Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new())),
-            png: Arc::new(Vec::new()),
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
             scale: 1.0,
             width: 560.0,
             height: 700.0,
@@ -1262,7 +1372,23 @@ pub mod page_cache {
 
     fn file_name(page: u32, scale: f32) -> String {
         let tenths = (scale * 10.0).round().max(1.0) as u32;
-        format!("p{page:04}@s{}.png", tenths)
+        format!("p{page:04}@s{}.bgra", tenths)
+    }
+
+    /// `.bgra` 文件头：`PKBG` + 版本 + 3 字节保留 + 宽 + 高（皆小端 `u32`）。
+    ///
+    /// 没有魔数的话，一个被截断/半写的文件会被当成像素直接塞给 GPUI，
+    /// 画出来是彩色乱码而不是「未命中重渲」。有魔数 + 长度校验，坏文件就当没有。
+    const RASTER_MAGIC: [u8; 4] = *b"PKBG";
+    const RASTER_VERSION: u8 = 1;
+    /// 4 字节魔数 + 1 字节版本 + 3 字节保留 + 4 字节宽 + 4 字节高。
+    const RASTER_HEADER_LEN: usize = 16;
+
+    /// 一页的裸像素（BGRA）。缓存里的单位就是「像素」，不是「压缩图」。
+    pub struct CachedRaster {
+        pub width: u32,
+        pub height: u32,
+        pub bgra: Vec<u8>,
     }
 
     fn chars_file_name(page: u32) -> String {
@@ -1431,29 +1557,57 @@ pub mod page_cache {
         source: &Path,
         page: u32,
         scale: f32,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<CachedRaster> {
         let dir = prepare(workspace_root, material_id, source)?;
-        std::fs::read(dir.join(file_name(page, scale))).ok()
+        let raw = std::fs::read(dir.join(file_name(page, scale))).ok()?;
+        if raw.len() < RASTER_HEADER_LEN || raw[0..4] != RASTER_MAGIC || raw[4] != RASTER_VERSION {
+            return None;
+        }
+        let width = u32::from_le_bytes(raw[8..12].try_into().ok()?);
+        let height = u32::from_le_bytes(raw[12..16].try_into().ok()?);
+        let pixels = raw.len().checked_sub(RASTER_HEADER_LEN)?;
+        if pixels != width as usize * height as usize * 4 {
+            return None;
+        }
+        Some(CachedRaster {
+            width,
+            height,
+            bgra: raw[RASTER_HEADER_LEN..].to_vec(),
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn save(
         workspace_root: &str,
         material_id: &str,
         source: &Path,
         page: u32,
         scale: f32,
-        png: &[u8],
+        width: u32,
+        height: u32,
+        bgra: &[u8],
     ) {
         let Some(dir) = prepare(workspace_root, material_id, source) else {
             return;
         };
+        if bgra.len() != width as usize * height as usize * 4 {
+            return;
+        }
+        let mut body = Vec::with_capacity(RASTER_HEADER_LEN + bgra.len());
+        body.extend_from_slice(&RASTER_MAGIC);
+        body.push(RASTER_VERSION);
+        body.extend_from_slice(&[0, 0, 0]);
+        body.extend_from_slice(&width.to_le_bytes());
+        body.extend_from_slice(&height.to_le_bytes());
+        body.extend_from_slice(bgra);
+
         let path = dir.join(file_name(page, scale));
         let tmp = dir.join(format!(
             "{}.tmp-{}",
             file_name(page, scale),
             std::process::id()
         ));
-        if std::fs::write(&tmp, png).is_ok() {
+        if std::fs::write(&tmp, &body).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
         // 每存一页就扫一遍目录是白扫的：上限 120 页，溢出一次就该一次，
@@ -1466,6 +1620,9 @@ pub mod page_cache {
     }
 
     /// 超出上限时按修改时间删除最旧的页面，保留最近读过的。
+    ///
+    /// `.png` 与 `.bgra` 一并算：换格式后旧文件不再被认，但没人删就永远是死重。
+    /// 上限按**文件数**算，所以两档（低清 + 高清）各自占名额。
     fn prune(dir: &Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -1474,7 +1631,7 @@ pub mod page_cache {
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('p') && name.ends_with(".png") {
+                if name.starts_with('p') && (name.ends_with(".png") || name.ends_with(".bgra")) {
                     let mtime = e.metadata().ok()?.modified().ok()?;
                     Some((mtime, e.path()))
                 } else {
@@ -1508,15 +1665,76 @@ pub mod page_cache {
             (dir, src)
         }
 
+        fn bgra_pixels(width: u32, height: u32, seed: u8) -> Vec<u8> {
+            (0..width as usize * height as usize * 4)
+                .map(|i| (i as u8).wrapping_add(seed))
+                .collect()
+        }
+
         #[test]
-        fn png_roundtrips_and_scales_do_not_collide() {
+        fn page_cache_roundtrips_bgra() {
             let (dir, src) = temp();
             let root = dir.to_str().unwrap();
-            save(root, "mat-1", &src, 7, 1.5, b"png-a");
-            save(root, "mat-1", &src, 7, 2.0, b"png-b");
-            assert_eq!(load(root, "mat-1", &src, 7, 1.5).unwrap(), b"png-a");
-            assert_eq!(load(root, "mat-1", &src, 7, 2.0).unwrap(), b"png-b");
-            assert!(load(root, "mat-1", &src, 8, 1.5).is_none());
+            // 两个档位不能互相覆盖：低清与高清是两份文件。
+            let low = bgra_pixels(3, 2, 1);
+            let high = bgra_pixels(3, 2, 200);
+            save(root, "mat-1", &src, 7, 1.0, 3, 2, &low);
+            save(root, "mat-1", &src, 7, 1.5, 3, 2, &high);
+
+            let hit_low = load(root, "mat-1", &src, 7, 1.0).expect("低清档命中");
+            let hit_high = load(root, "mat-1", &src, 7, 1.5).expect("高清档命中");
+            assert_eq!((hit_low.width, hit_low.height), (3, 2), "宽高要读得回来");
+            assert_eq!(hit_low.bgra, low, "像素必须逐字节往返");
+            assert_eq!(hit_high.bgra, high, "两档不能串味");
+
+            // 没渲染过的页：未命中，不许编造。
+            assert!(load(root, "mat-1", &src, 8, 1.0).is_none());
+
+            // 指模（原件大小/mtime）一变，整份缓存作废。
+            std::fs::write(&src, b"version-two-longer").unwrap();
+            assert!(
+                load(root, "mat-1", &src, 7, 1.0).is_none(),
+                "换原件必须失效"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// 坏文件不能当像素读：长度不对、魔数不对都要按未命中处理，
+        /// 否则截断的缓存会画成彩色乱码，而且**永远**不会自愈。
+        #[test]
+        fn page_cache_rejects_corrupt_rasters() {
+            let (dir, src) = temp();
+            let root = dir.to_str().unwrap();
+            save(root, "mat-1", &src, 3, 1.0, 2, 2, &bgra_pixels(2, 2, 0));
+            let dir_path = dir.join(".app").join("page-cache").join("mat-1");
+            let file = dir_path.join("p0003@s10.bgra");
+            let good = std::fs::read(&file).unwrap();
+            assert!(load(root, "mat-1", &src, 3, 1.0).is_some());
+
+            // 截断：少了像素
+            std::fs::write(&file, &good[..good.len() - 4]).unwrap();
+            assert!(
+                load(root, "mat-1", &src, 3, 1.0).is_none(),
+                "截断要判未命中"
+            );
+
+            // 魔数不对
+            let mut bad_magic = good.clone();
+            bad_magic[0] = b'X';
+            std::fs::write(&file, &bad_magic).unwrap();
+            assert!(
+                load(root, "mat-1", &src, 3, 1.0).is_none(),
+                "魔数错要判未命中"
+            );
+
+            // 宽高被改大：长度校验必须兜住
+            let mut bad_dims = good.clone();
+            bad_dims[8..12].copy_from_slice(&9u32.to_le_bytes());
+            std::fs::write(&file, &bad_dims).unwrap();
+            assert!(
+                load(root, "mat-1", &src, 3, 1.0).is_none(),
+                "尺寸对不上要判未命中"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -1615,7 +1833,7 @@ pub mod page_cache {
         fn source_change_invalidates_the_whole_cache() {
             let (dir, src) = temp();
             let root = dir.to_str().unwrap();
-            save(root, "mat-1", &src, 1, 1.5, b"old");
+            save(root, "mat-1", &src, 1, 1.5, 1, 1, &[1, 2, 3, 255]);
             std::fs::write(&src, b"version-two-is-longer").unwrap();
             assert!(
                 load(root, "mat-1", &src, 1, 1.5).is_none(),
@@ -1688,7 +1906,7 @@ pub fn ocr_page(
     material_id: &str,
     source: &std::path::Path,
     page_no: u32,
-    png: &[u8],
+    raster: Raster<'_>,
     page_w_pt: f32,
     page_h_pt: f32,
 ) -> Option<OcrResult> {
@@ -1699,7 +1917,7 @@ pub fn ocr_page(
         });
     }
     let backend = page_ocr_backend()?;
-    let image = image::load_from_memory(png).ok()?.to_rgba8();
+    let image = raster.to_rgba()?;
     if image.width() == 0 || image.height() == 0 {
         return None;
     }
@@ -1755,7 +1973,7 @@ pub fn ocr_page_chars(
     material_id: &str,
     source: &std::path::Path,
     page_no: u32,
-    png: &[u8],
+    raster: Raster<'_>,
     width: f32,
     height: f32,
     page_w_pt: f32,
@@ -1766,7 +1984,7 @@ pub fn ocr_page_chars(
         material_id,
         source,
         page_no,
-        png,
+        raster,
         page_w_pt,
         page_h_pt,
     ) {
@@ -1792,16 +2010,20 @@ impl ueberneon_material::OcrPageProvider for ReaderOcrProvider {
         &self,
         req: &ueberneon_material::PageTextRequest<'_>,
     ) -> Option<ueberneon_material::PageText> {
-        let png = req
+        let (width, height, bgra) = req
             .doc
-            .render_page_png(req.page_index, OCR_RENDER_SCALE)
+            .render_page_bgra(req.page_index, OCR_RENDER_SCALE)
             .ok()?;
         let ocr = ocr_page(
             req.workspace_root,
             req.material_id,
             req.source_path,
             req.page_index + 1,
-            &png,
+            Raster {
+                width,
+                height,
+                bgra: &bgra,
+            },
             req.page_w_pt,
             req.page_h_pt,
         )?;
@@ -1925,6 +2147,87 @@ impl PdfCache {
 }
 
 #[cfg(test)]
+mod raster_tests {
+    use super::*;
+
+    /// 裸 BGRA 能直接变成 `RenderImage`，且字节一个不差。
+    ///
+    /// 这条是「不经过 PNG」的地基：`RenderImage` 内部存的就是 BGRA，
+    /// 尺寸与字节数不匹配时返回 `None`（当作未命中重渲），不许 panic。
+    #[test]
+    fn render_image_can_be_built_from_raw_bgra() {
+        let bgra = vec![10u8, 20, 30, 255, 40, 50, 60, 255];
+        let image = render_image_from_bgra(2, 1, bgra.clone()).expect("2×1 位图");
+        assert_eq!(image.as_bytes(0), Some(bgra.as_slice()), "字节必须原样保留");
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0).width.0, 2);
+        assert_eq!(image.size(0).height.0, 1);
+
+        assert!(
+            render_image_from_bgra(2, 2, vec![0; 8]).is_none(),
+            "像素数与尺寸不符要判未命中，不能 panic"
+        );
+    }
+
+    /// 一位图 + 一个字符盒的假页：位图比显示尺寸小（宽页降采样 / 低清档）。
+    fn page_with_red_block(raster_w: u32, raster_h: u32, display: f32) -> RenderedPage {
+        let mut bgra = vec![255u8; raster_w as usize * raster_h as usize * 4];
+        for y in 10..20u32 {
+            for x in 10..20u32 {
+                let i = ((y * raster_w + x) * 4) as usize;
+                bgra[i..i + 4].copy_from_slice(&[0, 0, 255, 255]); // BGRA：纯红
+            }
+        }
+        RenderedPage {
+            index: 0,
+            image: render_image_from_bgra(raster_w, raster_h, bgra).expect("位图"),
+            scale: display / raster_w as f32,
+            width: display,
+            height: display / raster_w as f32 * raster_h as f32,
+            chars: Arc::new(vec![CharBox {
+                ch: '=',
+                x: 16.0,
+                y: 16.0,
+                w: 8.0,
+                h: 8.0,
+            }]),
+        }
+    }
+
+    /// 裁切必须按光栅自己的宽高换算。
+    ///
+    /// 这条锁的是「位图 = 显示尺寸」这个已经被打破的假设：宽页会被
+    /// `MAX_RENDER_WIDTH_PX` 降采样，两段式在冷页的头 200ms 用低清档，
+    /// 两者都让光栅比显示小。直接把显示坐标当像素坐标去裁，切到的是别处的字，
+    /// 送到公式 OCR 就是一次静默的错误。
+    #[test]
+    fn crop_uses_raster_size_not_display_size() {
+        // 光栅 40×40、显示 60×60：除数是 40/60，不是 1。
+        let page = page_with_red_block(40, 40, 60.0);
+        let selection = Selection {
+            start: Pos { page: 0, ch: 0 },
+            end: Pos { page: 0, ch: 1 },
+        };
+        let (png, w, h) = crop_selection_png(&page, &selection, 0.0).expect("要能裁出来");
+        assert!(
+            (5..=7).contains(&w) && (5..=7).contains(&h),
+            "显示坐标 16..24 映射到光栅应是 10..16，实际裁出 {w}×{h}"
+        );
+
+        let cropped = image::load_from_memory(&png)
+            .expect("解裁切结果")
+            .to_rgba8();
+        for (x, y, px) in cropped.enumerate_pixels() {
+            assert_eq!(
+                px.0[0..3],
+                [255, 0, 0],
+                "({x},{y}) 不在红色块里：裁切区域按显示坐标算了"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod pdf_cache_tests {
     use super::*;
 
@@ -1947,21 +2250,25 @@ mod pdf_cache_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = sample_pdf();
         let doc = ueberneon_pdf::open(&path).unwrap();
-        let images = ImageCache::default();
         let root = dir.to_string_lossy().to_string();
 
         // 冷缓存：不渲染就取不到。这一条保证下面那条不是恒真。
         assert!(
-            load_cached_page(&doc, 0, 1.5, &root, "mat", &path, &images).is_none(),
+            load_cached_page(&doc, 0, 1.5, &root, "mat", &path).is_none(),
             "冷缓存不该能取到页"
         );
 
-        let (page, fully_cached) = load_page(&doc, 0, 1.5, &root, "mat", &path, &images).unwrap();
+        let (page, fully_cached) = load_page(&doc, 0, 1.5, &root, "mat", &path).unwrap();
         assert!(!fully_cached, "第一次必须是真的渲染");
-        assert!(!page.png.is_empty(), "渲染要有位图");
+        let raster = page.raster();
+        assert!(
+            raster.width > 0
+                && raster.bgra.len() == raster.width as usize * raster.height as usize * 4,
+            "渲染要有位图，且像素数与尺寸对得上"
+        );
 
         // 热缓存：不渲染也能取到同一页（这就是「立刻上屏」那一路）。
-        let again = load_cached_page(&doc, 0, 1.5, &root, "mat", &path, &images)
+        let again = load_cached_page(&doc, 0, 1.5, &root, "mat", &path)
             .expect("渲染过一次之后，缓存必须命中");
         assert_eq!(again.index, page.index);
         assert_eq!(again.chars.len(), page.chars.len(), "字符盒也要一起命中");

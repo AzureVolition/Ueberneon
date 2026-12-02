@@ -390,7 +390,7 @@ impl WorkspaceView {
         let index = page.index;
         let width = page.width;
         let height = page.height;
-        let image = page.image.clone();
+        let image = page.image_source();
 
         // Selection geometry for this page, computed once per render.
         let rects: Vec<(f32, f32, f32, f32)> = match &self.selection {

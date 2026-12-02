@@ -984,7 +984,7 @@ pub struct WorkspaceView {
     ///
     /// GPUI 的资产缓存只进不出：`Image::from_bytes` 的内容哈希是 key，解压后的
     /// `Arc<RenderImage>` 一旦进去就再没人挪走。所以要自己攥着句柄、主动还。
-    reader_page_images: std::collections::HashMap<u32, std::sync::Arc<gpui_kit::Image>>,
+    reader_page_images: std::collections::HashMap<u32, std::sync::Arc<gpui_kit::RenderImage>>,
     /// 列表项尺寸（每页一条）。**每帧重建它是白做的**：5405 页那本书是 40KB 分配 +
     /// 40KB 深比较 × 60fps。只在 (总页数, 阅读区宽度, 缩放) 变化时重算。
     reader_item_sizes: Option<(
