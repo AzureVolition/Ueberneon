@@ -609,6 +609,21 @@ impl WorkspaceView {
     ///
     /// 阅读窗口是**单例**：已经开着就往里加一个材料页签，关掉了才新开一个。
     /// 两套窗口各自持有自己的服务与标签，靠重读库保持一致（不做跨窗口广播）。
+    /// 打开材料时的起始页：**以库里的 `material_progress` 为准**。
+    ///
+    /// `reading_positions` 只是内存缓存，而每个窗口各持一份：阅读窗口写进库的进度，
+    /// 主窗口那份副本看不到。于是「关掉阅读器再从库里打开」会退回到启动时的旧页
+    /// （用户报的「新打开就是第一页」）。库是权威，内存只是兜底。
+    pub(crate) fn saved_page(&self, material_id: &str) -> u32 {
+        self.material
+            .progress(material_id)
+            .ok()
+            .flatten()
+            .map(|progress| progress.page_index)
+            .or_else(|| self.reading_positions.get(material_id).copied())
+            .unwrap_or(0)
+    }
+
     pub(crate) fn open_in_reader_window(
         &mut self,
         material_id: &str,
@@ -626,16 +641,12 @@ impl WorkspaceView {
 
         // 已经在阅读窗口里：就地开页签，别再开一个窗口（证据跳转走的就是这条）。
         if self.chrome == super::ViewChrome::Reader {
-            let target = page
-                .or_else(|| self.reading_positions.get(material_id).copied())
-                .unwrap_or(0);
+            let target = page.unwrap_or_else(|| self.saved_page(material_id));
             self.open_material_tab_at(material_id, target + 1, cx);
             return;
         }
 
-        let page = page
-            .or_else(|| self.reading_positions.get(material_id).copied())
-            .unwrap_or(0);
+        let page = page.unwrap_or_else(|| self.saved_page(material_id));
         let id = material_id.to_string();
 
         if let Some(handle) = self.reader_window {
@@ -720,7 +731,7 @@ impl WorkspaceView {
         };
         let id = row.material.id.clone();
         let title = row.material.title.clone();
-        let saved_page = self.reading_positions.get(&id).copied().unwrap_or(0);
+        let saved_page = self.saved_page(&id);
         if let Some(pos) = self
             .tabs
             .iter()

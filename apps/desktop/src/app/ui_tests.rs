@@ -1678,6 +1678,46 @@ fn panel_widths_follow_visible_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 打开材料时以**库**为准，不信内存里那份 `reading_positions`。
+///
+/// 每个窗口各持一份内存副本：阅读窗口写进库的进度，主窗口那份看不到。
+/// 所以「关掉阅读器再打开」会退回启动时的旧页（用户报的「新打开就是第一页」）。
+#[test]
+fn opening_a_material_uses_the_saved_progress_not_the_memory_copy() {
+    let (mut cx, handle, dir) = ui("saved-page");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            // 库里有第 3 页；内存副本里是 0（模拟「另一个窗口写的库」）。
+            view.material.set_progress(&id, 2, 1.5, 0.0).unwrap();
+            view.reading_positions.insert(id.clone(), 0);
+            view.current_material = Some(0);
+
+            assert_eq!(view.saved_page(&id), 2, "起始页要以库为准（内存副本是 0）");
+            view.open_in_reader_window(&id, None, cx);
+            let reader = view.reader_window.expect("阅读窗口要开起来");
+            // `page_index` 要等加载+渲染才更新，这里断言**跳转请求**是否指向库里的页。
+            reader
+                .update(cx, |reader, _window, _cx| {
+                    assert_eq!(
+                        reader.requested_page,
+                        Some(2),
+                        "打开时应当请求跳到库里的第 3 页，而不是内存副本的 0"
+                    );
+                })
+                .unwrap();
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 长目录默认只展开当前页所在的那一支；短目录保持全展开。
 ///
 /// 折叠是为了好找，不是为了把「你在这儿」藏起来——所以当前那一支必须留着展开。
