@@ -110,6 +110,38 @@ pub fn render_page(
     ))
 }
 
+/// 只从磁盘缓存取一页：**不渲染**，没缓存就返回 `None`。
+///
+/// 阅读器要把「已经能看的页」和「还得先渲染的页」分开：前者立刻上屏，后者逐页补。
+/// 拿这个函数做那个判定——不能拿 `load_page` 判，它命中不上都会渲染。
+pub fn load_cached_page(
+    doc: &ueberneon_pdf::PdfDocument,
+    index: u32,
+    display_scale: f32,
+    workspace_root: &str,
+    material_id: &str,
+    source: &std::path::Path,
+    images: &ImageCache,
+) -> Option<RenderedPage> {
+    let (width_pt, height_pt) = doc.page_size(index).ok()?;
+    let render_scale = render_scale_for(width_pt, display_scale);
+    let page_no = index + 1;
+    let png = page_cache::load(workspace_root, material_id, source, page_no, render_scale)?;
+    let chars = page_cache::load_chars(workspace_root, material_id, source, page_no)?;
+    let raw_chars = chars.into_iter().map(|r| r.into_text_char()).collect();
+    let scale_key = (render_scale * 10.0).round().max(1.0) as u32;
+    let image = images.get_or_decode((material_id, page_no, scale_key), &png);
+    Some(build_page(
+        index,
+        display_scale,
+        width_pt,
+        height_pt,
+        png,
+        image,
+        raw_chars,
+    ))
+}
+
 /// 带磁盘缓存的页面加载。
 ///
 /// 显示比例 `display_scale` 决定页面尺寸与字形坐标；位图按页宽自适应降采样。
@@ -1877,6 +1909,39 @@ mod pdf_cache_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/sample-cjk.pdf"
         ))
+    }
+
+    /// 「已经能看」与「还得先渲染」必须分得开：前者立刻上屏，后者逐页补。
+    ///
+    /// 拿 `load_cached_page` 做这个判定——它冷缓存返回 None，命中返回页。
+    /// 用 `load_page` 判不了：它在两种情况下都会渲染。
+    #[test]
+    fn a_cached_page_can_be_read_without_rendering() {
+        let dir =
+            std::env::temp_dir().join(format!("ueberneon-cached-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = sample_pdf();
+        let doc = ueberneon_pdf::open(&path).unwrap();
+        let images = ImageCache::default();
+        let root = dir.to_string_lossy().to_string();
+
+        // 冷缓存：不渲染就取不到。这一条保证下面那条不是恒真。
+        assert!(
+            load_cached_page(&doc, 0, 1.5, &root, "mat", &path, &images).is_none(),
+            "冷缓存不该能取到页"
+        );
+
+        let (page, fully_cached) = load_page(&doc, 0, 1.5, &root, "mat", &path, &images).unwrap();
+        assert!(!fully_cached, "第一次必须是真的渲染");
+        assert!(!page.png.is_empty(), "渲染要有位图");
+
+        // 热缓存：不渲染也能取到同一页（这就是「立刻上屏」那一路）。
+        let again = load_cached_page(&doc, 0, 1.5, &root, "mat", &path, &images)
+            .expect("渲染过一次之后，缓存必须命中");
+        assert_eq!(again.index, page.index);
+        assert_eq!(again.chars.len(), page.chars.len(), "字符盒也要一起命中");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 同一份材料翻页不应反复打开 PDF；换材料才重新打开。

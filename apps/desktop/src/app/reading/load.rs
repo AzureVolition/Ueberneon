@@ -144,35 +144,19 @@ impl WorkspaceView {
             Vec::new()
         };
         self.page_task = Some(cx.spawn(async move |this, cx| {
-            let rendered = cx
+            // ── 阶段一（后台）：目录 + 页面尺寸 + **已经能看的页** ──
+            //
+            // 一页一页交给阶段二渲染：谁先好谁先上屏。以前是「整批组好再一次性
+            // 交出去」，最慢那页（图文页 20–130ms，扫描页还要加 OCR）决定全部。
+            let staged = cx
                 .background_spawn(async move {
                     let sections = service.sections(&load_material_id).unwrap_or_default();
-                    let file = match service.original_file(&load_material_id) {
-                        Ok(Some(path)) => path,
-                        Ok(None) => {
-                            return (
-                                sections,
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::new(),
-                                Some("找不到原始文件".to_string()),
-                            );
-                        }
-                        Err(e) => {
-                            return (
-                                sections,
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::new(),
-                                Some(format!("读取原件路径失败: {e}")),
-                            );
-                        }
+                    let Some(file) = service.original_file(&load_material_id).ok().flatten() else {
+                        return StagedPages::failure("找不到原始文件");
                     };
                     let doc = match pdf_cache.get_or_open(&load_material_id, &file) {
                         Ok(doc) => doc,
-                        Err(e) => {
-                            return (sections, Vec::new(), Vec::new(), Vec::new(), Some(e));
-                        }
+                        Err(e) => return StagedPages::failure(e),
                     };
 
                     // 目录：优先用导入器解析出的章节；没有章节时用 PDF 书签。
@@ -218,17 +202,18 @@ impl WorkspaceView {
                                 metrics
                             });
 
-                    let mut pages = Vec::new();
-                    let mut first_error = None;
+                    // 已经在手里的页 + 磁盘缓存命中的页 = 立刻能看；剩下的才算缺。
+                    let mut ready = Vec::new();
+                    let mut missing = Vec::new();
                     for index in lo..=hi {
                         if let Some(loaded) = existing
                             .iter()
                             .find(|p| p.index == index && (p.scale - zoom).abs() < 0.001)
                         {
-                            pages.push(loaded.clone());
+                            ready.push(loaded.clone());
                             continue;
                         }
-                        match reader::load_page(
+                        match reader::load_cached_page(
                             &doc,
                             index,
                             zoom,
@@ -237,61 +222,46 @@ impl WorkspaceView {
                             &file,
                             &image_cache,
                         ) {
-                            Ok((mut page, _fully_cached)) => {
-                                // 扫描页两件事分开做，各自失败都不阻塞页面渲染：
-                                //   1. 字符盒（渲染侧）：页面缓存优先，取不到就没有选区；
-                                //   2. 文本（内容侧）：交给 page_text 走 OCR 并回填页块。
-                                if page.chars.is_empty() && index == focus_page {
-                                    let (pw_pt, ph_pt) =
-                                        doc.page_size(index).unwrap_or((612.0, 792.0));
-                                    let boxes = reader::ocr_page_chars(
-                                        &workspace_root,
-                                        &load_material_id,
-                                        &file,
-                                        index + 1,
-                                        &page.png,
-                                        page.width,
-                                        page.height,
-                                        pw_pt,
-                                        ph_pt,
-                                    );
-                                    if !boxes.is_empty() {
-                                        page.chars = Arc::new(boxes);
-                                    }
-                                    if let Err(e) = service.page_text_with_doc(
-                                        &load_material_id,
-                                        index + 1,
-                                        &doc,
-                                    ) {
-                                        eprintln!(
-                                            "[pkos] 扫描页文本获取失败（第 {} 页）: {e}",
-                                            index + 1
-                                        );
-                                    }
-                                }
-                                pages.push(page);
-                            }
-                            Err(e) => {
-                                if first_error.is_none() {
-                                    first_error = Some(e);
-                                }
-                            }
+                            Some(page) => ready.push(page),
+                            None => missing.push(index),
                         }
                     }
-                    (sections, outline, metrics, pages, first_error)
+                    let has_missing = !missing.is_empty();
+                    StagedPages {
+                        sections,
+                        outline,
+                        metrics,
+                        ready,
+                        source: has_missing.then_some(PageSource {
+                            doc,
+                            file,
+                            workspace_root,
+                            material_id: load_material_id,
+                            images: image_cache,
+                            zoom,
+                            focus_page,
+                            missing,
+                            service,
+                        }),
+                        error: None,
+                    }
                 })
                 .await;
 
-            let _ = this.update(cx, |this, cx| {
+            // ── 先把元数据与「已经能看的页」交上去，并立刻消费跳转意图 ──
+            let Ok(Some(source)) = this.update(cx, |this, cx| {
                 // A newer range was requested while this one rendered.
                 if this.page_load_gen != generation {
-                    return;
+                    return None;
                 }
-                this.page_loading = false;
-                this.reader_loading_range = None;
-                let (sections, outline, metrics, pages, error) = rendered;
-                this.sections = sections;
-                this.outline = outline;
+                let staged = staged;
+                let missing = staged
+                    .source
+                    .as_ref()
+                    .map(|source| source.missing.clone())
+                    .unwrap_or_default();
+                this.sections = staged.sections;
+                this.outline = staged.outline;
                 // 首次打开长目录：只展开当前页所在的一级分支。
                 if !this.outline_collapsed.contains_key(&material_id) {
                     let collapsed = default_collapsed(
@@ -301,10 +271,10 @@ impl WorkspaceView {
                     this.outline_collapsed
                         .insert(material_id.clone(), collapsed);
                 }
-                this.reader_metrics = metrics;
+                this.reader_metrics = staged.metrics;
                 this.reader_metrics_material = Some(material_id.clone());
-                this.reader_pages = pages;
-                this.reader_pages_material = Some(material_id);
+                this.reader_pages = staged.ready;
+                this.reader_pages_material = Some(material_id.clone());
                 // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
                 // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
                 let anchor = this.pending_zoom_anchor.take();
@@ -330,15 +300,60 @@ impl WorkspaceView {
                     }
                     (None, None) => {}
                 }
-                this.pdf_error = match error {
-                    Some(error) => {
-                        this.record_failure("页面渲染", &error);
-                        Some(error)
-                    }
-                    None => None,
-                };
+                if let Some(error) = staged.error {
+                    this.record_failure("页面渲染", &error);
+                    this.pdf_error = Some(error);
+                }
                 cx.notify();
-            });
+                // 缺页一页一页补，还没补完时 `page_loading` 保持为真（不抢新范围）。
+                staged.source.filter(|_| !missing.is_empty())
+            }) else {
+                return;
+            };
+
+            // ── 阶段二：逐页渲染，落地一页 notify 一次 ──
+            let mut first_error: Option<String> = None;
+            for index in source.missing.clone() {
+                let stale = this
+                    .update(cx, |this, _cx| this.page_load_gen != generation)
+                    .unwrap_or(true);
+                if stale {
+                    return;
+                }
+                let job = source.clone();
+                let page = cx
+                    .background_spawn(async move { job.render_one(index) })
+                    .await;
+                let last = index == *source.missing.last().unwrap();
+                let _ = this.update(cx, |this, cx| {
+                    if this.page_load_gen != generation {
+                        return;
+                    }
+                    match page {
+                        Ok(page) => {
+                            // 只增删同一页，不重排整批：已经上屏的页不能被撤下去。
+                            this.reader_pages.retain(|p| p.index != page.index);
+                            this.reader_pages.push(page);
+                            this.reader_pages.sort_by_key(|p| p.index);
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            if first_error.is_none() {
+                                first_error = Some(e);
+                            }
+                        }
+                    }
+                    if last {
+                        this.page_loading = false;
+                        this.reader_loading_range = None;
+                        if let Some(error) = first_error.take() {
+                            this.record_failure("页面渲染", &error);
+                            this.pdf_error = Some(error);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
         }));
     }
 
@@ -485,5 +500,89 @@ impl WorkspaceView {
             }
         }
         let _ = cx;
+    }
+}
+
+/// 阶段一的产物：元数据 + **已经能看的页** + 还缺哪几页。
+///
+/// 「已经能看」= 已经在手里（同材料同缩放的 `reader_pages`）或磁盘缓存命中。
+/// 缺的那几页交给 [`PageSource::render_one`] 一页一页渲染。
+struct StagedPages {
+    sections: Vec<ueberneon_storage::store::DocumentSection>,
+    outline: Vec<OutlineEntry>,
+    metrics: Vec<(f32, f32)>,
+    ready: Vec<reader::RenderedPage>,
+    source: Option<PageSource>,
+    error: Option<String>,
+}
+
+impl StagedPages {
+    /// 连原件都拿不到：元数据全空，只带一条错误。
+    fn failure(message: impl Into<String>) -> Self {
+        Self {
+            sections: Vec::new(),
+            outline: Vec::new(),
+            metrics: Vec::new(),
+            ready: Vec::new(),
+            source: None,
+            error: Some(message.into()),
+        }
+    }
+}
+
+/// 渲染一页需要的一切。`Clone` 便宜（`Arc` + 几个小字段），
+/// 阶段二每页克隆一份丢进 `background_spawn`。
+#[derive(Clone)]
+struct PageSource {
+    doc: Arc<ueberneon_pdf::PdfDocument>,
+    file: std::path::PathBuf,
+    workspace_root: String,
+    material_id: String,
+    images: reader::ImageCache,
+    zoom: f32,
+    /// 只有这一页才跑扫描页 OCR：相邻页等成为当前页再处理。
+    focus_page: u32,
+    missing: Vec<u32>,
+    service: Arc<MaterialService>,
+}
+
+impl PageSource {
+    fn render_one(&self, index: u32) -> Result<reader::RenderedPage, String> {
+        let (mut page, _) = reader::load_page(
+            &self.doc,
+            index,
+            self.zoom,
+            &self.workspace_root,
+            &self.material_id,
+            &self.file,
+            &self.images,
+        )?;
+        // 扫描页两件事分开做，各自失败都不阻塞页面渲染：
+        //   1. 字符盒（渲染侧）：页面缓存优先，取不到就没有选区；
+        //   2. 文本（内容侧）：交给 page_text 走 OCR 并回填页块。
+        if page.chars.is_empty() && index == self.focus_page {
+            let (pw_pt, ph_pt) = self.doc.page_size(index).unwrap_or((612.0, 792.0));
+            let boxes = reader::ocr_page_chars(
+                &self.workspace_root,
+                &self.material_id,
+                &self.file,
+                index + 1,
+                &page.png,
+                page.width,
+                page.height,
+                pw_pt,
+                ph_pt,
+            );
+            if !boxes.is_empty() {
+                page.chars = Arc::new(boxes);
+            }
+            if let Err(e) = self
+                .service
+                .page_text_with_doc(&self.material_id, index + 1, &self.doc)
+            {
+                eprintln!("[pkos] 扫描页文本获取失败（第 {} 页）: {e}", index + 1);
+            }
+        }
+        Ok(page)
     }
 }
