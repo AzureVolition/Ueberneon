@@ -399,6 +399,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                         let active = active_ix == Some(ix);
                                         let title = row.title.clone();
                                         let row_page = row.page;
+                                        let row_collapsed_now = row.collapsed;
                                         Some(
                                             h_flex()
                                                 .id(("outline-item", ix))
@@ -451,15 +452,22 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                                             m.material.id.clone()
                                                                         })
                                                                     {
-                                                                        let set = this
-                                                                            .outline_collapsed
+                                                                        // 记成「用户显式选择」：true = 折叠，false = 展开。
+                                                                        // 默认值不写进来，否则改一次默认规则就得手动清 ui.json。
+                                                                        let overrides = this
+                                                                            .outline_overrides
                                                                             .entry(id)
                                                                             .or_default();
-                                                                        if !set
-                                                                            .insert(title.clone())
-                                                                        {
-                                                                            set.remove(&title);
-                                                                        }
+                                                                        let now = overrides
+                                                                            .get(&title)
+                                                                            .copied()
+                                                                            .unwrap_or(
+                                                                                row_collapsed_now,
+                                                                            );
+                                                                        overrides.insert(
+                                                                            title.clone(),
+                                                                            !now,
+                                                                        );
                                                                         this.persist_ui(cx);
                                                                     }
                                                                     cx.notify();
@@ -825,12 +833,19 @@ pub(in crate::app) fn outline_active_index(
 }
 
 fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
-    let collapsed: std::collections::HashSet<String> = view
+    // 默认每次现算，再叠上用户亲手点过的条目（覆盖优先）。
+    // 默认值不进持久化，所以改规则立刻生效，也不会和旧记录打架。
+    let overrides = view
         .current_material
         .and_then(|ix| view.materials.get(ix))
-        .and_then(|m| view.outline_collapsed.get(&m.material.id))
+        .and_then(|m| view.outline_overrides.get(&m.material.id))
         .cloned()
         .unwrap_or_default();
+    let collapsed = crate::app::collapsed_titles(
+        &view.outline,
+        Some(view.page_index.saturating_add(1)),
+        &overrides,
+    );
     let mut rows = Vec::new();
     let mut skip_level: Option<u32> = None;
     for (ix, entry) in view.outline.iter().enumerate() {

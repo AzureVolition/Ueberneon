@@ -300,15 +300,8 @@ impl WorkspaceView {
                     .unwrap_or_default();
                 this.sections = staged.sections;
                 this.outline = staged.outline;
-                // 首次打开长目录：只展开当前页所在的一级分支。
-                if !this.outline_collapsed.contains_key(&material_id) {
-                    let collapsed = default_collapsed(
-                        &this.outline,
-                        Some(scroll_to.unwrap_or(this.page_index).saturating_add(1)),
-                    );
-                    this.outline_collapsed
-                        .insert(material_id.clone(), collapsed);
-                }
+                // 折叠状态不在这里写：默认由 `outline_rows` 每次现算
+                // （当前页那一支展开），用户点过的另存为覆盖。
                 this.reader_metrics = staged.metrics;
                 // 页面尺寸换了：条目尺寸缓存必须失效（键里只有页数，不含高度）。
                 this.reader_item_sizes = None;

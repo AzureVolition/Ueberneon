@@ -376,6 +376,31 @@ pub(crate) fn default_collapsed(
     collapsed
 }
 
+/// 最终折叠集合 = **默认现算** ⊕ **用户显式改动**。
+///
+/// 两层必须分开：
+/// - 默认（`default_collapsed`）是 `(outline, 当前页)` 的纯函数，**不持久化**——
+///   大纲规则一改就立刻生效，不会留下旧默认值冒充用户意图；
+/// - 覆盖只记用户亲手点过的条目，持久化，优先级最高。
+///
+/// 之前把两者塞进同一个集合，于是「重开一本书」看到的可能是上一版规则算出来的
+/// 旧默认值，而当前页那一支反而被折叠——分不清是谁的主意。
+pub(crate) fn collapsed_titles(
+    outline: &[OutlineEntry],
+    current_page: Option<u32>,
+    overrides: &std::collections::HashMap<String, bool>,
+) -> std::collections::HashSet<String> {
+    let mut collapsed = default_collapsed(outline, current_page);
+    for (title, explicit) in overrides {
+        if *explicit {
+            collapsed.insert(title.clone());
+        } else {
+            collapsed.remove(title);
+        }
+    }
+    collapsed
+}
+
 /// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MaterialPanel {
@@ -933,7 +958,8 @@ pub struct WorkspaceView {
     /// 当前材料的目录（章节或 PDF 书签）。
     outline: Vec<OutlineEntry>,
     /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
-    outline_collapsed: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// 用户**亲手点过**的折叠选择：标题 → 是否折叠。默认值不存这里（默认每次现算）。
+    outline_overrides: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
     /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
     reader_metrics: Vec<(f32, f32)>,
     reader_metrics_material: Option<String>,
@@ -1390,11 +1416,8 @@ impl WorkspaceView {
             snapshot_blocks_material: None,
             snapshot_focus: None,
             outline: Vec::new(),
-            outline_collapsed: ui_prefs
-                .outline_collapsed
-                .iter()
-                .map(|(id, titles)| (id.clone(), titles.iter().cloned().collect()))
-                .collect(),
+            // 只恢复用户**亲手点过**的条目；默认折叠每次现算，不进持久化。
+            outline_overrides: ui_prefs.outline_overrides.clone(),
             reader_metrics: Vec::new(),
             reader_metrics_material: None,
             reader_loading_range: None,
@@ -2100,15 +2123,7 @@ impl WorkspaceView {
             positions: std::collections::HashMap::new(),
             reader_tabs: self.reader_tab_ids(),
             reader_active: self.active_tab,
-            outline_collapsed: self
-                .outline_collapsed
-                .iter()
-                .map(|(id, titles)| {
-                    let mut titles: Vec<String> = titles.iter().cloned().collect();
-                    titles.sort();
-                    (id.clone(), titles)
-                })
-                .collect(),
+            outline_overrides: self.outline_overrides.clone(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }

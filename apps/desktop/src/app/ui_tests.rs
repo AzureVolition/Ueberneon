@@ -335,6 +335,41 @@ fn the_outline_keeps_the_section_tree_depth() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 用户点过的条目**覆盖**默认折叠，双向都算。
+///
+/// 默认 = `(目录, 当前页)` 的纯函数；用户改动另存一层。混在一起的话，
+/// 改一次默认规则就会和旧记录打架（旧默认值冒充用户意图）。
+#[test]
+fn user_collapse_choices_override_the_default() {
+    let mut outline = Vec::new();
+    for chapter in 0..3u32 {
+        let base = chapter * 20 + 1;
+        outline.push(OutlineEntry {
+            title: format!("第 {} 章", chapter + 1),
+            page: Some(base),
+            level: 0,
+        });
+        outline.push(OutlineEntry {
+            title: format!("{}.1", chapter + 1),
+            page: Some(base + 5),
+            level: 1,
+        });
+    }
+    // 默认：只展开当前页（第 2 章）那一支。
+    let defaults = default_collapsed(&outline, Some(25));
+    assert!(!defaults.contains("第 2 章"));
+
+    // 用户把当前那支折起来 → 覆盖默认。
+    let overrides = std::collections::HashMap::from([("第 2 章".to_string(), true)]);
+    let merged = collapsed_titles(&outline, Some(25), &overrides);
+    assert!(merged.contains("第 2 章"), "用户明确折叠要生效");
+
+    // 用户把别的支展开 → 也覆盖默认。
+    let overrides = std::collections::HashMap::from([("第 1 章".to_string(), false)]);
+    let merged = collapsed_titles(&outline, Some(25), &overrides);
+    assert!(!merged.contains("第 1 章"), "用户明确展开要生效");
+}
+
 /// 选中标识取「不晚于当前页的最后一条」，不是相等匹配。
 ///
 /// 条目记章节起始页，正在读的那页极少正好等于某条起始页；相等匹配的话
