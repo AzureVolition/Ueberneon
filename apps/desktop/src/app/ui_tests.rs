@@ -1678,6 +1678,36 @@ fn panel_widths_follow_visible_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 库页显示的「读到第几页」必须来自库，而不是某个窗口的内存副本。
+///
+/// `reading_positions` 现在只是「reload 时从库刷新的只读快照」：库里改了，界面必须跟着变。
+/// 以前它是「谁写谁更新」的副本，别的窗口永远看不到。
+#[test]
+fn the_library_refreshes_progress_from_the_database() {
+    let (mut cx, handle, dir) = ui("progress-snapshot");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            // 库里写成第 3 页，内存快照故意留成 0（模拟另一个窗口写的库）。
+            view.material.set_progress(&id, 2, 1.5, 0.0).unwrap();
+            view.reading_positions.insert(id.clone(), 0);
+            view.reload_materials(cx);
+            assert_eq!(
+                view.reading_positions.get(&id).copied(),
+                Some(2),
+                "reload 必须从库刷新快照，否则库页会显示旧页"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 打开材料时以**库**为准，不信内存里那份 `reading_positions`。
 ///
 /// 每个窗口各持一份内存副本：阅读窗口写进库的进度，主窗口那份看不到。

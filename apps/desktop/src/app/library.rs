@@ -24,6 +24,17 @@ impl WorkspaceView {
             }
             Err(e) => self.status = format!("加载材料失败: {e}"),
         }
+        // 阅读进度以**库**为权威：每次重载都从库里刷一次快照。
+        //
+        // `reading_positions` 以前是「谁写谁更新」的内存副本，而每个窗口各持一份——
+        // 阅读窗口写进库的进度，主窗口那份永远看不见（「从库页打开退回旧页」就是这么来的）。
+        // 现在它只是一份**只读快照**，刷新时机固定在 `reload_materials`。
+        if let Ok(progress) = self.material.all_progress() {
+            self.reading_positions = progress
+                .into_iter()
+                .map(|p| (p.material_id, p.page_index))
+                .collect();
+        }
         // 缺封面的材料在这里排队补（后台渲染，不挡界面）。
         self.ensure_covers(cx);
         cx.notify();
