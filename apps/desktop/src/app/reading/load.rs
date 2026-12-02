@@ -536,7 +536,13 @@ impl WorkspaceView {
             return;
         }
         let last = last.min(total - 1);
-        self.page_index = ((first + last) / 2) as u32;
+        // 「现在第几页」= **视口顶上的那一页**，不是可视范围的中点。
+        //
+        // 取中点时，只要上一页还露着 1px（跳页后夹取的偏移差一个像素就会这样），
+        // 中点就落到上一页上：跳到第 7 页、页码显示 6。而且它和
+        // `reader_top_anchor()`（进度、恢复位置都用它）不是同一个口径，
+        // 两套口径必然对不上。这里统一成「顶页」。
+        self.page_index = first as u32;
 
         let lo = (first as u32).saturating_sub(1);
         let hi = ((last as u32) + 1).min((total - 1) as u32);

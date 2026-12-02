@@ -1678,6 +1678,49 @@ fn panel_widths_follow_visible_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 跳到第 7 页就显示第 7 页——「现在第几页」是**视口顶上的那页**。
+///
+/// 以前取可视范围的中点：跳页后只要上一页还露着一点（偏移差一个像素就会），
+/// 中点就落到上一页，于是「跳到第 7 页显示 6」。
+#[test]
+fn jumping_to_a_page_shows_that_page() {
+    let (mut cx, handle, dir) = ui("jump-page-top");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.reader_zoom = 1.5;
+            view.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id);
+            view.reader_pages = (0..4).map(fake_page).collect();
+            // 目标 0 起 2 = 第 3 页（样张 4 页，够跳）。
+            view.jump_to_page(2, cx);
+        })
+        .unwrap();
+    for _ in 0..6 {
+        paint(handle, &mut cx);
+        cx.run_until_parked();
+    }
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            assert_eq!(
+                view.page_index, 2,
+                "跳到第 3 页就该显示第 3 页（0 起 2），不能退回上一页"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 库页显示的「读到第几页」必须来自库，而不是某个窗口的内存副本。
 ///
 /// `reading_positions` 现在只是「reload 时从库刷新的只读快照」：库里改了，界面必须跟着变。
