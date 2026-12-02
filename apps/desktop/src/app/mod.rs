@@ -358,6 +358,20 @@ pub(crate) fn default_collapsed(
         if !(page >= start && page < end) {
             collapsed.insert(entry.title.clone());
         }
+        if std::env::var_os("PKOS_FRAME_TRACE").is_some() && entry.level == 0 {
+            // 排查「该展开的那支被折叠」：把决策的输入和结论一起打出来。
+            eprintln!(
+                "[collapse] page={page} entry={:?} page_range={}..{} {}",
+                entry.title,
+                start,
+                end,
+                if page >= start && page < end {
+                    "OPEN"
+                } else {
+                    "COLLAPSED"
+                }
+            );
+        }
     }
     collapsed
 }
