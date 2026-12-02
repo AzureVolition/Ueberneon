@@ -403,6 +403,27 @@ GPUI 的资产缓存**只进不出**：`Image::from_bytes` 以内容哈希为 ke
 | `render avg` 小、帧仍掉 | 瓶颈在 GPUI 布局/绘制/纹理上传，不在我们的构建 |
 | `render avg` 大 | 我们的元素树太重，按页面组成砍 |
 
+## 第四轮（2026-12-01）：大纲虚拟化
+
+埋点回报 `[frame] render avg=3.68ms max=23.85ms loads=5`：
+
+- `loads=5` 且只有一批 → **空闲不刷帧、没有加载循环**（S2/S5 掐掉了）。
+- `render avg=3.68ms` → 光构建元素树就占 16.7ms 预算的 22%；`max=23.85ms` 就是掉帧那一帧。
+
+嫌疑锁定在左侧大纲：`pages/materials.rs` 的 `outline_panel` 把 `outline_rows(view)` 的每一行
+都用 `.children(...)` 塞进普通滚动容器，**没有虚拟化**。带章节树的书（`sections → outline`
+全部 `level = 0`，一条都不折叠）动辄上千行，每帧全建一遍。
+
+改法：`outline_rows` 一帧只算一次（`Rc`），行高固定 `OUTLINE_ROW_H = 22`，交给
+`v_virtual_list`。1050 条和 10 条每帧都只建视口那几行。
+
+**测试**：`the_outline_virtualizes_its_rows`（源码守卫：`outline_panel` 里必须有
+`v_virtual_list(`、不许有 `.children(outline_rows(`）。全包 **215 passed / 0 failed**。
+
+**复测标准**（同一本书同一台机器，`PKOS_FRAME_TRACE=1`）：`render avg` 应落到 1ms 以内，
+`max` 不再出现 20ms+。若 avg 已达标而帧仍掉，才轮到 GPU/纹理层（那时 raw BGRA 与
+两段式位图才有意义）。
+
 ## 未决 / 待用户确认
 
 - 本文件（S0）提交后**停下等确认**，确认了才开始 S1。

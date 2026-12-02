@@ -290,6 +290,31 @@ fn jumping_persists_the_target_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 大纲必须虚拟化：条目数上千时也只建视口那几行。
+///
+/// 带章节树的书（`sections` 转 `outline` 全是 level 0，一条都不折叠）动辄上千条，
+/// 每帧为每条建一个 `h_flex` 就是 3ms——落到 `[frame] render avg` 上能看见。
+/// 这条是源码守卫：`outline_panel` 里不许再出现「对全部行 `.children(...)`」的写法。
+#[test]
+fn the_outline_virtualizes_its_rows() {
+    let src = include_str!("pages/materials.rs");
+    let panel = src
+        .split("fn outline_panel(")
+        .nth(1)
+        .expect("outline_panel 存在")
+        .split("fn outline_rows(")
+        .next()
+        .expect("outline_rows 在它后面");
+    assert!(
+        panel.contains("v_virtual_list("),
+        "大纲要交给虚拟列表：条目上千时每帧全建一遍会吃掉 3ms"
+    );
+    assert!(
+        !panel.contains(".children(outline_rows("),
+        "不许再把整份目录一次性塞进普通容器"
+    );
+}
+
 /// 当前窗口之后的几页要提前渲进磁盘缓存——滚动时只剩读文件 + 解码。
 ///
 /// 判据用 `load_cached_page`：它只在磁盘缓存命中时返回 `Some`。加载完 0..=1 之后，

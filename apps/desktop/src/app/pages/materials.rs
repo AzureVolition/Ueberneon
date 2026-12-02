@@ -318,9 +318,23 @@ fn toolbar(
     .into_any_element()
 }
 
+/// 大纲每一行的高度（`py_1` + `text_xs` 的实际高度，给虚拟列表用）。
+///
+/// 固定高度是大纲能虚拟化的前提：条目多的时候（带章节树的书动辄上千条），
+///「每帧为每条建一个元素」会吃掉整整 3ms —— 那是掉帧的直接来源。
+const OUTLINE_ROW_H: f32 = 22.0;
+
 fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let current_page = view.page_index + 1;
+    // 行数据一帧只算一次；虚拟列表只建视口里的那几行。
+    let rows: std::rc::Rc<Vec<OutlineRow>> = std::rc::Rc::new(outline_rows(view));
+    let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
+        (0..rows.len())
+            .map(|_| gpui_kit::size(px(184.), px(OUTLINE_ROW_H)))
+            .collect(),
+    );
+    let rows_for_list = rows.clone();
 
     v_flex()
         .w(px(200.))
@@ -340,12 +354,11 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
         )
         .child(
             v_flex()
-                .id("outline-scroll")
                 .flex_1()
-                .overflow_y_scroll()
+                .min_h(px(0.))
                 .px_2()
                 .pb_2()
-                .when(view.outline.is_empty(), |this| {
+                .when(rows.is_empty(), |this| {
                     this.child(
                         div()
                             .p_2()
@@ -354,67 +367,114 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                             .child("这份材料没有解析出章节，也没有 PDF 书签。"),
                     )
                 })
-                .children(outline_rows(view).into_iter().enumerate().map(|(ix, row)| {
-                    let active = row.page == Some(current_page);
-                    let title = row.title.clone();
-                    h_flex()
-                        .id(("outline-item", ix))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .gap_1()
-                        .justify_between()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_xs()
-                        .when(active, |this| this.bg(theme.accent_soft()))
-                        .when(!active, |this| {
-                            this.hover(|style| style.bg(theme.surface_hover()))
-                        })
-                        .child(
-                            div()
-                                .id(("outline-toggle", ix))
-                                .w(px(12.))
-                                .occlude()
-                                .cursor_pointer()
-                                .text_color(theme.text_muted())
-                                .when(row.has_children, |this| {
-                                    this.child(if row.collapsed { "▸" } else { "▾" })
-                                })
-                                .when(!row.has_children, |this| this.child(" "))
-                                .when(row.has_children, |this| {
-                                    this.on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(id) = this
-                                            .current_material
-                                            .and_then(|ix| this.materials.get(ix))
-                                            .map(|m| m.material.id.clone())
-                                        {
-                                            let set = this.outline_collapsed.entry(id).or_default();
-                                            if !set.insert(title.clone()) {
-                                                set.remove(&title);
-                                            }
-                                            this.persist_ui(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                }),
+                .when(!rows.is_empty(), |this| {
+                    let theme = theme.clone();
+                    this.child(
+                        gpui_kit::component::v_virtual_list(
+                            cx.entity(),
+                            "outline-rows",
+                            sizes,
+                            move |_view, range: std::ops::Range<usize>, _window, cx| {
+                                range
+                                    .filter_map(|ix| {
+                                        let row = rows_for_list.get(ix)?;
+                                        let active = row.page == Some(current_page);
+                                        let title = row.title.clone();
+                                        let row_page = row.page;
+                                        Some(
+                                            h_flex()
+                                                .id(("outline-item", ix))
+                                                .w_full()
+                                                .h(px(OUTLINE_ROW_H))
+                                                .px_2()
+                                                .gap_1()
+                                                .items_center()
+                                                .justify_between()
+                                                .rounded(px(4.))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .when(active, |this| this.bg(theme.accent_soft()))
+                                                .when(!active, |this| {
+                                                    this.hover(|style| {
+                                                        style.bg(theme.surface_hover())
+                                                    })
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(("outline-toggle", ix))
+                                                        .w(px(12.))
+                                                        .occlude()
+                                                        .cursor_pointer()
+                                                        .text_color(theme.text_muted())
+                                                        .when(row.has_children, |this| {
+                                                            this.child(if row.collapsed {
+                                                                "▸"
+                                                            } else {
+                                                                "▾"
+                                                            })
+                                                        })
+                                                        .when(!row.has_children, |this| {
+                                                            this.child(" ")
+                                                        })
+                                                        .when(row.has_children, |this| {
+                                                            this.on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if let Some(id) = this
+                                                                        .current_material
+                                                                        .and_then(|ix| {
+                                                                            this.materials.get(ix)
+                                                                        })
+                                                                        .map(|m| {
+                                                                            m.material.id.clone()
+                                                                        })
+                                                                    {
+                                                                        let set = this
+                                                                            .outline_collapsed
+                                                                            .entry(id)
+                                                                            .or_default();
+                                                                        if !set
+                                                                            .insert(title.clone())
+                                                                        {
+                                                                            set.remove(&title);
+                                                                        }
+                                                                        this.persist_ui(cx);
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.))
+                                                        .pl(px(row.indent))
+                                                        .child(row.title.clone()),
+                                                )
+                                                .when_some(row.page, |this, page| {
+                                                    this.child(
+                                                        div()
+                                                            .text_color(theme.text_muted())
+                                                            .child(page.to_string()),
+                                                    )
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(page) = row_page {
+                                                        this.jump_to_page(
+                                                            page.saturating_sub(1),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }))
+                                                .into_any_element(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .pl(px(row.indent))
-                                .child(row.title),
-                        )
-                        .when_some(row.page, |this, page| {
-                            this.child(div().text_color(theme.text_muted()).child(page.to_string()))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(page) = row.page {
-                                this.jump_to_page(page.saturating_sub(1), cx);
-                            }
-                        }))
-                })),
+                        .w_full(),
+                    )
+                }),
         )
         .into_any_element()
 }
