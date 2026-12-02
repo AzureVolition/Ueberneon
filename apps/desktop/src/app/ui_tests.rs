@@ -290,6 +290,32 @@ fn jumping_persists_the_target_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 扫描页 OCR 不许待在「渲染一页」里。
+///
+/// 它是一条独立的阶段（`ocr_focus_page`，页都上屏之后才跑）：OCR 慢只该让选区晚点能拖，
+/// 不该让页面晚点出现。这条守的是「有人图方便把它塞回 render_one」——
+/// 一旦塞回去，扫描书的每一页都要等 ONNX。
+#[test]
+fn scanned_page_ocr_is_not_in_the_render_path() {
+    let src = include_str!("reading/load.rs");
+    let render_one = src
+        .split("fn render_one(")
+        .nth(1)
+        .expect("PageSource::render_one 存在")
+        .split("fn ocr_focus_page(")
+        .next()
+        .expect("ocr_focus_page 是独立函数");
+    for forbidden in [
+        ["ocr_page", "_chars("].concat(),
+        ["page_text", "_with_doc("].concat(),
+    ] {
+        assert!(
+            !render_one.contains(&forbidden),
+            "渲染一页里出现了 `{forbidden}`：扫描页会从「选区晚点能拖」退化成「页面晚点出现」。"
+        );
+    }
+}
+
 /// 全命中缓存的那一批加载必须自己收尾：`page_loading` 要放下来。
 ///
 /// 这一条锁的是 S4 拆两段时差点留下的坑：阶段一没有缺页就直接 `return`，

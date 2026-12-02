@@ -328,6 +328,7 @@ impl WorkspaceView {
 
             // ── 阶段二：逐页渲染，落地一页 notify 一次 ──
             let mut first_error: Option<String> = None;
+            let mut ocr_job: Option<(u32, Arc<Vec<u8>>, f32, f32)> = None;
             for index in source.missing.clone() {
                 let stale = this
                     .update(cx, |this, _cx| this.page_load_gen != generation)
@@ -339,6 +340,13 @@ impl WorkspaceView {
                 let page = cx
                     .background_spawn(async move { job.render_one(index) })
                     .await;
+                // 扫描页没有文字层：记下这一页的位图，等所有页都上屏后再补 OCR。
+                if let Ok(page) = page.as_ref()
+                    && index == source.focus_page
+                    && page.chars.is_empty()
+                {
+                    ocr_job = Some((index, page.png.clone(), page.width, page.height));
+                }
                 let last = index == *source.missing.last().unwrap();
                 let _ = this.update(cx, |this, cx| {
                     if this.page_load_gen != generation {
@@ -368,6 +376,33 @@ impl WorkspaceView {
                         cx.notify();
                     }
                 });
+            }
+
+            // ── 阶段三：扫描页 OCR，只补当前页，且**不挡上屏** ──
+            //
+            // 页面已经在屏幕上了（位图 + 布局），缺的只是字符盒（选区/引用要用）。
+            // 所以这一步放在最后、脱离主流程；OCR 慢只是「选区晚点能拖」，
+            // 不是「页面晚点出现」。
+            if let Some((index, png, width, height)) = ocr_job {
+                let job = source.clone();
+                let boxes = cx
+                    .background_spawn(async move { job.ocr_focus_page(index, &png, width, height) })
+                    .await;
+                if !boxes.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.page_load_gen != generation {
+                            return;
+                        }
+                        if let Some(page) = this
+                            .reader_pages
+                            .iter_mut()
+                            .find(|page| page.index == index)
+                        {
+                            page.chars = Arc::new(boxes);
+                            cx.notify();
+                        }
+                    });
+                }
             }
         }));
     }
@@ -563,7 +598,7 @@ struct PageSource {
 
 impl PageSource {
     fn render_one(&self, index: u32) -> Result<reader::RenderedPage, String> {
-        let (mut page, _) = reader::load_page(
+        let (page, _) = reader::load_page(
             &self.doc,
             index,
             self.zoom,
@@ -572,32 +607,43 @@ impl PageSource {
             &self.file,
             &self.images,
         )?;
-        // 扫描页两件事分开做，各自失败都不阻塞页面渲染：
-        //   1. 字符盒（渲染侧）：页面缓存优先，取不到就没有选区；
-        //   2. 文本（内容侧）：交给 page_text 走 OCR 并回填页块。
-        if page.chars.is_empty() && index == self.focus_page {
-            let (pw_pt, ph_pt) = self.doc.page_size(index).unwrap_or((612.0, 792.0));
-            let boxes = reader::ocr_page_chars(
-                &self.workspace_root,
-                &self.material_id,
-                &self.file,
-                index + 1,
-                &page.png,
-                page.width,
-                page.height,
-                pw_pt,
-                ph_pt,
-            );
-            if !boxes.is_empty() {
-                page.chars = Arc::new(boxes);
-            }
-            if let Err(e) = self
-                .service
-                .page_text_with_doc(&self.material_id, index + 1, &self.doc)
-            {
-                eprintln!("[pkos] 扫描页文本获取失败（第 {} 页）: {e}", index + 1);
-            }
-        }
         Ok(page)
+    }
+
+    /// 扫描页 OCR：**不挡任何页上屏**，只在页都渲染完之后补一次。
+    ///
+    /// 两件事分开做，各自失败都不影响页面本身：
+    ///   1. 字符盒（渲染侧）：页面缓存优先，取不到就没有选区；
+    ///   2. 文本（内容侧）：交给 page_text 走 OCR 并回填页块。
+    ///
+    /// 返回字符盒；需要合并进 `reader_pages` 的游标由调用方做
+    /// （那里才知道代号有没有变）。以前这段挡在「整批页面返回」之前，
+    /// 扫描页一慢，整批页都不出现。
+    fn ocr_focus_page(
+        &self,
+        index: u32,
+        png: &[u8],
+        width: f32,
+        height: f32,
+    ) -> Vec<reader::CharBox> {
+        let (pw_pt, ph_pt) = self.doc.page_size(index).unwrap_or((612.0, 792.0));
+        let boxes = reader::ocr_page_chars(
+            &self.workspace_root,
+            &self.material_id,
+            &self.file,
+            index + 1,
+            png,
+            width,
+            height,
+            pw_pt,
+            ph_pt,
+        );
+        if let Err(e) = self
+            .service
+            .page_text_with_doc(&self.material_id, index + 1, &self.doc)
+        {
+            eprintln!("[pkos] 扫描页文本获取失败（第 {} 页）: {e}", index + 1);
+        }
+        boxes
     }
 }
