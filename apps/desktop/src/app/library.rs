@@ -634,8 +634,7 @@ impl WorkspaceView {
                 continue;
             };
             if let Some(png) = reader::load_cover(&self.workspace_root, &id, &source) {
-                self.covers
-                    .insert(id.clone(), cover_thumb(&self.image_cache, &id, &png));
+                self.covers.insert(id.clone(), cover_thumb(&png));
                 continue;
             }
             // 网页快照没有「页」，也就没有封面。
@@ -663,8 +662,7 @@ impl WorkspaceView {
                 let _ = this.update(cx, |this, cx| {
                     this.cover_jobs.remove(&id2);
                     let thumb = if wrote {
-                        reader::load_cover(&root2, &id2, &source2)
-                            .and_then(|png| cover_thumb(&this.image_cache, &id2, &png))
+                        reader::load_cover(&root2, &id2, &source2).and_then(|png| cover_thumb(&png))
                     } else {
                         None
                     };

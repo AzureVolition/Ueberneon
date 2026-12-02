@@ -845,10 +845,16 @@ pub struct CoverThumb {
     pub height_for_width: f32,
 }
 
-fn cover_thumb(cache: &reader::ImageCache, material_id: &str, png: &[u8]) -> Option<CoverThumb> {
+/// 封面交给 `img()` 自己解码并缓存：GPUI 的资产系统按内容哈希去重，
+/// 同一张封面不会解两次。页面位图已经不走这条路（它们用 `ImageSource::Render`），
+/// 所以这里不需要再自建一层解码缓存。
+fn cover_thumb(png: &[u8]) -> Option<CoverThumb> {
     let (width, height) = png_size(png)?;
     Some(CoverThumb {
-        image: cache.get_or_decode((material_id, u32::MAX, 0), png),
+        image: Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            png.to_vec(),
+        )),
         height_for_width: height as f32 / width as f32,
     })
 }
@@ -998,7 +1004,6 @@ pub struct WorkspaceView {
     /// 同一份材料的 PDF 只打开一次。
     pdf_cache: reader::PdfCache,
     /// 已解码页面位图的小缓存，减少 PNG 反复解码。
-    image_cache: reader::ImageCache,
     /// Live selection, spanning any of the loaded pages.
     selection: Option<Selection>,
     /// 「从网址导入」的输入框。
@@ -1431,7 +1436,6 @@ impl WorkspaceView {
             reading_positions,
             progress_last: std::collections::HashMap::new(),
             pdf_cache: reader::PdfCache::default(),
-            image_cache: reader::ImageCache::default(),
             selection: None,
             process_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
             progress_task: None,
