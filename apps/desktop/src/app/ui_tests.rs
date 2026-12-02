@@ -335,6 +335,44 @@ fn the_outline_keeps_the_section_tree_depth() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 选中标识取「不晚于当前页的最后一条」，不是相等匹配。
+///
+/// 条目记章节起始页，正在读的那页极少正好等于某条起始页；相等匹配的话
+/// 大多数位置一条都不高亮，用户看不出「我在哪一章」。
+#[test]
+fn the_outline_marks_the_branch_you_are_reading() {
+    let rows: Vec<crate::app::pages::materials::OutlineRow> = [
+        ("第 1 章", Some(1)),
+        ("1.1", Some(10)),
+        ("1.2", Some(40)),
+        ("第 2 章", Some(80)),
+        ("2.1", Some(90)),
+    ]
+    .into_iter()
+    .map(|(title, page)| crate::app::pages::materials::OutlineRow {
+        title: title.to_string(),
+        page,
+        indent: 0.0,
+        has_children: false,
+        collapsed: false,
+    })
+    .collect();
+
+    let active = |page: u32| {
+        crate::app::pages::materials::outline_active_index(&rows, page)
+            .map(|ix| rows[ix].title.clone())
+    };
+    assert_eq!(active(1), Some("第 1 章".into()));
+    assert_eq!(
+        active(30),
+        Some("1.1".into()),
+        "落在 1.1 的范围内就高亮 1.1"
+    );
+    assert_eq!(active(79), Some("1.2".into()));
+    assert_eq!(active(95), Some("2.1".into()));
+    assert_eq!(active(9999), Some("2.1".into()), "读到末尾仍停在最后一条");
+}
+
 /// 大纲必须虚拟化：条目数上千时也只建视口那几行。
 ///
 /// 带章节树的书（`sections` 转 `outline` 全是 level 0，一条都不折叠）动辄上千条，
@@ -1605,12 +1643,11 @@ fn panel_widths_follow_visible_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 长目录默认**全部折叠**；短目录保持全展开。
+/// 长目录默认只展开当前页所在的那一支；短目录保持全展开。
 ///
-/// 目录是用来跳转的，不是用来读的。以前「只展开当前页那一支」在本子上等于全展开
-/// ——一本书往往只有一个一级章节，那一支一开就是上千行。
+/// 折叠是为了好找，不是为了把「你在这儿」藏起来——所以当前那一支必须留着展开。
 #[test]
-fn long_outlines_start_fully_collapsed() {
+fn long_outlines_only_expand_the_current_branch_by_default() {
     let mut outline = Vec::new();
     for chapter in 0..3u32 {
         let base = chapter * 20 + 1;
@@ -1629,7 +1666,7 @@ fn long_outlines_start_fully_collapsed() {
     }
     let collapsed = default_collapsed(&outline, Some(25));
     assert!(collapsed.contains("第 1 章"));
-    assert!(collapsed.contains("第 2 章"), "默认不替用户展开任何一支");
+    assert!(!collapsed.contains("第 2 章"), "当前那一支必须留着展开");
     assert!(collapsed.contains("第 3 章"));
 
     let short = &outline[..6];

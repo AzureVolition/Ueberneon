@@ -331,21 +331,31 @@ pub struct OutlineEntry {
 /// 短目录（≤ 12 项）保持全展开；用户之后的手动折叠会覆盖这里的默认值。
 pub(crate) fn default_collapsed(
     outline: &[OutlineEntry],
-    _current_page: Option<u32>,
+    current_page: Option<u32>,
 ) -> std::collections::HashSet<String> {
-    // 默认**全部折叠**：目录是拿来跳转的，不是拿来读的。展开状态由用户点开，
-    // 记住即可。以前「只展开当前页那一支」在本子上等于全展开——一本书往往只有
-    // 一个一级章节（整本都在它下面），那一支一开就是上千行。
+    // 长目录默认折叠，**只把当前页所在的那一支留着展开**——折叠是为了好找，
+    // 不是为了把「你在这儿」藏起来。短目录一眼看得完，不折叠。
     let mut collapsed = std::collections::HashSet::new();
+    let Some(page) = current_page else {
+        return collapsed;
+    };
     if outline.len() <= 12 {
-        // 短目录一眼看得完，折叠反而碍事。
         return collapsed;
     }
     for (index, entry) in outline.iter().enumerate() {
         let has_children = outline
             .get(index + 1)
             .is_some_and(|next| next.level > entry.level);
-        if has_children {
+        if !has_children {
+            continue;
+        }
+        let start = entry.page.unwrap_or(0);
+        let end = outline[index + 1..]
+            .iter()
+            .find(|next| next.level <= entry.level)
+            .and_then(|next| next.page)
+            .unwrap_or(u32::MAX);
+        if !(page >= start && page < end) {
             collapsed.insert(entry.title.clone());
         }
     }

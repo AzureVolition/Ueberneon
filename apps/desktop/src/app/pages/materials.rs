@@ -352,6 +352,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
             .collect(),
     );
     let rows_for_list = rows.clone();
+    let active_ix = outline_active_index(&rows, current_page);
 
     v_flex()
         .w(px(200.))
@@ -395,7 +396,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                 range
                                     .filter_map(|ix| {
                                         let row = rows_for_list.get(ix)?;
-                                        let active = row.page == Some(current_page);
+                                        let active = active_ix == Some(ix);
                                         let title = row.title.clone();
                                         let row_page = row.page;
                                         Some(
@@ -410,7 +411,12 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                 .rounded(px(4.))
                                                 .cursor_pointer()
                                                 .text_xs()
-                                                .when(active, |this| this.bg(theme.accent_soft()))
+                                                // 选中标识：底色 + 左侧竖条，一眼看得出现在读的是哪一章。
+                                                .when(active, |this| {
+                                                    this.bg(theme.accent_soft())
+                                                        .border_l_2()
+                                                        .border_color(theme.accent)
+                                                })
                                                 .when(!active, |this| {
                                                     this.hover(|style| {
                                                         style.bg(theme.surface_hover())
@@ -798,12 +804,24 @@ fn status_line(
 }
 
 /// 目录的可视行：折叠节点的子树不进入列表。
-struct OutlineRow {
-    title: String,
-    page: Option<u32>,
-    indent: f32,
-    has_children: bool,
-    collapsed: bool,
+pub(in crate::app) struct OutlineRow {
+    pub(in crate::app) title: String,
+    pub(in crate::app) page: Option<u32>,
+    pub(in crate::app) indent: f32,
+    pub(in crate::app) has_children: bool,
+    pub(in crate::app) collapsed: bool,
+}
+
+/// 「你在这儿」：大纲里最后一个 `page <= current_page` 的条目。
+///
+/// 条目记的是章节**起始页**，正在读的那页极少正好等于起始页——所以要取「不晚于当前页的
+/// 最后一条」，而不是相等匹配（相等匹配几乎永远不高亮任何一行）。
+pub(in crate::app) fn outline_active_index(
+    rows: &[OutlineRow],
+    current_page: u32,
+) -> Option<usize> {
+    rows.iter()
+        .rposition(|row| row.page.is_some_and(|page| page <= current_page))
 }
 
 fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
