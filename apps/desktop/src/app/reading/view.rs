@@ -138,16 +138,28 @@ impl WorkspaceView {
         }
 
         // item 高度 = 页面高度 + 页间距；宽度取阅读区宽度，页面在 item 内居中。
-        let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
-            (0..total)
-                .map(|index| {
-                    gpui_kit::size(
-                        width,
-                        px(self.reader_metrics[index].1 * zoom + READER_PAGE_GAP),
-                    )
-                })
-                .collect(),
-        );
+        //
+        // **不要每帧重建**：5405 页就是 40KB 分配 + 虚拟列表里 40KB 深比较，一秒 60 次。
+        // 只在 (页数, 阅读区宽度, 缩放) 变了才重算——这三样决定全部条目。
+        let sizes_key = (total, width.as_f32().to_bits(), zoom.to_bits());
+        let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> =
+            match &self.reader_item_sizes {
+                Some((key, sizes)) if *key == sizes_key => sizes.clone(),
+                _ => {
+                    let sizes = std::rc::Rc::new(
+                        (0..total)
+                            .map(|index| {
+                                gpui_kit::size(
+                                    width,
+                                    px(self.reader_metrics[index].1 * zoom + READER_PAGE_GAP),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    self.reader_item_sizes = Some((sizes_key, sizes.clone()));
+                    sizes
+                }
+            };
 
         let list = gpui_kit::component::v_virtual_list(
             cx.entity(),

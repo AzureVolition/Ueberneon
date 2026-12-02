@@ -941,6 +941,12 @@ pub struct WorkspaceView {
     /// GPUI 的资产缓存只进不出：`Image::from_bytes` 的内容哈希是 key，解压后的
     /// `Arc<RenderImage>` 一旦进去就再没人挪走。所以要自己攥着句柄、主动还。
     reader_page_images: std::collections::HashMap<u32, std::sync::Arc<gpui_kit::Image>>,
+    /// 列表项尺寸（每页一条）。**每帧重建它是白做的**：5405 页那本书是 40KB 分配 +
+    /// 40KB 深比较 × 60fps。只在 (总页数, 阅读区宽度, 缩放) 变化时重算。
+    reader_item_sizes: Option<(
+        (usize, u32, u32),
+        std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    )>,
     /// 每份材料上次读到的页，跨重启保留。
     reading_positions: std::collections::HashMap<String, u32>,
     /// 上次写库的进度，用来避免同值重复写。
@@ -1379,6 +1385,7 @@ impl WorkspaceView {
             reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
             reader_width_pending: false,
             reader_page_images: std::collections::HashMap::new(),
+            reader_item_sizes: None,
             reading_positions,
             progress_last: std::collections::HashMap::new(),
             pdf_cache: reader::PdfCache::default(),
@@ -1991,10 +1998,13 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.chrome {
+        let trace = frame_trace_begin();
+        let element = match self.chrome {
             ViewChrome::Full => self.render_shell(window, cx),
             ViewChrome::Reader => shell::reader::render(self, window, cx),
-        }
+        };
+        frame_trace_end(trace);
+        element
     }
 }
 
@@ -2675,3 +2685,40 @@ pub fn build(
 
 #[cfg(test)]
 mod ui_tests;
+
+/// 帧耗时埋点：`PKOS_FRAME_TRACE=1` 时每 60 帧打一行。
+///
+/// 只量「构建元素树」这一段。它小、帧还是掉，就说明时间在布局/绘制/GPU，
+/// 不在我们的 render 里——那是一句能定方向的话，比继续猜便宜得多。
+fn frame_trace_begin() -> Option<std::time::Instant> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("PKOS_FRAME_TRACE").is_some()) {
+        return None;
+    }
+    Some(std::time::Instant::now())
+}
+
+fn frame_trace_end(start: Option<std::time::Instant>) {
+    let Some(start) = start else {
+        return;
+    };
+    use std::sync::Mutex;
+    static STATS: Mutex<(f64, f64, u32)> = Mutex::new((0.0, 0.0, 0));
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let mut stats = STATS.lock().unwrap_or_else(|p| p.into_inner());
+    stats.0 += ms;
+    stats.1 = stats.1.max(ms);
+    stats.2 += 1;
+    if stats.2 >= 60 {
+        // 同一批帧里发了几次页面加载：一直涨就是「反复重新加载」（读一个范围 → 帧 → 再读）。
+        let loads = reading::load::take_load_counter();
+        eprintln!(
+            "[frame] n={} render avg={:.2}ms max={:.2}ms loads={}",
+            stats.2,
+            stats.0 / stats.2 as f64,
+            stats.1,
+            loads
+        );
+        *stats = (0.0, 0.0, 0);
+    }
+}

@@ -6,6 +6,14 @@
 use super::super::*;
 use super::geometry::*;
 
+/// 本批次（60 帧）里 `load_page_range` 被调用了几次，给帧埋点读。
+static LOAD_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 取走并清零加载计数（只在帧埋点里调）。
+pub(in crate::app) fn take_load_counter() -> u32 {
+    LOAD_COUNT.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 当前窗口之后预热几页。
 ///
 /// 4 页 ≈ 一次滚动两下的量；再多就是替用户读他可能根本不翻的地方。
@@ -113,6 +121,7 @@ impl WorkspaceView {
         }
         let lo = lo.min(pages_total - 1);
         let hi = hi.min(pages_total - 1);
+        LOAD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // The selection refers to page/char indices; if the loaded range moves,
         // the old selection is no longer meaningful. Clear it now rather than
@@ -124,6 +133,7 @@ impl WorkspaceView {
 
         if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
             self.reader_metrics.clear();
+            self.reader_item_sizes = None;
             // 换材料了：旧材料的页图句柄按页号索引，混在一起会释放错页。
             self.reader_page_images.clear();
         }
@@ -295,6 +305,8 @@ impl WorkspaceView {
                         .insert(material_id.clone(), collapsed);
                 }
                 this.reader_metrics = staged.metrics;
+                // 页面尺寸换了：条目尺寸缓存必须失效（键里只有页数，不含高度）。
+                this.reader_item_sizes = None;
                 this.reader_metrics_material = Some(material_id.clone());
                 this.reader_pages = staged.ready;
                 this.reader_pages_material = Some(material_id.clone());
