@@ -322,7 +322,7 @@ fn toolbar(
 ///
 /// 固定高度是大纲能虚拟化的前提：条目多的时候（带章节树的书动辄上千条），
 ///「每帧为每条建一个元素」会吃掉整整 3ms —— 那是掉帧的直接来源。
-const OUTLINE_ROW_H: f32 = 22.0;
+const OUTLINE_ROW_H: f32 = 24.0;
 
 fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
@@ -445,9 +445,14 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                         }),
                                                 )
                                                 .child(
+                                                    // 固定行高下，换行会溢到下一行上——看起来就是文字重影。
+                                                    // 所以章节名单行截断，完整标题在悬停提示里。
                                                     div()
                                                         .flex_1()
                                                         .min_w(px(0.))
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
                                                         .pl(px(row.indent))
                                                         .child(row.title.clone()),
                                                 )
@@ -472,7 +477,8 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                     .collect::<Vec<_>>()
                             },
                         )
-                        .w_full(),
+                        .w_full()
+                        .h_full(),
                     )
                 }),
         )
