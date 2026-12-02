@@ -326,6 +326,23 @@ const OUTLINE_ROW_H: f32 = 24.0;
 
 fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
+    // 排查「大纲滚不动」：只报几何，不改行为。`PKOS_FRAME_TRACE=1` 时每 60 帧一行。
+    if std::env::var_os("PKOS_FRAME_TRACE").is_some() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        if N.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
+            let bounds = view.outline_scroll.bounds();
+            let max = view.outline_scroll.max_offset();
+            let off = view.outline_scroll.offset();
+            eprintln!(
+                "[outline] bounds={}x{} offset={:?} max_offset={:?}",
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+                (off.x.as_f32(), off.y.as_f32()),
+                (max.x.as_f32(), max.y.as_f32()),
+            );
+        }
+    }
     let current_page = view.page_index + 1;
     // 行数据一帧只算一次；虚拟列表只建视口里的那几行。
     let rows: std::rc::Rc<Vec<OutlineRow>> = std::rc::Rc::new(outline_rows(view));
@@ -477,6 +494,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                     .collect::<Vec<_>>()
                             },
                         )
+                        .track_scroll(&view.outline_scroll)
                         .w_full()
                         .h_full(),
                     )

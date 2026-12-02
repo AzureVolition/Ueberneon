@@ -934,6 +934,8 @@ pub struct WorkspaceView {
     requested_page: Option<u32>,
     /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
     reader_scroll: gpui_kit::component::VirtualListScrollHandle,
+    /// 大纲那份滚动句柄。自己持有一份，才能读 `bounds` / `max_offset` 判断「到底能不能滚」。
+    outline_scroll: gpui_kit::component::VirtualListScrollHandle,
     /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
     reader_width_pending: bool,
     /// 用过的页位图句柄（page → Arc<Image>），按页号保留最近一批。
@@ -1383,6 +1385,7 @@ impl WorkspaceView {
             pending_zoom_anchor: None,
             requested_page: None,
             reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            outline_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
             reader_width_pending: false,
             reader_page_images: std::collections::HashMap::new(),
             reader_item_sizes: None,
