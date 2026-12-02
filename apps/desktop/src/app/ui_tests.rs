@@ -249,6 +249,107 @@ fn layout_pass_does_not_reset_the_reader() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 跳转落地要把**目标页**落库，不能写跳转前的位置。
+///
+/// 旧行为：`jump_to_page` 末尾直接 `record_progress`，而那时滚动偏移还是旧的，
+/// `reader_top_anchor()` 读到的是跳转前的页——于是「点目录跳过去，重启回到旧页」。
+#[test]
+fn jumping_persists_the_target_page() {
+    let (mut cx, handle, dir) = ui("jump-progress");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let (id, target) = handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.current_material = Some(0);
+            let target = 3u32;
+            view.jump_to_page(target, cx);
+            (id, target)
+        })
+        .unwrap();
+    // 等加载与滚动落位。
+    for _ in 0..6 {
+        cx.run_until_parked();
+    }
+
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            let saved = view.material.progress(&id).unwrap();
+            assert_eq!(
+                saved.map(|p| p.page_index),
+                Some(target),
+                "跳转落地后库里的进度应该是目标页"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 开/关大纲（阅读区宽度变化）不能把正在看的页弄丢。
+///
+/// 这是用户报的那一手动作本身：虚拟列表会因宽度变化全量重算，旧代码借那个时机
+/// 拿 `measure_item` 的假范围改写状态，页就全灰了。
+#[test]
+fn toggling_the_outline_keeps_the_page() {
+    let (mut cx, handle, dir) = ui("outline-toggle");
+    let pdf = PathBuf::from(OUTLINE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = 1.5;
+            view.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id.clone());
+            view.reader_pages = (1..=3).map(fake_page).collect();
+            view.page_index = 2;
+            view.reader_scroll
+                .scroll_to_item(2, gpui::ScrollStrategy::Top);
+        })
+        .unwrap();
+    for _ in 0..3 {
+        paint(handle, &mut cx);
+    }
+
+    // 反复开/关大纲：每次都是一次宽度变化 + 重新布局。
+    for round in 0..3 {
+        handle
+            .update(&mut cx, |view, _window, cx| {
+                view.reader_outline = round % 2 == 0;
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _window, _cx| {
+                let loaded: Vec<u32> = view.reader_pages.iter().map(|p| p.index).collect();
+                assert_eq!(
+                    loaded,
+                    vec![1, 2, 3],
+                    "第 {round} 次开/关大纲把已加载的页换掉了"
+                );
+                assert_eq!(view.page_index, 2, "第 {round} 次开/关大纲把页码改了");
+            })
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn folder_row_fixture(
     id: &str,
     parent: Option<&str>,

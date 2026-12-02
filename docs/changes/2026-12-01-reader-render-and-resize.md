@@ -194,6 +194,33 @@ cargo test  -p ueberneon-desktop
 test result: FAILED. 0 passed; 1 failed
 ```
 
+## S3 结果（2026-12-01）：跳转落地才落进度
+
+S2 之后 `S3` 的三项里有一项被结构性解决了，范围随之收缩（已回写）：
+
+| 原计划 | 结果 |
+|---|---|
+| 宽度护栏（宽度变化当帧不重算，稳定后重跳原页） | **不需要了**：可视范围现在只由「滚动偏移 + 视口高」决定，宽度根本不进这个公式。改成一条行为测试 `toggling_the_outline_keeps_the_page`（反复开/关大纲三次，断言页与页码不变） |
+| `reader_width_pending` 可重置 | 做了：量到真实宽度就清标志（`view.rs:107-109`）。否则窗口改小、面板折叠那一帧量到 0，标志位永久置真，再也不会补一次重绘 |
+| 进度写入窗口锁 | 换成**更根本**的一条：跳转在飞时不写进度，落地时按**目标页**写（`jump_to_page` 去掉 `record_progress`；完成分支加 `record_progress_at(target, 0.0)`）。拆出 `record_progress_at(page, fraction)`：页码从哪来由调用点决定 |
+
+为什么原计划那条「窗口锁」要被替换：实现时发现真问题不是「写得太早」，而是**写的是错的页**——
+`jump_to_page` 末尾直接 `record_progress`，那时滚动偏移还是跳转前的位置，`reader_top_anchor()`
+把旧页写进库，而落地后没有任何人再写目标页（`scroll_to_item` 不发滚动事件，700ms 防抖不触发）。
+症状是「点目录跳过去，重启回到跳转前那页」。
+
+**测试**：
+
+| 测试 | 今天 |
+|---|---|
+| `jumping_persists_the_target_page` | 反向验证过：删掉落地写 → 红（库里仍是跳转前的页） |
+| `toggling_the_outline_keeps_the_page` | 绿（S2 的行为回归，用户报的那一手动作） |
+| 全包 | `cargo test -p ueberneon-desktop` → **210 passed / 0 failed / 1 ignored** |
+
+诚实记一笔：`jumping_persists_the_target_page` 锁的是**落地写**；「跳转在飞时不要写旧页」
+这一半由既有测试 `a_jump_in_flight_does_not_persist_the_old_page` 在标签层守着
+（旧写法若加回去，落地写会把库里的值覆盖成目标页，净效果不可见——所以那条无法在库层断言）。
+
 ## 未决 / 待用户确认
 
 - 本文件（S0）提交后**停下等确认**，确认了才开始 S1。

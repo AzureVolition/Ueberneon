@@ -51,7 +51,9 @@ impl WorkspaceView {
         let lo = target.saturating_sub(1);
         let hi = (target + 1).min(pages_total - 1);
         self.load_page_range(lo, hi, true, Some(target), cx);
-        self.record_progress(cx);
+        // 这里**不**写进度：此刻滚动偏移还是跳转前的位置，`reader_top_anchor()` 会把
+        // 旧页写进库（而且会冲掉标签的页码哨兵）。目标页由完成分支落——
+        // 那里 `scroll_to_item` 刚落地，写的才是用户看到的那页。
     }
 
     pub(in crate::app) fn load_current_page(&mut self, cx: &mut Context<Self>) {
@@ -312,6 +314,8 @@ impl WorkspaceView {
                     (Some(target), _) => {
                         this.reader_scroll
                             .scroll_to_item(target as usize, ScrollStrategy::Top);
+                        // 跳转落地即落进度：偏移此刻还没被列表夹好，不能靠 anchor 读。
+                        this.record_progress_at(target, 0.0, cx);
                     }
                     (None, Some((page, fraction))) => {
                         let offset = reader_offset_for(
@@ -432,13 +436,33 @@ impl WorkspaceView {
         let Some(ix) = self.current_material else {
             return;
         };
-        let Some(id) = self.materials.get(ix).map(|m| m.material.id.clone()) else {
+        if self.materials.get(ix).is_none() {
             return;
-        };
+        }
         let (anchor_page, fraction) = if self.reader_metrics.is_empty() {
             (self.page_index, 0.0)
         } else {
             self.reader_top_anchor()
+        };
+        self.record_progress_at(anchor_page, fraction, cx);
+    }
+
+    /// 按**给定的**页码落进度。
+    ///
+    /// 两个调用者：`record_progress`（从滚动偏移读，滚动静止后）与跳转完成分支
+    /// （偏移还没夹好，只能用目标页）。分开是因为「页码从哪来」必须由调用点决定——
+    /// 拼成一个入口，跳转就会把跳转前的位置写进库。
+    pub(in crate::app) fn record_progress_at(
+        &mut self,
+        anchor_page: u32,
+        fraction: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.current_material else {
+            return;
+        };
+        let Some(id) = self.materials.get(ix).map(|m| m.material.id.clone()) else {
+            return;
         };
         let scale = self.reader_zoom;
         if self.progress_last.get(&id).copied() == Some((anchor_page, fraction, scale)) {

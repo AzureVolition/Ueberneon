@@ -103,7 +103,11 @@ impl WorkspaceView {
         // 阅读区宽度要等第一帧布局完成才知道；先用一个合理回退值，
         // 量到真实宽度后重绘一次。VirtualList 的 item 宽度必须提前给定。
         let measured = self.reader_scroll.bounds().size.width;
-        if measured <= px(10.) && !self.reader_width_pending {
+        // 量到真实宽度就把「还没量到」的标志清掉：窗口改小再改大、或面板折叠再展开时，
+        // 中间会有帧量到 0，标志位一旦永久置真就再也不会补一次重绘了。
+        if measured > px(10.) {
+            self.reader_width_pending = false;
+        } else if !self.reader_width_pending {
             self.reader_width_pending = true;
             cx.spawn(async move |this, cx| {
                 cx.background_spawn(async {}).await;
