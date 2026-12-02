@@ -459,12 +459,16 @@ impl Pdfium {
         }
     }
 
-    fn render_page_png(
+    /// 光栅化一页到裸像素缓冲（PDFium 的 BGRx 布局：4 字节/像素，byte order 蓝绿红 + 未用字节）。
+    ///
+    /// 两条出图路径（PNG / BGRA）共用它：`render_page_png` 只是在这里多走一步
+    /// BGRx→RGB 与 PNG 编码，像素本身必须同源，否则「省时间」会悄悄把画面改掉。
+    fn rasterize(
         &self,
         doc: FPDF_DOCUMENT,
         page_index: u32,
         scale: f32,
-    ) -> Result<Vec<u8>, PdfiumError> {
+    ) -> Result<(u32, u32, Vec<u8>), PdfiumError> {
         // `max(…).min(…)` rather than `clamp`: `f32::clamp` returns NaN for a
         // NaN input, and a NaN scale would propagate into the bitmap dimensions.
         #[allow(clippy::manual_clamp)]
@@ -481,7 +485,10 @@ impl Pdfium {
                 )));
             }
 
-            // PDFium 不会主动清空背景,先填白色,否则透明背景会变成黑底
+            // PDFium 不会主动清空背景,先填白色,否则透明背景会变成黑底。
+            // 顺带把 alpha 字节定成 255：BGRx 的第 4 字节 PDFium 从不写
+            // (`FPDFBitmap_BGRx`: "4 bytes per pixel, byte order: blue, green, red, unused"),
+            // 而 PNG 路径解出来的 alpha 恒为 255——两条路径要逐字节一致就得靠这个预填。
             let mut buffer = vec![255u8; (width as usize) * (height as usize) * 4];
             let bitmap = (self.bindings.bitmap_create_ex)(
                 width,
@@ -503,14 +510,23 @@ impl Pdfium {
             );
             (self.bindings.bitmap_destroy)(bitmap);
             (self.bindings.close_page)(page);
-
-            // BGRx → RGB(去掉未用的 X 通道,PNG 更小、编码更快)
-            let mut rgb = Vec::with_capacity(buffer.len() / 4 * 3);
-            for px in buffer.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-            }
-            encode_png(width as u32, height as u32, rgb)
+            Ok((width as u32, height as u32, buffer))
         }
+    }
+
+    fn render_page_png(
+        &self,
+        doc: FPDF_DOCUMENT,
+        page_index: u32,
+        scale: f32,
+    ) -> Result<Vec<u8>, PdfiumError> {
+        let (width, height, bgra) = self.rasterize(doc, page_index, scale)?;
+        // BGRx → RGB(去掉未用的 X 通道,PNG 更小、编码更快)
+        let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+        for px in bgra.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        encode_png(width, height, rgb)
     }
 
     fn close_document(&self, doc: FPDF_DOCUMENT) {
@@ -634,6 +650,27 @@ impl PdfDocument {
         with_pdfium(|pdf| pdf.render_page_png(self.handle, page_index, scale))
     }
 
+    /// 以 scale(像素/点,1.0 = 72dpi)渲染第 page_index 页为裸 **BGRA** 像素。
+    ///
+    /// 与 [`Self::render_page_png`] 同一段光栅化，只省掉 BGRx→RGB 与 PNG 编码
+    /// （每页 11–27ms）。返回 `(宽, 高, 像素)`，像素布局是 4 字节/像素、
+    /// byte order 蓝绿红 + alpha 恒 255——正好是 GPUI `RenderImage` 内部要的布局，
+    /// 所以交图不用再换通道。
+    #[allow(clippy::type_complexity)]
+    pub fn render_page_bgra(
+        &self,
+        page_index: u32,
+        scale: f32,
+    ) -> Result<(u32, u32, Vec<u8>), PdfiumError> {
+        if page_index >= self.page_count {
+            return Err(PdfiumError::Render(format!(
+                "page {page_index} out of range (count={})",
+                self.page_count
+            )));
+        }
+        with_pdfium(|pdf| pdf.rasterize(self.handle, page_index, scale))
+    }
+
     /// 第 page_index 页(0-based)的尺寸(点)。
     pub fn page_size(&self, page_index: u32) -> Result<(f32, f32), PdfiumError> {
         if page_index >= self.page_count {
@@ -741,4 +778,78 @@ fn encode_png(width: u32, height: u32, rgb: Vec<u8>) -> Result<Vec<u8>, PdfiumEr
         .write_with_encoder(encoder)
         .map_err(|e| PdfiumError::Render(format!("PNG 编码失败:{e}")))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures")).join(name)
+    }
+
+    /// 裸 BGRA 与 PNG 必须逐字节同像素。
+    ///
+    /// 这条守的是「省时间但不能画错」：省掉的正是 BGRx→RGB 那一步，
+    /// 一旦换通道的顺序写反（红蓝互换），肉眼在小图上不明显，测试要立刻红。
+    /// 同时钉住 alpha 恒 255——PDFium 的 BGRx 不写第 4 字节，靠缓冲区预填白色到位。
+    #[test]
+    fn bgra_matches_png_pixels() {
+        // 必须用**有颜色**的样张：白底黑字上红绿蓝恒相等，把通道顺序写反也全绿，
+        // 这条断言就成了恒真。样张由 `tests/fixtures/make_color_pdf.py` 生成。
+        let doc = open(&fixture("sample-color.pdf")).expect("打开样张");
+        assert!(doc.page_count() >= 1);
+
+        for scale in [1.0f32, 1.5] {
+            let (width, height, bgra) = doc.render_page_bgra(0, scale).expect("渲染 BGRA");
+            let png = doc.render_page_png(0, scale).expect("渲染 PNG");
+            let rgb = image::load_from_memory(&png).expect("解 PNG").to_rgb8();
+
+            assert_eq!(
+                (rgb.width(), rgb.height()),
+                (width, height),
+                "两条路径的尺寸必须一致（scale={scale}）"
+            );
+            assert_eq!(bgra.len(), width as usize * height as usize * 4);
+
+            // 样张自带的「牙齿」：纯红/纯绿/纯蓝各至少出现一个像素。
+            // 少了它，通道顺序的错误在这条测试里看不出来。
+            for (name, want) in [
+                ("纯红 r=255,b=0", [255u8, 0, 0]),
+                ("纯绿 g=255", [0, 255, 0]),
+                ("纯蓝 b=255,r=0", [0, 0, 255]),
+            ] {
+                assert!(
+                    rgb.pixels().any(|p| p.0 == want),
+                    "样张里没有{name}像素：这条断言对通道互换不敏感（scale={scale}）"
+                );
+            }
+
+            let mut bad = 0usize;
+            let mut first: Option<(usize, [u8; 4], [u8; 3])> = None;
+            for (i, px) in bgra.as_chunks::<4>().0.iter().enumerate() {
+                let got = [px[0], px[1], px[2], px[3]];
+                let (x, y) = (i as u32 % width, i as u32 / width);
+                let want = rgb.get_pixel(x, y).0;
+                // BGRA 的蓝绿红 == RGB 的红绿蓝反过来；alpha 恒 255。
+                if got[0] != want[2] || got[1] != want[1] || got[2] != want[0] || got[3] != 255 {
+                    bad += 1;
+                    if first.is_none() {
+                        first = Some((i, got, want));
+                    }
+                }
+            }
+            assert_eq!(
+                bad, 0,
+                "scale={scale}：{bad} 个像素与 PNG 不一致，首个差异 {first:?}"
+            );
+        }
+    }
+
+    /// 越界页两条路径都要报错，不能静默返回空位图。
+    #[test]
+    fn bgra_rejects_out_of_range_page() {
+        let doc = open(&fixture("sample-cjk.pdf")).expect("打开样张");
+        assert!(doc.render_page_bgra(doc.page_count(), 1.0).is_err());
+    }
 }
