@@ -320,3 +320,16 @@ mod tests {
         }
     }
 }
+
+/// 单行省略的文字盒：不换行，超宽以 `…` 收尾。
+///
+/// 页签标题、材料库卡片标题、大纲条目都长这样。别各写一遍——"同一条 UI 写两份、
+/// 修一份漏一份"已经出过一次事（阅读窗口的页签漏了限宽）。
+pub(crate) fn ellipsis_line() -> gpui_kit::Div {
+    use gpui_kit::*;
+    div()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+}

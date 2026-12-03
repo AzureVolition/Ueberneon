@@ -476,12 +476,8 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                 .child(
                                                     // 固定行高下，换行会溢到下一行上——看起来就是文字重影。
                                                     // 所以章节名单行截断，完整标题在悬停提示里。
-                                                    div()
+                                                    crate::app::theme::ellipsis_line()
                                                         .flex_1()
-                                                        .min_w(px(0.))
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .text_ellipsis()
                                                         .pl(px(row.indent))
                                                         .child(row.title.clone()),
                                                 )

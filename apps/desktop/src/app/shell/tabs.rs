@@ -15,6 +15,27 @@ use crate::app::theme::DesignTokens as _;
 /// 完整标题挂在鼠标悬停上（`text_sm` 下约 12 个汉字）。
 pub(crate) const TAB_TITLE_MAX_W: f32 = 180.;
 
+/// 共用页签栏在两个窗口里的**唯一**差异。其余部分必须一模一样——
+/// "同一条 UI 写两份、修一份漏一份"已经出过一次事（阅读窗口漏了限宽）。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TabStripMode {
+    /// 菜单里显示"拖到正文区域可拆分为新窗口"（只有主窗口的正文区是拆窗落点）。
+    pub tear_off: bool,
+    /// 页签可拖动重排（阅读窗口还是只点选，别顺手多给它一个能力）。
+    pub drag: bool,
+}
+
+impl TabStripMode {
+    pub(super) const MAIN: Self = Self {
+        tear_off: true,
+        drag: true,
+    };
+    pub(super) const READER: Self = Self {
+        tear_off: false,
+        drag: false,
+    };
+}
+
 struct TabDragPreview(String);
 
 impl Render for TabDragPreview {
@@ -38,6 +59,7 @@ impl Render for TabDragPreview {
 /// [`tab_menu_overlay`] 的 `tear_off`：主窗口的正文区是拆窗落点，阅读窗口不是。
 pub(super) fn workspace_tabs(
     view: &WorkspaceView,
+    mode: TabStripMode,
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
@@ -64,11 +86,9 @@ pub(super) fn workspace_tabs(
                 .overflow_x_scroll()
                 // 开/切标签后把它滚进可视区，见 `WorkspaceView::reveal_tab`。
                 .track_scroll(&view.tab_scroll)
-                .children(
-                    view.tabs.iter().enumerate().map(|(ix, tab)| {
-                        tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), cx)
-                    }),
-                ),
+                .children(view.tabs.iter().enumerate().map(|(ix, tab)| {
+                    tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), mode, cx)
+                })),
         )
         .child(
             h_flex().flex_none().h_full().items_center().px_1().child(
@@ -97,7 +117,7 @@ pub(super) fn workspace_tabs(
 /// 挂在这一层而不是标签行里：菜单浮在标签之上，且不参与标签行的布局。
 pub(super) fn tab_menu_overlay(
     view: &WorkspaceView,
-    tear_off: bool,
+    mode: TabStripMode,
     window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
@@ -142,7 +162,7 @@ pub(super) fn tab_menu_overlay(
                         this.close_all_tabs(window, cx);
                     }),
                 ))
-                .when(tear_off, |this| {
+                .when(mode.tear_off, |this| {
                     this.child(
                         div()
                             .px_1p5()
@@ -159,13 +179,9 @@ pub(super) fn tab_menu_overlay(
 
 /// 标题文字的显示盒：超过上限就截断；完整内容由调用方挂 tooltip。
 fn tab_title(title: String) -> impl IntoElement {
-    div()
+    crate::app::theme::ellipsis_line()
         .flex_none()
         .max_w(px(TAB_TITLE_MAX_W))
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
         .child(title)
 }
 
@@ -174,6 +190,7 @@ fn tab_item(
     ix: usize,
     title: String,
     pinned: bool,
+    mode: TabStripMode,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -213,10 +230,12 @@ fn tab_item(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(ix, window, cx);
                 }))
-                .on_drag(TabDrag(ix), move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    let label = drag_label.clone();
-                    cx.new(|_| TabDragPreview(label))
+                .when(mode.drag, |this| {
+                    this.on_drag(TabDrag(ix), move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        let label = drag_label.clone();
+                        cx.new(|_| TabDragPreview(label))
+                    })
                 })
                 .child(tab_title(title)),
         )

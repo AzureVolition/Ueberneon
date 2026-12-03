@@ -20,7 +20,11 @@ use super::super::{TabKind, WorkspaceView};
 fn material_tabs(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let mut strip = v_flex().w_full().flex_none();
-    strip = strip.child(super::tabs::workspace_tabs(view, cx));
+    strip = strip.child(super::tabs::workspace_tabs(
+        view,
+        super::tabs::TabStripMode::READER,
+        cx,
+    ));
     // 页签全关之后主窗口那条只剩 `⋯`：这个窗口要告诉用户去哪儿开材料。
     if view
         .tabs
@@ -66,7 +70,12 @@ pub(crate) fn render(
         .child(super::super::pages::materials::render_reader(view, cx))
         // `⋯` 的菜单挂在这一层：页签栏用的是主窗口那一条，浮层也得有人画。
         // 阅读窗口没有拆窗落点，所以那句"拖到正文区域"的提示隐去。
-        .child(super::tabs::tab_menu_overlay(view, false, window, cx));
+        .child(super::tabs::tab_menu_overlay(
+            view,
+            super::tabs::TabStripMode::READER,
+            window,
+            cx,
+        ));
     if let Some(at) = menu_at {
         let origin = menu_origin(at, window.viewport_size());
         root = root

@@ -6636,8 +6636,7 @@ fn the_reader_tab_title_stops_at_the_width_cap() {
 /// 两三行，网格高度跟着抖。去掉 `overflow_hidden` / `text_ellipsis` 这条会红。
 #[test]
 fn a_library_card_title_stays_inside_the_card() {
-    /// 卡片宽，与 `library_grid` 里的 `card_w` 同源；改一处就要改另一处。
-    const CARD_W: f32 = 104.0;
+    use crate::app::library::LIBRARY_CARD_W as CARD_W;
 
     let (mut cx, handle, dir) = ui("library-card-title");
     let pdf = PathBuf::from(SAMPLE_PDF);
@@ -6721,9 +6720,79 @@ fn the_reader_window_has_no_import_button() {
         visual.debug_bounds("reader-toolbar-outline").is_some(),
         "工具栏本身要在（正向对照）"
     );
+    // 阅读窗口的工具栏**不包含**导入按钮：这条由下面的源码级断言守。
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 阅读窗口的工具栏里不该再有导入按钮。
+///
+/// **为什么读源码**：这是"某个按钮不该存在"的断言。`debug_bounds` 只认
+/// `debug_selector`，而被删掉的按钮 id 是 `material-import`、从来没挂过 selector——
+/// 拿它做断言恒为 `None`，按原形状把按钮加回去照样绿（这条踩过一次）。
+/// 读源码这一步不管换成哪种写法把它加回来都会红。
+///
+/// 它守的是"删干净了"这个事实；"主窗口的导入入口还在"由
+/// `the_reader_window_has_no_import_button` 守。
+#[test]
+fn the_reader_toolbar_source_has_no_import_button() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app/pages/materials.rs");
+    let src = std::fs::read_to_string(path).expect("读 pages/materials.rs");
     assert!(
-        visual.debug_bounds("reader-toolbar-import").is_none(),
-        "阅读窗口不该有导入按钮"
+        !src.contains("material-import"),
+        "阅读窗口的工具栏里不该再有导入按钮（`material-import`）"
     );
+}
+
+/// 阅读窗口点「关闭全部」之后不该冒出一个关不掉的「概览」页签。
+///
+/// 两个窗口共用同一条页签栏，`⋯` 菜单里的「关闭全部」在两个窗口都能点；
+/// `close_all_tabs` 原来无条件补一个固定的「概览」。在阅读窗口里那一页既关不掉
+/// （`pinned`），点了也不换正文（`apply_tab(Overview)` 不动 `current_material`）——
+/// 页签条写着「概览」、正文却还是原书。副窗口不该有这一页。
+#[test]
+fn closing_every_reader_tab_leaves_no_overview_tab() {
+    let (mut cx, handle, dir) = ui("reader-close-all");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let reader = handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.open_in_reader_window(&id, None, cx);
+            view.reader_window.expect("阅读窗口要开起来")
+        })
+        .unwrap();
+
+    reader
+        .update(&mut cx, |view, _window, cx| {
+            assert_eq!(view.tabs.len(), 1, "先有一个材料页签");
+            view.close_all_tabs(_window, cx);
+            assert!(
+                view.tabs.is_empty(),
+                "副窗口关空之后不该补「概览」，实得 {:?}",
+                view.tabs
+                    .iter()
+                    .map(|t| t.title.clone())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(view.chrome, ViewChrome::Reader, "还在阅读窗口里");
+        })
+        .unwrap();
+
+    // 主窗口那边「关闭全部」仍然保留概览（行为不变）。
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.close_all_tabs(window, cx);
+            assert!(
+                view.tabs
+                    .iter()
+                    .any(|t| matches!(t.kind, TabKind::Overview)),
+                "主窗口关空之后要留「概览」"
+            );
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

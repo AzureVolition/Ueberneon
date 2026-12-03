@@ -108,7 +108,7 @@
 
 | # | commit | 内容 | 验证 |
 |---|---|---|---|
-| 1 | `refactor(desktop): 页签栏加一个"有没有拆分窗口落点"的参数` | `tabs.rs`：`workspace_tabs` / `tab_menu_overlay` 收 `tear_off: bool`；主窗口传 `true`，行为不变 | 既有标签栏 4 条测试断言不动且全绿 |
+| 1 | `refactor(desktop): 页签栏收一个 `TabStripMode`（两个窗口的唯一差异）` | `tabs.rs`：`TabStripMode { tear_off, drag }`，`workspace_tabs` / `tab_menu_overlay` 都收它；主窗口 `MAIN`，行为不变 | 既有标签栏 4 条测试断言不动且全绿 |
 | 2 | `fix(desktop): 阅读窗口改用主窗口那条页签栏` | `reader.rs` 删 `material_tabs`、用共用条 + 补 `⋯` 浮层 + 空状态提示 | 新测试：阅读窗口里长书名的标题宽停在上限 |
 | 3 | `fix(desktop): 材料库卡片标题单行省略 + 悬停看全名` | `library.rs` 卡片标题 | 新测试：卡片标题宽 ≤ 卡片宽 |
 | 4 | `fix(desktop): 阅读窗口去掉导入按钮` | `pages/materials.rs` 删那一个按钮 | 新测试：阅读窗口工具栏里没有导入；主窗口材料页仍有 `library-open-import` |
@@ -121,10 +121,11 @@
 - `apps/desktop/src/app/library.rs`：卡片标题。
 - `apps/desktop/src/app/pages/materials.rs`：删阅读工具栏的导入按钮。
 - `apps/desktop/src/app/ui_tests.rs`：三条新测试。
-- 文档：本文件的进度与收尾；`docs/capabilities.md` 的「标签栏」行（`:130`，现在 `可用`）
-  **先不动**。理由：那一行的 `可用` 是 2026-11-25 用户在主窗口上点出来的留痕；本次给阅读窗口
-  补的是同一能力的另一半，证据与留痕要一起加。等你验完之后，我在同一个 docs commit 里
-  补证据（`the_reader_tab_title_stops_at_the_width_cap`）＋你的留痕。
+- 文档：本文件的进度与收尾；`docs/capabilities.md` 的「标签栏」行（`:130`）——范围现在覆盖
+  阅读窗口了，所以**状态退回 `半通`**（旧的 2026-11-25 留痕只验过主窗口），证据补上
+  `the_reader_tab_title_stops_at_the_width_cap` 与 `shell/reader.rs::material_tabs`；
+  `capabilities-spec.md` §5 加一条「页签栏只有一条实现」；材料库卡片标题的证据登记在
+  同一行的 `a_library_card_title_stays_inside_the_card`。
 
 **数据/迁移**：无。
 
@@ -162,7 +163,7 @@ scripts/dev-desktop.sh
 
 | 风险 | 应对 |
 |---|---|
-| `tab_title` 改签名波及主窗口（拖拽浮标 `TabDragPreview` 也用 `tab_drag_preview`） | 第一步只改签名、行为不变；既有两条测试断言不动，红了就说明行为变了 |
+| `tab_title` 改签名波及主窗口（拖拽浮标 `TabDragPreview` 也调它） | 第一步只改签名、行为不变；既有两条测试断言不动，红了就说明行为变了 |
 | 阅读窗口换成共用页签栏后外观变了（背景/间距/激活样式与主窗口一致） | 这是"按主窗口的策略来"的直接后果，记进文档；不满意就只共用标题盒、保留原样式（一步之差） |
 | 阅读窗口的 `⋯` 菜单没画 | 第二/三步：`reader.rs::render` 必须同时加 `tab_menu_overlay`，否则点 `⋯` 无反应 |
 | 卡片标题加 `nowrap` 后长词（无空格中文）仍撑破 | `text_ellipsis` + `overflow_hidden` 已在同一级；测试直接量宽度 |
@@ -227,3 +228,43 @@ cargo check -p ueberneon                                 # 旧代码不回归
 2. **需要用户验**：长书名在阅读窗口里的截断与悬停；材料库卡片标题单行；阅读窗口没有导入。
    验完我才把 `capabilities.md` 的「标签栏」从 `半通` 转回 `可用`（那一行的范围现在覆盖了
    阅读窗口，按规矩要有新的亲手留痕）。
+
+## 13. 评审后修正（双轴，2026-12-03）
+
+报告：`docs/reviews/2026-12-03-reader-tabs-and-import.md`。两个轴都报了"防导入回来的断言
+是空转"，Spec 轴还报了一个**真 bug**。
+
+1. **P1 阅读窗口点「关闭全部」冒出关不掉的「概览」**（Spec）：`close_all_tabs` /
+   `close_tab_at` 在页签清空时无条件补一个固定的「概览」；两个窗口共用页签栏之后，
+   阅读窗口也能点「关闭全部」——于是页签条写着「概览」（`pinned`，没有 ×），
+   `apply_tab(Overview)` 又不动 `current_material`，正文还是原书。
+   修：副窗口（`is_secondary_window`）不补概览；补
+   `closing_every_reader_tab_leaves_no_overview_tab`（变异验过：把守卫去掉 → 红，
+   实得 `["概览"]`）。
+2. **P1 "没有导入"的断言是空转**（两轴都报）：`debug_bounds` 只认 `debug_selector`，
+   而被删按钮的 id 是 `material-import`、从来没挂过 selector → 断言恒 `None`，
+   按**原形状**把按钮加回去照样绿（我上一次变异时顺手加了 selector，那不是 bug 形状）。
+   修：改用源码级断言 `the_reader_toolbar_source_has_no_import_button`（读
+   `pages/materials.rs`，断言 `material-import` 不再出现）。变异验过：原样加回去 → 红。
+3. **P2 阅读窗口白拿到拖拽**（Spec）：共用件把 `on_drag/on_drop` 一起带过来了，而 §2 说
+   不给阅读窗口加新能力。修：`TabStripMode { tear_off, drag }` 两个字段分别管
+   "菜单里的拆窗提示"与"页签可拖动重排"，阅读窗口 `READER { false, false }`。
+   （同时把 `mod.rs` 里那个裸 `true` 换成了具名模式。）
+4. **P2 smell：省略配方又被抄了一份**（Standards）：`tabs.rs::tab_title`、`library.rs` 卡片标题、
+   大纲条目三处各写一遍 `min_w_0 + overflow_hidden + nowrap + text_ellipsis`。
+   修：抽 `theme::ellipsis_line()`，三处共用。卡片宽也导出成
+   `library::LIBRARY_CARD_W`，测试不再手抄 104。
+5. **P2 文档三处对不上**：§5 写 `workspace_tabs` 收 `tear_off`（实际在 `tab_menu_overlay`）、
+   §6 说 capabilities 那行"先不动"（实际已退 `半通`）、§8 把拖拽浮标写成 `tab_drag_preview`
+   （实际是 `TabDragPreview`）。已逐条改。
+
+### 复验（评审后）
+
+```
+cargo fmt -p ueberneon-desktop --check    # 干净
+cargo test -p ueberneon-desktop          # 264 passed, 2 ignored
+cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
+```
+
+三次变异实际跑过：原样加回导入按钮 → 源码断言红；去掉 `is_secondary_window` 守卫 →
+阅读窗口"关闭全部"红（实得 `["概览"]`）；去掉卡片标题的 `nowrap/ellipsis` → 标题高 58.5px 红。

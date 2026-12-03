@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// 材料库卡片的宽度。测试量标题是否被卡片兜住时也用它——别在测试里手抄一个 104。
+pub(in crate::app) const LIBRARY_CARD_W: f32 = 104.0;
+
 impl WorkspaceView {
     pub(in crate::app) fn reload_materials(&mut self, cx: &mut Context<Self>) {
         match self.material.list() {
@@ -280,7 +283,7 @@ impl WorkspaceView {
 
         for (ix, material_id, title, pages, blocks, cover, read_to) in cards {
             let selected = self.current_material == Some(ix);
-            let card_w = 104.0;
+            let card_w = LIBRARY_CARD_W;
             let cover_h = cover
                 .as_ref()
                 .map(|c| (card_w * c.height_for_width).clamp(104.0, 168.0))
@@ -328,14 +331,10 @@ impl WorkspaceView {
                     .child(
                         // 卡片宽固定（`card_w`）：标题单行省略，长书名不换行、不撑破卡片。
                         // 完整标题挂在悬停上——与页签标题同一种做法（`shell/tabs.rs::tab_title`）。
-                        div()
+                        crate::app::theme::ellipsis_line()
                             .id(("card-title", ix))
                             .debug_selector(move || format!("library-card-title-{ix}"))
                             .w_full()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
                             .text_xs()
                             .tooltip({
                                 let full = title.clone();

@@ -436,7 +436,9 @@ impl WorkspaceView {
             return;
         }
         self.tabs.retain(|t| t.kind.pinned());
-        if self.tabs.is_empty() {
+        // 副窗口（阅读窗口）没有「概览」这一页：补一个关不掉的概览页签，正文却还是原书
+        // （`apply_tab(Overview)` 不动 `current_material`），页签条与正文会互相矛盾。
+        if self.tabs.is_empty() && !self.is_secondary_window {
             self.tabs
                 .push(super::DocTab::new(super::TabKind::Overview, "概览"));
         }
@@ -1062,8 +1064,11 @@ impl WorkspaceView {
         let was_active = ix == self.active_tab;
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
-            self.tabs
-                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            // 同上：只有主窗口才补「概览」。
+            if !self.is_secondary_window {
+                self.tabs
+                    .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            }
             self.active_tab = 0;
         } else if was_active {
             self.active_tab = ix.min(self.tabs.len() - 1);
@@ -1222,7 +1227,12 @@ impl WorkspaceView {
                 self, window, cx,
             ))
             // 标签栏菜单同理：浮在最上层，才不会被标签行的横滚裁掉。
-            .child(tabs::tab_menu_overlay(self, true, window, cx))
+            .child(tabs::tab_menu_overlay(
+                self,
+                tabs::TabStripMode::MAIN,
+                window,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -1274,7 +1284,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        tabs::workspace_tabs(self, cx)
+        tabs::workspace_tabs(self, tabs::TabStripMode::MAIN, cx)
     }
 
     pub(super) fn agent_panel(&self, cx: &mut Context<Self>) -> AnyElement {
