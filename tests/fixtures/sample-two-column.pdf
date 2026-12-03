@@ -70,82 +70,82 @@ BT
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 66.00 580.00 Tm
+1 0 0 1 66.00 568.00 Tm
 (Beta starts after a double gap above it,) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 568.00 Tm
+1 0 0 1 54.00 556.00 Tm
 (which is the strongest geometric sign of a break) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 556.00 Tm
+1 0 0 1 54.00 544.00 Tm
 (and the detector should trust it over punctuation) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 544.00 Tm
+1 0 0 1 54.00 532.00 Tm
 (because a paragraph that ends with a formula or) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 532.00 Tm
+1 0 0 1 54.00 520.00 Tm
 (a list item routinely carries no full stop at all) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 520.00 Tm
+1 0 0 1 54.00 508.00 Tm
 (and a rule keyed on punctuation alone will chain) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 508.00 Tm
+1 0 0 1 54.00 496.00 Tm
 (several paragraphs into one very long selection) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 496.00 Tm
+1 0 0 1 54.00 484.00 Tm
 (which is exactly the failure this fixture locks.) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 66.00 484.00 Tm
+1 0 0 1 66.00 460.00 Tm
 (Gamma runs off the bottom of this column here) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 472.00 Tm
+1 0 0 1 54.00 448.00 Tm
 (and the walk must continue in the right column) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 460.00 Tm
+1 0 0 1 54.00 436.00 Tm
 (at the top, because reading order crosses columns) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 448.00 Tm
+1 0 0 1 54.00 424.00 Tm
 (and a column local walk would stop at the bottom) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 436.00 Tm
+1 0 0 1 54.00 412.00 Tm
 (of the left column and silently drop the rest of) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 424.00 Tm
+1 0 0 1 54.00 400.00 Tm
 (the paragraph, which is a different kind of bug) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 412.00 Tm
+1 0 0 1 54.00 388.00 Tm
 (and this paragraph is deliberately long enough to) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 54.00 400.00 Tm
+1 0 0 1 54.00 376.00 Tm
 (and its last line ends with no punctuation at) Tj
 ET
 BT
@@ -190,57 +190,57 @@ BT
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 328.00 604.00 Tm
+1 0 0 1 328.00 592.00 Tm
 (Epsilon is separated by a real leading gap again) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 592.00 Tm
+1 0 0 1 316.00 580.00 Tm
 (which even a fixed threshold can see clearly, so) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 580.00 Tm
+1 0 0 1 316.00 568.00 Tm
 (this one is the easy case for any heuristic that) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 568.00 Tm
+1 0 0 1 316.00 556.00 Tm
 (measures pitch against the median of the column) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 556.00 Tm
+1 0 0 1 316.00 544.00 Tm
 (and it exists so that a regression on the easy) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 544.00 Tm
+1 0 0 1 316.00 532.00 Tm
 (case shows up as a recall drop and not a mystery.) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 328.00 532.00 Tm
+1 0 0 1 328.00 508.00 Tm
 (Zeta closes the column and ends with a full stop.) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 520.00 Tm
+1 0 0 1 316.00 496.00 Tm
 (It is short on purpose, so that a paragraph end) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 508.00 Tm
+1 0 0 1 316.00 484.00 Tm
 (can also be recognised from the fill ratio when) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 496.00 Tm
+1 0 0 1 316.00 472.00 Tm
 (the pitch and the indent both look unremarkable) Tj
 ET
 BT
 /F1 10.0 Tf
-1 0 0 1 316.00 484.00 Tm
+1 0 0 1 316.00 460.00 Tm
 (to whoever is reading the geometry of this page.) Tj
 ET
 0.5 w 54 140 m 558 140 l S

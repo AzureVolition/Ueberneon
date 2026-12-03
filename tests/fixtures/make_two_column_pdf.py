@@ -134,7 +134,10 @@ def column_lines(
     y = start_y
     for index, (indented, lines) in enumerate(paras):
         if index > 0:
-            y -= PARA_GAP - LEAD  # 段距扣掉已经算过一次的行距
+            # 段距是"上一段末行 → 下一段首行"的距离（不是相对行距的增量）。
+            # 以前写成 `PARA_GAP - LEAD`，于是段距实际等于行距，样张里根本没有
+            # 段距可言——段落测试一直是靠"标题到正文"那道空档在过关。
+            y -= PARA_GAP
         for i, text in enumerate(lines):
             out.append(line(x0 + (INDENT if (i == 0 and indented) else 0.0), y, text))
             if i + 1 < len(lines):
