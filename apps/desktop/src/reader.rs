@@ -596,7 +596,7 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
     let mut out: Vec<(Pos, bool)> = Vec::new();
 
     for (col, column) in page.layout.columns.iter().enumerate() {
-        let stats = ColumnStats::of(page, column);
+        let stats = ColumnStats::of(&page.layout, column);
         for (row, line_index) in column.lines.iter().enumerate() {
             let Some(line) = page.layout.lines.get(*line_index) else {
                 continue;
@@ -611,7 +611,7 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
             for (n, word) in words.iter().enumerate() {
                 let last_on_line = n + 1 == words.len();
                 let break_after = is_sentence_end(&line.words[*word])
-                    || (last_on_line && stats.paragraph_ends_at(page, column, row));
+                    || (last_on_line && stats.paragraph_ends_at(&page.layout, column, row));
                 out.push((
                     Pos {
                         page: page.index,
@@ -642,33 +642,73 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
 struct ColumnStats {
     pitch_cut: f64,
     last_line_fill_cut: f64,
+    /// 段首缩进的判定下界（缩进单位的 0.5 倍）。
     indent_cut: f64,
+    /// 正文左缘（本栏行左缘的众数）。缩进、填充率都以它为基准。
+    body_left: f64,
+    /// 学到的缩进单位。缩进**远超**它的行不算段首——公式、定理正文、图注的
+    /// 缩进常常是段首缩进的三四倍（实测数学书里 42pt vs 12pt）。
+    indent_unit: f64,
 }
 
 impl ColumnStats {
-    fn of(page: &RenderedPage, column: &ueberneon_pdf::layout::Column) -> Self {
+    fn of(layout: &ueberneon_pdf::layout::Layout, column: &ueberneon_pdf::layout::Column) -> Self {
         // 行距：本栏相邻两行"顶到顶"的距离。
         let pitches: Vec<f64> = column
             .lines
             .windows(2)
-            .map(|w| page.layout.lines[w[1]].top - page.layout.lines[w[0]].top)
+            .map(|w| layout.lines[w[1]].top - layout.lines[w[0]].top)
             .filter(|p| *p > 0.0)
             .collect();
-        let median_pitch = median(&pitches);
-        // MAD（中位绝对偏差）：比标准差抗异常值，长公式/图的空行不会把它带偏。
-        let mad = median(
-            &pitches
+        // 段距：行距也是一维二分类问题——**行距**与**段距**两个量级。
+        // 用同一套 Otsu 判据（`bimodal_threshold`）：
+        //   * 有段距的书 → 两簇分得开，切点就是段界；
+        //   * 只有行距的书（LaTeX 论文、纯缩进排版）→ 单峰，**没有段距证据**。
+        //
+        // 以前用 `中位行距 + 3×MAD`：行距极整齐时 MAD≈0，阈值只比行距大零点几
+        // 个点，于是排版器的 0.5pt 抖动都被当成段距——实测 arXiv 一页切出 40 段。
+        let em_pitch = {
+            let fonts: Vec<f64> = column
+                .lines
                 .iter()
-                .map(|p| (p - median_pitch).abs())
-                .collect::<Vec<_>>(),
-        );
-        let pitch_cut = if median_pitch <= 0.0 {
-            0.0
-        } else if mad > 0.0 {
-            median_pitch + 3.0 * mad
-        } else {
-            // 行距完全一致（MAD=0）：留 10% 的余量，免得把舍入误差当段距。
-            median_pitch * 1.1
+                .map(|i| layout.lines[*i].font_size)
+                .filter(|f| *f > 4.0)
+                .collect();
+            if fonts.is_empty() {
+                let heights: Vec<f64> = column
+                    .lines
+                    .iter()
+                    .map(|i| layout.lines[*i].height())
+                    .collect();
+                (median(&heights) * 1.35).max(1.0)
+            } else {
+                median(&fonts)
+            }
+        };
+        // 段距的下界：**本栏行距中位数的 1.15 倍**。段距的定义就是"比行距明显大"，
+        // 比 1.15 更小的差别读者看不出来，只会是排版器的舍入抖动。
+        // 少了这条下界，数学书里"正文行距 11.9 / 上下标行距 2.8"这种天然多峰会
+        // 被 Otsu 切开，一页切出 40 段（实测 Dummit / Hatcher / arXiv 都是）。
+        let pitch_floor = median(&pitches) * 1.15;
+        let pitch_cut = ueberneon_pdf::layout::bimodal_threshold(&pitches, pitch_floor)
+            .unwrap_or(f64::INFINITY);
+        let _ = em_pitch;
+
+        // 正文左缘 = 本栏行左缘的**众数**（1pt 分箱），不是最小值。
+        //
+        // 最小值会被一两条外凸的行（列表项目符号、公式编号、悬挂缩进）拉走，
+        // 于是正常正文行全都"看起来缩进了 30pt"，缩进证据从此恒真——实测中文书
+        // 因此被切成 52 段（真实是每页几段）。
+        let body_left = {
+            let mut bins: std::collections::BTreeMap<i64, usize> =
+                std::collections::BTreeMap::new();
+            for i in &column.lines {
+                *bins
+                    .entry(layout.lines[*i].left().round() as i64)
+                    .or_insert(0) += 1;
+            }
+            let mode = bins.iter().max_by_key(|(_, n)| **n).map(|(x, _)| *x as f64);
+            mode.unwrap_or(column.left)
         };
 
         // 填充率：本栏各行"右缘 - 栏左缘"占栏宽的比例。
@@ -676,26 +716,66 @@ impl ColumnStats {
         let fills: Vec<f64> = column
             .lines
             .iter()
-            .map(|i| ((page.layout.lines[*i].right() - column.left) / width).clamp(0.0, 1.0))
+            .map(|i| ((layout.lines[*i].right() - body_left) / width).clamp(0.0, 1.0))
             .collect();
         let last_line_fill_cut = percentile(&fills, 0.25).unwrap_or(1.0);
 
-        // 缩进：本栏各行左缘相对栏左缘的正缩进，取中位数当"缩进单位"。
-        let indents: Vec<f64> = column
+        // 缩进单位：本栏"够得上缩进量级"的**正缩进**的中位数。
+        //
+        // 两道门槛缺一不可：
+        // * 只统计 ≥ 0.5 em 的缩进。字形盒边距会让行左缘有 0.5–1.5pt 的抖动，
+        //   把这些抖动也放进中位数，缩进单位就被拉到 1pt 上下，于是**每一行都算缩进**
+        //   ——实测 Sheldon 散文因此被切成 35 段（真实是每栏 3–5 段）。
+        // * 用中位数而不是最小值：有的书里目录/公式行的缩进比正文更大。
+        let em = {
+            let fonts: Vec<f64> = column
+                .lines
+                .iter()
+                .map(|i| layout.lines[*i].font_size)
+                .filter(|f| *f > 4.0)
+                .collect();
+            if !fonts.is_empty() {
+                median(&fonts)
+            } else {
+                let heights: Vec<f64> = column
+                    .lines
+                    .iter()
+                    .map(|i| layout.lines[*i].height())
+                    .collect();
+                (median(&heights) * 1.35).max(1.0)
+            }
+        };
+        // 缩进单位取"**至少出现两次的最小缩进量级**"，不是缩进的中位数：
+        // 数学书/论文里公式、图注、定理正文都有各自的缩进，缩进的中位数会被
+        // 这些大缩进拉走（实测 arXiv 页算出 107pt，段首缩进 12pt 反而判不出来）。
+        // 真正的段首缩进是**最小的那个反复出现的量级**。
+        let mut indents: Vec<f64> = column
             .lines
             .iter()
-            .map(|i| page.layout.lines[*i].left() - column.left)
-            .filter(|d| *d > 0.5)
+            .map(|i| layout.lines[*i].left() - body_left)
+            .filter(|d| *d >= em * 0.5 && *d <= em * 4.0)
             .collect();
-        let indent_cut = match percentile(&indents, 0.5) {
+        indents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let indent_unit = indents
+            .iter()
+            .enumerate()
+            .find(|(i, v)| {
+                indents
+                    .get(i + 1)
+                    .is_some_and(|next| (*next - *v).abs() <= em * 0.1)
+            })
+            .map(|(_, v)| *v);
+        let indent_cut = match indent_unit {
             Some(unit) if unit > 0.0 => unit * 0.5,
-            _ => f64::INFINITY, // 这一栏没有缩进 → 这条证据永远不成立
+            _ => f64::INFINITY, // 这一栏没有反复出现的缩进 → 这条证据不成立
         };
 
         Self {
             pitch_cut,
             last_line_fill_cut,
             indent_cut,
+            body_left,
+            indent_unit: indent_unit.unwrap_or(f64::INFINITY),
         }
     }
 
@@ -711,15 +791,15 @@ impl ColumnStats {
     /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
     fn paragraph_ends_at(
         &self,
-        page: &RenderedPage,
+        layout: &ueberneon_pdf::layout::Layout,
         column: &ueberneon_pdf::layout::Column,
         row: usize,
     ) -> bool {
         let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row)) else {
             return false;
         };
-        let next_line = &page.layout.lines[*next];
-        let current_line = &page.layout.lines[*current];
+        let next_line = &layout.lines[*next];
+        let current_line = &layout.lines[*current];
 
         if self.pitch_cut > 0.0 && next_line.top - current_line.top > self.pitch_cut {
             return true;
@@ -2855,5 +2935,214 @@ mod scale_tests {
         let wide = render_scale_for(2000.0, 2.0);
         assert!((wide - 1.2).abs() < 0.001, "2400 / 2000 = 1.2");
         assert!(render_scale_for(5000.0, 1.5) >= 1.0);
+    }
+}
+
+/// 段落切分的**自洽指标**：不需要人工标注，只问"像不像人排的版"、
+/// "两路独立证据是否互相支持"、"复制出来的文本首尾像不像完整的一句话"。
+///
+/// 跑法（语料不进 git，所以用环境变量指过去）：
+///
+/// ```bash
+/// PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
+///   cargo test -p ueberneon-desktop --bins paragraph_metrics -- --nocapture
+/// ```
+#[cfg(test)]
+mod paragraph_metrics {
+    use super::*;
+
+    fn corpus_dirs() -> Vec<std::path::PathBuf> {
+        let Ok(raw) = std::env::var("PKOS_LAYOUT_CORPUS") else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in raw.split(':') {
+            let path = std::path::PathBuf::from(entry);
+            if path.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&path) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if p.extension().is_some_and(|x| x == "pdf") {
+                            out.push(p);
+                        }
+                    }
+                }
+            } else if path.exists() {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// 段末标点；先剥掉闭合引号/括号——`…(proof.)”` 这种行末是 `”` 不是句号。
+    fn ends_sentence(line: &ueberneon_pdf::layout::Line) -> bool {
+        let text: String = line.text();
+        let trimmed = text.trim_end_matches(|c: char| {
+            matches!(
+                c,
+                '”' | '’' | '"' | '\'' | ')' | ']' | '）' | '】' | '」' | '』' | '》' | ' '
+            )
+        });
+        trimmed.chars().last().is_some_and(|c| {
+            matches!(
+                c,
+                '.' | '。' | '!' | '！' | '?' | '？' | ':' | '：' | ';' | '；'
+            )
+        })
+    }
+
+    /// 一页一栏的段落实测：段数、段长、以及**这套切分有没有自洽的证据**。
+    ///
+    /// 关键不是"和另一路信号一致"——段距与缩进是两种排版风格，同一本书通常只用
+    /// 一种，两者本该互补而不是重合。要问的是：切出来的边界处，本栏自己的统计量
+    /// 有没有出现"明显不同"？没有，就说明这套切分缺乏证据。
+    struct Acc {
+        paragraphs: usize,
+        lengths: Vec<f64>,
+        single_line: usize,
+        ends_sentence: usize,
+        lower_start: usize,
+        first_line_indents: Vec<f64>,
+        other_line_indents: Vec<f64>,
+        boundary_pitches: Vec<f64>,
+        inside_pitches: Vec<f64>,
+    }
+
+    impl Acc {
+        fn new() -> Self {
+            Self {
+                paragraphs: 0,
+                lengths: Vec::new(),
+                single_line: 0,
+                ends_sentence: 0,
+                lower_start: 0,
+                first_line_indents: Vec::new(),
+                other_line_indents: Vec::new(),
+                boundary_pitches: Vec::new(),
+                inside_pitches: Vec::new(),
+            }
+        }
+    }
+
+    fn collect(
+        acc: &mut Acc,
+        layout: &ueberneon_pdf::layout::Layout,
+        column: &ueberneon_pdf::layout::Column,
+    ) {
+        let stats = ColumnStats::of(layout, column);
+        let rows = column.lines.len();
+        if rows == 0 {
+            return;
+        }
+        let mut start_row = 0usize;
+        for row in 0..rows {
+            // 段内行距
+            if row + 1 < rows {
+                let a = &layout.lines[column.lines[row]];
+                let b = &layout.lines[column.lines[row + 1]];
+                let pitch = b.top - a.top;
+                if stats.paragraph_ends_at(layout, column, row) {
+                    acc.boundary_pitches.push(pitch);
+                } else {
+                    acc.inside_pitches.push(pitch);
+                }
+            }
+            let is_last = row + 1 == rows;
+            if !is_last && !stats.paragraph_ends_at(layout, column, row) {
+                continue;
+            }
+
+            // —— 到这里是一段的末尾 ——
+            acc.paragraphs += 1;
+            let len = (row + 1 - start_row) as f64;
+            acc.lengths.push(len);
+            if len <= 1.0 {
+                acc.single_line += 1;
+            }
+            let first_line = &layout.lines[column.lines[start_row]];
+            acc.first_line_indents.push(first_line.left() - column.left);
+            for r in start_row + 1..=row {
+                acc.other_line_indents
+                    .push(layout.lines[column.lines[r]].left() - column.left);
+            }
+            if ends_sentence(&layout.lines[column.lines[row]]) {
+                acc.ends_sentence += 1;
+            }
+            if first_line
+                .text()
+                .chars()
+                .find(|c| !c.is_whitespace())
+                .is_some_and(|c| c.is_lowercase())
+            {
+                acc.lower_start += 1;
+            }
+            start_row = row + 1;
+        }
+    }
+
+    fn report(name: &str, pages: usize, acc: &Acc) -> String {
+        let pct = |n: usize| {
+            if acc.paragraphs == 0 {
+                0
+            } else {
+                n * 100 / acc.paragraphs
+            }
+        };
+        let indent_first = median(&acc.first_line_indents);
+        let indent_other = median(&acc.other_line_indents);
+        let pitch_inside = median(&acc.inside_pitches);
+        let pitch_boundary = median(&acc.boundary_pitches);
+        format!(
+            "{name:32} 页{pages:2} 段{:4} 中位段长{:4.1} 单行{:3}% 句末{:3}% 小写起{:3}% | \
+             首行缩进{:5.1}pt/其余{:5.1}pt | 段内行距{:5.1}/段界行距{:5.1}",
+            acc.paragraphs,
+            median(&acc.lengths),
+            pct(acc.single_line),
+            pct(acc.ends_sentence),
+            pct(acc.lower_start),
+            indent_first,
+            indent_other,
+            pitch_inside,
+            pitch_boundary,
+        )
+    }
+
+    #[test]
+    fn paragraph_metrics() {
+        let paths = corpus_dirs();
+        if paths.is_empty() {
+            eprintln!("未设置 PKOS_LAYOUT_CORPUS，跳过");
+            return;
+        }
+        for path in &paths {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let Ok(doc) = ueberneon_pdf::open(path) else {
+                println!("{name}: 打不开");
+                continue;
+            };
+            let limit = doc.page_count().min(12);
+            let mut acc = Acc::new();
+            let mut pages = 0usize;
+            for p in 0..limit {
+                let Ok((w, h)) = doc.page_size(p) else {
+                    continue;
+                };
+                let chars = doc.page_text_chars(p).unwrap_or_default();
+                let layout = ueberneon_pdf::layout::page_layout(&chars, w as f64, h as f64);
+                if layout.lines.is_empty() {
+                    continue;
+                }
+                pages += 1;
+                for column in &layout.columns {
+                    collect(&mut acc, &layout, column);
+                }
+            }
+            println!("{}", report(&name, pages, &acc));
+        }
     }
 }

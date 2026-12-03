@@ -120,7 +120,7 @@ impl Word {
         } else {
             self.height * 1.35
         };
-        let Some(threshold) = space_gap_threshold(&gaps, em) else {
+        let Some(threshold) = bimodal_threshold(&gaps, em.max(1.0) * 0.15) else {
             return self.text.clone();
         };
 
@@ -729,8 +729,8 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
 
     // 分界由这一行自己的间隙分布定；单峰（中文行、宽字距）时只在**空格字形**
     // 处断词，不在行内切。
-    let threshold =
-        space_gap_threshold(&glyph_gaps(glyphs), em_size(glyphs)).unwrap_or(f64::INFINITY);
+    let threshold = bimodal_threshold(&glyph_gaps(glyphs), em_size(glyphs).max(1.0) * 0.15)
+        .unwrap_or(f64::INFINITY);
     // 空格词的宽度上限：对齐/两端对齐产生的空格字形可能非常宽，不封顶会盖住
     // 相邻列的文字。取页宽的 2%（与旧世界 `make_space_word` 同口径）。
     let space_cap = (page_width_pt * 0.02).max(MIN_WIDTH_PT);
@@ -977,6 +977,11 @@ fn is_connector(c: char) -> bool {
     matches!(c, '.' | ',' | '\'' | '-' | '/' | ':')
 }
 
+/// 一维二分类（Otsu）：把一串量分成两组，返回两组之间的**分界值**（中点）。
+///
+/// 同一套判据现在用在两处：行内的字形间隙（字距 vs 词距）、本栏的行距
+/// （行距 vs 段距）。一次实现、两处复用，避免"每处一套写死比例"。
+///
 /// 一行之内"字间"与"词间"两种空隙的分界线；**从这一行自己的间隙分布里推**，
 /// 不用写死的比例（既不是 0.22 行高，也不是全书的常数）。
 ///
@@ -994,19 +999,15 @@ fn is_connector(c: char) -> bool {
 /// arXiv 双栏（0.33 / 2.5–4.3）切在 1.2；OCR 的 Lehninger（0.9 / 4.0，行高 15.1）
 /// 切在 2.4。同一个 0.22×行高 在 Sheldon 上切得动、在 Lehninger 上切不动，
 /// 所以必须按分布算。
-fn space_gap_threshold(gaps: &[f64], em: f64) -> Option<f64> {
-    /// 两类的均值差到这个倍数才算"两种空隙"。
+pub fn bimodal_threshold(values: &[f64], floor: f64) -> Option<f64> {
+    /// 两类的均值差到这个倍数才算"两种量级"。
     const CLUSTER_SEPARATION: f64 = 1.5;
-    /// 词间空隙至少得有"薄空格"的量级（1em 的 15%）。
-    const SPACE_MIN_EM: f64 = 0.15;
 
-    let mut sorted: Vec<f64> = gaps.iter().copied().filter(|g| *g > 0.0).collect();
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|g| *g > 0.0).collect();
     if sorted.len() < 2 {
         return None;
     }
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-
-    let floor = em.max(1.0) * SPACE_MIN_EM;
 
     // Otsu：让两类之间的方差最大。
     let mut best: Option<(f64, f64, f64, f64)> = None; // (variance, lower_mean, upper_mean, upper_min)
