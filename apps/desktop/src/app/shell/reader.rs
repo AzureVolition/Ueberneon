@@ -5,91 +5,49 @@
 //! 正文与选区仍由 `WorkspaceView` 的阅读状态驱动（`pages::materials::render_reader`）。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::theme::DesignTokens as _;
 use super::super::{TabKind, WorkspaceView};
 
-/// 材料页签条。这个窗口里只会出现材料页签，所以它就是全部导航。
+/// 这个窗口的页签栏：**就是主窗口那一条**（`tabs::workspace_tabs`）。
+///
+/// 以前这里自己画了一条（裸 `div().child(title)`），于是主窗口 2026-11-25 那次
+/// 「标题限宽 + 省略号 + 悬停看全名 + 溢出可用性」的修复全漏了：长书名把页签撑爆、
+/// `×` 被挤出窗口。同一份 UI 写两遍，修一份漏一份——现在只留一份。
 fn material_tabs(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let tabs: Vec<(usize, String)> = view
+    let mut strip = v_flex().w_full().flex_none();
+    strip = strip.child(super::tabs::workspace_tabs(view, cx));
+    // 页签全关之后主窗口那条只剩 `⋯`：这个窗口要告诉用户去哪儿开材料。
+    if view
         .tabs
         .iter()
-        .enumerate()
-        .filter(|(_, t)| matches!(t.kind, TabKind::Material { .. }))
-        .map(|(ix, t)| (ix, t.title.clone()))
-        .collect();
-
-    let mut strip = h_flex()
-        .id("reader-tabs")
-        .w_full()
-        .min_h(px(34.))
-        .flex_none()
-        .px_2()
-        .gap_1()
-        .items_center()
-        .border_b_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar);
-
-    if tabs.is_empty() {
+        .all(|t| !matches!(t.kind, TabKind::Material { .. }))
+    {
         strip = strip.child(
             div()
+                .px_3()
+                .py_2()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child("没有打开的材料。在主窗口材料库里双击一份材料。"),
         );
     }
-
-    for (ix, title) in tabs {
-        let active = ix == view.active_tab;
+    // 状态不占一条状态栏：贴在页签栏下面，有话说才出现。
+    if !view.status.is_empty() {
         strip = strip.child(
-            h_flex()
-                .id(("reader-tab", ix))
-                .px_2()
-                .py_1()
-                .gap_1()
-                .rounded(px(4.))
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |this| this.bg(theme.background))
-                .hover(|this| this.bg(theme.surface_hover()))
-                .child(div().child(title))
-                .child(
-                    div()
-                        .id(("reader-tab-close", ix))
-                        .px_1()
-                        .text_xs()
-                        .text_color(theme.text_muted())
-                        .hover(|this| this.text_color(theme.foreground))
-                        .child("×")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab_at(ix, window, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_tab(ix, window, cx);
-                })),
+            div()
+                .px_3()
+                .pb_1()
+                .text_xs()
+                .text_color(theme.text_muted())
+                .child(view.status.clone()),
         );
     }
-
-    // 状态不占一条状态栏：贴在页签条右端，有话说才出现。
-    strip
-        .child(div().flex_1())
-        .when(!view.status.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.text_muted())
-                    .child(view.status.clone()),
-            )
-        })
-        .into_any_element()
+    strip.into_any_element()
 }
 
 pub(crate) fn render(
@@ -105,7 +63,10 @@ pub(crate) fn render(
         .bg(theme.background)
         .text_color(theme.foreground)
         .child(material_tabs(view, cx))
-        .child(super::super::pages::materials::render_reader(view, cx));
+        .child(super::super::pages::materials::render_reader(view, cx))
+        // `⋯` 的菜单挂在这一层：页签栏用的是主窗口那一条，浮层也得有人画。
+        // 阅读窗口没有拆窗落点，所以那句"拖到正文区域"的提示隐去。
+        .child(super::tabs::tab_menu_overlay(view, false, window, cx));
     if let Some(at) = menu_at {
         let origin = menu_origin(at, window.viewport_size());
         root = root

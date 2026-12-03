@@ -6582,3 +6582,50 @@ fn a_colon_at_the_page_bottom_still_continues() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阅读窗口的页签标题也停在上限上。
+///
+/// 这条守的是「同一份 UI 只写一遍」：阅读窗口原来自己画了一条页签栏
+/// （`shell/reader.rs` 的 `material_tabs`，裸 `div().child(title)`），于是主窗口
+/// 2026-11-25 那次「标题限宽 + 省略号」的修复全漏在它外面——长书名把页签撑爆、
+/// `×` 被挤出窗口。把阅读窗口改回裸 `div`，这条会红。
+#[test]
+fn the_reader_tab_title_stops_at_the_width_cap() {
+    use crate::app::shell::tabs::TAB_TITLE_MAX_W;
+
+    let (mut cx, handle, dir) = ui("reader-tab-cap");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let reader = handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.open_in_reader_window(&id, None, cx);
+            view.reader_window.expect("阅读窗口要开起来")
+        })
+        .unwrap();
+
+    reader
+        .update(&mut cx, |view, _window, cx| {
+            view.tabs[0].title =
+                "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射".into();
+            cx.notify();
+        })
+        .unwrap();
+    paint(reader, &mut cx);
+    paint(reader, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(reader.into(), &mut cx);
+    let bounds = visual
+        .debug_bounds("workspace-tab-label-0")
+        .expect("阅读窗口用的是同一条页签栏，标题要带同一个 debug_selector");
+    let width = f32::from(bounds.size.width);
+    assert!(
+        width <= TAB_TITLE_MAX_W + 1.0,
+        "阅读窗口的长标题宽 {width:.1}px，不该越过上限 {TAB_TITLE_MAX_W}px"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
