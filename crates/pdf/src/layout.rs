@@ -277,7 +277,7 @@ impl Layout {
 /// 字符 → 行 → 栏。阅读器与段落判定都用这一个入口。
 pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt: f64) -> Layout {
     let lines = page_lines(chars, page_width_pt, page_height_pt);
-    let (columns, per_line) = cluster_columns(&lines, page_width_pt);
+    let (columns, per_line) = cluster_columns(&lines);
     Layout {
         lines,
         columns,
@@ -303,11 +303,7 @@ pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt
 /// 已知取舍：**跨栏的行按左缘归栏**，所以满宽标题进最左一栏。它本来就在最前，
 /// 阅读顺序不受影响；但那一栏的 `right` 会被标题撑大，所以 `Column::width()`
 /// 不适合当"正文栏宽"用——段落判定要的是 `left` 与行距，不受影响。
-fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usize>) {
-    const MIN_GAP_RATIO: f64 = 0.02;
-    /// 跨过栏缝的行占比上限：再多就不算栏缝了，这页就是单栏。
-    const CROSSING_PERCENT: usize = 15;
-
+fn cluster_columns(lines: &[Line]) -> (Vec<Column>, Vec<usize>) {
     // 所有行都要归栏（纯空格行也有几何），但只有**有词的行**参与"栏缝否决"：
     // 一行只有空格，它不该把栏缝投否决票。
     let all: Vec<usize> = (0..lines.len())
@@ -322,11 +318,59 @@ fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usiz
         return (Vec::new(), vec![0; lines.len()]);
     }
 
-    let min_gap = (page_width_pt * MIN_GAP_RATIO).max(2.0);
+    // 文本区：所有行的左缘最小值到右缘最大值。
+    let text_left = body
+        .iter()
+        .map(|i| lines[*i].left())
+        .fold(f64::INFINITY, f64::min);
+    let text_right = body
+        .iter()
+        .map(|i| lines[*i].right())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let text_width = (text_right - text_left).max(1.0);
 
-    // 候选边界：所有行的左缘与右缘。栏缝只可能落在这些点上。
-    let mut edges: Vec<f64> = Vec::with_capacity(body.len() * 2);
-    for i in &body {
+    // 正文字号的中位数：比它小 10% 以上的行算"小字层"（脚注、图注、公式编号）。
+    // 小字层不参与栏缝判定——它按栏宽排版，常常跨过栏缝（实测样张那条 7pt 脚注
+    // 就横跨栏缝，把两栏粘连成一栏）。
+    let fonts: Vec<f64> = body
+        .iter()
+        .map(|i| lines[*i].font_size)
+        .filter(|f| *f > 4.0)
+        .collect();
+    let body_font = if fonts.is_empty() {
+        0.0
+    } else {
+        median_of(&fonts)
+    };
+
+    let body_lines: Vec<usize> = body
+        .iter()
+        .copied()
+        .filter(|i| {
+            let line = &lines[*i];
+            // 小字层：字体明显小于正文。
+            let small = body_font > 0.0 && line.font_size > 0.0 && line.font_size < body_font * 0.9;
+            // 跨栏元素：覆盖大半个文本区（满宽标题、跨栏图注、整宽表格行）。
+            // 它们本来就要跨过栏缝，不能拿来否决栏缝。
+            let spanning = line.right() - line.left() > text_width * 0.6;
+            !small && !spanning
+        })
+        .collect();
+
+    // 栏缝的最小宽度：**1.5 em**（em 取本页正文字号的中位数；字号不可靠时用
+    // 行高中位数 ×1.35）。以前是"页宽的 2%"，那是把页面尺寸当排版单位：
+    // 同一套 10pt 正文，A4 上算出 11.9pt、小开本上 8.4pt，宽窄差一倍。
+    let em = if body_font > 4.0 {
+        body_font
+    } else {
+        let heights: Vec<f64> = body.iter().map(|i| lines[*i].height()).collect();
+        (median_of(&heights) * 1.35).max(1.0)
+    };
+    let min_gap = (em * 1.5).max(2.0);
+
+    // 候选边界：所有正文行的左缘与右缘。栏缝只可能落在这些点上。
+    let mut edges: Vec<f64> = Vec::with_capacity(body_lines.len() * 2);
+    for i in &body_lines {
         edges.push(lines[*i].left());
         edges.push(lines[*i].right());
     }
@@ -334,30 +378,57 @@ fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usiz
     edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     edges.dedup_by(|a, b| (*a - *b).abs() < 0.5);
 
-    // 每条候选带：宽度够，且跨过去的行不超过 15% → 栏缝。
+    // 每条候选带：够宽，且**没有一条正文行跨过去** → 栏缝。
     let mut gutters: Vec<f64> = Vec::new();
     for pair in edges.windows(2) {
         let (lo, hi) = (pair[0], pair[1]);
         if hi - lo < min_gap {
             continue;
         }
-        let crossings = body
+        let crossings = body_lines
             .iter()
             .filter(|i| {
                 let line = &lines[**i];
                 line.left() <= lo + 0.5 && line.right() >= hi - 0.5
             })
             .count();
+        // **两侧都要有正文行**才可能是栏缝。少了这一条，正文末尾那些短行右边的
+        // 空白也会被当成栏缝（实测中文书 p1 被判成 3 栏）。
+        let left_side = body_lines
+            .iter()
+            .filter(|i| lines[**i].right() < lo + 0.5)
+            .count();
+        let right_side = body_lines
+            .iter()
+            .filter(|i| lines[**i].left() > hi - 0.5)
+            .count();
         if std::env::var_os("PKOS_LAYOUT_DEBUG").is_some() {
             eprintln!(
-                "[cols] band {lo:.1}..{hi:.1} w={:.1} crossings={crossings}/{}",
+                "[cols] band {lo:.1}..{hi:.1} w={:.1} min={min_gap:.1} crossings={crossings} left={left_side} right={right_side} body={}",
                 hi - lo,
-                body.len()
+                body_lines.len()
             );
+            for i in &body_lines {
+                let line = &lines[*i];
+                if line.left() <= lo + 0.5 && line.right() >= hi - 0.5 {
+                    eprintln!(
+                        "   crossing: x={:.1}..{:.1} w={:.1} {:?}",
+                        line.left(),
+                        line.right(),
+                        line.right() - line.left(),
+                        line.text().chars().take(40).collect::<String>()
+                    );
+                }
+            }
         }
-        if crossings * 100 <= body.len() * CROSSING_PERCENT {
-            gutters.push((lo + hi) / 2.0);
+        // 栏缝两侧都得是**实打实的文本块**，不是三五行碎片：各占正文行数的 10% 以上。
+        // 少了这一条，正文里一小段短行（列表、代码块）右边的空白也算栏缝。
+        let side_floor = (body_lines.len() / 10).max(2);
+        if crossings != 0 || left_side < side_floor || right_side < side_floor {
+            continue;
         }
+
+        gutters.push((lo + hi) / 2.0);
     }
 
     // 栏缝切出栏区间，按行的左缘归栏。
@@ -408,6 +479,56 @@ fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usiz
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    // 窄栏合并：宽度不到中位栏宽一半的"栏"，实际是边注/图注/行内标签，
+    // 不是排版意义上的栏。把它们并进最近的一栏，否则阅读顺序会被切碎
+    // （实测某些书页被切成 3–4 个两三行的"栏"）。
+    loop {
+        if columns.len() < 2 {
+            break;
+        }
+        let widths: Vec<f64> = columns.iter().map(|c| c.width()).collect();
+        let widest = widths.iter().copied().fold(0.0_f64, f64::max);
+        let total_lines: usize = columns.iter().map(|c| c.lines.len()).sum();
+        let line_floor = (total_lines * 15 / 100).max(3);
+        // 一栏要同时满足"够多行"（≥15%）与"够宽"（≥最宽栏的 40%）。
+        // 两者都不满足的是碎片：边注、图注、公式编号、图片旁的零散标签。
+        // 实测 Hatcher 的图注页会被切出 42 + 9 + 13 三个"栏"，加这两条之后回到 1 栏。
+        let Some(narrow) = columns
+            .iter()
+            .position(|c| c.lines.len() < line_floor || (widest > 0.0 && c.width() < widest * 0.4))
+        else {
+            break;
+        };
+        if columns.len() < 2 {
+            break;
+        }
+        // 并进水平距离最近的邻栏。
+        let target = if narrow == 0 {
+            1
+        } else if narrow + 1 == columns.len() {
+            narrow - 1
+        } else {
+            let left_gap = columns[narrow].left - columns[narrow - 1].right;
+            let right_gap = columns[narrow + 1].left - columns[narrow].right;
+            if left_gap <= right_gap {
+                narrow - 1
+            } else {
+                narrow + 1
+            }
+        };
+        let mut merged = columns.remove(narrow);
+        let into = if target > narrow { target - 1 } else { target };
+        columns[into].lines.append(&mut merged.lines);
+        columns[into].lines.sort_by(|a, b| {
+            lines[*a]
+                .top
+                .partial_cmp(&lines[*b].top)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        columns[into].left = columns[into].left.min(merged.left);
+        columns[into].right = columns[into].right.max(merged.right);
+    }
+
     let mut per_line = vec![usize::MAX; lines.len()];
     for (col_index, column) in columns.iter().enumerate() {
         for line_index in &column.lines {
@@ -415,6 +536,16 @@ fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usiz
         }
     }
     (columns, per_line)
+}
+
+/// 一列数的中位数（空集返回 0）。
+fn median_of(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v[(v.len() - 1) / 2]
 }
 
 /// 页内坐标（原点左上）的一个字形。
@@ -519,7 +650,15 @@ pub fn page_lines(chars: &[super::TextChar], page_width_pt: f64, page_height_pt:
         if let Some(idx) = best {
             line_top[idx] = line_top[idx].min(glyph.top);
             line_bottom[idx] = line_bottom[idx].max(glyph.bottom);
-            line_glyphs[idx].push(*glyph);
+            // 按 x 插到它**该在的位置**，而不是一律追加到行尾。
+            // 这些零宽字形（隐形字符、装饰笔画）常常属于行中间某个词；
+            // 追加到末尾会让"行内按 x 有序"这条不变量失败（实测 Dummit 的
+            // 一个 0.1pt 高的 `i` 被甩到了 x=112 的正常词后面）。
+            let at = line_glyphs[idx]
+                .iter()
+                .position(|g| g.left > glyph.left + 0.01)
+                .unwrap_or(line_glyphs[idx].len());
+            line_glyphs[idx].insert(at, *glyph);
         }
     }
 
