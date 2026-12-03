@@ -179,13 +179,15 @@ impl WorkspaceView {
 
         v_flex()
             .size_full()
-            .child(self.selection_bar(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .relative()
                     .child(list)
+                    // 选区条是**浮层**，不占布局：它挤在 v_flex 里的时候，一拖选就
+                    // 把下面 5000 页的滚动内容顶下去，阅读位置被拉跑。
+                    .child(self.selection_overlay(cx))
                     // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
                     // 监听挂在容器上，滚轮事件照样能到达。
                     .on_scroll(cx.listener(|this, _event: &gpui::ScrollEvent, _, cx| {
@@ -196,6 +198,138 @@ impl WorkspaceView {
                     })),
             )
             .into_any_element()
+    }
+
+    /// 选区浮层：底部居中的一张小面板 + （可选）结果卡片。
+    ///
+    /// 没有选区、也没有结果时不渲染任何东西——阅读时正文上不该常年浮动一条横栏。
+    pub(in crate::app) fn selection_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.selection_text.chars().count();
+        // 扫描页没有文字层：选中和引用都会失效，必须说清楚原因与现状。
+        let scanned_page = self
+            .reader_pages
+            .iter()
+            .find(|p| p.index == self.page_index)
+            .is_some_and(|p| p.chars.is_empty());
+        let has_card = self.translation.is_some() || self.formula_latex.is_some();
+        if count == 0 && !has_card && !scanned_page {
+            return div().into_any_element();
+        }
+
+        div()
+            .absolute()
+            .bottom(px(12.))
+            .left_0()
+            .right_0()
+            .px_4()
+            .flex()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(680.))
+                    .gap_1()
+                    .child(self.selection_card(cx))
+                    .child(self.selection_bar(cx)),
+            )
+            .into_any_element()
+    }
+
+    /// 选区结果（LaTeX / 译文）：单独一张卡片，浮在常驻条上方。
+    ///
+    /// 以前这两块直接长在常驻条里，于是译文一出、正文就被往下顶一截；
+    /// 而且一条横栏里横向排列，译文只能截到 400 字。这里改成浮层卡片，
+    /// 正文一动也不动（旧世界是 `position: fixed` 的翻译卡片）。
+    fn selection_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let latex = self.formula_latex.clone();
+        let translation = self.translation.clone();
+        if latex.is_none() && translation.is_none() {
+            return div().into_any_element();
+        }
+
+        let mut card = v_flex()
+            .w_full()
+            .gap_1()
+            .p_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .shadow_lg()
+            .text_xs();
+
+        if let Some(latex) = latex {
+            card =
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(theme.foreground)
+                                .child(format!("LaTeX: {}", truncate(&latex, 800))),
+                        )
+                        .child(Button::new("copy-latex").xsmall().label("复制").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    latex.clone(),
+                                ));
+                                this.status = "已复制 LaTeX".into();
+                                cx.notify();
+                            }),
+                        )),
+                );
+        }
+
+        if let Some(translation) = translation {
+            card = card.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_color(theme.muted_foreground).child(format!(
+                        "译文（{}） · 原文 {} 字",
+                        translation.target,
+                        translation.source.chars().count()
+                    )))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("copy-translation")
+                            .xsmall()
+                            .label("复制")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    this.translation
+                                        .as_ref()
+                                        .map(|t| t.text.clone())
+                                        .unwrap_or_default(),
+                                ));
+                                this.status = "已复制译文".into();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("close-translation")
+                            .xsmall()
+                            .outline()
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.translation = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            card = card.child(
+                // 卡片限高：长译文不能把整页盖住，超出部分由用户先复制出去。
+                div()
+                    .max_h(px(220.))
+                    .overflow_hidden()
+                    .text_color(theme.foreground)
+                    .child(translation.text),
+            );
+        }
+
+        card.into_any_element()
     }
 
     /// VirtualList 的一项：固定高度、页面水平居中。
@@ -232,7 +366,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// Selection toolbar: what is selected, and what you can do with it.
+    /// 选区常驻条（浮层里的那一行）：选了多少、能做什么。
     pub(in crate::app) fn selection_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = self.selection_text.chars().count();
@@ -246,13 +380,18 @@ impl WorkspaceView {
         h_flex()
             .w_full()
             .px_3()
-            .py_1()
+            .py_2()
             .gap_2()
-            .border_b_1()
+            .rounded(px(8.))
+            .border_1()
             .border_color(theme.border)
+            .bg(theme.sidebar)
+            .shadow_lg()
             .text_xs()
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.))
                     .text_color(theme.muted_foreground)
                     .child(if count == 0 {
                         "拖动可跨页选择文字".to_string()
@@ -261,75 +400,10 @@ impl WorkspaceView {
                     }),
             )
             .when(scanned_page, |this| {
-                this.child(div().text_color(theme.warning).child(
-                    "本页没有文字层（扫描页），无法选中或引用；页面 OCR 未配置或未识别出文字。",
-                ))
-            })
-            .when_some(self.formula_latex.clone(), |this, latex| {
                 this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_color(theme.foreground)
-                                .child(format!("LaTeX: {}", truncate(&latex, 80))),
-                        )
-                        .child(Button::new("copy-latex").xsmall().label("复制").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    latex.clone(),
-                                ));
-                                this.status = "已复制 LaTeX".into();
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
-            .when_some(self.translation.clone(), |this, translation| {
-                this.child(
-                    v_flex()
-                        .w_full()
-                        .gap_1()
-                        .py_1()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().text_color(theme.muted_foreground).child(format!(
-                                    "译文（{}） · 原文 {} 字",
-                                    translation.target,
-                                    translation.source.chars().count()
-                                )))
-                                .child(
-                                    Button::new("copy-translation")
-                                        .xsmall()
-                                        .label("复制")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                this.translation
-                                                    .as_ref()
-                                                    .map(|t| t.text.clone())
-                                                    .unwrap_or_default(),
-                                            ));
-                                            this.status = "已复制译文".into();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("close-translation")
-                                        .xsmall()
-                                        .outline()
-                                        .label("关闭")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.translation = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.foreground)
-                                .child(truncate(&translation.text, 400)),
-                        ),
+                    div()
+                        .text_color(theme.warning)
+                        .child("本页没有文字层（扫描页），无法选中或引用。"),
                 )
             })
             .when(count > 0, |this| {
@@ -466,6 +540,9 @@ impl WorkspaceView {
             .child(
                 div()
                     .relative()
+                    // 只给测试用：量“出译文前后页面有没有被顶下去”（`debug_selector`
+                    // 在非 test-support 构建里是空操作）。
+                    .debug_selector(move || format!("reader-page-{index}"))
                     .w(gpui::px(width))
                     .h(gpui::px(height))
                     .child(

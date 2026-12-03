@@ -885,6 +885,84 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 出译文不许把正文顶下去。
+///
+/// 以前选区条是 `v_flex` 里的第一个子元素、和页面列表并列占高度：一按「翻译」，
+/// 条子长出来一截，下面几千页的滚动内容整体下移，正在读的那一行跑掉。
+/// 现在它是浮层（`absolute`），页面的布局位置必须一动不动。
+///
+/// 这条必须量真实布局而不是看状态：`translation` 字段在两个版本里都存在，
+/// 状态断言在 bug 形状下照样全绿。所以把 chrome 切成 Reader 画真帧，
+/// 用 `debug_bounds("reader-page-0")` 对比出译文前后的页面原点。
+///
+/// 反向验过（2026-12-03）：把 `selection_card(cx)` 放回 `v_flex` 里当普通子元素，
+/// 这条立刻红——页面原点从 y=103 变成 y=184，正是用户报的"正文被顶下去"。
+#[test]
+fn translation_does_not_push_the_page_down() {
+    let (mut cx, handle, dir) = ui("overlay-no-shift");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = 1.0;
+            view.reader_metrics = vec![(612.0, 792.0)];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id);
+            view.reader_pages = vec![fake_page(0)];
+            view.page_index = 1;
+            view.selection_text = "一段被翻译的正文".into();
+        })
+        .unwrap();
+    // 第一帧量视口，第二帧才有真实布局。
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let before = page_origin(handle, &mut cx);
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.translation = Some(Translation {
+                source: "一段被翻译的正文".into(),
+                target: "English".into(),
+                // 故意长到需要换行：条子长得越多，布局位移越明显。
+                text: "A paragraph that is being translated. ".repeat(12),
+            });
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+
+    let after = page_origin(handle, &mut cx);
+    assert_eq!(
+        before, after,
+        "译文卡片是浮层，页面原点不该移动（前 {before:?} / 后 {after:?}）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 第一页在窗口里的原点（`reader-page-0` 的 debug bounds）。
+fn page_origin(
+    handle: gpui::WindowHandle<WorkspaceView>,
+    cx: &mut gpui::TestAppContext,
+) -> (f32, f32) {
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let bounds = visual
+        .debug_bounds("reader-page-0")
+        .expect("页面元素要带 debug_selector");
+    (f32::from(bounds.origin.x), f32::from(bounds.origin.y))
+}
+
 /// 阅读窗口是单例：第二次打开只是加页签，不会开出第二个窗口。
 #[test]
 fn the_reader_window_is_a_singleton_with_material_tabs_only() {
