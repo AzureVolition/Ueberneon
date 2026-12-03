@@ -818,7 +818,11 @@ fn is_connector(c: char) -> bool {
 fn word_gap_threshold(glyphs: &[Glyph]) -> f64 {
     const BASE_GAP_PT: f64 = 1.0;
     const GAP_MULT: f64 = 3.0;
-    const HEIGHT_RATIO: f64 = 0.3;
+    // 0.22 而不是 0.3：OCR 文本层常常没有空格字形，词间只有 0.25–0.3em 的
+    // 视觉间隙。0.3 会让整行粘成一两个"词"（"Watermoleculesin the …"），
+    // 点一下选一大片。0.22 在 10pt 正文上是 2.2pt，空格（2.5–3pt）能断开，
+    // 而宽字距的书由下面的 `median_gap * 3` 兜住。
+    const HEIGHT_RATIO: f64 = 0.22;
     const MAX_GAP_PT: f64 = 12.0;
 
     let mut gaps: Vec<f64> = Vec::new();
@@ -1179,13 +1183,10 @@ mod tests {
         assert_eq!(words, vec!["这是一句", "。", "下一句"]);
     }
 
-    /// OCR 文本层缺空格时靠字符间隙补回来（"Watermoleculesin the …"）。
-    ///
-    /// 扫描件的人工反馈：复制出来词粘在一起。判据是词内字符间隙，
-    /// 两道门槛挡住宽字距与中文（它们的间隙都远小于 0.18 行高）。
+    /// OCR 文本层缺空格、且间隙够大：直接断成两个词（点一下只选一个词）。
     #[test]
-    fn missing_spaces_are_rebuilt_from_char_gaps() {
-        // "Water" 之后空 2.5pt（相当于一个空格），词内其余间隙 0.5pt。
+    fn a_space_sized_gap_splits_into_two_words() {
+        // "Water" 之后空 2.5pt（10pt 正文里的一个空格），词内其余间隙 0.5pt。
         let mut chars = Vec::new();
         let mut x = 72.0;
         for (i, ch) in "Watermolecules".chars().enumerate() {
@@ -1196,12 +1197,33 @@ mod tests {
             x += 5.5;
         }
         let lines = page_lines(&chars, 612.0, 792.0);
+        let words: Vec<&str> = lines[0]
+            .words
+            .iter()
+            .filter(|w| !w.is_space)
+            .map(|w| w.text.as_str())
+            .collect();
+        assert_eq!(words, vec!["Water", "molecules"], "空格大小的间隙要断词");
+    }
+
+    /// 间隙不够断词时（窄字号 + 窄空格），复制仍靠 `spaced_text` 补空格。
+    #[test]
+    fn a_gap_below_the_split_threshold_still_copies_with_a_space() {
+        // 字号 14、字距 5.5/字宽 5（字间间隙 0.5），缺一个空格 → 那道间隙 2.8pt：
+        // 断词阈值 = max(0.5×3=1.5, 14×0.22=3.08) → 2.8 不够断；
+        // 补空格阈值 = max(14×0.18=2.52, 0.5×2.2=1.1) → 2.8 够补。
+        let mut chars = Vec::new();
+        let mut x = 72.0;
+        for (i, ch) in "Watermolecules".chars().enumerate() {
+            if i == 5 {
+                x += 2.3;
+            }
+            chars.push(glyph(x, 100.0, 5.0, 14.0, ch, 792.0));
+            x += 5.5;
+        }
+        let lines = page_lines(&chars, 612.0, 792.0);
         let word = lines[0].words.iter().find(|w| !w.is_space).expect("有词");
-        assert_eq!(
-            word.spaced_text(),
-            "Water molecules",
-            "大间隙要补空格；没有空格字形也要补"
-        );
+        assert_eq!(word.spaced_text(), "Water molecules");
     }
 
     /// 中文不补空格：字距均匀，中位数就等于字距本身。

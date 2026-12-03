@@ -548,6 +548,12 @@ pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
 /// 与旧世界同一个口径（`src/ui/components/reader_panel.rs:94`）。
 const PARAGRAPH_PITCH_RATIO: f64 = 1.35;
 
+/// 段首缩进的判定：下一行左缘相对栏左缘缩进超过这么多个行高（≈0.6 em）。
+const PARAGRAPH_INDENT_RATIO: f64 = 0.6;
+
+/// 段末行的填充率上限：低于它才认为"这一行没写满、像是段末"。
+const PARAGRAPH_LAST_LINE_FILL: f64 = 0.85;
+
 /// 最小可选单位的两端 `[start, end)`。
 ///
 /// * 中文（一行没有空格、整行聚成一个词）：**一个字**。按词选会直接吞掉一整句。
@@ -618,15 +624,35 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
             .get(pitches.len().saturating_sub(1) / 2)
             .copied()
             .unwrap_or(0.0);
+        // 段界判定：两个证据，任一成立即断。
+        //
+        // 1. **段距**：相邻两行"顶到顶"的行距 > 本列中位数 × 1.35。
+        // 2. **缩进 + 段末行短**：下一行左缘缩进超过 0.6 个行高，且上一行的
+        //    填充率 < 85%。只有缩进的排版（最常见的书）段距等于行距，证据 1
+        //    永远不成立；这时靠"段末那行明显没写满 + 下一行缩进"来断。
+        //    上一行以连字符结尾时不断——那是被拆开的同一个词。
         let paragraph_break_after_row = |row: usize| -> bool {
-            let Some(next) = column.lines.get(row + 1) else {
+            let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row))
+            else {
                 return false;
             };
-            let Some(current) = column.lines.get(row) else {
-                return false;
-            };
-            let pitch = page.layout.lines[*next].top - page.layout.lines[*current].top;
-            median_pitch > 0.0 && pitch > median_pitch * PARAGRAPH_PITCH_RATIO
+            let next_line = &page.layout.lines[*next];
+            let current_line = &page.layout.lines[*current];
+
+            let pitch = next_line.top - current_line.top;
+            if median_pitch > 0.0 && pitch > median_pitch * PARAGRAPH_PITCH_RATIO {
+                return true;
+            }
+
+            let indent = next_line.left() - column.left;
+            let width = (column.right - column.left).max(1.0);
+            let fill = ((current_line.right() - column.left) / width).clamp(0.0, 1.0);
+            let hyphenated = current_line
+                .last_char()
+                .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
+            indent > next_line.height() * PARAGRAPH_INDENT_RATIO
+                && fill < PARAGRAPH_LAST_LINE_FILL
+                && !hyphenated
         };
 
         for (row, line_index) in column.lines.iter().enumerate() {
@@ -1478,6 +1504,27 @@ mod selection_tests {
         assert!(text.len() < 400, "句子太长，跨段了：{text:?}");
     }
 
+    /// 双栏样张里"冒号那一行 + 缩进的 Delta"是**只有缩进**的段界：
+    /// 上一行以冒号结尾（不是句末标点），段距也没有，只能靠"缩进 + 段末行短"断开。
+    #[test]
+    fn the_colon_line_does_not_swallow_the_next_paragraph() {
+        let path = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-two-column.pdf"
+        ));
+        let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
+        let page = render_page(&doc, 0, 1.0).expect("渲染");
+
+        // 右栏 "no indent, so it is the same one:" 一行在 y≈205 之上；
+        // 双击它，句子不该扩到 Delta。
+        let hit = hit_test(&page, 350.0, 205.0 - 24.0).expect("命中");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert!(
+            !text.contains("Delta starts"),
+            "冒号行不该把 Delta 那一段吞进来，实得 {text:?}"
+        );
+    }
+
     /// 高亮与文本要**同一段范围**：最左边那条矩形必须从第一个选中词开始。
     #[test]
     fn highlight_starts_where_the_selected_text_starts() {
@@ -1564,6 +1611,70 @@ mod selection_tests {
             std::slice::from_ref(&page),
         );
         assert_eq!(text, "Water molecules", "缺空格要补回来，实得 {text:?}");
+    }
+
+    /// 只有缩进、没有段距的书：双击也要在段首断开。
+    ///
+    /// 造一页三段：每段三行，行距 12，段与段之间**没有额外间距**，
+    /// 只有下一段首行缩进 12pt、上一段末行短（填充率低）。
+    #[test]
+    fn an_indented_paragraph_start_breaks_the_sentence() {
+        let mut chars = Vec::new();
+        let page_w = 612.0;
+        let page_h = 792.0;
+        // 每段：满行 + 满行 + 短行；段首行缩进 12。
+        let paras = [
+            (
+                "第一段写满了整整一行文字",
+                "第二行也写满了一整行文字",
+                "短行，",
+            ),
+            (
+                "第二段从这里开始写文字",
+                "下一行也写满了一整行文字",
+                "也短。",
+            ),
+        ];
+        let mut top = 100.0;
+        for (p_index, (first, second, last)) in paras.iter().enumerate() {
+            for (i, text) in [first, second, last].iter().enumerate() {
+                // 段首行缩进；段末行短（只写 4 个字）。
+                let indent = if i == 0 { 12.0 } else { 0.0 };
+                let mut x = 40.0 + indent;
+                for ch in text.chars() {
+                    chars.push(ueberneon_pdf::TextChar {
+                        ch,
+                        left: x,
+                        right: x + 10.0,
+                        top: page_h - top,
+                        bottom: page_h - top - 10.0,
+                        font_size: 10.0,
+                    });
+                    x += 10.0;
+                }
+                top += 12.0;
+            }
+            // 段与段之间**不加间距**（这正是"只有缩进"的排版）。
+            let _ = p_index;
+        }
+        let page = RenderedPage {
+            index: 0,
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+            width: page_w as f32,
+            height: page_h as f32,
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, page_w, page_h)),
+            scale: 1.0,
+        };
+        assert!(page.layout.lines.len() >= 6, "该有 6 行");
+
+        // 双击第二段的首行：句子不能带上第一段。
+        let hit = hit_test(&page, 60.0, 137.0).expect("命中第二段首行");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert!(
+            !text.contains("短行"),
+            "上一段末行以逗号结尾（没有句末标点），只有\"缩进 + 段末行短\"能断开它；实得 {text:?}"
+        );
+        assert!(text.starts_with("第二段"), "该从段首开始，实得 {text:?}");
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
