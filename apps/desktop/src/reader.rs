@@ -674,12 +674,15 @@ struct ColumnStats {
     indent_unit: f64,
     /// 正文左缘（本栏行左缘的众数）。缩进、填充率都以它为基准。
     body_left: f64,
-
     /// 缩进这条证据**可不可信**。
     ///
     /// 判据：本栏"缩进的行"里，多数（≥60%）的**上一行是以句末标点结尾的**。
     /// 数学排版页的缩进行多是公式/定理正文，上一行常常是 `= … )` 结尾，
     /// 于是这条证据不成立——实测 arXiv 一页会因此切出 30+ 段。
+    ///
+    /// D9 之后它不再参与“能不能选段”的判定，只给诊断探针回答
+    /// “本页当年有没有证据”。
+    #[cfg_attr(not(test), allow(dead_code))]
     indent_credible: bool,
 }
 
@@ -845,10 +848,34 @@ impl ColumnStats {
     ///
     /// 只有缩进的排版（最常见的书）段距等于行距，证据 1 永远不成立，
     /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
-    /// 本栏有没有任何段落证据。没有就**不该给"选段"**——宁可退化到"选句"，
-    /// 也不要把公式行当成段落边界（那会让三击选出一堆碎片）。
+    /// 本栏有没有任何段落证据（段距，或可信的缩进）。
+    ///
+    /// **D9 之后不再用它决定“能不能选段”**：没有证据 = 本栏一个断点都没有
+    /// = 整栏就是一段。它现在只给诊断探针回答“这一页当年为什么退化过”。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn has_paragraph_evidence(&self) -> bool {
         self.pitch_cut.is_finite() || self.indent_credible
+    }
+
+    /// 本层最后一行**看着像段末行**吗（行末有句读）。
+    ///
+    /// 页边界上没有行距可用，只剩这一行的形状。用“行末有句读”而不是填充率：
+    /// 右对齐参差的书里正文行也能只填 86%——实测 Lehninger p268 的末行填 0.859，
+    /// 比本栏 25 分位（0.866）还低一点，填充率在页边界上根本分不出段末行；
+    /// 而“行末有句读”在那一页给出了正确答案（末行停在 `hydrogen`，没有句读 → 接）。
+    ///
+    /// 代价（少选方向）：段末行恰好没有句读（公式、列表、`et al.` 断行）时会被当成
+    /// “接”，也就会多选一页；反过来段中行以句点结尾时会被当成“断”，少选。
+    fn ends_at_paragraph_end(
+        &self,
+        layout: &ueberneon_pdf::layout::Layout,
+        column: &ueberneon_pdf::layout::Column,
+        rows: &[usize],
+    ) -> bool {
+        rows.last()
+            .and_then(|row| layout.lines.get(column.lines[*row]))
+            .map(ends_with_sentence_punct)
+            .unwrap_or(true)
     }
 
     /// `rows[k]` 这一行之后是不是段落断（`k` 是**层内行序列**的下标）。
@@ -985,10 +1012,10 @@ pub fn paragraph_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Option<
     let rows = page.layout.rows_in_layer(pos.col, layer);
     // 锚点行必须在本层的行序列里；不在（比如点在正文里、但那一行被判成小字）就是没证据。
     let at = rows.iter().position(|row| *row == pos.row)?;
+    // D9：段落证据只决定“本栏内要不要断开”，**不**决定“能不能选段”。
+    // 没有证据 = 本栏一个断点都没有 = 整栏就是一段，再按 ±1 页向两端接。
+    // （以前这里 `return None`，于是只装着上一段后半截的续页三击退化成选句。）
     let stats = ColumnStats::over(&page.layout, column, &rows);
-    if !stats.has_paragraph_evidence() {
-        return None;
-    }
 
     let mut lo = at;
     while lo > 0 && !stats.breaks_after(&page.layout, column, &rows, lo - 1) {
@@ -1039,9 +1066,9 @@ fn paragraph_start_extended(
         let Some(stats) = column_stats_of_layer(page, col, &rows) else {
             return start;
         };
-        // 本栏首行有缩进 → 它就是段首，不再往前。
+        // 本栏首行本身就否掉了“接着上面走”：有缩进 或 字号陡然变大（章标题）。
         let first = &page.layout.lines[column.lines[rows[0]]];
-        if first.left() - stats.body_left > stats.indent_cut {
+        if !continues_paragraph(first, &stats, page.layout.body_size) {
             return start;
         }
         let Some((prev_index, prev_col, prev_rows)) =
@@ -1057,7 +1084,8 @@ fn paragraph_start_extended(
         let Some(prev_stats) = column_stats_of_layer(prev_page, prev_col, &prev_rows) else {
             return start;
         };
-        if !prev_stats.has_paragraph_evidence() {
+        // 上一栏最后一行**看着像段末行**（没填满）→ 上一段在那儿就结束了。
+        if prev_stats.ends_at_paragraph_end(&prev_page.layout, prev_column, &prev_rows) {
             return start;
         }
         // 上一栏的**最后一段**。
@@ -1118,12 +1146,17 @@ fn paragraph_end_extended(
         let Some(next_stats) = column_stats_of_layer(next_page, next_col, &next_rows) else {
             return end;
         };
-        if !next_stats.has_paragraph_evidence() {
+        // 本栏最后一行**看着像段末行**（没填满）→ 这一段在这儿就结束了。
+        let page = &pages[page_index];
+        if column_stats_of_layer(page, col, &rows)
+            .map(|s| s.ends_at_paragraph_end(&page.layout, &page.layout.columns[col], &rows))
+            .unwrap_or(true)
+        {
             return end;
         }
-        // 下一栏首行有缩进 → 新的一段，不接。
+        // 下一栏首行有缩进 / 是标题 → 新的一段，不接。
         let first = &next_page.layout.lines[next_column.lines[next_rows[0]]];
-        if first.left() - next_stats.body_left > next_stats.indent_cut {
+        if !continues_paragraph(first, &next_stats, next_page.layout.body_size) {
             return end;
         }
         let mut last = 0usize;
@@ -1152,6 +1185,30 @@ fn paragraph_end_in_column(page: &RenderedPage, col: usize, rows: &[usize], row_
         word: page.layout.lines[column.lines[rows[row_at]]].words.len(),
         ch: 0,
     }
+}
+
+/// 跨栏/跨页续接的护栏：**这一行还属于上一段吗**。
+///
+/// 页边界上没有行距可用，只能看这一行自己。两条判据都是已有的，没有新常数：
+///
+/// 1. 有缩进（且本栏学得出缩进单位）→ 新段，不接；
+/// 2. 尺寸比本页正文大 5% 以上 → 那是章标题，不接（与页眉页脚共用
+///    `BODY_SIZE_CEILING`）。
+///
+/// “上一栏最后一行是不是段末行”由 [`ColumnStats::ends_at_paragraph_end`] 判，
+/// 两个方向各自调用——这里只判“接不接得上”。
+fn continues_paragraph(
+    first: &ueberneon_pdf::layout::Line,
+    stats: &ColumnStats,
+    body_size: f64,
+) -> bool {
+    if stats.indent_cut.is_finite() && first.left() - stats.body_left > stats.indent_cut {
+        return false;
+    }
+    if body_size > 0.0 && first.font_size > body_size * ueberneon_pdf::layout::BODY_SIZE_CEILING {
+        return false;
+    }
+    true
 }
 
 /// 阅读顺序里的上一栏：同页上一栏；没有就上一份已加载页面的最后一栏。
@@ -2397,13 +2454,16 @@ mod selection_tests {
         assert!(selection_rects(&page, &sel).len() >= 2, "整段应该跨多行");
     }
 
-    /// 没有段落证据的页（这里是造出来的"数学页"：行距抖动、行末无标点、
-    /// 缩进行跟在公式后面）**不给选段**——`paragraph_span` 返回 `None`，
-    /// 调用方退回"选句"，而不是把公式行当段落边界。
+    /// D9：**没有段落证据 ≠ 不给选段**。
+    ///
+    /// “本栏一个断点都没有”的真实含义是“整栏就是一段”——典型形状是只装着上一段
+    /// 后半截的续页（行距处处相同、没有段距、也没有缩进）。这时三击应当给整栏
+    /// （再按 ±1 页向两端接），而不是退化成选句——旧行为正是后者，导致三击比
+    /// 双击还小。
     #[test]
-    fn a_column_without_paragraph_evidence_refuses_to_select_a_paragraph() {
+    fn a_column_without_paragraph_evidence_yields_the_whole_column() {
         let mut chars = Vec::new();
-        // 12 行"公式"：行距在 9 与 13 之间抖动，行末没有标点，缩进零星。
+        // 12 行“公式”：行距在 9 与 13 之间抖动，行末没有标点，缩进零星。
         for row in 0..12 {
             let top = 100.0 + row as f64 * if row % 2 == 0 { 9.0 } else { 13.0 };
             for (i, ch) in "x=1".chars().enumerate() {
@@ -2425,12 +2485,15 @@ mod selection_tests {
             layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, 612.0, 792.0)),
             scale: 1.0,
         };
+        let rows = page.layout.rows_in_layer(0, Layer::Body);
+        assert!(rows.len() >= 10, "样张要有足够多行：{}", rows.len());
         let hit = hit_test(&page, 45.0, 105.0).expect("命中");
-        assert!(
-            paragraph_span(std::slice::from_ref(&page), hit, Layer::Body).is_none(),
-            "没有段落证据就不该给整段"
-        );
-        // 但句还是能选（退回"选句"由调用方做，这里只确认句走位仍然可用）。
+        let sel = paragraph_span(std::slice::from_ref(&page), hit, Layer::Body)
+            .expect("没有证据也要给整栏，不再弃权");
+        assert_eq!(sel.start.row, rows[0], "从一个断点都没有的栏首开始");
+        assert_eq!(sel.end.row, *rows.last().expect("非空"), "到栏尾结束");
+
+        // 句仍然能选：三击之外的手势不受影响。
         assert!(!sentence_span(std::slice::from_ref(&page), hit, Layer::Body).is_empty());
     }
 

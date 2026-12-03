@@ -20,6 +20,7 @@
 | 页眉页脚不被吞 | 跨页拖选时上下页的书眉/页码不进选区 | 分层测试 + 两页样张三击 |
 | 双击跨页 | 页底半句双击 → 选到下一页接上的部分 | `sentence_span` 跨页测试 |
 | 三击跨页（后 + 前，各 ≤1 页） | 段尾在下一页时三击段首 → 整段跨页；段首在上一页时三击段尾 → 补齐前半 | `paragraph_span` 两条测试 |
+| 续页没有段距也不弃权 | 一页只装着上一段后半截（行距处处相同）时，在这一页三击仍给整段，且上一页那段能接进来 | D9 的三条测试 |
 | 层不串 | 高亮与复制文本都只含本层文字 | `selection_rects` / `selected_text` 断言 |
 | 不改既有粒度 | 单击 = 最小单位、双击 = 句、三击 = 段、Shift 扩展、点空白清选区，仍与 2026-12-03 定稿一致 | 既有 `click_count_and_shift_choose_the_selection_grain` 断言不改 |
 
@@ -488,7 +489,7 @@ prepaint 只提供原点。
 
 ```
 cargo test -p ueberneon-pdf         # 26 passed
-cargo test -p ueberneon-desktop     # 254 passed, 1 ignored
+cargo test -p ueberneon-desktop     # 257 passed, 2 ignored
 cargo check -p ueberneon            # 通过（旧代码不回归）
 PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
   cargo test -p ueberneon-pdf --test layout_invariants   # 21 页 / 9 份文件全部成立
@@ -544,3 +545,62 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
 **`capabilities.md` 的偏移列**（Spec P2-5）：已知缺口**不**写进那一列。表契约规定
 `半通` 时 `偏移` 必须为空；现在状态是 `半通`（行为变了、等用户亲手验收）。缺口先写在
 `docs/product/capabilities-spec.md` §2.7，等验收通过、状态转 `可用(偏移)` 时再挪进偏移列。
+
+## 13. D9：段落证据只决定“断开点”，不决定“能不能选段”（用户报的缺陷）
+
+### 现象
+
+用户读的 Lehninger（5405 页）**书上第 268 页**：页底那一段双击能跨页、三击不跨页；
+**下一页（269）三击只能选句子**。
+
+### 诊断（`probe_paragraph_evidence` 逐行打出来的，不是猜的）
+
+| 书上页码 | 本页正文 | 行距 | 页内段距 | 三击（修前） |
+|---|---|---|---|---|
+| 267 | 17 行 | 24pt | 有（47pt） | 正常 |
+| **268** | 27 行 | 24pt | 有（47pt） | 本页段正常，**段尾接不进下一页** |
+| **269** | **7 行** | 24pt | **没有** | **`None` → 退化成选句** |
+
+根因一句话：**“没有段落证据”这页的真实含义不是“没有段落”，而是“页内一个断点都没有”**
+（它只装着上一段的后半截）。旧实现把它读成“不可判断”，于是：
+
+- `paragraph_span` 开头 `if !stats.has_paragraph_evidence() { return None }` → 锚点页弃权
+  → `begin_selection` 掉回 `sentence_span`（这就是“三击只能选句子”）；
+- `paragraph_end_extended` 里 `if !next_stats.has_paragraph_evidence() { return end }`
+  → 上一页那段到页边界就停（这就是“三击不跨页”）。
+
+顺带抓到一个更早就存在的 bug：这本书 268 页的**节标题**（36.7pt）三击会往前跳到**两页之前**
+（`(266, row 11) → (267, row 11)`），因为这本书学不出缩进单位（`indent_cut = inf`），
+“首行没缩进 → 接着上面”在旧实现里恒真。
+
+### 决定
+
+**D9**：段落证据（段距 / 可信缩进）只决定“本栏内要不要断开”；**不**决定“能不能选段”。
+
+1. 没有证据 = 本栏不断开 = 整栏就是一段，再按 ±1 页向两端接；
+2. 跨页/跨栏续接不再要求邻居有证据，改看两条**已有**的页内证据：
+   - 首行**尺寸比本正文大 5%** 以上 → 章标题，不接（与页眉页脚共用 `BODY_SIZE_CEILING`）；
+   - 首行**有缩进** → 新段，不接（本栏学得出缩进单位时才判）；
+   - 上一栏最后一行**行末有句读** → 上一段在那儿就结束了，不接。
+3. 被替换掉的是“填充率”这条：在右对齐参差的书里它分不出段末行——实测 Lehninger
+   p268 的末行填 0.859，比本栏 25 分位（0.866）还低一点，于是把一段断在句子中间的
+   正文行误判成段末行，跨页续接当场失效。填充率在**页内**仍然参与段界判定。
+4. `has_paragraph_evidence()` 从判定路径退休，只留给诊断探针。
+
+### 代价（写清楚）
+
+- **数学排版页（arXiv / Dummit）三击从“退化成一句”变成“整栏 + 续接”**——多选，不是少选。
+  双击仍是句子，Shift+点能拉回来。
+- 段末行恰好没有句读（公式、列表、`et al.` 断行）时会被当成“没说完”→ 多接一页。
+- 段中行恰好以句点结尾时会被当成“说完了”→ 少接一页（少选方向）。
+
+### 测试
+
+- `a_triple_click_on_a_page_without_paragraph_gaps_reaches_the_previous_page`（新）
+- `a_triple_click_at_the_page_bottom_reaches_a_page_without_paragraph_gaps`（新）
+- `a_section_heading_is_not_glued_to_the_previous_page`（新）
+- `a_column_without_paragraph_evidence_yields_the_whole_column`（**改**：原断言是
+  “没有证据就不给整段”，与 D9 相反）
+
+两条旧的段落跨页测试的样张也跟着改：跨页那一段的**末行不再带句读**（真实的跨页段就是
+断在句子中间），否则会被新的“行末有句读 = 说完了”护栏正确地挡住——样张先得长成真实的形状。

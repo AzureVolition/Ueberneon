@@ -286,6 +286,13 @@ pub struct Layout {
     pub per_line: Vec<usize>,
     /// `layers[i]` = `lines[i]` 所属的文字层，与 `lines` 一一对齐。
     pub layers: Vec<Layer>,
+    /// 本页正文的代表**尺寸**（与 [`Layout::line_size`] 同一种量）。
+    ///
+    /// 字号可信时就是字号；不可信（≤4pt，实测 Hatcher 类一律报 1.0）时退成行高中位。
+    /// 0 表示量不出来。段落跨页续接用它判“这一行是不是标题”。
+    pub body_size: f64,
+    /// 本页正文代表**字号**（0 = 本页字号不可信）。`line_size` 用它选量纲。
+    pub body_font: f64,
 }
 
 impl Layout {
@@ -297,6 +304,11 @@ impl Layout {
     /// 第 `line` 行属于哪一层。越界当成正文（调用方拿到的一定是真实行号）。
     pub fn layer_of_line(&self, line: usize) -> Layer {
         self.layers.get(line).copied().unwrap_or_default()
+    }
+
+    /// 这一行的尺寸，与 [`Layout::body_size`] 是同一种量。
+    pub fn line_size(&self, line: &Line) -> f64 {
+        line_size(line, self.body_font)
     }
 
     /// 第 `col` 栏第 `row` 行（`row` 是 `column.lines` 的下标）。
@@ -341,12 +353,20 @@ pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt
     // 两处各算一份会出现“栏检测认为的大字”与“分层认为的小字”打架。
     let body_font = representative_body_font(&lines);
     let (columns, per_line) = cluster_columns(&lines, body_font);
-    let layers = classify_layers(&lines, &columns, body_font);
+    let body_height = representative_body_height(&lines, &columns, body_font);
+    let layers = classify_layers(&lines, &columns, body_font, body_height);
+    let body_size = if body_font > TRUSTWORTHY_FONT_PT {
+        body_font
+    } else {
+        body_height
+    };
     Layout {
         lines,
         columns,
         per_line,
         layers,
+        body_size,
+        body_font,
     }
 }
 
@@ -608,10 +628,12 @@ fn median_of(values: &[f64]) -> f64 {
 /// 而全小写正文行的字形盒会偏矮——所以判小字看**字号**，不看字形盒。
 const SMALL_FONT_RATIO: f64 = 0.9;
 
-/// 页眉/页脚允许的字号上界比例（相对正文代表字号）。
+/// 一行“还算正文尺寸”的上界比例（相对本页正文代表尺寸）。
 ///
-/// 超过它的页边孤立行是**标题**，不是书眉：拖选跨页时章标题本来就应该能选。
-const FURNITURE_FONT_CEILING: f64 = 1.05;
+/// 两个使用者共用这一条判据：
+/// * 页眉页脚：超过它的页边孤立行是**标题**，不是书眉；
+/// * 段落跨页续接：下一栏首行超过它 → 那是章标题，不接（`reader.rs` 用它）。
+pub const BODY_SIZE_CEILING: f64 = 1.05;
 
 /// 正文字号的可靠下限：低于它的报告值不可信（实测 Hatcher/Amann/Axler 一律报 1.0）。
 const TRUSTWORTHY_FONT_PT: f64 = 4.0;
@@ -666,10 +688,29 @@ fn line_size(line: &Line, body_font: f64) -> f64 {
     }
 }
 
+/// 本页的**正文代表行高**（字号不可信时当作尺寸的替身）；字号可信时返回 0。
+fn representative_body_height(lines: &[Line], columns: &[Column], body_font: f64) -> f64 {
+    if body_font > TRUSTWORTHY_FONT_PT {
+        return 0.0;
+    }
+    let heights: Vec<f64> = columns
+        .iter()
+        .flat_map(|c| c.lines.iter())
+        .map(|i| lines[*i].height())
+        .filter(|h| *h > 0.0)
+        .collect();
+    median_of(&heights)
+}
+
 /// 给一页的每一行定层。`layers[i]` 与 `lines[i]` 一一对应。
 ///
 /// 顺序不能变：先认小字，再从剩下的“正文”里认页眉页脚。
-fn classify_layers(lines: &[Line], columns: &[Column], body_font: f64) -> Vec<Layer> {
+fn classify_layers(
+    lines: &[Line],
+    columns: &[Column],
+    body_font: f64,
+    body_height: f64,
+) -> Vec<Layer> {
     let mut layers = vec![Layer::Body; lines.len()];
 
     // ① 小字：字号明显小于正文。
@@ -681,17 +722,6 @@ fn classify_layers(lines: &[Line], columns: &[Column], body_font: f64) -> Vec<La
 
     // ② 字号全体不可信时，退回“本栏行高”判小字（行高噪声比字号大一个档，
     //    所以只在没有字号可用时才用）。
-    let body_height = if body_font <= TRUSTWORTHY_FONT_PT {
-        let heights: Vec<f64> = columns
-            .iter()
-            .flat_map(|c| c.lines.iter())
-            .map(|i| lines[*i].height())
-            .filter(|h| *h > 0.0)
-            .collect();
-        median_of(&heights)
-    } else {
-        0.0
-    };
     if body_height > 0.0 {
         for column in columns {
             // 证据不足就不判：两行的“中位”就是其中一行，闸值会恒真。
@@ -761,7 +791,7 @@ fn classify_layers(lines: &[Line], columns: &[Column], body_font: f64) -> Vec<La
             } else {
                 line.height()
             };
-            if size > 0.0 && size <= body_size * FURNITURE_FONT_CEILING {
+            if size > 0.0 && size <= body_size * BODY_SIZE_CEILING {
                 layers[column.lines[row]] = Layer::Furniture;
             }
         }

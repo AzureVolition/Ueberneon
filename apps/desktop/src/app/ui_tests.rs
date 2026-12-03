@@ -6237,7 +6237,9 @@ fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
                     0,
                     &[
                         (true, &["alpha one.", "alpha two."]),
-                        (true, &["carried one.", "carried two."]),
+                        // 这一段写到页底、**断在一个句子中间**（末行没有句读）——
+                        // 真实的跨页段就是这样；跨页续接的护栏也靠这条判“没说完”。
+                        (true, &["carried one.", "carried two and then"]),
                     ],
                 ),
                 // 第 2 页的第一行**没有缩进** → 它接着上一页那一段。
@@ -6289,8 +6291,8 @@ fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
                     0,
                     &[
                         (true, &["alpha one.", "alpha two."]),
-                        // 这一段写到页底、没有段落断 → 段尾落在本页最后一行。
-                        (true, &["carried one.", "carried two."]),
+                        // 这一段写到页底、断在句子中间（末行没有句读）→ 后面还有。
+                        (true, &["carried one.", "carried two and then"]),
                     ],
                 ),
                 prose_page(
@@ -6313,7 +6315,10 @@ fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
                 Some(1),
                 "段尾该接到第 2 页：{text:?}"
             );
-            assert!(text.contains("carried two."), "本页段尾要在：{text:?}");
+            assert!(
+                text.contains("carried two and then"),
+                "本页段尾要在：{text:?}"
+            );
             assert!(
                 text.contains("carried four."),
                 "下一页的接续部分要在：{text:?}"
@@ -6323,6 +6328,171 @@ fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
                 "第 2 页另起的那一段不该并进来：{text:?}"
             );
             assert!(!text.contains("alpha one."), "上一段不该并进来：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 一页带**节标题**：标题 18pt 在 y=40，正文 10pt 从 y=76 起（行距 12）。
+///
+/// 用来验“标题不会被当成上一段的续行”。
+fn heading_page(index: u32, heading: &str, lines: &[&str]) -> crate::reader::RenderedPage {
+    let page_h = 400.0;
+    let mut chars = Vec::new();
+    let mut push = |text: &str, top_pt: f64, size: f64| {
+        let mut x = 40.0;
+        for ch in text.chars() {
+            let w = if ch == ' ' { size * 0.4 } else { size * 0.6 };
+            chars.push(ueberneon_pdf::TextChar {
+                ch,
+                left: x,
+                right: x + w,
+                top: page_h - top_pt,
+                bottom: page_h - top_pt - size,
+                font_size: size,
+            });
+            x += w + size * 0.15;
+        }
+    };
+    push(heading, 40.0, 18.0);
+    for (row, text) in lines.iter().enumerate() {
+        push(text, 76.0 + row as f64 * 12.0, 10.0);
+    }
+    crate::reader::RenderedPage {
+        index,
+        image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
+        width: 200.0,
+        height: page_h as f32,
+        layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(&chars, 200.0, page_h)),
+        scale: 1.0,
+    }
+}
+
+/// 三击：**续页没有段落证据**时，也要把上一页那段的段首补上（D9）。
+///
+/// 这本书（Lehninger）的失败形状：某页只装着上一段的后半截——行距处处相同、
+/// 页内一个段距都没有 → 旧的 `has_paragraph_evidence()` 门把它判成“不可判断”，
+/// 三击退化成选句，上一页那段也停在页边界。
+#[test]
+fn a_triple_click_on_a_page_without_paragraph_gaps_reaches_the_previous_page() {
+    let (mut cx, handle, dir) = ui("paragraph-no-gap-backwards");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        (true, &["carried one.", "carried two and then"]),
+                    ],
+                ),
+                // 这一页只有 3 行、行距处处 12：本页内一个断点都没有（没有段距证据）。
+                prose_page(
+                    1,
+                    &[(
+                        false,
+                        &["carried three.", "carried four.", "carried five and more"],
+                    )],
+                ),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 点第 2 页第 2 行（y = 40 + 12 + 5 = 57）。
+            view.begin_selection(1, 42.0, 57.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.start.page),
+                Some(0),
+                "没有段距证据也要往前补段首：{text:?}"
+            );
+            assert!(
+                text.contains("carried one."),
+                "上一页那段的前半要在：{text:?}"
+            );
+            assert!(!text.contains("alpha one."), "上一段不该并进来：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 三击：段尾接进**没有段落证据的续页**（D9 的另一半）。
+#[test]
+fn a_triple_click_at_the_page_bottom_reaches_a_page_without_paragraph_gaps() {
+    let (mut cx, handle, dir) = ui("paragraph-no-gap-forwards");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        (true, &["carried one.", "carried two and then"]),
+                    ],
+                ),
+                prose_page(1, &[(false, &["carried three.", "carried four and more"])]),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 点第 2 段第一行（y = 40 + 12*2 + 12 = 76..86 → 81）。
+            view.begin_selection(0, 42.0, 81.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.end.page),
+                Some(1),
+                "续页没有段距证据也要接上：{text:?}"
+            );
+            assert!(text.contains("carried three."), "下一页要在：{text:?}");
+            assert!(!text.contains("alpha one."), "上一段不该并进来：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 三击：页顶的**节标题**不许被当成上一段的续行（字号护栏）。
+///
+/// 真实事故：Lehninger 节标题（36.7pt）三击会往前跳到两页之前，因为这本书没有
+/// 缩进证据，“首行没缩进”在旧实现里恒真。
+#[test]
+fn a_section_heading_is_not_glued_to_the_previous_page() {
+    let (mut cx, handle, dir) = ui("paragraph-heading-guard");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                // 上一页那段写到页底、断在句子中间（没有句读）→ 单看它像是要接。
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        (true, &["carried one.", "carried two and then"]),
+                    ],
+                ),
+                heading_page(
+                    1,
+                    "A New Section",
+                    &["body line here.", "another body line."],
+                ),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 点标题（y = 40..58 → 48）。
+            view.begin_selection(1, 45.0, 48.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.start.page),
+                Some(1),
+                "标题不该接到上一页：{text:?}"
+            );
+            assert!(text.contains("A New Section"), "标题本身要选中：{text:?}");
+            assert!(
+                !text.contains("carried two and then"),
+                "不该把上一页的正文并进来：{text:?}"
+            );
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
