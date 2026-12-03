@@ -353,13 +353,14 @@ pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt
     // 两处各算一份会出现“栏检测认为的大字”与“分层认为的小字”打架。
     let body_font = representative_body_font(&lines);
     let (columns, per_line) = cluster_columns(&lines, body_font);
-    let body_height = representative_body_height(&lines, &columns, body_font);
-    let layers = classify_layers(&lines, &columns, body_font, body_height);
+    // 正文代表尺寸：字号可信时就是字号，否则退成行高中位。分层（页眉页脚）与
+    // 段落跨页续接（“这是不是标题”）都用它，所以只算一次。
     let body_size = if body_font > TRUSTWORTHY_FONT_PT {
         body_font
     } else {
-        body_height
+        representative_body_height(&lines, &columns, body_font)
     };
+    let layers = classify_layers(&lines, &columns, body_font, body_size);
     Layout {
         lines,
         columns,
@@ -709,7 +710,7 @@ fn classify_layers(
     lines: &[Line],
     columns: &[Column],
     body_font: f64,
-    body_height: f64,
+    body_size: f64,
 ) -> Vec<Layer> {
     let mut layers = vec![Layer::Body; lines.len()];
 
@@ -721,8 +722,8 @@ fn classify_layers(
     }
 
     // ② 字号全体不可信时，退回“本栏行高”判小字（行高噪声比字号大一个档，
-    //    所以只在没有字号可用时才用）。
-    if body_height > 0.0 {
+    //    所以只在没有字号可用时才用）。这时 `body_size` 本来就是行高中位。
+    if body_font <= TRUSTWORTHY_FONT_PT && body_size > 0.0 {
         for column in columns {
             // 证据不足就不判：两行的“中位”就是其中一行，闸值会恒真。
             if column.lines.len() < 3 {
@@ -730,7 +731,7 @@ fn classify_layers(
             }
             for &i in &column.lines {
                 let line = &lines[i];
-                if line.word_count() > 0 && line.height() < body_height * SMALL_FONT_RATIO {
+                if line.word_count() > 0 && line.height() < body_size * SMALL_FONT_RATIO {
                     layers[i] = Layer::Small;
                 }
             }
@@ -750,11 +751,6 @@ fn classify_layers(
     // 失败方向：页底恰好是一个孤立单行段落（段距 > 下界、且没有缩进差异）时，
     // 它会被当成页脚。这是"少选"方向的错，且那一行仍可双击选中（它自成一层的句子）。
     for column in columns {
-        let body_size = if body_font > TRUSTWORTHY_FONT_PT {
-            body_font
-        } else {
-            body_height
-        };
         if body_size <= 0.0 {
             continue;
         }
@@ -786,11 +782,7 @@ fn classify_layers(
             if gap <= cut {
                 continue;
             }
-            let size = if body_font > TRUSTWORTHY_FONT_PT {
-                line.font_size
-            } else {
-                line.height()
-            };
+            let size = line_size(line, body_font);
             if size > 0.0 && size <= body_size * BODY_SIZE_CEILING {
                 layers[column.lines[row]] = Layer::Furniture;
             }

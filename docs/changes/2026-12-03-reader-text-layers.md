@@ -587,12 +587,29 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
    正文行误判成段末行，跨页续接当场失效。填充率在**页内**仍然参与段界判定。
 4. `has_paragraph_evidence()` 从判定路径退休，只留给诊断探针。
 
-### 代价（写清楚）
+### 代价（写清楚，**这一节改过一次**）
 
-- **数学排版页（arXiv / Dummit）三击从“退化成一句”变成“整栏 + 续接”**——多选，不是少选。
-  双击仍是句子，Shift+点能拉回来。
-- 段末行恰好没有句读（公式、列表、`et al.` 断行）时会被当成“没说完”→ 多接一页。
-- 段中行恰好以句点结尾时会被当成“说完了”→ 少接一页（少选方向）。
+初稿写的是“数学排版页会从一句变成整栏 + 续接”。**实测不成立**：用探针扫语料
+（6 份书 × 3 页 = 18 页），Body 行里**没有一处**“证据无”——arXiv、Dummit 这些页都有段距，
+D9 对它们的行为**一点没变**（它们照旧过度切分，那是另一条已知缺口）。真正受影响的只有
+原本就没证据的页：Lehninger 那种“只装着上一段后半截的续页”、插图页。
+
+现在的代价是：
+
+- 无证据的页三击会给**整栏（再向两端接 ≤1 页）**，而不是一句。这是想要的形状，但如果
+  整页是一大块没有断点的公式，就会一次选一页——双击仍是句子，Shift+点能拉回来。
+- 段末行恰好**没有句末标点**（公式、列表、`et al.` 断行）时会被当成“没说完”→ 多接一页。
+- 段中行恰好**以句点结尾**时会被当成“说完了”→ 少接一页（少选方向）。
+- 句末集合用的是**窄集**（`. 。 ! ！ ? ？`），不含 `; ； : ：`——列表、“如：”结尾的段落
+  在页底断行很常见，把它们当段末会少接一整页（`ends_with_terminal_stop`）。
+
+### 工具
+
+`probe_paragraph_evidence`（`apps/desktop/src/reader.rs` 末尾，`#[ignore]`）：
+`PKOS_PROBE_PDF=<pdf> PKOS_PROBE_PAGE=<1-based> cargo test -p ueberneon-desktop --bins \
+probe_paragraph_evidence -- --ignored --nocapture` 逐行打印所属层、本层行数、有没有段落证据、
+三击结果。D9 之后它的“`None`（退化选句）”只在“锚点行不在本层行序列里”时才出现，
+正常阅读不会再看到。
 
 ### 测试
 
@@ -601,6 +618,31 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
 - `a_section_heading_is_not_glued_to_the_previous_page`（新）
 - `a_column_without_paragraph_evidence_yields_the_whole_column`（**改**：原断言是
   “没有证据就不给整段”，与 D9 相反）
+- `a_paragraph_that_ends_at_the_page_bottom_does_not_leak`（护栏要能**拦住**：段末有句末标点
+  就不接下一页。删掉护栏的调用它必须红——验过：`if false &&` 掉那行，这条立刻红）
+- `a_colon_at_the_page_bottom_still_continues`（窄句末集合：冒号断行仍要接。把判据换回宽集
+  `ends_with_sentence_punct` 它必须红——验过）
 
 两条旧的段落跨页测试的样张也跟着改：跨页那一段的**末行不再带句读**（真实的跨页段就是
 断在句子中间），否则会被新的“行末有句读 = 说完了”护栏正确地挡住——样张先得长成真实的形状。
+
+### 评审后修正（第二轮，D9 的两个 commit）
+
+Standards + Spec 双轴评审了 `fe1a414`（探针）与 `0891917`（D9），Spec 轴给的是 **BLOCK**，
+两个 P1：
+
+1. **量纲不一致（两轴都报了）**：`continues_paragraph` 拿 `first.font_size` 去比
+   `Layout.body_size`，而后者在字号不可信时是**行高中位**——Hatcher 那类书 `font_size` 恒报
+   1.0，`1.0 > 10 × 1.05` 恒假，字号护栏在那类书上等于不存在，§13 要修的“节标题往前跳”
+   照旧。改用 `Layout::line_size(first)`（顺带让这个“零调用者”的函数真正被用上）。
+2. **句读护栏没有会红的测试**：三条 D9 测试只验“接”，把 `ends_at_paragraph_end` 的调用
+   删掉仍然全绿。补了 `a_paragraph_that_ends_at_the_page_bottom_does_not_leak`，并把
+   “删掉护栏 → 红”与“换成宽句末集 → 红”两次变异都实际跑过。
+   同时把跨页用的句末集合从 `ends_with_sentence_punct`（含 `; ：`）收窄成
+   `ends_with_terminal_stop`（`. 。 ! ！ ? ？`），配 `a_colon_at_the_page_bottom_still_continues`。
+
+P2 一并处理：`paragraph_span` 的文档还在写“没有段落证据时返回 None”（D9 已删掉这个行为）；
+`ends_at_paragraph_end` 不读 `self` 却挂在 `&self` 上、且向前那一支为调它白算一遍统计量；
+`classify_layers` 里“字号可信就用字号否则用行高”的判据与 `body_size` 各重算一遍；
+`has_paragraph_evidence` 的说明被黏到了 `ends_between` 的文档上；
+`capabilities.md` 的证据列漏了 D9 的四条测试名。

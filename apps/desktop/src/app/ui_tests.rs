@@ -6497,3 +6497,88 @@ fn a_section_heading_is_not_glued_to_the_previous_page() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 护栏要能**拦住**：段末行有句末标点时，三击不许接到下一页。
+///
+/// 这条与「续页没有段距」那两条互补：那两条验“接”，这条验“不接”。删掉
+/// `ends_at_paragraph_end` 的调用，它必须红——否则护栏等于没测（AGENTS：修好了
+/// 必须附一条在 bug 形状下会红的测试）。
+#[test]
+fn a_paragraph_that_ends_at_the_page_bottom_does_not_leak() {
+    let (mut cx, handle, dir) = ui("paragraph-end-guard");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        // 这一段在页底**说完了**（末行有句号）。
+                        (true, &["carried one.", "ends right here."]),
+                    ],
+                ),
+                // 下一页另起一段：首行没缩进、字号也没变，两个“不接”的判据都不拦，
+                // 只剩“上一栏末行有句末”这一条能拦住它。
+                prose_page(
+                    1,
+                    &[(false, &["a brand new paragraph.", "with a second line."])],
+                ),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 点页底那段的开头（y = 40 + 12*2 + 12 = 76..86 → 81）。
+            view.begin_selection(0, 42.0, 81.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.end.page),
+                Some(0),
+                "段末有句末标点就不该接到下一页：{text:?}"
+            );
+            assert!(text.contains("ends right here."), "本段要在：{text:?}");
+            assert!(
+                !text.contains("a brand new paragraph."),
+                "下一页的新段不该并进来：{text:?}"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 冒号/分号不算“说完了”：段末以 `:` 断行时仍要接下一页。
+///
+/// 跨页续接用的是窄句末集合（`. 。 ! ！ ? ？`），不含 `; ； : ：`——列表、“如：”
+/// 结尾的段落在页底断行很常见，把它们当段末会少接一整页。
+#[test]
+fn a_colon_at_the_page_bottom_still_continues() {
+    let (mut cx, handle, dir) = ui("paragraph-colon-continues");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        // 页底断在冒号上——话还没说完。
+                        (true, &["carried one.", "the steps are as follows:"]),
+                    ],
+                ),
+                prose_page(1, &[(false, &["first step here.", "second step here."])]),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            view.begin_selection(0, 42.0, 81.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.end.page),
+                Some(1),
+                "冒号断行要接着下一页：{text:?}"
+            );
+            assert!(text.contains("first step here."), "下一页要在：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -838,16 +838,6 @@ impl ColumnStats {
         }
     }
 
-    /// `row` 这一行之后是不是**段落断**。
-    ///
-    /// 两个证据，任一成立即断：
-    ///
-    /// 1. 段距：下一行的行距超过 `pitch_cut`；
-    /// 2. 缩进 + 段末行短：下一行缩进超过 `indent_cut`，且本行填充率低于
-    ///    `last_line_fill_cut`，且本行不以连字符结尾（那是一个被拆开的词）。
-    ///
-    /// 只有缩进的排版（最常见的书）段距等于行距，证据 1 永远不成立，
-    /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
     /// 本栏有没有任何段落证据（段距，或可信的缩进）。
     ///
     /// **D9 之后不再用它决定“能不能选段”**：没有证据 = 本栏一个断点都没有
@@ -855,27 +845,6 @@ impl ColumnStats {
     #[cfg_attr(not(test), allow(dead_code))]
     fn has_paragraph_evidence(&self) -> bool {
         self.pitch_cut.is_finite() || self.indent_credible
-    }
-
-    /// 本层最后一行**看着像段末行**吗（行末有句读）。
-    ///
-    /// 页边界上没有行距可用，只剩这一行的形状。用“行末有句读”而不是填充率：
-    /// 右对齐参差的书里正文行也能只填 86%——实测 Lehninger p268 的末行填 0.859，
-    /// 比本栏 25 分位（0.866）还低一点，填充率在页边界上根本分不出段末行；
-    /// 而“行末有句读”在那一页给出了正确答案（末行停在 `hydrogen`，没有句读 → 接）。
-    ///
-    /// 代价（少选方向）：段末行恰好没有句读（公式、列表、`et al.` 断行）时会被当成
-    /// “接”，也就会多选一页；反过来段中行以句点结尾时会被当成“断”，少选。
-    fn ends_at_paragraph_end(
-        &self,
-        layout: &ueberneon_pdf::layout::Layout,
-        column: &ueberneon_pdf::layout::Column,
-        rows: &[usize],
-    ) -> bool {
-        rows.last()
-            .and_then(|row| layout.lines.get(column.lines[*row]))
-            .map(ends_with_sentence_punct)
-            .unwrap_or(true)
     }
 
     /// `rows[k]` 这一行之后是不是段落断（`k` 是**层内行序列**的下标）。
@@ -892,6 +861,16 @@ impl ColumnStats {
         }
     }
 
+    /// `current_row` 这一行之后是不是**段落断**。
+    ///
+    /// 两个证据，任一成立即断：
+    ///
+    /// 1. 段距：下一行的行距超过 `pitch_cut`；
+    /// 2. 缩进 + 段末行短：下一行缩进超过 `indent_cut`，且本行填充率低于
+    ///    `last_line_fill_cut`，且本行不以连字符结尾（那是一个被拆开的词）。
+    ///
+    /// 只有缩进的排版（最常见的书）段距等于行距，证据 1 永远不成立，
+    /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
     fn ends_between(
         &self,
         layout: &ueberneon_pdf::layout::Layout,
@@ -963,6 +942,22 @@ fn indent_break(
 
 /// 行末是不是句子说完（含闭合引号/括号的情况：`…(proof.)”` 的行末是 `”`）。
 fn ends_with_sentence_punct(line: &ueberneon_pdf::layout::Line) -> bool {
+    ends_with_any_of(
+        line,
+        &['.', '。', '!', '！', '?', '？', ';', '；', ':', '：'],
+    )
+}
+
+/// 行末有没有**实打实的句末**（`. 。 ! ！ ? ？`）。
+///
+/// 跨页续接只用这一条，比 [`ends_with_sentence_punct`] 窄：`; ； : ：` 是“话还没说完”，
+/// 拿它当段末会让“段末以冒号断行”的段落少接一页（列表、`如：` 结尾的句子很常见）。
+fn ends_with_terminal_stop(line: &ueberneon_pdf::layout::Line) -> bool {
+    ends_with_any_of(line, &['.', '。', '!', '！', '?', '？'])
+}
+
+/// 行末（剥掉闭合引号/括号后）是不是 `puncts` 里的某个标点。
+fn ends_with_any_of(line: &ueberneon_pdf::layout::Line, puncts: &[char]) -> bool {
     let text = line.text();
     let trimmed = text.trim_end_matches(|c: char| {
         matches!(
@@ -970,12 +965,7 @@ fn ends_with_sentence_punct(line: &ueberneon_pdf::layout::Line) -> bool {
             '”' | '’' | '"' | '\'' | ')' | ']' | '）' | '】' | '」' | '』' | '》' | ' '
         )
     });
-    trimmed.chars().last().is_some_and(|c| {
-        matches!(
-            c,
-            '.' | '。' | '!' | '！' | '?' | '？' | ';' | '；' | ':' | '：'
-        )
-    })
+    trimmed.chars().last().is_some_and(|c| puncts.contains(&c))
 }
 
 fn median(values: &[f64]) -> f64 {
@@ -999,12 +989,17 @@ fn percentile(values: &[f64], q: f64) -> Option<f64> {
     Some(sorted[lo] * (1.0 - t) + sorted[hi] * t)
 }
 
-/// 把锚点所在的**整段**选出来；这一栏没有段落证据时返回 `None`。
+/// 把锚点所在的**整段**选出来（只在锚点那一层里走）。
 ///
-/// 只在锚点所在的层里走：行序列、段落统计、续接全部用**本层**的行。
+/// 返回 `None` 只有一种情况：锚点那一行不在本层的行序列里（理论上不该发生，
+/// 调用方据此退回最小单位）。**“本栏没有段落证据”不是 `None`**——没有证据就是
+/// 本栏一个断点都没有 = 整栏一段（D9；以前这里会弃权，于是只装着上一段后半截的
+/// 续页三击退化成选句）。
 ///
-/// 跨栏/跨页续段：本栏最后一行就是段尾、而下一栏的第一行**没有缩进**（说明它
-/// 不是新段首）时，接着往下选——最多再看一栏/一页（D7 的 ±1 页自限）。
+/// 跨栏/跨页续段受三条护栏约束（各 ≤1 页，D7）：
+/// * 接出去的方向上，本栏最后一行**行末有句末标点** → 这一段说完了，不接；
+/// * 下一栏首行**有缩进** → 新段，不接；
+/// * 下一栏首行**比正文大 5%** → 章标题，不接。
 pub fn paragraph_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Option<Selection> {
     let page_index = pages.iter().position(|p| p.index == pos.page)?;
     let page = &pages[page_index];
@@ -1068,7 +1063,7 @@ fn paragraph_start_extended(
         };
         // 本栏首行本身就否掉了“接着上面走”：有缩进 或 字号陡然变大（章标题）。
         let first = &page.layout.lines[column.lines[rows[0]]];
-        if !continues_paragraph(first, &stats, page.layout.body_size) {
+        if !continues_paragraph(first, &page.layout, &stats) {
             return start;
         }
         let Some((prev_index, prev_col, prev_rows)) =
@@ -1084,8 +1079,8 @@ fn paragraph_start_extended(
         let Some(prev_stats) = column_stats_of_layer(prev_page, prev_col, &prev_rows) else {
             return start;
         };
-        // 上一栏最后一行**看着像段末行**（没填满）→ 上一段在那儿就结束了。
-        if prev_stats.ends_at_paragraph_end(&prev_page.layout, prev_column, &prev_rows) {
+        // 上一栏最后一行**看着像段末行**（行末有句末）→ 上一段在那儿就结束了。
+        if ends_at_paragraph_end(&prev_page.layout, prev_column, &prev_rows) {
             return start;
         }
         // 上一栏的**最后一段**。
@@ -1146,17 +1141,14 @@ fn paragraph_end_extended(
         let Some(next_stats) = column_stats_of_layer(next_page, next_col, &next_rows) else {
             return end;
         };
-        // 本栏最后一行**看着像段末行**（没填满）→ 这一段在这儿就结束了。
+        // 本栏最后一行**看着像段末行**（行末有句末）→ 这一段在这儿就结束了。
         let page = &pages[page_index];
-        if column_stats_of_layer(page, col, &rows)
-            .map(|s| s.ends_at_paragraph_end(&page.layout, &page.layout.columns[col], &rows))
-            .unwrap_or(true)
-        {
+        if ends_at_paragraph_end(&page.layout, &page.layout.columns[col], &rows) {
             return end;
         }
         // 下一栏首行有缩进 / 是标题 → 新的一段，不接。
         let first = &next_page.layout.lines[next_column.lines[next_rows[0]]];
-        if !continues_paragraph(first, &next_stats, next_page.layout.body_size) {
+        if !continues_paragraph(first, &next_page.layout, &next_stats) {
             return end;
         }
         let mut last = 0usize;
@@ -1187,6 +1179,26 @@ fn paragraph_end_in_column(page: &RenderedPage, col: usize, rows: &[usize], row_
     }
 }
 
+/// 本层最后一行**看着像段末行**吗（行末有句末标点）。
+///
+/// 页边界上没有行距可用，只剩这一行的形状。用“行末有句末”而不是填充率：
+/// 右对齐参差的书里正文行也能只填 86%——实测 Lehninger p268 的末行填 0.859，
+/// 比本栏 25 分位（0.866）还低一点，填充率在页边界上根本分不出段末行；
+/// 而“行末有句末”在那一页给出了正确答案（末行停在 `hydrogen`，没有句读 → 接）。
+///
+/// 代价（少选方向）：段末行恰好没有句读（公式、列表、`et al.` 断行）时会被当成
+/// “接”，也就会多选一页；反过来段中行以句点结尾时会被当成“断”，少选。
+fn ends_at_paragraph_end(
+    layout: &ueberneon_pdf::layout::Layout,
+    column: &ueberneon_pdf::layout::Column,
+    rows: &[usize],
+) -> bool {
+    rows.last()
+        .and_then(|row| layout.lines.get(column.lines[*row]))
+        .map(ends_with_terminal_stop)
+        .unwrap_or(true)
+}
+
 /// 跨栏/跨页续接的护栏：**这一行还属于上一段吗**。
 ///
 /// 页边界上没有行距可用，只能看这一行自己。两条判据都是已有的，没有新常数：
@@ -1199,13 +1211,17 @@ fn paragraph_end_in_column(page: &RenderedPage, col: usize, rows: &[usize], row_
 /// 两个方向各自调用——这里只判“接不接得上”。
 fn continues_paragraph(
     first: &ueberneon_pdf::layout::Line,
+    layout: &ueberneon_pdf::layout::Layout,
     stats: &ColumnStats,
-    body_size: f64,
 ) -> bool {
     if stats.indent_cut.is_finite() && first.left() - stats.body_left > stats.indent_cut {
         return false;
     }
-    if body_size > 0.0 && first.font_size > body_size * ueberneon_pdf::layout::BODY_SIZE_CEILING {
+    // 量纲必须与 `body_size` 一致：字号不可信时它是行高中位，拿 `font_size`（报 1.0）
+    // 去比会恒假——护栏在 Hatcher 那类书上就不存在了。
+    if layout.body_size > 0.0
+        && layout.line_size(first) > layout.body_size * ueberneon_pdf::layout::BODY_SIZE_CEILING
+    {
         return false;
     }
     true

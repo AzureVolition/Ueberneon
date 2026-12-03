@@ -62,3 +62,26 @@ Spec：8 项（2 blocker 已补测试、6 concern，其中 5 项已修、1 项�
 **三击“向后”跨页没有测试**（P1），已补。
 
 两轴合并后的唯一待办不在代码里：`capabilities.md` 那一行的 `可用` 只能由用户亲手验过再填。
+
+## 第二轮（D9：三击在续页上不弃权）
+
+范围：`git diff 3a8fcee...HEAD`（`fe1a414` 探针、`0891917` D9）。规格 = 变更文档 §13。
+Spec 轴结论 **BLOCK**（两个 P1），Standards 轴 **OK with notes**（两个 P1）。
+
+| # | 轴 | 级别 | 发现 | 处理 |
+|---|---|---|---|---|
+| D9-1 | 两轴 | blocker | `continues_paragraph` 拿 `first.font_size` 比 `Layout.body_size`；后者在字号不可信时是行高中位 → 字号护栏在 Hatcher 类书上恒不触发 | **已修**：改用 `Layout::line_size(first)` |
+| D9-2 | Spec | blocker | 句读护栏没有会红的测试：三条新测试只验“接”，删掉 `ends_at_paragraph_end` 仍全绿 | **已补** `a_paragraph_that_ends_at_the_page_bottom_does_not_leak`；两次变异实测（删护栏 / 换宽句末集）都会红 |
+| D9-3 | Spec | concern | `ends_with_sentence_punct` 把 `; ：` 也算说完，段末以冒号断行会少接一页，代价表只写了“句点” | **已收窄**：跨页用新谓词 `ends_with_terminal_stop`；补 `a_colon_at_the_page_bottom_still_continues` |
+| D9-4 | 两轴 | concern | `capabilities.md` 证据列漏了 D9 的测试名 | **已补**（含两条新测试，`capabilities_evidence` 校验通过） |
+| D9-5 | Standards | concern | `paragraph_span` 文档仍写“没有段落证据时返回 None”（D9 已删）；`ends_at_paragraph_end` 挂在 `&self` 上却不读它、向前那一支还白算一遍统计量；`classify_layers` 与 `body_size` 各重算一遍“字号/行高”；`has_paragraph_evidence` 的说明黏到了 `ends_between` 的文档上 | **已修**：文档重写；`ends_at_paragraph_end` 变自由函数；`classify_layers` 收 `body_size`、行尺寸统一走 `line_size`；注释归位 |
+| D9-6 | Spec | concern | 变更文档 §13 的代价写“数学排版页会变成整栏 + 续接”——用探针扫语料 18 页，Body 行**没有一处**“证据无”，D9 对 arXiv/Dummit 行为无变化 | **已改**：§13 代价段按实测重写，并写明只影响原本没证据的页 |
+
+复验（第二轮）：
+
+```
+cargo fmt -p ueberneon-pdf -p ueberneon-desktop --check   # 干净
+cargo test -p ueberneon-pdf                              # 26 passed
+cargo test -p ueberneon-desktop                          # 259 passed, 2 ignored
+cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
+```
