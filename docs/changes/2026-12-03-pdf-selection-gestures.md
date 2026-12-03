@@ -199,8 +199,12 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 
 沿用 `tests/fixtures/make_*.py` 的手写 PDF 字节风格（无第三方依赖）：
 
-- `sample-two-column.pdf`：满宽标题 + 左栏三段（缩进 + 段距）+ 左栏末段**跨栏续到右栏首行（不缩进）** + 右栏一段"上一行以冒号结尾"（旧世界会并、新规则应断）+ 底部小字脚注。
+- `sample-two-column.pdf`（**已落地**，`tests/fixtures/make_two_column_pdf.py` 生成，5.1 KB）：
+  满宽标题 + 左栏三段（缩进 + 24pt 段距）+ 左栏末段**跨栏续到右栏首行（不缩进）** +
+  右栏一段"上一行以冒号结尾且是短发行、行距正常"（旧世界会并、新规则应断）+ 底部 7pt 脚注。
 - 端到端覆盖：列检测、列内行走、跨栏续段、标点弱证据的有界性、正文/小字分离。
+- 样张本身由 `crates/pdf/src/lib.rs` 的 `two_column_fixture_keeps_its_whole_text_layer`
+  钉住（关键文本在、整页字符数在 2280..=2340），改样张必须同步改这条。
 
 ### 7.4 跑分指标
 
@@ -240,5 +244,9 @@ corpus 不存在时该测试 skip（沿用 `apps/desktop/src/reader.rs:871` 的"
 
 ## 10. 进度（实现时回填）
 
+- [x] 变更文档（`docs(scope)`）
+- [x] 合成双栏 fixture + 样张自锁测试（`test(pdf)`）
+- [x] 本地 corpus 11 份×2 页 + manifest（不在仓库）
+- [ ] 11 份的文本层可用性判定（等 P1.1 的 dump 工具）与段落标注
 - [ ] P0.1 …
 - [ ] P1.1 …
