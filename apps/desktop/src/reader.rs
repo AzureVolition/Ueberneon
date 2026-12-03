@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{ImageSource, RenderImage};
+use ueberneon_pdf::layout::Layer;
 
 /// 选区端点，按**阅读顺序**定位：第几页、第几栏、栏内第几行、行内第几个词。
 ///
@@ -37,26 +38,49 @@ pub struct Pos {
     pub ch: usize,
 }
 
-/// 选区：`start` 含、`end` 不含（以词为单位）。
+/// 选区：`start` 含、`end` 不含（以词为单位），且**整段落在同一层里**。
+///
+/// 层不是渲染图层，是“这一页的文本属于哪一类内容”（正文 / 小字 / 页眉页脚）。
+/// 跨层拼出来的文本没有意义——正文中间会插进一句脚注——所以选区带层，
+/// 高亮与复制都只走本层（旧世界的 `Selection.layer`，`reader_panel.rs:142-152`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
     pub start: Pos,
     pub end: Pos,
+    pub layer: Layer,
 }
 
 impl Selection {
     /// Build a selection from two arbitrary endpoints (drag direction agnostic).
-    pub fn new(a: Pos, b: Pos) -> Self {
+    pub fn new(a: Pos, b: Pos, layer: Layer) -> Self {
         if a <= b {
-            Self { start: a, end: b }
+            Self {
+                start: a,
+                end: b,
+                layer,
+            }
         } else {
-            Self { start: b, end: a }
+            Self {
+                start: b,
+                end: a,
+                layer,
+            }
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.start == self.end
     }
+}
+
+/// 端点所在行的层。越界（行号不在了）当成正文。
+pub fn layer_of(page: &RenderedPage, pos: Pos) -> Layer {
+    page.layout
+        .columns
+        .get(pos.col)
+        .and_then(|column| column.lines.get(pos.row))
+        .map(|line| page.layout.layer_of_line(*line))
+        .unwrap_or_default()
 }
 
 /// A rendered page plus everything needed to select text on it.
@@ -586,19 +610,25 @@ fn is_sentence_end(word: &ueberneon_pdf::layout::Word) -> bool {
             .any(|c| matches!(c, '。' | '！' | '？' | '；' | '…' | '!' | '?' | ';'))
 }
 
-/// 一段话在**这一页**里的全部词，按阅读顺序排好，附上"这个词之后断不断"。
+/// 一段话在**这一页的某一层**里的全部词，按阅读顺序排好，附上"这个词之后断不断"。
 ///
 /// 断的条件有两个，命中任一即断：
 ///
 /// 1. 词本身是句末标点（`。！？；…!?;` 或独立成词的 `.`）；
-/// 2. **段落断**，见 [`paragraph_ends_at`]。
-fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
+/// 2. **段落断**，见 [`ColumnStats::paragraph_ends_at`]。
+///
+/// 行序列是“本层的行”：别的层的行不参与，句子与段落都看不见它们。
+fn layer_units(page: &RenderedPage, layer: Layer) -> Vec<(Pos, bool)> {
     let mut out: Vec<(Pos, bool)> = Vec::new();
 
     for (col, column) in page.layout.columns.iter().enumerate() {
-        let stats = ColumnStats::of(&page.layout, column);
-        for (row, line_index) in column.lines.iter().enumerate() {
-            let Some(line) = page.layout.lines.get(*line_index) else {
+        let rows = page.layout.rows_in_layer(col, layer);
+        if rows.is_empty() {
+            continue;
+        }
+        let stats = ColumnStats::over(&page.layout, column, &rows);
+        for (k, row) in rows.iter().enumerate() {
+            let Some(line) = page.layout.lines.get(column.lines[*row]) else {
                 continue;
             };
             let words: Vec<usize> = line
@@ -611,12 +641,12 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
             for (n, word) in words.iter().enumerate() {
                 let last_on_line = n + 1 == words.len();
                 let break_after = is_sentence_end(&line.words[*word])
-                    || (last_on_line && stats.paragraph_ends_at(&page.layout, column, row));
+                    || (last_on_line && stats.breaks_after(&page.layout, column, &rows, k));
                 out.push((
                     Pos {
                         page: page.index,
                         col,
-                        row,
+                        row: *row,
                         word: *word,
                         ch: 0,
                     },
@@ -659,12 +689,20 @@ struct ColumnStats {
 }
 
 impl ColumnStats {
-    fn of(layout: &ueberneon_pdf::layout::Layout, column: &ueberneon_pdf::layout::Column) -> Self {
+    /// 只用 `rows`（`column.lines` 的下标）算本栏统计量。
+    ///
+    /// 选区带层之后，句子/段落的走位是在“同一层的行序列”上做的，判据就必须用同一串
+    /// 行算——否则“层的边界”与“段落边界”各用一套基准，跨层那一行会两边都不认。
+    fn over(
+        layout: &ueberneon_pdf::layout::Layout,
+        column: &ueberneon_pdf::layout::Column,
+        rows: &[usize],
+    ) -> Self {
+        let line_at = |row: usize| &layout.lines[column.lines[row]];
         // 行距：本栏相邻两行"顶到顶"的距离。
-        let pitches: Vec<f64> = column
-            .lines
+        let pitches: Vec<f64> = rows
             .windows(2)
-            .map(|w| layout.lines[w[1]].top - layout.lines[w[0]].top)
+            .map(|w| line_at(w[1]).top - line_at(w[0]).top)
             .filter(|p| *p > 0.0)
             .collect();
         // 段距判定：**行距中位数的 1.6 倍**（`paragraph_gap_cut`，与行分层共用一份
@@ -690,10 +728,8 @@ impl ColumnStats {
         let body_left = {
             let mut bins: std::collections::BTreeMap<i64, usize> =
                 std::collections::BTreeMap::new();
-            for i in &column.lines {
-                *bins
-                    .entry(layout.lines[*i].left().round() as i64)
-                    .or_insert(0) += 1;
+            for row in rows {
+                *bins.entry(line_at(*row).left().round() as i64).or_insert(0) += 1;
             }
             bins.iter()
                 .max_by_key(|(_, n)| **n)
@@ -703,10 +739,9 @@ impl ColumnStats {
 
         // 填充率：本栏各行"右缘 - 栏左缘"占栏宽的比例。
         let width = (column.right - column.left).max(1.0);
-        let fills: Vec<f64> = column
-            .lines
+        let fills: Vec<f64> = rows
             .iter()
-            .map(|i| ((layout.lines[*i].right() - body_left) / width).clamp(0.0, 1.0))
+            .map(|row| ((line_at(*row).right() - body_left) / width).clamp(0.0, 1.0))
             .collect();
         let last_line_fill_cut = percentile(&fills, 0.25).unwrap_or(1.0);
 
@@ -718,20 +753,15 @@ impl ColumnStats {
         //   ——实测 Sheldon 散文因此被切成 35 段（真实是每栏 3–5 段）。
         // * 用中位数而不是最小值：有的书里目录/公式行的缩进比正文更大。
         let em = {
-            let fonts: Vec<f64> = column
-                .lines
+            let fonts: Vec<f64> = rows
                 .iter()
-                .map(|i| layout.lines[*i].font_size)
+                .map(|row| line_at(*row).font_size)
                 .filter(|f| *f > 4.0)
                 .collect();
             if !fonts.is_empty() {
                 median(&fonts)
             } else {
-                let heights: Vec<f64> = column
-                    .lines
-                    .iter()
-                    .map(|i| layout.lines[*i].height())
-                    .collect();
+                let heights: Vec<f64> = rows.iter().map(|row| line_at(*row).height()).collect();
                 (median(&heights) * 1.35).max(1.0)
             }
         };
@@ -739,10 +769,9 @@ impl ColumnStats {
         // 数学书/论文里公式、图注、定理正文都有各自的缩进，缩进的中位数会被
         // 这些大缩进拉走（实测 arXiv 页算出 107pt，段首缩进 12pt 反而判不出来）。
         // 真正的段首缩进是**最小的那个反复出现的量级**。
-        let mut indents: Vec<f64> = column
-            .lines
+        let mut indents: Vec<f64> = rows
             .iter()
-            .map(|i| layout.lines[*i].left() - body_left)
+            .map(|row| line_at(*row).left() - body_left)
             .filter(|d| *d >= em * 0.5 && *d <= em * 4.0)
             .collect();
         indents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -772,32 +801,29 @@ impl ColumnStats {
             let mut ends_sentence = 0usize;
             let mut single_line = 0usize;
             let mut segment_start = 0usize;
-            let rows = column.lines.len();
             // 复用**同一条**判据（只看缩进那一条，避免段距把它掩盖掉）。
             // 自己再写一份判据，就等于拿另一条规则去评估这条规则。
-            let breaks_at = |row: usize| -> bool {
-                indent_break(
+            for k in 0..rows.len().saturating_sub(1) {
+                if !indent_break(
                     layout,
                     column,
-                    row,
+                    rows[k],
+                    rows[k + 1],
                     indent_cut,
                     unit,
                     last_line_fill_cut,
                     body_left,
-                )
-            };
-            for row in 0..rows {
-                if !breaks_at(row) {
+                ) {
                     continue;
                 }
                 segments += 1;
-                if row + 1 - segment_start <= 1 {
+                if k + 1 - segment_start <= 1 {
                     single_line += 1;
                 }
-                if ends_with_sentence_punct(&layout.lines[column.lines[row]]) {
+                if ends_with_sentence_punct(line_at(rows[k])) {
                     ends_sentence += 1;
                 }
-                segment_start = row + 1;
+                segment_start = k + 1;
             }
             segments >= 2
                 && ends_sentence * 100 >= segments * 60
@@ -830,13 +856,30 @@ impl ColumnStats {
         self.pitch_cut.is_finite() || self.indent_credible
     }
 
-    fn paragraph_ends_at(
+    /// `rows[k]` 这一行之后是不是段落断（`k` 是**层内行序列**的下标）。
+    fn breaks_after(
         &self,
         layout: &ueberneon_pdf::layout::Layout,
         column: &ueberneon_pdf::layout::Column,
-        row: usize,
+        rows: &[usize],
+        k: usize,
     ) -> bool {
-        let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row)) else {
+        match (rows.get(k), rows.get(k + 1)) {
+            (Some(current), Some(next)) => self.ends_between(layout, column, *current, *next),
+            _ => false,
+        }
+    }
+
+    fn ends_between(
+        &self,
+        layout: &ueberneon_pdf::layout::Layout,
+        column: &ueberneon_pdf::layout::Column,
+        current_row: usize,
+        next_row: usize,
+    ) -> bool {
+        let (Some(current), Some(next)) =
+            (column.lines.get(current_row), column.lines.get(next_row))
+        else {
             return false;
         };
         let next_line = &layout.lines[*next];
@@ -851,7 +894,8 @@ impl ColumnStats {
         indent_break(
             layout,
             column,
-            row,
+            current_row,
+            next_row,
             self.indent_cut,
             self.indent_unit,
             self.last_line_fill_cut,
@@ -869,13 +913,15 @@ impl ColumnStats {
 fn indent_break(
     layout: &ueberneon_pdf::layout::Layout,
     column: &ueberneon_pdf::layout::Column,
-    row: usize,
+    current_row: usize,
+    next_row: usize,
     indent_cut: f64,
     indent_unit: f64,
     last_line_fill_cut: f64,
     body_left: f64,
 ) -> bool {
-    let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row)) else {
+    let (Some(next), Some(current)) = (column.lines.get(next_row), column.lines.get(current_row))
+    else {
         return false;
     };
     let current_line = &layout.lines[*current];
@@ -933,65 +979,74 @@ fn percentile(values: &[f64], q: f64) -> Option<f64> {
 
 /// 把锚点所在的**整段**选出来；这一栏没有段落证据时返回 `None`。
 ///
+/// 只在锚点所在的层里走：行序列、段落统计、续接全部用**本层**的行。
+///
 /// 跨栏/跨页续段：本栏最后一行就是段尾、而下一栏的第一行**没有缩进**（说明它
-/// 不是新段首）时，接着往下选——最多再看一栏/一页，与旧世界的自我限制一致。
-pub fn paragraph_span(pages: &[RenderedPage], pos: Pos) -> Option<Selection> {
+/// 不是新段首）时，接着往下选——最多再看一栏/一页（D7 的 ±1 页自限）。
+pub fn paragraph_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Option<Selection> {
     let page_index = pages.iter().position(|p| p.index == pos.page)?;
     let page = &pages[page_index];
     let column = page.layout.columns.get(pos.col)?;
-    let stats = ColumnStats::of(&page.layout, column);
+    let rows = page.layout.rows_in_layer(pos.col, layer);
+    // 锚点行必须在本层的行序列里；不在（比如点在正文里、但那一行被判成小字）就是没证据。
+    let at = rows.iter().position(|row| *row == pos.row)?;
+    let stats = ColumnStats::over(&page.layout, column, &rows);
     if !stats.has_paragraph_evidence() {
         return None;
     }
 
-    let row = pos.row.min(column.lines.len().saturating_sub(1));
-    let mut start_row = row;
-    while start_row > 0 && !stats.paragraph_ends_at(&page.layout, column, start_row - 1) {
-        start_row -= 1;
+    let mut lo = at;
+    while lo > 0 && !stats.breaks_after(&page.layout, column, &rows, lo - 1) {
+        lo -= 1;
     }
-    let mut end_row = row;
-    while end_row + 1 < column.lines.len()
-        && !stats.paragraph_ends_at(&page.layout, column, end_row)
-    {
-        end_row += 1;
+    let mut hi = at;
+    while hi + 1 < rows.len() && !stats.breaks_after(&page.layout, column, &rows, hi) {
+        hi += 1;
     }
 
     let start = Pos {
         page: page.index,
         col: pos.col,
-        row: start_row,
+        row: rows[lo],
         word: 0,
         ch: 0,
     };
     let mut end = Pos {
         page: page.index,
         col: pos.col,
-        row: end_row,
-        word: page.layout.lines[column.lines[end_row]].words.len(),
+        row: rows[hi],
+        word: page.layout.lines[column.lines[rows[hi]]].words.len(),
         ch: 0,
     };
 
-    // 跨栏/跨页续段：只在段尾正好是本栏最后一行时往前看一栏。
-    if end_row + 1 == column.lines.len()
-        && let Some((next_page, next_col, next_stats)) = next_column(pages, page_index, pos.col)
+    // 跨栏/跨页续段：只在段尾正好是本层最后一行时往前看一栏。
+    if hi + 1 == rows.len()
+        && let Some((next_page, next_col, next_rows)) =
+            next_column(pages, page_index, pos.col, layer)
+        && let Some(next_stats) = column_stats_of_layer(next_page, next_col, &next_rows)
         && next_stats.has_paragraph_evidence()
-        && let Some(first_line_index) = next_page.layout.columns[next_col].lines.first()
+        && let Some(&first_row) = next_rows.first()
     {
-        let first = &next_page.layout.lines[*first_line_index];
+        let first = &next_page.layout.lines[next_page.layout.columns[next_col].lines[first_row]];
         // 下一栏首行**没有缩进** → 这一段接着走。
         if first.left() - next_stats.body_left <= next_stats.indent_cut {
-            let next_column = &next_page.layout.columns[next_col];
-            let mut last_row = 0usize;
-            while last_row + 1 < next_column.lines.len()
-                && !next_stats.paragraph_ends_at(&next_page.layout, next_column, last_row)
+            let mut last = 0usize;
+            while last + 1 < next_rows.len()
+                && !next_stats.breaks_after(
+                    &next_page.layout,
+                    &next_page.layout.columns[next_col],
+                    &next_rows,
+                    last,
+                )
             {
-                last_row += 1;
+                last += 1;
             }
+            let next_column = &next_page.layout.columns[next_col];
             end = Pos {
                 page: next_page.index,
                 col: next_col,
-                row: last_row,
-                word: next_page.layout.lines[next_column.lines[last_row]]
+                row: next_rows[last],
+                word: next_page.layout.lines[next_column.lines[next_rows[last]]]
                     .words
                     .len(),
                 ch: 0,
@@ -999,19 +1054,26 @@ pub fn paragraph_span(pages: &[RenderedPage], pos: Pos) -> Option<Selection> {
         }
     }
 
-    Some(Selection { start, end })
+    Some(Selection { start, end, layer })
 }
 
 /// 阅读顺序里的下一栏：同页下一栏；没有就下一份已加载页面的第一栏。
+///
+/// 返回的是**该层在该栏的行序列**（`column.lines` 的下标），调用方拿它算统计量、
+/// 走段落。空序列＝这一栏在这一层里没有内容，继续往后找的活交给调用方。
 fn next_column<'a>(
     pages: &'a [RenderedPage],
     page_index: usize,
     col: usize,
-) -> Option<(&'a RenderedPage, usize, ColumnStats)> {
+    layer: Layer,
+) -> Option<(&'a RenderedPage, usize, Vec<usize>)> {
     let page = pages.get(page_index)?;
     if col + 1 < page.layout.columns.len() {
-        let next = &page.layout.columns[col + 1];
-        return Some((page, col + 1, ColumnStats::of(&page.layout, next)));
+        let rows = page.layout.rows_in_layer(col + 1, layer);
+        if rows.is_empty() {
+            return None;
+        }
+        return Some((page, col + 1, rows));
     }
     let next_page = pages.get(page_index + 1)?;
     // 只接**相邻页**。`pages` 是可见范围切片，缺页时按切片位置取会跨过空档
@@ -1019,18 +1081,31 @@ fn next_column<'a>(
     if next_page.index != page.index + 1 {
         return None;
     }
-    let first = next_page.layout.columns.first()?;
-    Some((next_page, 0, ColumnStats::of(&next_page.layout, first)))
+    next_page.layout.columns.first()?;
+    let rows = next_page.layout.rows_in_layer(0, layer);
+    if rows.is_empty() {
+        return None;
+    }
+    Some((next_page, 0, rows))
+}
+
+/// 某页某栏在某一层上的统计量。行序列为空时返回 `None`。
+fn column_stats_of_layer(page: &RenderedPage, col: usize, rows: &[usize]) -> Option<ColumnStats> {
+    if rows.is_empty() {
+        return None;
+    }
+    let column = page.layout.columns.get(col)?;
+    Some(ColumnStats::over(&page.layout, column, rows))
 }
 
 /// 把锚点所在的**一句话**选出来：向前扩到上一个句末之后，向后扩到句末（含）。
 ///
-/// 只在本页内走（跨页的句子留给 P3 与段落判定一起做）。
-pub fn sentence_span(page: &RenderedPage, pos: Pos) -> Selection {
-    let units = page_units(page);
+/// 只在本页、本层内走（跨页的句子在下一步接）。
+pub fn sentence_span(page: &RenderedPage, pos: Pos, layer: Layer) -> Selection {
+    let units = layer_units(page, layer);
     let Some(anchor) = units.iter().position(|(p, _)| *p == Pos { ch: 0, ..pos }) else {
         let (start, end) = unit_span(page, pos);
-        return Selection::new(start, end);
+        return Selection::new(start, end, layer);
     };
 
     let mut lo = anchor;
@@ -1048,7 +1123,7 @@ pub fn sentence_span(page: &RenderedPage, pos: Pos) -> Selection {
         ch: 0,
         ..units[hi].0
     };
-    Selection::new(start, end)
+    Selection::new(start, end, layer)
 }
 
 /// 这一行有多少个词（"整行选中"的终点）。
@@ -1085,6 +1160,11 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
         }
         for (col, column) in page.layout.columns.iter().enumerate() {
             for (row, line_index) in column.lines.iter().enumerate() {
+                // 只走本层：选区从不跨层，别的层的行即使落在两端点之间也不算进来
+                // （页脚正好夹在“本页正文末”和“下一页正文首”之间）。
+                if page.layout.layer_of_line(*line_index) != selection.layer {
+                    continue;
+                }
                 let Some(line) = page.layout.lines.get(*line_index) else {
                     continue;
                 };
@@ -1318,6 +1398,9 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
 
     for (col, column) in page.layout.columns.iter().enumerate() {
         for (row, line_index) in column.lines.iter().enumerate() {
+            if page.layout.layer_of_line(*line_index) != selection.layer {
+                continue;
+            }
             let Some(line) = page.layout.lines.get(*line_index) else {
                 continue;
             };
@@ -1559,6 +1642,121 @@ mod selection_tests {
         ueberneon_pdf::layout::page_layout(&chars, page_w, page_h)
     }
 
+    /// 一页：正文若干行（字号 10）+ 一行页脚（字号 8，孤立在下方）。
+    ///
+    /// 页脚进的是**小字层**——这是分层要挡住的典型情况：它在阅读顺序里紧跟在
+    /// 本页正文之后，跨页选区的两端点之间必然夹着它。
+    fn page_with_footer(index: u32, lines: &[&str], footer: &str, page_h: f64) -> RenderedPage {
+        let mut chars = Vec::new();
+        for (row, text) in lines.iter().enumerate() {
+            let top_pt = 100.0 + row as f64 * 12.0;
+            let mut x = 40.0;
+            for ch in text.chars() {
+                let w = if ch == ' ' { 4.0 } else { 8.0 };
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: x,
+                    right: x + w,
+                    top: page_h - top_pt,
+                    bottom: page_h - top_pt - 10.0,
+                    font_size: 10.0,
+                });
+                x += w;
+            }
+        }
+        let mut x = 200.0;
+        for ch in footer.chars() {
+            let w = if ch == ' ' { 3.0 } else { 6.0 };
+            chars.push(ueberneon_pdf::TextChar {
+                ch,
+                left: x,
+                right: x + w,
+                top: page_h - 300.0,
+                bottom: page_h - 300.0 - 8.0,
+                font_size: 8.0,
+            });
+            x += w;
+        }
+        RenderedPage {
+            index,
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
+            width: 612.0,
+            height: page_h as f32,
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, 612.0, page_h)),
+            scale: 1.0,
+        }
+    }
+
+    /// 选区只走本层：页脚（小字层）夹在“本页正文末 → 下一页正文首”之间也不进来。
+    #[test]
+    fn a_selection_skips_rows_of_other_layers() {
+        let pages = vec![
+            page_with_footer(0, &["alpha beta", "gamma delta"], "page 9", 792.0),
+            page(1, &["epsilon zeta"]),
+        ];
+        let footer_line = pages[0].layout.lines.len() - 1;
+        assert_eq!(
+            pages[0].layout.layer_of_line(footer_line),
+            Layer::Small,
+            "前提：页脚要落在小字层"
+        );
+
+        let sel = Selection::new(
+            Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+                ch: 0,
+            },
+            Pos {
+                page: 1,
+                col: 0,
+                row: 0,
+                word: 1,
+                ch: 0,
+            },
+            Layer::Body,
+        );
+        let text = selected_text(&sel, &pages);
+        assert!(text.contains("alpha"), "正文该进选区：{text:?}");
+        assert!(text.contains("epsilon"), "下一页正文该进选区：{text:?}");
+        assert!(!text.contains("page 9"), "页脚不该进选区：{text:?}");
+
+        // 高亮同理：页脚那一行的 y 不该出现在本页的矩形里。
+        let footer_top = pages[0].layout.lines[footer_line].top as f32;
+        let rects = selection_rects(&pages[0], &sel);
+        assert!(!rects.is_empty(), "本页正文要有高亮");
+        assert!(
+            rects.iter().all(|(_, y, _, _)| *y < footer_top - 1.0),
+            "页脚不该被高亮：{rects:?}，页脚 y={footer_top}"
+        );
+
+        // 反过来：选区属于小字层时，页脚本身要能选中（它不是一个"选不中的洞"）。
+        let footer_sel = Selection::new(
+            Pos {
+                page: 0,
+                col: 0,
+                row: footer_line,
+                word: 0,
+                ch: 0,
+            },
+            Pos {
+                page: 0,
+                col: 0,
+                row: footer_line,
+                word: pages[0].layout.lines[footer_line].words.len(),
+                ch: 0,
+            },
+            Layer::Small,
+        );
+        assert_eq!(selected_text(&footer_sel, &pages).trim(), "page 9");
+        assert!(
+            !selection_rects(&pages[0], &footer_sel).is_empty(),
+            "页脚能有高亮"
+        );
+    }
+
     fn page(index: u32, lines: &[&str]) -> RenderedPage {
         RenderedPage {
             index,
@@ -1597,7 +1795,7 @@ mod selection_tests {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
         let (start, end) = unit_span(&page, hit);
-        let sel = Selection::new(start, end);
+        let sel = Selection::new(start, end, Layer::Body);
         assert_eq!(selected_text(&sel, std::slice::from_ref(&page)), "world");
         assert_eq!(selection_rects(&page, &sel).len(), 1);
     }
@@ -1607,6 +1805,7 @@ mod selection_tests {
     fn lines_join_with_a_space_for_latin_and_none_for_cjk() {
         let latin = page(0, &["hello world", "again"]);
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -1629,6 +1828,7 @@ mod selection_tests {
 
         let cjk = page(0, &["第一行文字", "第二行文字"]);
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -1657,6 +1857,7 @@ mod selection_tests {
         // "second page" = ["second", " ", "page"] 三个词，end 要取到行末。
         let last = pages[1].layout.lines[0].words.len();
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -1681,6 +1882,7 @@ mod selection_tests {
     fn empty_selection_has_no_text_or_rects() {
         let page = page(0, &["hello"]);
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -1707,7 +1909,7 @@ mod selection_tests {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
         let (start, end) = unit_span(&page, hit);
-        let rects = selection_rects(&page, &Selection::new(start, end));
+        let rects = selection_rects(&page, &Selection::new(start, end, Layer::Body));
         assert_eq!(rects.len(), 1);
         let (x, _, w, _) = rects[0];
         assert!(x > 40.0, "highlights should start after 'hello', got x={x}");
@@ -1736,7 +1938,10 @@ mod selection_tests {
         let hit = hit_test(&page, 50.0, 105.0).expect("命中");
         let (start, end) = unit_span(&page, hit);
         assert_eq!(
-            selected_text(&Selection::new(start, end), std::slice::from_ref(&page)),
+            selected_text(
+                &Selection::new(start, end, Layer::Body),
+                std::slice::from_ref(&page)
+            ),
             "是",
             "中文最小单位是字"
         );
@@ -1749,7 +1954,10 @@ mod selection_tests {
         let hit = hit_test(&page, 60.0, 105.0).expect("命中 hello");
         let (start, end) = unit_span(&page, hit);
         assert_eq!(
-            selected_text(&Selection::new(start, end), std::slice::from_ref(&page)),
+            selected_text(
+                &Selection::new(start, end, Layer::Body),
+                std::slice::from_ref(&page)
+            ),
             "hello"
         );
     }
@@ -1759,12 +1967,18 @@ mod selection_tests {
     fn a_double_click_selects_one_sentence() {
         let page = page(0, &["First one. Second two."]);
         let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert_eq!(text, "First one.", "第一句；实得 {text:?}");
 
         // 点第二句：只拿第二句。
         let hit = hit_test(&page, 200.0, 105.0).expect("命中 Second");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert_eq!(text, "Second two.");
     }
 
@@ -1793,7 +2007,10 @@ mod selection_tests {
             scale: 1.0,
         };
         let hit = hit_test(&page, 50.0, 105.0).expect("命中第一句");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert_eq!(text, "这是第一句。", "中文句读也要断；实得 {text:?}");
     }
 
@@ -1802,7 +2019,10 @@ mod selection_tests {
     fn a_sentence_continues_across_lines() {
         let page = page(0, &["First part of a", "sentence. Next one."]);
         let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert_eq!(text, "First part of a sentence.");
     }
 
@@ -1819,7 +2039,10 @@ mod selection_tests {
 
         // 右栏中段（y≈205pt）。段距 24 与行距 12 交替，句必须停在段界。
         let hit = hit_test(&page, 350.0, 205.0).expect("命中右栏某一段");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert!(
             !text.contains("no indent, so it is the same one"),
             "不该跨段吞掉上一段，实得 {text:?}"
@@ -1866,7 +2089,10 @@ mod selection_tests {
             ((line.top + line.bottom) / 2.0) as f32,
         )
         .expect("命中冒号那一行");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        let text = selected_text(
+            &sentence_span(&page, hit, Layer::Body),
+            std::slice::from_ref(&page),
+        );
         assert!(
             !text.contains("Delta starts"),
             "冒号行不该把 Delta 那一段吞进来，实得 {text:?}"
@@ -1884,7 +2110,7 @@ mod selection_tests {
         let page = render_page(&doc, 0, 1.0).expect("渲染");
 
         let hit = hit_test(&page, 350.0, 205.0).expect("命中 Delta 那一段");
-        let sel = sentence_span(&page, hit);
+        let sel = sentence_span(&page, hit, Layer::Body);
         let text = selected_text(&sel, std::slice::from_ref(&page));
         let first_word = text
             .split_whitespace()
@@ -1945,6 +2171,7 @@ mod selection_tests {
         let hit = hit_test(&page, 42.0, 105.0).expect("命中");
         let words = line_word_count(&page, hit);
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 word: 0,
                 ch: 0,
@@ -1975,7 +2202,7 @@ mod selection_tests {
 
         // 左栏第一段（Alpha）第一行在 y≈95。
         let hit = hit_test(&page, 100.0, 95.0).expect("命中 Alpha 段");
-        let sel = paragraph_span(pages, hit).expect("段距证据该成立");
+        let sel = paragraph_span(pages, hit, Layer::Body).expect("段距证据该成立");
         let text = selected_text(&sel, pages);
         assert!(text.starts_with("Alpha begins"), "该从段首起：{text:?}");
         assert!(!text.contains("Beta starts"), "不该带上下一段：{text:?}");
@@ -2013,11 +2240,11 @@ mod selection_tests {
         };
         let hit = hit_test(&page, 45.0, 105.0).expect("命中");
         assert!(
-            paragraph_span(std::slice::from_ref(&page), hit).is_none(),
+            paragraph_span(std::slice::from_ref(&page), hit, Layer::Body).is_none(),
             "没有段落证据就不该给整段"
         );
         // 但句还是能选（退回"选句"由调用方做，这里只确认句走位仍然可用）。
-        assert!(!sentence_span(&page, hit).is_empty());
+        assert!(!sentence_span(&page, hit, Layer::Body).is_empty());
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
@@ -2066,6 +2293,7 @@ mod selection_tests {
             },
         );
         let sel = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -2108,6 +2336,7 @@ mod selection_tests {
         let select_line = |hit: Pos| {
             let words = line_word_count(&page, hit);
             Selection {
+                layer: Layer::Body,
                 start: Pos {
                     word: 0,
                     ch: 0,
@@ -2144,7 +2373,8 @@ mod selection_tests {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中");
         let (start, end) = unit_span(&page, hit);
-        let (x, y, w, h) = selection_bounds(&page, &Selection::new(start, end)).expect("有包围盒");
+        let (x, y, w, h) =
+            selection_bounds(&page, &Selection::new(start, end, Layer::Body)).expect("有包围盒");
         assert!(x >= 0.0 && y >= 0.0);
         assert!(x + w <= page.width && y + h <= page.height);
     }
@@ -3071,6 +3301,7 @@ mod raster_tests {
         // 光栅 40×40、显示 60×60：除数是 40/60，不是 1。
         let page = page_with_red_block(40, 40, 60.0);
         let selection = Selection {
+            layer: Layer::Body,
             start: Pos {
                 page: 0,
                 col: 0,
@@ -3291,7 +3522,8 @@ mod paragraph_metrics {
         layout: &ueberneon_pdf::layout::Layout,
         column: &ueberneon_pdf::layout::Column,
     ) {
-        let stats = ColumnStats::of(layout, column);
+        let rows: Vec<usize> = (0..column.lines.len()).collect();
+        let stats = ColumnStats::over(layout, column, &rows);
         if std::env::var_os("PKOS_PARA_DEBUG").is_some() {
             eprintln!(
                 "[col] rows={} pitch_cut={:.2} indent_cut={:.1} credible={} body_left={:.1}",
@@ -3302,25 +3534,25 @@ mod paragraph_metrics {
                 stats.body_left
             );
         }
-        let rows = column.lines.len();
-        if rows == 0 {
+        let row_count = rows.len();
+        if row_count == 0 {
             return;
         }
         let mut start_row = 0usize;
-        for row in 0..rows {
+        for row in 0..row_count {
             // 段内行距
-            if row + 1 < rows {
+            if row + 1 < row_count {
                 let a = &layout.lines[column.lines[row]];
                 let b = &layout.lines[column.lines[row + 1]];
                 let pitch = b.top - a.top;
-                if stats.paragraph_ends_at(layout, column, row) {
+                if stats.breaks_after(layout, column, &rows, row) {
                     acc.boundary_pitches.push(pitch);
                 } else {
                     acc.inside_pitches.push(pitch);
                 }
             }
-            let is_last = row + 1 == rows;
-            if !is_last && !stats.paragraph_ends_at(layout, column, row) {
+            let is_last = row + 1 == row_count;
+            if !is_last && !stats.breaks_after(layout, column, &rows, row) {
                 continue;
             }
 

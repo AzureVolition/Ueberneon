@@ -9,6 +9,7 @@ impl WorkspaceView {
     pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
         self.sel_anchor = None;
+        self.sel_layer = None;
         self.sel_dragging = false;
         self.selection_text.clear();
         self.formula_latex = None;
@@ -39,16 +40,28 @@ impl WorkspaceView {
             self.clear_selection(cx);
             return;
         };
+        // 锚点落在哪一层，这次选区就属于哪一层。跨层不是"选多了"，
+        // 是另一份文本（正文 / 小字 / 页眉页脚）。
+        let layer = reader::layer_of(rendered, hit);
 
         // Shift：从已有锚点延伸到点击处（粒度仍是最小单位）。
-        if shift && let Some(anchor) = self.sel_anchor {
-            let (unit_start, unit_end) = reader::unit_span(rendered, hit);
-            let candidate = if hit >= anchor { unit_end } else { unit_start };
-            self.selection = Some(Selection::new(anchor, candidate));
-            self.sel_dragging = true;
-            self.update_selection_text();
-            cx.notify();
-            return;
+        // 与拖动同一道判据：目标行不在锚点那一层就**不动**（冻结），也不换成新选区。
+        if shift {
+            match (self.sel_anchor, self.sel_layer) {
+                (Some(anchor), Some(active)) if active == layer => {
+                    let (unit_start, unit_end) = reader::unit_span(rendered, hit);
+                    let candidate = if hit >= anchor { unit_end } else { unit_start };
+                    self.selection = Some(Selection::new(anchor, candidate, layer));
+                    self.sel_dragging = true;
+                    self.update_selection_text();
+                    cx.notify();
+                    return;
+                }
+                // 层不同：保持原选区（旧世界同一道判据，`reader_panel.rs:2700`）。
+                (Some(_), Some(_)) => return,
+                // 没有锚点（此前没选过东西）：与普通按下一致。
+                _ => {}
+            }
         }
 
         // 三击 = 整段；这一栏没有段落证据时退回"句"（宁可选少，不把公式行
@@ -56,12 +69,14 @@ impl WorkspaceView {
         // 要扩展就用 Shift。
         if click_count >= 2 {
             let paragraph = if click_count >= 3 {
-                reader::paragraph_span(&self.reader_pages, hit)
+                reader::paragraph_span(&self.reader_pages, hit, layer)
             } else {
                 None
             };
-            let selection = paragraph.unwrap_or_else(|| reader::sentence_span(rendered, hit));
+            let selection =
+                paragraph.unwrap_or_else(|| reader::sentence_span(rendered, hit, layer));
             self.sel_anchor = Some(selection.start);
+            self.sel_layer = Some(layer);
             self.selection = Some(selection);
             self.sel_dragging = false;
             self.update_selection_text();
@@ -71,7 +86,8 @@ impl WorkspaceView {
 
         let (start, end) = reader::unit_span(rendered, hit);
         self.sel_anchor = Some(start);
-        self.selection = Some(Selection { start, end });
+        self.sel_layer = Some(layer);
+        self.selection = Some(Selection { start, end, layer });
         self.sel_dragging = true;
         self.update_selection_text();
         cx.notify();
@@ -79,6 +95,10 @@ impl WorkspaceView {
 
     /// 拖到页内像素点：按最小单位（词/字）扩展，锚点在前面取单位末尾，
     /// 在后面取单位开头——拖出来的永远是完整的单位，不会切半个词。
+    ///
+    /// **跨层冻结**：指针落到别的层（脚注、页眉页脚）上时，这次移动丢弃，
+    /// 选区保持原值。正文与小字是两类内容，不混在同一次选区里（用户 2026-12-03）。
+    /// 指针继续走到下一页的正文时，层又匹配，选区接着长。
     pub(in crate::app) fn extend_selection(
         &mut self,
         page: u32,
@@ -92,15 +112,21 @@ impl WorkspaceView {
         let Some(anchor) = self.sel_anchor else {
             return;
         };
+        let Some(layer) = self.sel_layer else {
+            return;
+        };
         let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
             return;
         };
+        if reader::layer_of(rendered, hit) != layer {
+            return;
+        }
         let (unit_start, unit_end) = reader::unit_span(rendered, hit);
         let candidate = if hit >= anchor { unit_end } else { unit_start };
-        self.selection = Some(Selection::new(anchor, candidate));
+        self.selection = Some(Selection::new(anchor, candidate, layer));
         self.update_selection_text();
         cx.notify();
     }
@@ -476,6 +502,7 @@ impl WorkspaceView {
                 ch: 0,
                 ..hit
             },
+            layer: crate::reader::layer_of(page, hit),
         });
         self.update_selection_text();
     }

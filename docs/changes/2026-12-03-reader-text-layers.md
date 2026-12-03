@@ -305,7 +305,7 @@ scripts/dev-desktop.sh
 - [x] §9 两条已定：跳层冻结、跨页 ±1 页
 - [x] 第 1 步：`refactor(pdf): 段距下界抽成一份实现`
 - [x] 第 2 步：`feat(pdf): 行分层——正文/小字/页眉页脚，开页时算一次`
-- [ ] 第 3 步：选区带层、跳层冻结
+- [x] 第 3 步：`feat(desktop): 选区带层，跨层冻结`
 - [ ] 第 4 步：拖选跨页（事件挪到阅读区容器）
 - [ ] 第 5 步：双击选句、三击选段跨页
 - [ ] 第 6 步：capabilities / spec / GLOSSARY 同步
@@ -367,3 +367,31 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
 **工具**：`examples/layout_dump` 增加 `layers=b/s/f` 与 `PKOS_LAYOUT_LINES=1`（逐行打层、
 字号、行高、左右缘、文本前缀）。版面判错时只有看到行本身才能判断是判据错、还是那一页
 真的长那样。
+
+### 第 3 步
+
+**结构上的三处收敛（实现时的必然，不是喜好）**：
+
+1. `ColumnStats::of()` 删掉了，只剩 `ColumnStats::over(layout, column, &rows)`。
+   理由：层与段落必须用**同一串行**算统计量，否则“层的边界”与“段落边界”各用一套基准，
+   跨层那一行两边都不认。`of()` 等于“所有行”，留着它就等于留一条会走散的旁路。
+   段落自洽指标（`paragraph_metrics`，只跑测试）改成同一入口。
+2. `page_units(page)` → `layer_units(page, layer)`：句子只在**本层的行序列**里走。
+3. `next_column` 返回“本层在该栏的行序列”，统计量由 `column_stats_of_layer` 出。
+
+**新增视图状态 `sel_layer`**：锚点层必须存下来，不能从锚点 `Pos` 反推——滚远了之后
+锚点所在页可能已不在 `reader_pages` 里，反推会拿到默认值（正文）而把冻结变成静默放行。
+
+**Shift+点的语义补全（测试抓到的）**：只写“层不同就不扩展”是不够的——`begin_selection`
+会继续走下面的普通按下分支，把选区换成点击处那个词（实测：Shift+点页脚得到 `"page"`）。
+现在 Shift 分支显式分三种：同层→扩展；异层→**直接返回**（保持原选区）；
+没有锚点→按普通按下处理。
+
+**测试**（3 条，都先立“前提”再断言）：
+
+- `a_selection_skips_rows_of_other_layers`（`reader.rs`）：跨页选区两端点之间夹着页脚，
+  文本与高亮都不含它；反过来，选区属于小字层时页脚本身能选中（不是一个选不中的洞）。
+- `a_drag_into_the_footer_keeps_the_selection_where_it_was`（`ui_tests.rs`）：
+  拖进页脚时选区不动；回到正文层能接着扩展；页脚始终不进文本。
+- `a_shift_click_in_another_layer_keeps_the_selection`：Shift 同一道判据；
+  点页脚本身则锚点换到小字层（单击一个词、双击整句）。

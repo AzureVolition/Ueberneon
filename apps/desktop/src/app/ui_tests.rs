@@ -5881,3 +5881,125 @@ fn a_web_snapshot_can_be_imported_from_the_ui_and_reads_as_text() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 一页：正文若干行（字号 10、行距 12、从 y=40 起）+ 一行页脚（字号 8、y=300）。
+///
+/// 页脚按字号进**小字层**，这是跨层判据要挡住的典型形状：它在阅读顺序里紧跟
+/// 本页正文，跨页选区的两个端点之间必然夹着它。
+fn layered_reader_page(index: u32, lines: &[&str], footer: &str) -> crate::reader::RenderedPage {
+    let page_h = 400.0;
+    let mut chars = Vec::new();
+    let mut push = |text: &str, top_pt: f64, size: f64| {
+        let mut x = 40.0;
+        for ch in text.chars() {
+            let w = if ch == ' ' { size * 0.4 } else { size * 0.6 };
+            chars.push(ueberneon_pdf::TextChar {
+                ch,
+                left: x,
+                right: x + w,
+                top: page_h - top_pt,
+                bottom: page_h - top_pt - size,
+                font_size: size,
+            });
+            x += w + size * 0.15;
+        }
+    };
+    for (row, text) in lines.iter().enumerate() {
+        push(text, 40.0 + row as f64 * 12.0, 10.0);
+    }
+    push(footer, 300.0, 8.0);
+
+    crate::reader::RenderedPage {
+        index,
+        image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
+        width: 200.0,
+        height: page_h as f32,
+        layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(&chars, 200.0, page_h)),
+        scale: 1.0,
+    }
+}
+
+/// 拖动跨层：指针落到页脚上时选区**冻结**（不动、也不清）。
+///
+/// 正文与小字是两类内容，不该混在同一次选区里（用户 2026-12-03）。指针继续
+/// 拖到别的正文行时层又匹配，选区接着长——所以"冻结"不是"卡死"。
+#[test]
+fn a_drag_into_the_footer_keeps_the_selection_where_it_was() {
+    let (mut cx, handle, dir) = ui("drag-layer-freeze");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![layered_reader_page(
+                0,
+                &["alpha one", "beta two", "gamma three"],
+                "page 9",
+            )];
+            view.page_index = 1;
+            view.sel_layer = None;
+            view.sel_anchor = None;
+
+            // 第 1 行（y=40..50）
+            view.begin_selection(0, 42.0, 45.0, false, 1, cx);
+            assert_eq!(view.selection_text, "alpha");
+            assert_eq!(
+                view.sel_layer,
+                Some(ueberneon_pdf::layout::Layer::Body),
+                "锚点在正文层"
+            );
+
+            // 拖到页脚（小字层，y=300..308）：这一次移动被丢弃。
+            view.extend_selection(0, 42.0, 304.0, cx);
+            assert_eq!(view.selection_text, "alpha", "跨层要冻结，不是改成页脚");
+
+            // 拖到第 3 行：层又匹配，选区接着长。
+            view.extend_selection(0, 42.0, 69.0, cx);
+            assert!(
+                view.selection_text.contains("gamma"),
+                "回到正文层要能继续扩展，实得 {:?}",
+                view.selection_text
+            );
+            assert!(
+                !view.selection_text.contains("page 9"),
+                "页脚始终不该进来，实得 {:?}",
+                view.selection_text
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Shift+点跨层：同一道判据——选区保持原值，不被改写成另一层的文本。
+#[test]
+fn a_shift_click_in_another_layer_keeps_the_selection() {
+    let (mut cx, handle, dir) = ui("shift-layer-freeze");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![layered_reader_page(0, &["alpha one", "beta two"], "page 9")];
+            view.page_index = 1;
+            view.sel_layer = None;
+            view.sel_anchor = None;
+
+            view.begin_selection(0, 42.0, 45.0, false, 1, cx);
+            view.finish_selection(cx);
+            assert_eq!(view.selection_text, "alpha");
+
+            view.begin_selection(0, 42.0, 304.0, true, 1, cx);
+            assert_eq!(
+                view.selection_text, "alpha",
+                "Shift+点落到小字层时不该改选区，实得 {:?}",
+                view.selection_text
+            );
+
+            // 点了页脚本身（不带 Shift）：锚点换到小字层，选区就是页脚。
+            view.begin_selection(0, 42.0, 304.0, false, 1, cx);
+            assert_eq!(view.selection_text, "page", "页脚自己可以选（单击一个词）");
+            view.begin_selection(0, 42.0, 304.0, false, 2, cx);
+            assert_eq!(view.selection_text, "page 9", "双击就是这一整句");
+            assert_eq!(
+                view.sel_layer,
+                Some(ueberneon_pdf::layout::Layer::Small),
+                "锚点换到小字层"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
