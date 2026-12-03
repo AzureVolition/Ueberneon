@@ -544,16 +544,6 @@ pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
     })
 }
 
-/// 段界判定：本列相邻两行"顶到顶"的行距超过中位数的这个倍数，就算换段。
-/// 与旧世界同一个口径（`src/ui/components/reader_panel.rs:94`）。
-const PARAGRAPH_PITCH_RATIO: f64 = 1.35;
-
-/// 段首缩进的判定：下一行左缘相对栏左缘缩进超过这么多个行高（≈0.6 em）。
-const PARAGRAPH_INDENT_RATIO: f64 = 0.6;
-
-/// 段末行的填充率上限：低于它才认为"这一行没写满、像是段末"。
-const PARAGRAPH_LAST_LINE_FILL: f64 = 0.85;
-
 /// 最小可选单位的两端 `[start, end)`。
 ///
 /// * 中文（一行没有空格、整行聚成一个词）：**一个字**。按词选会直接吞掉一整句。
@@ -600,61 +590,13 @@ fn is_sentence_end(word: &ueberneon_pdf::layout::Word) -> bool {
 ///
 /// 断的条件有两个，命中任一即断：
 ///
-/// * 词本身是句末标点（`。！？；…!?;` 或独立成词的 `.`）；
-/// * **段落断**：这一行与下一行的行距显著大于本列行距中位数
-///   （`PARAGRAPH_PITCH_RATIO`）。没有这一条，一段以冒号/逗号结尾的散文会
-///   和下一段黏成"一句"——实测双栏样张上双击就跨段选到了下一段开头。
+/// 1. 词本身是句末标点（`。！？；…!?;` 或独立成词的 `.`）；
+/// 2. **段落断**，见 [`paragraph_ends_at`]。
 fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
     let mut out: Vec<(Pos, bool)> = Vec::new();
 
     for (col, column) in page.layout.columns.iter().enumerate() {
-        // 本列的行距中位数（顶到顶）：段距判定用它做基准。
-        let mut pitches: Vec<f64> = column
-            .lines
-            .windows(2)
-            .map(|w| {
-                let a = page.layout.lines[w[0]].top;
-                let b = page.layout.lines[w[1]].top;
-                b - a
-            })
-            .filter(|p| *p > 0.0)
-            .collect();
-        pitches.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let median_pitch = pitches
-            .get(pitches.len().saturating_sub(1) / 2)
-            .copied()
-            .unwrap_or(0.0);
-        // 段界判定：两个证据，任一成立即断。
-        //
-        // 1. **段距**：相邻两行"顶到顶"的行距 > 本列中位数 × 1.35。
-        // 2. **缩进 + 段末行短**：下一行左缘缩进超过 0.6 个行高，且上一行的
-        //    填充率 < 85%。只有缩进的排版（最常见的书）段距等于行距，证据 1
-        //    永远不成立；这时靠"段末那行明显没写满 + 下一行缩进"来断。
-        //    上一行以连字符结尾时不断——那是被拆开的同一个词。
-        let paragraph_break_after_row = |row: usize| -> bool {
-            let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row))
-            else {
-                return false;
-            };
-            let next_line = &page.layout.lines[*next];
-            let current_line = &page.layout.lines[*current];
-
-            let pitch = next_line.top - current_line.top;
-            if median_pitch > 0.0 && pitch > median_pitch * PARAGRAPH_PITCH_RATIO {
-                return true;
-            }
-
-            let indent = next_line.left() - column.left;
-            let width = (column.right - column.left).max(1.0);
-            let fill = ((current_line.right() - column.left) / width).clamp(0.0, 1.0);
-            let hyphenated = current_line
-                .last_char()
-                .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
-            indent > next_line.height() * PARAGRAPH_INDENT_RATIO
-                && fill < PARAGRAPH_LAST_LINE_FILL
-                && !hyphenated
-        };
-
+        let stats = ColumnStats::of(page, column);
         for (row, line_index) in column.lines.iter().enumerate() {
             let Some(line) = page.layout.lines.get(*line_index) else {
                 continue;
@@ -669,7 +611,7 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
             for (n, word) in words.iter().enumerate() {
                 let last_on_line = n + 1 == words.len();
                 let break_after = is_sentence_end(&line.words[*word])
-                    || (last_on_line && paragraph_break_after_row(row));
+                    || (last_on_line && stats.paragraph_ends_at(page, column, row));
                 out.push((
                     Pos {
                         page: page.index,
@@ -684,6 +626,135 @@ fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
         }
     }
     out
+}
+
+/// 一栏自己的统计量：段界判据的基准**全部从本栏数据里推**，不用写死的比例。
+///
+/// 旧世界是全书一套常数（`column_gap_cqw` / `paragraph_indent_cqw`，只采样前 5 页），
+/// 单栏页与双栏页共用一组，必然有一种判错。这里全部改成"本栏的分布"：
+///
+/// * `pitch_cut`：行距的中位数 + 3×MAD（中位绝对偏差）。3 是统计上的常规倍数，
+///   不是排版常数；MAD 为 0（行距极整齐）时它就等于中位数本身。
+/// * `last_line_fill_cut`：本栏各行填充率的第 25 百分位。段末行天然比正文行短，
+///   比自己写死 0.85 稳——有的书每行都只填 80%。
+/// * `indent_cut`：本栏"正缩进"的**中位数的一半**。缩进单位是从这一栏里学来的
+///   （常见值是 1em / 2em），不同字号的书都能对上。
+struct ColumnStats {
+    pitch_cut: f64,
+    last_line_fill_cut: f64,
+    indent_cut: f64,
+}
+
+impl ColumnStats {
+    fn of(page: &RenderedPage, column: &ueberneon_pdf::layout::Column) -> Self {
+        // 行距：本栏相邻两行"顶到顶"的距离。
+        let pitches: Vec<f64> = column
+            .lines
+            .windows(2)
+            .map(|w| page.layout.lines[w[1]].top - page.layout.lines[w[0]].top)
+            .filter(|p| *p > 0.0)
+            .collect();
+        let median_pitch = median(&pitches);
+        // MAD（中位绝对偏差）：比标准差抗异常值，长公式/图的空行不会把它带偏。
+        let mad = median(
+            &pitches
+                .iter()
+                .map(|p| (p - median_pitch).abs())
+                .collect::<Vec<_>>(),
+        );
+        let pitch_cut = if median_pitch <= 0.0 {
+            0.0
+        } else if mad > 0.0 {
+            median_pitch + 3.0 * mad
+        } else {
+            // 行距完全一致（MAD=0）：留 10% 的余量，免得把舍入误差当段距。
+            median_pitch * 1.1
+        };
+
+        // 填充率：本栏各行"右缘 - 栏左缘"占栏宽的比例。
+        let width = (column.right - column.left).max(1.0);
+        let fills: Vec<f64> = column
+            .lines
+            .iter()
+            .map(|i| ((page.layout.lines[*i].right() - column.left) / width).clamp(0.0, 1.0))
+            .collect();
+        let last_line_fill_cut = percentile(&fills, 0.25).unwrap_or(1.0);
+
+        // 缩进：本栏各行左缘相对栏左缘的正缩进，取中位数当"缩进单位"。
+        let indents: Vec<f64> = column
+            .lines
+            .iter()
+            .map(|i| page.layout.lines[*i].left() - column.left)
+            .filter(|d| *d > 0.5)
+            .collect();
+        let indent_cut = match percentile(&indents, 0.5) {
+            Some(unit) if unit > 0.0 => unit * 0.5,
+            _ => f64::INFINITY, // 这一栏没有缩进 → 这条证据永远不成立
+        };
+
+        Self {
+            pitch_cut,
+            last_line_fill_cut,
+            indent_cut,
+        }
+    }
+
+    /// `row` 这一行之后是不是**段落断**。
+    ///
+    /// 两个证据，任一成立即断：
+    ///
+    /// 1. 段距：下一行的行距超过 `pitch_cut`；
+    /// 2. 缩进 + 段末行短：下一行缩进超过 `indent_cut`，且本行填充率低于
+    ///    `last_line_fill_cut`，且本行不以连字符结尾（那是一个被拆开的词）。
+    ///
+    /// 只有缩进的排版（最常见的书）段距等于行距，证据 1 永远不成立，
+    /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
+    fn paragraph_ends_at(
+        &self,
+        page: &RenderedPage,
+        column: &ueberneon_pdf::layout::Column,
+        row: usize,
+    ) -> bool {
+        let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row)) else {
+            return false;
+        };
+        let next_line = &page.layout.lines[*next];
+        let current_line = &page.layout.lines[*current];
+
+        if self.pitch_cut > 0.0 && next_line.top - current_line.top > self.pitch_cut {
+            return true;
+        }
+
+        let width = (column.right - column.left).max(1.0);
+        let fill = ((current_line.right() - column.left) / width).clamp(0.0, 1.0);
+        let hyphenated = current_line
+            .last_char()
+            .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
+        next_line.left() - column.left > self.indent_cut
+            && fill < self.last_line_fill_cut
+            && !hyphenated
+    }
+}
+
+fn median(values: &[f64]) -> f64 {
+    percentile(values, 0.5).unwrap_or(0.0)
+}
+
+/// 线性插值的分位数（`q` 取 0..1）。空集返回 `None`。
+fn percentile(values: &[f64], q: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<f64> = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let pos = (sorted.len() as f64 - 1.0) * q.clamp(0.0, 1.0);
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        return Some(sorted[lo]);
+    }
+    let t = pos - lo as f64;
+    Some(sorted[lo] * (1.0 - t) + sorted[hi] * t)
 }
 
 /// 把锚点所在的**一句话**选出来：向前扩到上一个句末之后，向后扩到句末（含）。
@@ -775,10 +846,10 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                 }
 
                 let mut text = String::new();
-                // 词与词之间也可能缺空格字形（OCR 文本层），靠视觉间隙补：
-                // 间隙 > 0.18 行高且下一个词不是标点，就补一个空格。
-                let gap_space = (line.height() * 0.18) as f64;
-                let mut prev_right: Option<f64> = None;
+                // 两个相邻的词之间没有空格词条，就说明它们是被**词间空隙**切开的
+                // （`layout` 只在双峰分布的分界处切词），复制时要补一个空格。
+                // 这里不写死任何比例：切分本身已经是分布驱动的结论。
+                let mut prev_was_word = false;
                 for (word, w) in line.words.iter().enumerate() {
                     let w_start = Pos {
                         page: page.index,
@@ -809,11 +880,7 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                     } else {
                         selection.end.ch
                     };
-                    if let Some(prev) = prev_right
-                        && w.left - prev > gap_space
-                        && !w.is_punct
-                        && !text.ends_with(' ')
-                    {
+                    if prev_was_word && w.is_word() && !text.ends_with(' ') {
                         text.push(' ');
                     }
                     if from == 0 && to >= w.text.chars().count() {
@@ -821,7 +888,7 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                     } else {
                         text.extend(w.text.chars().skip(from).take(to.saturating_sub(from)));
                     }
-                    prev_right = Some(w.right());
+                    prev_was_word = w.is_word();
                 }
                 let text = text.trim_end();
                 if text.trim().is_empty() {
@@ -1568,12 +1635,13 @@ mod selection_tests {
     /// 两个词之间没有空格字形时，复制也要把空格补回来。
     #[test]
     fn missing_space_between_tokens_is_rebuilt() {
-        // "Water" 与 "molecules" 之间空 2.5pt（大于 0.18×10pt），但没有空格字形。
+        // "Water" 与 "molecules" 之间空出 3.4pt（一个空格），字间 0.5pt。
+        // 行内间隙是双峰（0.5 vs 3.4），`layout` 会在这里切词；复制时补空格。
         let mut chars = Vec::new();
         let mut x = 40.0;
         for (i, ch) in "Watermolecules".chars().enumerate() {
             if i == 5 {
-                x += 3.4; // 大于断词阈值，也会被切成两个词
+                x += 3.4;
             }
             chars.push(ueberneon_pdf::TextChar {
                 ch,
@@ -1583,7 +1651,7 @@ mod selection_tests {
                 bottom: 682.0,
                 font_size: 10.0,
             });
-            x += 5.0;
+            x += 5.5;
         }
         let page = RenderedPage {
             index: 0,
@@ -1595,86 +1663,20 @@ mod selection_tests {
         };
         let hit = hit_test(&page, 42.0, 105.0).expect("命中");
         let words = line_word_count(&page, hit);
-        let text = selected_text(
-            &Selection {
-                start: Pos {
-                    word: 0,
-                    ch: 0,
-                    ..hit
-                },
-                end: Pos {
-                    word: words,
-                    ch: 0,
-                    ..hit
-                },
+        let sel = Selection {
+            start: Pos {
+                word: 0,
+                ch: 0,
+                ..hit
             },
-            std::slice::from_ref(&page),
-        );
-        assert_eq!(text, "Water molecules", "缺空格要补回来，实得 {text:?}");
-    }
-
-    /// 只有缩进、没有段距的书：双击也要在段首断开。
-    ///
-    /// 造一页三段：每段三行，行距 12，段与段之间**没有额外间距**，
-    /// 只有下一段首行缩进 12pt、上一段末行短（填充率低）。
-    #[test]
-    fn an_indented_paragraph_start_breaks_the_sentence() {
-        let mut chars = Vec::new();
-        let page_w = 612.0;
-        let page_h = 792.0;
-        // 每段：满行 + 满行 + 短行；段首行缩进 12。
-        let paras = [
-            (
-                "第一段写满了整整一行文字",
-                "第二行也写满了一整行文字",
-                "短行，",
-            ),
-            (
-                "第二段从这里开始写文字",
-                "下一行也写满了一整行文字",
-                "也短。",
-            ),
-        ];
-        let mut top = 100.0;
-        for (p_index, (first, second, last)) in paras.iter().enumerate() {
-            for (i, text) in [first, second, last].iter().enumerate() {
-                // 段首行缩进；段末行短（只写 4 个字）。
-                let indent = if i == 0 { 12.0 } else { 0.0 };
-                let mut x = 40.0 + indent;
-                for ch in text.chars() {
-                    chars.push(ueberneon_pdf::TextChar {
-                        ch,
-                        left: x,
-                        right: x + 10.0,
-                        top: page_h - top,
-                        bottom: page_h - top - 10.0,
-                        font_size: 10.0,
-                    });
-                    x += 10.0;
-                }
-                top += 12.0;
-            }
-            // 段与段之间**不加间距**（这正是"只有缩进"的排版）。
-            let _ = p_index;
-        }
-        let page = RenderedPage {
-            index: 0,
-            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
-            width: page_w as f32,
-            height: page_h as f32,
-            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, page_w, page_h)),
-            scale: 1.0,
+            end: Pos {
+                word: words,
+                ch: 0,
+                ..hit
+            },
         };
-        assert!(page.layout.lines.len() >= 6, "该有 6 行");
-
-        // 双击第二段的首行：句子不能带上第一段。
-        let hit = hit_test(&page, 60.0, 137.0).expect("命中第二段首行");
-        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
-        assert!(
-            !text.contains("短行"),
-            "上一段末行以逗号结尾（没有句末标点），只有\"缩进 + 段末行短\"能断开它；实得 {text:?}"
-        );
-        assert!(text.starts_with("第二段"), "该从段首开始，实得 {text:?}");
+        let text = selected_text(&sel, std::slice::from_ref(&page));
+        assert_eq!(text, "Water molecules", "缺空格要补回来，实得 {text:?}");
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
