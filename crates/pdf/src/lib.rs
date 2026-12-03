@@ -852,4 +852,39 @@ mod tests {
         let doc = open(&fixture("sample-cjk.pdf")).expect("打开样张");
         assert!(doc.render_page_bgra(doc.page_count(), 1.0).is_err());
     }
+
+    /// 双栏样张的文本层必须完整可读。
+    ///
+    /// 这份样张是手写的（`tests/fixtures/make_two_column_pdf.py`），专门编码
+    /// 双栏/跨栏续段/短发冒号行/小字脚注四种判据形状。段落判定的测试全靠它，
+    /// 所以这里先钉住两件事：① 文本层真的能读出来（不是空页），且整页字符都在
+    /// （丢行会让段落判断静默偏掉）；② 那几行关键文本还在——跨栏续行、
+    /// 短发冒号行、小字脚注，否则后面的测试会退化成恒真。
+    #[test]
+    fn two_column_fixture_keeps_its_whole_text_layer() {
+        let doc = open(&fixture("sample-two-column.pdf")).expect("打开双栏样张");
+        let chars = doc.page_text_chars(0).expect("读取字符");
+        let text: String = chars.iter().map(|c| c.ch).collect();
+
+        for needle in [
+            "Two-Column Layout",
+            "and its last line ends with no punctuation at",
+            "no indent, so it is the same one:",
+            "Delta starts after a line that only ended in a colon",
+            "much smaller size and must never join",
+        ] {
+            assert!(text.contains(needle), "文本层缺了 {needle:?}");
+        }
+
+        // 字符总数是"整页文本都在"的廉价代理：47 行约 2.3k 字符，
+        // 丢一行大约少 45 个，会掉出这个带。不用"按 y 聚类数行"——
+        // 同一行里 `A` 与 `.` 的字形盒顶差 5pt 以上，与 12pt 行距太近，
+        // 按几何聚类会把相邻行并成一行（实测 47 行会数成 39 行）。
+        // 改样张文字时，这个带要一起改。
+        assert!(
+            (2280..=2340).contains(&chars.len()),
+            "样张字符数应在 2280..=2340（47 行），实得 {}",
+            chars.len()
+        );
+    }
 }
