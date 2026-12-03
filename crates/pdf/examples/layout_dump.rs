@@ -39,8 +39,17 @@ fn main() {
                 continue;
             }
         };
+        // `PKOS_LAYOUT_PAGES=n` 只打前 n 页：初筛几百份材料时不必整本读一遍。
+        let limit = std::env::var("PKOS_LAYOUT_PAGES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_else(|| doc.page_count());
+        let from = std::env::var("PKOS_LAYOUT_FROM")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
         println!("# {name} ({} pages)", doc.page_count());
-        for page in 0..doc.page_count() {
+        for page in from..doc.page_count().min(from.saturating_add(limit)) {
             let (w, h) = match doc.page_size(page) {
                 Ok(size) => (size.0 as f64, size.1 as f64),
                 Err(e) => {

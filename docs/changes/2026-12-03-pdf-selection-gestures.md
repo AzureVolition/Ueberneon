@@ -189,7 +189,34 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 
 **踩到的坑（必须记住）**：用 `ghostscript -sDEVICE=pdfwrite -dFirstPage…` 抽页会**静默毁掉文本层**（11 份里 8 份抽完读不出字）；抽出来的页能渲染、能看，但选不中字。基准集只能走无损页拷贝。
 
-**待验**：这些书的文本层能否被 PDFium 读到，必须用我们自己的 `ueberneon-pdf` 验——`pypdf` 对无 ToUnicode 的中文 CID 书一律抽不出字（11 份里 8 份为 0），不代表 PDFium 也不行。所以 P1.1 落地后先用 dump 工具把这 11 份过一遍，分成"可选中 / 需 OCR / 文本层是垃圾"三档，再标注。
+**已验（2026-12-03，P1.1 的 `examples/layout_dump` 跑过）**：这一批基本不能用作段落基准——11 份里 **7 份 chars=0**（PDFium 根本读不到文本层，是纯图像扫描页），另 3 份的文本层是垃圾：
+
+| 样本 | p1 读数 | 判定 |
+|---|---|---|
+| 01/02/03/04/05/07/08/10 | chars=0 lines=0 | 无文本层（只能走 OCR） |
+| 06-csapp-scan | chars=733 lines=65 font=6.5 width=23 | 文本层是 OCR 垃圾串 |
+| 09-network-table | chars=1096 font=1.0 width=960 | 有字但字号/行宽是废数 |
+| 11-feller-table | chars=528 font=1.0 width=9 | 同上（整页旋转表格） |
+
+结论：这批适合做 **OCR 与"文本层是垃圾"** 的样本，不适合做段落基准。
+
+### 7.1b 文本层基准（`~/.ueberneon/test-corpus/text/`，同样不进 git）
+
+另建一批，**逐份用 dump 验过文本层可用**（2–3 页/份，共 8 MB）：
+
+| 文件 | 出处 | p1 读数（chars/lines/words·per·line/font/width） | 覆盖什么 |
+|---|---|---|---|
+| `t01-ai-agents-zh` | AI-Agents-in-Depth（中文） | 1078 / 44 / 3 / 9.6 / 111 | 中文：一行一个词、段首缩进 |
+| `t02-game-theory-en` | Osborne & Rubinstein | 1957 / 38 / 11 / 10.0 / 310 | 英文选词 + 段末常是公式 |
+| `t03-dummit-math` | Dummit & Foote | 2425 / 65 / 11 / 8.6 / 284 | 密集数学、定理-证明结构 |
+| `t04-sheldon-prose` | Nothing Lasts Forever | 1470 / 40 / 9 / 13.0 / 419 | 纯散文 + 对话（recall 基准） |
+| `t05-hatcher-fontless` | Hatcher, Algebraic Topology | 1875 / 64 / 6 / **1.0** / 98 | 字号报成 1.0：小字层判定不能靠字号 |
+| `t06-arxiv-twocol` | arXiv 2402.02716 | 4288 / 123 / 7 / 10.0 / 233 | 双栏正文 + 跨栏段落 + 图注 |
+
+**两条由数据得出的结论**（直接影响判据设计）：
+
+1. **`TextChar.font_size` 不可靠**：Hatcher / Amann / Axler 这几本的 `font_size` 一律报 1.0。所以"小字层（脚注）"判定**不能只看字号**，要用"行高相对本列中位数"，`font_size` 只在 > 4pt 时采信。
+2. **中文电子书大多没有文本层**：Downloads 里抽样的中文书 7/10 是纯图像。凡是"OCR 页也要给选段"的口径（§9 第 4 条），都是用在这批书上。
 
 ### 7.2 标注（进 git）
 
@@ -255,10 +282,12 @@ corpus 不存在时该测试 skip（沿用 `apps/desktop/src/reader.rs:871` 的"
 - [x] P0.1 选区高亮半透明（`d93d940`）
 - [x] P0.2 右键栏偏移 + 视口夹取 + 滚动收起（`999cb2f`）
 - [x] P0.3 选区条/译文改浮层（`c643574`）
+- [x] P1.1 排版几何 `crates/pdf/src/layout.rs` + `examples/layout_dump`（`154ef1b`）
+- [x] corpus 分流：`paragraphs/`（OCR 与垃圾层样本）与 `text/`（6 份验过文本层的段落基准）
 - [ ] **P0 的人工验证**（进行中）：① 高亮半透明 ✅ 用户 2026-12-03 目视正常；③ 出译文正文不动 ✅ 同上；
       ② 右键栏位置对但**瞬间消失** → 已修（150ms 宽限 + 滚动关闭看真动，见下一行）；④ 滚动收起待复验
 - [x] P0.2 补丁：右键栏"刚出来就消失"（`7b1` 后一个 fix commit）
 - [ ] P1.1 起（待用户放行开始 P1）
-- [ ] 11 份的文本层可用性判定（等 P1.1 的 dump 工具）与段落标注
+- [ ] `text/` 6 份的段落标注（`{sha256, page, line_prefix, is_para_start}`）
 - [ ] P1.1 起（待用户放行开始 P1）
 - [ ] P1.1 …
