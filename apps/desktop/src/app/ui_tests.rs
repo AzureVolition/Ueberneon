@@ -6121,3 +6121,114 @@ fn a_drag_beyond_one_page_stops_at_the_neighbour() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 一页散文：`paragraphs` 里每一项是 `(首行是否缩进, 行文本)`。
+///
+/// 段内行距 12、段间 24（= 12 + 12），首行缩进 1em（12pt）。段落判据要的
+/// “段距证据”就靠这个 24 撑起来。
+fn prose_page(index: u32, paragraphs: &[(bool, &[&str])]) -> crate::reader::RenderedPage {
+    let page_h = 400.0;
+    let mut chars = Vec::new();
+    let mut y = 40.0;
+    for (pi, (indent_first, lines)) in paragraphs.iter().enumerate() {
+        if pi > 0 {
+            y += 12.0;
+        }
+        for (li, text) in lines.iter().enumerate() {
+            let x0 = if li == 0 && *indent_first { 52.0 } else { 40.0 };
+            let mut x = x0;
+            for ch in text.chars() {
+                let w = if ch == ' ' { 3.0 } else { 6.0 };
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: x,
+                    right: x + w,
+                    top: page_h - y,
+                    bottom: page_h - y - 10.0,
+                    font_size: 10.0,
+                });
+                x += w + 1.5;
+            }
+            y += 12.0;
+        }
+    }
+    crate::reader::RenderedPage {
+        index,
+        image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
+        width: 200.0,
+        height: page_h as f32,
+        layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(&chars, 200.0, page_h)),
+        scale: 1.0,
+    }
+}
+
+/// 双击：页底半句话没说完，句子要接到下一页（≤1 页）。
+///
+/// 旧世界 `sentence_walk` 就是这个口径（向前向后各 1 页）；新版原来只在本页走，
+/// 于是"页底双击"永远少了半句。
+#[test]
+fn a_double_click_at_the_page_bottom_reaches_the_next_page() {
+    let (mut cx, handle, dir) = ui("sentence-cross-page");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(0, &[(true, &["this sentence is cut"])]),
+                prose_page(1, &[(false, &["off here. next one."])]),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 双击第 1 页那行任意一个词：整行只有一个没说完的句子。
+            view.begin_selection(0, 45.0, 45.0, false, 2, cx);
+            let text = view.selection_text.clone();
+            assert!(
+                text.contains("this sentence is cut"),
+                "前半句要在：{text:?}"
+            );
+            assert!(text.contains("off here."), "后半句要接上：{text:?}");
+            assert!(!text.contains("next one"), "第二句不该进来：{text:?}");
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.end.page),
+                Some(1),
+                "选区要跨到第 2 页：{text:?}"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 三击：段首在上一页时，要把前半部分补齐（≤1 页）。
+#[test]
+fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
+    let (mut cx, handle, dir) = ui("paragraph-cross-page");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[(true, &["first para line one", "first para line two"])],
+                ),
+                // 第 2 页的第一行**没有缩进** → 它接着上一页那一段。
+                prose_page(1, &[(false, &["continued line three", "and the end."])]),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            view.begin_selection(1, 42.0, 45.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.start.page),
+                Some(0),
+                "段首该补到第 1 页：{text:?}"
+            );
+            assert!(
+                text.contains("first para line one"),
+                "上一页的前半段要在：{text:?}"
+            );
+            assert!(text.contains("and the end."), "本页后半段要在：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

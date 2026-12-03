@@ -1004,80 +1004,211 @@ pub fn paragraph_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Option<
         hi += 1;
     }
 
-    let start = Pos {
-        page: page.index,
-        col: pos.col,
+    // 前半部分：段首在本栏第一行、且那一行没有缩进时，往前一栏接着补（各 ≤1 页）。
+    let start = paragraph_start_extended(pages, page_index, pos.col, &rows, lo, page.index, layer);
+    // 后半部分：段尾在本栏最后一行、且下一栏首行没有缩进时，往后接着补。
+    let end = paragraph_end_extended(pages, page_index, pos.col, &rows, hi, page.index, layer);
+
+    Some(Selection { start, end, layer })
+}
+
+/// 段落的**前半部分**：本栏从头开始且首行无缩进时，向上一栏/上一页续接。
+///
+/// 与旧世界 `paragraph_backward_with`（`src/ui/components/reader_panel.rs:2560`）
+/// 同一口径：段首缩进就不再往前；上一栏的段落如果自己也是从栏首开始的，继续往前。
+/// 上限是锚点页前后各 1 页（D7）。
+fn paragraph_start_extended(
+    pages: &[RenderedPage],
+    mut page_index: usize,
+    mut col: usize,
+    rows_in: &[usize],
+    mut lo: usize,
+    anchor_page: u32,
+    layer: Layer,
+) -> Pos {
+    let mut rows: Vec<usize> = rows_in.to_vec();
+    let mut start = Pos {
+        page: pages[page_index].index,
+        col,
         row: rows[lo],
         word: 0,
         ch: 0,
     };
-    let mut end = Pos {
-        page: page.index,
-        col: pos.col,
-        row: rows[hi],
-        word: page.layout.lines[column.lines[rows[hi]]].words.len(),
-        ch: 0,
-    };
-
-    // 跨栏/跨页续段：只在段尾正好是本层最后一行时往前看一栏。
-    if hi + 1 == rows.len()
-        && let Some((next_page, next_col, next_rows)) =
-            next_column(pages, page_index, pos.col, layer)
-        && let Some(next_stats) = column_stats_of_layer(next_page, next_col, &next_rows)
-        && next_stats.has_paragraph_evidence()
-        && let Some(&first_row) = next_rows.first()
-    {
-        let first = &next_page.layout.lines[next_page.layout.columns[next_col].lines[first_row]];
-        // 下一栏首行**没有缩进** → 这一段接着走。
-        if first.left() - next_stats.body_left <= next_stats.indent_cut {
-            let mut last = 0usize;
-            while last + 1 < next_rows.len()
-                && !next_stats.breaks_after(
-                    &next_page.layout,
-                    &next_page.layout.columns[next_col],
-                    &next_rows,
-                    last,
-                )
-            {
-                last += 1;
-            }
-            let next_column = &next_page.layout.columns[next_col];
-            end = Pos {
-                page: next_page.index,
-                col: next_col,
-                row: next_rows[last],
-                word: next_page.layout.lines[next_column.lines[next_rows[last]]]
-                    .words
-                    .len(),
-                ch: 0,
-            };
+    // 栏数量有限，再加一道保险：防止布局异常时在这里转圈。
+    for _ in 0..8 {
+        if lo != 0 {
+            return start;
         }
+        let page = &pages[page_index];
+        let column = &page.layout.columns[col];
+        let Some(stats) = column_stats_of_layer(page, col, &rows) else {
+            return start;
+        };
+        // 本栏首行有缩进 → 它就是段首，不再往前。
+        let first = &page.layout.lines[column.lines[rows[0]]];
+        if first.left() - stats.body_left > stats.indent_cut {
+            return start;
+        }
+        let Some((prev_index, prev_col, prev_rows)) =
+            previous_column(pages, page_index, col, layer)
+        else {
+            return start;
+        };
+        if pages[prev_index].index.abs_diff(anchor_page) > 1 {
+            return start;
+        }
+        let prev_page = &pages[prev_index];
+        let prev_column = &prev_page.layout.columns[prev_col];
+        let Some(prev_stats) = column_stats_of_layer(prev_page, prev_col, &prev_rows) else {
+            return start;
+        };
+        if !prev_stats.has_paragraph_evidence() {
+            return start;
+        }
+        // 上一栏的**最后一段**。
+        let mut last = prev_rows.len() - 1;
+        while last > 0
+            && !prev_stats.breaks_after(&prev_page.layout, prev_column, &prev_rows, last - 1)
+        {
+            last -= 1;
+        }
+        start = Pos {
+            page: prev_page.index,
+            col: prev_col,
+            row: prev_rows[last],
+            word: 0,
+            ch: 0,
+        };
+        // 段首在上一栏中间 → 到此为止；否则继续往前看。
+        if last != 0 {
+            return start;
+        }
+        page_index = prev_index;
+        col = prev_col;
+        rows = prev_rows;
+        lo = 0;
     }
+    start
+}
 
-    Some(Selection { start, end, layer })
+/// 段落的**后半部分**：段尾落在本栏最后一行时，向下一栏/下一页续接。
+///
+/// 与旧世界 `paragraph_forward_with`（`reader_panel.rs:2620`）同一口径：
+/// 下一栏首行缩进就是新段；各 ≤1 页。
+fn paragraph_end_extended(
+    pages: &[RenderedPage],
+    mut page_index: usize,
+    mut col: usize,
+    rows_in: &[usize],
+    mut hi: usize,
+    anchor_page: u32,
+    layer: Layer,
+) -> Pos {
+    let mut rows: Vec<usize> = rows_in.to_vec();
+    let mut end = paragraph_end_in_column(&pages[page_index], col, &rows, hi);
+    for _ in 0..8 {
+        // 段尾不在本栏最后一行 → 段落已经结束。
+        if hi + 1 != rows.len() {
+            return end;
+        }
+        let Some((next_index, next_col, next_rows)) = next_column(pages, page_index, col, layer)
+        else {
+            return end;
+        };
+        if pages[next_index].index.abs_diff(anchor_page) > 1 {
+            return end;
+        }
+        let next_page = &pages[next_index];
+        let next_column = &next_page.layout.columns[next_col];
+        let Some(next_stats) = column_stats_of_layer(next_page, next_col, &next_rows) else {
+            return end;
+        };
+        if !next_stats.has_paragraph_evidence() {
+            return end;
+        }
+        // 下一栏首行有缩进 → 新的一段，不接。
+        let first = &next_page.layout.lines[next_column.lines[next_rows[0]]];
+        if first.left() - next_stats.body_left > next_stats.indent_cut {
+            return end;
+        }
+        let mut last = 0usize;
+        while last + 1 < next_rows.len()
+            && !next_stats.breaks_after(&next_page.layout, next_column, &next_rows, last)
+        {
+            last += 1;
+        }
+        end = paragraph_end_in_column(next_page, next_col, &next_rows, last);
+
+        page_index = next_index;
+        col = next_col;
+        rows = next_rows;
+        hi = last;
+    }
+    end
+}
+
+/// 本栏内 `row` 这一行的行尾（不含之后的词）。
+fn paragraph_end_in_column(page: &RenderedPage, col: usize, rows: &[usize], row_at: usize) -> Pos {
+    let column = &page.layout.columns[col];
+    Pos {
+        page: page.index,
+        col,
+        row: rows[row_at],
+        word: page.layout.lines[column.lines[rows[row_at]]].words.len(),
+        ch: 0,
+    }
+}
+
+/// 阅读顺序里的上一栏：同页上一栏；没有就上一份已加载页面的最后一栏。
+fn previous_column(
+    pages: &[RenderedPage],
+    page_index: usize,
+    col: usize,
+    layer: Layer,
+) -> Option<(usize, usize, Vec<usize>)> {
+    let page = pages.get(page_index)?;
+    if col > 0 {
+        let rows = page.layout.rows_in_layer(col - 1, layer);
+        if rows.is_empty() {
+            return None;
+        }
+        return Some((page_index, col - 1, rows));
+    }
+    let prev_index = page_index.checked_sub(1)?;
+    let prev = pages.get(prev_index)?;
+    // 只接**相邻页**：缺页时按切片位置取会跨过空档。
+    if prev.index + 1 != page.index {
+        return None;
+    }
+    let last_col = prev.layout.columns.len().checked_sub(1)?;
+    let rows = prev.layout.rows_in_layer(last_col, layer);
+    if rows.is_empty() {
+        return None;
+    }
+    Some((prev_index, last_col, rows))
 }
 
 /// 阅读顺序里的下一栏：同页下一栏；没有就下一份已加载页面的第一栏。
 ///
 /// 返回的是**该层在该栏的行序列**（`column.lines` 的下标），调用方拿它算统计量、
 /// 走段落。空序列＝这一栏在这一层里没有内容，继续往后找的活交给调用方。
-fn next_column<'a>(
-    pages: &'a [RenderedPage],
+fn next_column(
+    pages: &[RenderedPage],
     page_index: usize,
     col: usize,
     layer: Layer,
-) -> Option<(&'a RenderedPage, usize, Vec<usize>)> {
+) -> Option<(usize, usize, Vec<usize>)> {
     let page = pages.get(page_index)?;
     if col + 1 < page.layout.columns.len() {
         let rows = page.layout.rows_in_layer(col + 1, layer);
         if rows.is_empty() {
             return None;
         }
-        return Some((page, col + 1, rows));
+        return Some((page_index, col + 1, rows));
     }
-    let next_page = pages.get(page_index + 1)?;
-    // 只接**相邻页**。`pages` 是可见范围切片，缺页时按切片位置取会跨过空档
-    // （spec 的非目标：不做超过 1 页的跨页选段）。
+    let next_index = page_index + 1;
+    let next_page = pages.get(next_index)?;
+    // 只接**相邻页**。`pages` 是可见范围切片，缺页时按切片位置取会跨过空档。
     if next_page.index != page.index + 1 {
         return None;
     }
@@ -1086,7 +1217,7 @@ fn next_column<'a>(
     if rows.is_empty() {
         return None;
     }
-    Some((next_page, 0, rows))
+    Some((next_index, 0, rows))
 }
 
 /// 某页某栏在某一层上的统计量。行序列为空时返回 `None`。
@@ -1100,14 +1231,27 @@ fn column_stats_of_layer(page: &RenderedPage, col: usize, rows: &[usize]) -> Opt
 
 /// 把锚点所在的**一句话**选出来：向前扩到上一个句末之后，向后扩到句末（含）。
 ///
-/// 只在本页、本层内走（跨页的句子在下一步接）。
-pub fn sentence_span(page: &RenderedPage, pos: Pos, layer: Layer) -> Selection {
-    let units = layer_units(page, layer);
+/// 走位在本层的**跨页窗口**上做：锚点页 + 相邻页（各 1 页，D7），按阅读顺序拼成一串。
+/// 于是“页底的半句话双击”会接到下一页的接续部分——旧世界也是这个口径
+/// （`src/ui/components/reader_panel.rs:1890` `sentence_walk`，向前向后各 1 页）。
+pub fn sentence_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Selection {
+    let Some(page_index) = pages.iter().position(|p| p.index == pos.page) else {
+        return Selection::new(pos, pos, layer);
+    };
+    // 拼接窗口：上一页（相邻才接）+ 本页 + 下一页（相邻才接）。
+    let mut units: Vec<(Pos, bool)> = Vec::new();
+    if let Some(prev) = adjacent_page(pages, page_index, -1) {
+        units.extend(layer_units(prev, layer));
+    }
+    units.extend(layer_units(&pages[page_index], layer));
+    if let Some(next) = adjacent_page(pages, page_index, 1) {
+        units.extend(layer_units(next, layer));
+    }
+
     let Some(anchor) = units.iter().position(|(p, _)| *p == Pos { ch: 0, ..pos }) else {
-        let (start, end) = unit_span(page, pos);
+        let (start, end) = unit_span(&pages[page_index], pos);
         return Selection::new(start, end, layer);
     };
-
     let mut lo = anchor;
     while lo > 0 && !units[lo - 1].1 {
         lo -= 1;
@@ -1124,6 +1268,22 @@ pub fn sentence_span(page: &RenderedPage, pos: Pos, layer: Layer) -> Selection {
         ..units[hi].0
     };
     Selection::new(start, end, layer)
+}
+
+/// 阅读顺序上相邻的那一页（`delta` 为 ±1）；必须真的相邻，缺页就返回 `None`。
+fn adjacent_page(pages: &[RenderedPage], page_index: usize, delta: i64) -> Option<&RenderedPage> {
+    let page = pages.get(page_index)?;
+    let target = page.index as i64 + delta;
+    if target < 0 {
+        return None;
+    }
+    let target = target as u32;
+    let other = pages.iter().find(|p| p.index == target)?;
+    // 只接相邻页：`pages` 是可见范围切片，不校验就会跳过中间的页。
+    if other.index.abs_diff(page.index) != 1 {
+        return None;
+    }
+    Some(other)
 }
 
 /// 某一页某一层的**第一个/最后一个**可选端点（阅读顺序）。
@@ -2000,7 +2160,7 @@ mod selection_tests {
         let page = page(0, &["First one. Second two."]);
         let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert_eq!(text, "First one.", "第一句；实得 {text:?}");
@@ -2008,7 +2168,7 @@ mod selection_tests {
         // 点第二句：只拿第二句。
         let hit = hit_test(&page, 200.0, 105.0).expect("命中 Second");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert_eq!(text, "Second two.");
@@ -2040,7 +2200,7 @@ mod selection_tests {
         };
         let hit = hit_test(&page, 50.0, 105.0).expect("命中第一句");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert_eq!(text, "这是第一句。", "中文句读也要断；实得 {text:?}");
@@ -2052,7 +2212,7 @@ mod selection_tests {
         let page = page(0, &["First part of a", "sentence. Next one."]);
         let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert_eq!(text, "First part of a sentence.");
@@ -2072,7 +2232,7 @@ mod selection_tests {
         // 右栏中段（y≈205pt）。段距 24 与行距 12 交替，句必须停在段界。
         let hit = hit_test(&page, 350.0, 205.0).expect("命中右栏某一段");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert!(
@@ -2122,7 +2282,7 @@ mod selection_tests {
         )
         .expect("命中冒号那一行");
         let text = selected_text(
-            &sentence_span(&page, hit, Layer::Body),
+            &sentence_span(std::slice::from_ref(&page), hit, Layer::Body),
             std::slice::from_ref(&page),
         );
         assert!(
@@ -2142,7 +2302,7 @@ mod selection_tests {
         let page = render_page(&doc, 0, 1.0).expect("渲染");
 
         let hit = hit_test(&page, 350.0, 205.0).expect("命中 Delta 那一段");
-        let sel = sentence_span(&page, hit, Layer::Body);
+        let sel = sentence_span(std::slice::from_ref(&page), hit, Layer::Body);
         let text = selected_text(&sel, std::slice::from_ref(&page));
         let first_word = text
             .split_whitespace()
@@ -2276,7 +2436,7 @@ mod selection_tests {
             "没有段落证据就不该给整段"
         );
         // 但句还是能选（退回"选句"由调用方做，这里只确认句走位仍然可用）。
-        assert!(!sentence_span(&page, hit, Layer::Body).is_empty());
+        assert!(!sentence_span(std::slice::from_ref(&page), hit, Layer::Body).is_empty());
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。

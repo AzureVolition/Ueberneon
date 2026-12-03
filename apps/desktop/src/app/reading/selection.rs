@@ -79,7 +79,7 @@ impl WorkspaceView {
                 None
             };
             let selection =
-                paragraph.unwrap_or_else(|| reader::sentence_span(rendered, hit, layer));
+                paragraph.unwrap_or_else(|| reader::sentence_span(&self.reader_pages, hit, layer));
             self.sel_anchor = Some(selection.start);
             self.sel_layer = Some(layer);
             self.selection = Some(selection);

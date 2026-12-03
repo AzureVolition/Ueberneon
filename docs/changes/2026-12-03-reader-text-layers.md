@@ -307,7 +307,7 @@ scripts/dev-desktop.sh
 - [x] 第 2 步：`feat(pdf): 行分层——正文/小字/页眉页脚，开页时算一次`
 - [x] 第 3 步：`feat(desktop): 选区带层，跨层冻结`
 - [x] 第 4 步：`feat(desktop): 拖选跨页——拖动事件挂到页槽上`
-- [ ] 第 5 步：双击选句、三击选段跨页
+- [x] 第 5 步：`feat(desktop): 双击选句、三击选段跨页`
 - [ ] 第 6 步：capabilities / spec / GLOSSARY 同步
 
 ## 11. 实现记录（实测与偏差，逐次回填）
@@ -427,3 +427,25 @@ prepaint 只提供原点。
   这条锁的是**事件路由**——只测 `page_at` 或只测 `extend_selection` 都证明不了它。
 - `a_drag_beyond_one_page_stops_at_the_neighbour`：三页样张，向下/向上各拖过两页，
   端点分别停在中间那页的末行/首行。
+
+### 第 5 步
+
+**句子用“跨页窗口”走位**：把锚点页 ±1 的相邻页（必须真的相邻，缺页不接）按阅读顺序
+拼成一串本层的 unit，再在整串上向前/向后扩到句界。比“先本页、再单独处理上一页尾巴”少
+两套边界逻辑，也不需要递归。
+
+**段落用“向上一栏 / 向下一栏”两个循环**（`paragraph_start_extended` /
+`paragraph_end_extended`），照搬旧世界的两条口径：
+
+- 向前：本栏第一行是段首（`lo == 0`）且**没有缩进**才往前接；上一栏的最后一段如果自己也
+  从栏首开始，继续往前（最多 8 步、且不越过锚点页 ±1）。
+- 向后：段尾落在本栏最后一行、且下一栏首行**没有缩进**才往后接。
+
+原来只有“向后接一栏”，而且不看上限；现在是两侧都能接、都受 ±1 页约束。
+
+**两个测试**（都造了带段距证据的 `prose_page`：段内行距 12、段间 24、首行缩进 1em）：
+
+- `a_double_click_at_the_page_bottom_reaches_the_next_page`：页底那句没说完，双击后
+  文本接上下一页的 `off here.`，且不吞下一句。
+- `a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page`：第 2 页首行不缩进
+  → 三击补齐第 1 页的前半段，`selection.start.page == 0`。
