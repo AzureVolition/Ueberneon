@@ -890,7 +890,72 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 出译文不许把正文顶下去。
+/// 点空白处要清掉选区。
+///
+/// 用户实测"点击空白处这个词还是被选中的"：`begin_selection` 命中不到时
+/// 直接 return，旧选区一直亮着。现在命中不到就清。
+#[test]
+fn clicking_blank_page_area_clears_the_selection() {
+    let (mut cx, handle, dir) = ui("blank-clears-selection");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = 1.0;
+            view.reader_metrics = vec![(612.0, 792.0)];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id);
+            // 一行文字：y 10..20、x 10..58。
+            let mut chars = Vec::new();
+            for (col, ch) in "hello".chars().enumerate() {
+                let x = 10.0 + col as f64 * 8.0;
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: x,
+                    right: x + 8.0,
+                    top: 290.0,
+                    bottom: 280.0,
+                    font_size: 10.0,
+                });
+            }
+            view.reader_pages = vec![crate::reader::RenderedPage {
+                index: 0,
+                image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+                scale: 1.0,
+                width: 612.0,
+                height: 300.0,
+                layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(
+                    &chars, 612.0, 300.0,
+                )),
+            }];
+            view.page_index = 1;
+
+            // 先点在文字上：有选区。
+            view.begin_selection(0, 20.0, 15.0, cx);
+            assert!(view.selection.is_some(), "先要有选区");
+            assert_eq!(view.selection_text, "hello");
+
+            // 再点文字下方很远的地方（y=250）：命中不到 → 清掉。
+            view.begin_selection(0, 20.0, 250.0, cx);
+            assert!(view.selection.is_none(), "点空白要清选区");
+            assert!(view.selection_text.is_empty(), "文字也要清");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 出译文不许把正文往下顶。
 ///
 /// 以前选区条是 `v_flex` 里的第一个子元素、和页面列表并列占高度：一按「翻译」，
 /// 条子长出来一截，下面几千页的滚动内容整体下移，正在读的那一行跑掉。

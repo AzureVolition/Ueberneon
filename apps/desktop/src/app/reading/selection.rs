@@ -28,6 +28,9 @@ impl WorkspaceView {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
+            // 点在页边、图里、空白处：清掉旧选区。以前是"什么也不做"，
+            // 于是上一次选的词一直亮着，看起来像"点空白没反应"。
+            self.clear_selection(cx);
             return;
         };
         let (start, end) = reader::word_span(hit);

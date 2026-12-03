@@ -34,6 +34,19 @@ pub struct Word {
     pub height: f64,
     /// 是否纯空格词。空格词用来还原词间距，选中时不单独画高亮。
     pub is_space: bool,
+    /// 是否纯标点词（`,`、`。`、`(`, `)` …）。
+    ///
+    /// 标点**不粘进词**：这样"点一个词"选到的是光秃秃的词，不带尾巴上的逗号；
+    /// 而整段选择时标点仍在阅读顺序里，不会丢。命中测试优先跳过标点词
+    /// （点在 `(` 上会吸附到旁边的词），见 `apps/desktop/src/reader.rs::hit_test`。
+    pub is_punct: bool,
+}
+
+impl Word {
+    /// 可以被"点选"的词：既不是空格，也不是纯标点。
+    pub fn is_word(&self) -> bool {
+        !self.is_space && !self.is_punct
+    }
 }
 
 impl Word {
@@ -465,9 +478,19 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
     // 相邻列的文字。取页宽的 2%（与旧世界 `make_space_word` 同口径）。
     let space_cap = (page_width_pt * 0.02).max(MIN_WIDTH_PT);
 
+    /// 正在累计的标点串。
+    struct Punctuation {
+        text: String,
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+    }
+
     let mut words: Vec<Word> = Vec::new();
     let mut run: Option<Run> = None;
     let mut spaces: Option<Spaces> = None;
+    let mut punct: Option<Punctuation> = None;
 
     let flush_run = |run: &mut Option<Run>, words: &mut Vec<Word>| {
         if let Some(r) = run.take() {
@@ -478,6 +501,20 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 width: (r.right - r.left).max(MIN_WIDTH_PT),
                 height: (r.bottom - r.top).max(0.01),
                 is_space: false,
+                is_punct: false,
+            });
+        }
+    };
+    let flush_punct = |punct: &mut Option<Punctuation>, words: &mut Vec<Word>| {
+        if let Some(p) = punct.take() {
+            words.push(Word {
+                text: p.text,
+                left: p.left,
+                top: p.top,
+                width: (p.right - p.left).max(MIN_WIDTH_PT),
+                height: (p.bottom - p.top).max(0.01),
+                is_space: false,
+                is_punct: true,
             });
         }
     };
@@ -490,14 +527,17 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 width: (s.right - s.left).max(MIN_WIDTH_PT).min(space_cap),
                 height: (s.bottom - s.top).max(0.01),
                 is_space: true,
+                is_punct: false,
             });
         }
     };
 
-    for g in glyphs {
+    for (i, g) in glyphs.iter().enumerate() {
         let right = g.effective_right();
         if g.ch == ' ' {
             flush_run(&mut run, &mut words);
+            // 空格之前挂着的标点要先落地，否则 `all, so` 会变成 `all ,so`。
+            flush_punct(&mut punct, &mut words);
             match spaces.as_mut() {
                 Some(s) => {
                     s.text.push(' ');
@@ -519,6 +559,42 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         }
 
         flush_spaces(&mut spaces, &mut words);
+
+        // 标点自成一段：不粘进词，也不和相邻标点分开（`)` + `.` 合成 `).`）。
+        // 例外是"连接符"（`.` `,` `'` `-` `/` `:`）夹在两个字母数字之间时，
+        // 它属于这个词本身（`3.14`、`well-known`、`don't`）。
+        if is_punct(g.ch) {
+            let connector = is_connector(g.ch)
+                && i > 0
+                && i + 1 < glyphs.len()
+                && glyphs[i - 1].ch.is_alphanumeric()
+                && glyphs[i + 1].ch.is_alphanumeric()
+                && !run.is_none();
+            if !connector {
+                flush_run(&mut run, &mut words);
+                match punct.as_mut() {
+                    Some(p) => {
+                        p.text.push(g.ch);
+                        p.right = p.right.max(right);
+                        p.top = p.top.min(g.top);
+                        p.bottom = p.bottom.max(g.bottom);
+                    }
+                    None => {
+                        punct = Some(Punctuation {
+                            text: g.ch.to_string(),
+                            left: g.left,
+                            right,
+                            top: g.top,
+                            bottom: g.bottom,
+                        });
+                    }
+                }
+                continue;
+            }
+        } else {
+            flush_punct(&mut punct, &mut words);
+        }
+
         match run.as_mut() {
             Some(r) => {
                 if g.left - r.right > threshold {
@@ -550,8 +626,48 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
     }
 
     flush_run(&mut run, &mut words);
+    flush_punct(&mut punct, &mut words);
     flush_spaces(&mut spaces, &mut words);
     words
+}
+
+/// 标点：词边界就落在这里。中日韩标点与常见全角符号也算。
+fn is_punct(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(
+            c,
+            '，' | '。'
+                | '、'
+                | '；'
+                | '：'
+                | '？'
+                | '！'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '〈'
+                | '〉'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '…'
+                | '—'
+                | '～'
+                | '·'
+        )
+}
+
+/// 夹在两个字母数字之间时仍然算"词的一部分"的符号：`3.14`、`well-known`、`don't`。
+fn is_connector(c: char) -> bool {
+    matches!(c, '.' | ',' | '\'' | '-' | '/' | ':')
 }
 
 /// 按行统计出一个自适应断词阈值：
@@ -858,6 +974,68 @@ mod tests {
             layout.columns.windows(2).all(|w| w[0].left < w[1].left),
             "栏该按左缘排序"
         );
+    }
+
+    /// 标点不粘进词：`one:` 拆成 `one` + `:`，`(proof.)` 拆成 `(` + `proof` + `.)`。
+    ///
+    /// 这条是用户提的"括号逗号不该吸附进词"：点一个词要拿到光秃秃的词，
+    /// 而不是带尾巴的 `one:`。
+    #[test]
+    fn punctuation_does_not_glue_into_words() {
+        let chars = |text: &str| -> Vec<super::super::TextChar> {
+            text.chars()
+                .enumerate()
+                .map(|(i, ch)| glyph(72.0 + i as f64 * 6.0, 100.0, 6.0, 10.0, ch, 792.0))
+                .collect()
+        };
+        let words: Vec<(String, bool)> = page_lines(&chars("one:"), 612.0, 792.0)[0]
+            .words
+            .iter()
+            .map(|w| (w.text.clone(), w.is_punct))
+            .collect();
+        assert_eq!(
+            words,
+            vec![("one".to_string(), false), (":".to_string(), true)],
+            "冒号要自成一段"
+        );
+
+        // 连续标点合成一段，别拆成一堆单字符。
+        let words: Vec<String> = page_lines(&chars("(proof.)"), 612.0, 792.0)[0]
+            .words
+            .iter()
+            .map(|w| w.text.clone())
+            .collect();
+        assert_eq!(words, vec!["(", "proof", ".)"]);
+    }
+
+    /// 连接符夹在两个字母数字之间时属于词本身：`3.14`、`well-known`、`don't`。
+    #[test]
+    fn connectors_inside_a_word_stay_in_the_word() {
+        let chars = |text: &str| -> Vec<super::super::TextChar> {
+            text.chars()
+                .enumerate()
+                .map(|(i, ch)| glyph(72.0 + i as f64 * 6.0, 100.0, 6.0, 10.0, ch, 792.0))
+                .collect()
+        };
+        for text in ["3.14", "well-known", "don't", "a/b"] {
+            let lines = page_lines(&chars(text), 612.0, 792.0);
+            let words: Vec<&str> = lines[0].words.iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(words, vec![text], "{text} 不该被拆开");
+        }
+    }
+
+    /// 中文标点也是词边界：`句号。` → `句号` + `。`。
+    #[test]
+    fn cjk_punctuation_ends_a_word() {
+        let text = "这是一句。下一句";
+        let chars: Vec<super::super::TextChar> = text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| glyph(72.0 + i as f64 * 10.0, 100.0, 10.0, 10.0, ch, 792.0))
+            .collect();
+        let lines = page_lines(&chars, 612.0, 792.0);
+        let words: Vec<&str> = lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, vec!["这是一句", "。", "下一句"]);
     }
 
     /// 空页/坏页参数不能 panic，返回空。

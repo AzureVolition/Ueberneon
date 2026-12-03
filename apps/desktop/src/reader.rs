@@ -507,24 +507,29 @@ pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
     let (_, row) = best?;
     let line = &layout.lines[column.lines[row]];
 
-    // ③ 词：同行内横向最近的非空格词。
-    let mut best: Option<(f64, usize)> = None;
-    for (word, w) in line.words.iter().enumerate() {
-        if w.is_space {
-            continue;
+    // ③ 词：同行内横向最近。**纯标点不参与**——点在括号/逗号上应该吸附到旁边的
+    // 真词，而不是把那个标点当成词选上（用户提的"括号逗号不该吸附进词"）。
+    // 整行只有标点时才退回标点。
+    let nearest = |only_words: bool| -> Option<(f64, usize)> {
+        let mut best: Option<(f64, usize)> = None;
+        for (word, w) in line.words.iter().enumerate() {
+            if w.is_space || (only_words && !w.is_word()) {
+                continue;
+            }
+            let dx = if x < w.left {
+                w.left - x
+            } else if x > w.right() {
+                x - w.right()
+            } else {
+                0.0
+            };
+            if best.map(|(d, _)| dx < d).unwrap_or(true) {
+                best = Some((dx, word));
+            }
         }
-        let dx = if x < w.left {
-            w.left - x
-        } else if x > w.right() {
-            x - w.right()
-        } else {
-            0.0
-        };
-        if best.map(|(d, _)| dx < d).unwrap_or(true) {
-            best = Some((dx, word));
-        }
-    }
-    let (_, word) = best?;
+        best
+    };
+    let (_, word) = nearest(true).or_else(|| nearest(false))?;
 
     Some(Pos {
         page: page.index,
@@ -1156,7 +1161,21 @@ mod selection_tests {
         assert!(w < 60.0, "should not cover the whole line, got w={w}");
     }
 
-    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
+    /// 点在标点上：吸附到旁边的**词**，别把那个标点当词选上。
+    #[test]
+    fn hit_test_on_punctuation_snaps_to_the_word_not_the_mark() {
+        let page = page(0, &["one:"]);
+        // "one" 占 x 40..64，":" 占 64..72。点在冒号上。
+        let hit = hit_test(&page, 68.0, 105.0).expect("该命中这一行");
+        let line = &page.layout.lines[page.layout.columns[hit.col].lines[hit.row]];
+        assert_eq!(
+            line.words[hit.word].text, "one",
+            "点在冒号上要回到词 one，实得 {:?}",
+            line.words[hit.word].text
+        );
+    }
+
+    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
     #[test]
     fn pos_order_is_reading_order() {
         let a = Pos {
