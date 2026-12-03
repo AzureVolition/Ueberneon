@@ -252,7 +252,8 @@ rg -n 'cargo check -p ueberneon\b|cargo run\b' AGENTS.md README.md        # 期�
 | 4 | `df4000d` | 删 `src/`、根 `build.rs`、`tests/approval_wait.rs`；根 manifest 变虚拟 |
 | 5 | `86d4d11` | 删老设计产物 + README 改指 `theme.rs` |
 | 6 | `deaf2e3` | 15 处注释里的 `src/...` 改掉 |
-| 7 | 文档同步 | `AGENTS.md` §0/§3/§4/§5、`README.md` 整体重写、`rust-toolchain.toml` 注释、两个 crate 的 description、`docs/decisions/0008` |
+| 7 | `ca40881` | 虚拟 manifest 补 `resolver = "3"`（见偏差 4） |
+| 8 | 文档同步 | `AGENTS.md` §0/§3/§4/§5、`README.md` 整体重写、`rust-toolchain.toml` 注释、两个 crate 的 description、`docs/decisions/0008` |
 
 **测试结果（删除前后同一组命令，全部绿）**
 
@@ -278,7 +279,11 @@ rg -n 'cargo check -p ueberneon\b|cargo run\b' AGENTS.md README.md        # 期�
    `reader_panel.rs:行号`（没有 `src/` 前缀），同样是断了的行号，一并改了。
 3. `Cargo.lock` 净减 2838 行：**没有版本升级、没有新增包**，只是剪掉只被旧界面拖进来的
    重复版本（`dioxus` / `reqwest 0.13` / `syn 1` / `cocoa 0.26` / `syntect` 等）。
-4. 建 worktree 时发现 `origin/main` 比本地 `main` 落后 520 个 commit（推送归档分支时一次性
+4. **虚拟 manifest 丢了一个隐性设定**：根包还在时 edition 2024 隐含 `resolver = "3"`，
+   改成虚拟 manifest 后 cargo 退回 `"1"` 并警告——那会把 dev-dependency 的 feature 并进普通
+   构建，跟拆包前不等价。补了 `workspace.resolver = "3"`（commit `ca40881`），警告消失、
+   测试数字与删除前一致。
+5. 建 worktree 时发现 `origin/main` 比本地 `main` 落后 520 个 commit（推送归档分支时一次性
    上传）；本次**没有** push `main`，合并后是否推另议。
 
 **未做**
