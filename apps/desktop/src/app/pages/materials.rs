@@ -102,6 +102,7 @@ fn library_header(
         .child(div().flex_1())
         .child(
             Button::new("library-open-import")
+                .debug_selector(|| "library-open-import".to_string())
                 .xsmall()
                 .outline()
                 .label("导入…")
@@ -273,6 +274,7 @@ fn toolbar(
 
     bar.child(
         Button::new("toggle-outline")
+            .debug_selector(|| "reader-toolbar-outline".to_string())
             .xsmall()
             .outline()
             .label(if view.reader_outline {
@@ -287,6 +289,7 @@ fn toolbar(
     )
     .child(
         Button::new("toggle-detail")
+            .debug_selector(|| "reader-toolbar-detail".to_string())
             .xsmall()
             .outline()
             .label("详情")
@@ -302,15 +305,10 @@ fn toolbar(
                 cx.notify();
             })),
     )
-    .child(
-        Button::new("material-import")
-            .xsmall()
-            .label("导入")
-            .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
-    )
     // 老派生层没有行字符区间，引用只能跳页：给一条从原件重跑的出路。
     .child(
         Button::new("material-reparse")
+            .debug_selector(|| "reader-toolbar-reparse".to_string())
             .xsmall()
             .label("重新解析")
             .on_click(cx.listener(|this, _, _, cx| this.reparse_current_material(cx))),

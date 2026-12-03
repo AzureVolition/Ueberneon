@@ -6675,3 +6675,55 @@ fn a_library_card_title_stays_inside_the_card() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阅读窗口里没有「导入」：导入是材料库的动作，不是阅读的动作。
+///
+/// 两条断言缺一不可：
+/// ① 阅读窗口的工具栏里没有导入按钮（`material-import` 已从 `pages/materials.rs` 删掉）；
+/// ② 主窗口材料页的导入入口**还在**（`library-open-import`）——防止"顺手把别处的也删了"。
+#[test]
+fn the_reader_window_has_no_import_button() {
+    let (mut cx, handle, dir) = ui("reader-no-import");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // ① 主窗口材料页：导入入口在（正向对照，顺带证明 debug_bounds 这条路本身可用）。
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.page = WorkspacePage::Materials;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("library-open-import").is_some(),
+        "主窗口材料页的「导入…」不该被一起删掉"
+    );
+
+    // ② 阅读窗口：工具栏里三个动作还在，导入不在。
+    let reader = handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.open_in_reader_window(&id, None, cx);
+            view.reader_window.expect("阅读窗口要开起来")
+        })
+        .unwrap();
+    paint(reader, &mut cx);
+    paint(reader, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(reader.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("reader-toolbar-outline").is_some(),
+        "工具栏本身要在（正向对照）"
+    );
+    assert!(
+        visual.debug_bounds("reader-toolbar-import").is_none(),
+        "阅读窗口不该有导入按钮"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
