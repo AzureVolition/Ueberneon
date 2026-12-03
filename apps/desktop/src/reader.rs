@@ -646,9 +646,7 @@ struct ColumnStats {
     indent_cut: f64,
     /// 正文左缘（本栏行左缘的众数）。缩进、填充率都以它为基准。
     body_left: f64,
-    /// 学到的缩进单位。缩进**远超**它的行不算段首——公式、定理正文、图注的
-    /// 缩进常常是段首缩进的三四倍（实测数学书里 42pt vs 12pt）。
-    indent_unit: f64,
+
     /// 缩进这条证据**可不可信**。
     ///
     /// 判据：本栏"缩进的行"里，多数（≥60%）的**上一行是以句末标点结尾的**。
@@ -812,7 +810,6 @@ impl ColumnStats {
             last_line_fill_cut,
             indent_cut,
             body_left,
-            indent_unit: indent_unit.unwrap_or(f64::INFINITY),
             indent_credible,
         }
     }
@@ -3261,11 +3258,10 @@ mod paragraph_metrics {
         let stats = ColumnStats::of(layout, column);
         if std::env::var_os("PKOS_PARA_DEBUG").is_some() {
             eprintln!(
-                "[col] rows={} pitch_cut={:.2} indent_cut={:.1} unit={:.1} credible={} body_left={:.1}",
+                "[col] rows={} pitch_cut={:.2} indent_cut={:.1} credible={} body_left={:.1}",
                 column.lines.len(),
                 stats.pitch_cut,
                 stats.indent_cut,
-                stats.indent_unit,
                 stats.indent_credible,
                 stats.body_left
             );
