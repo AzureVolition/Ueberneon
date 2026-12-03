@@ -142,23 +142,27 @@
 `Selection { start, end, layer }`（沿用旧世界的 `Selection.layer`，`reader_panel.rs:142-152`）。
 `Pos` 不变（`row` 仍是 `column.lines` 下标）；`layer_of(page, pos)` 从 `(col,row)` 取
 `Line.layer`。`selected_text` / `selection_rects` / `selection_bounds` / `crop_selection_png`
-跳过非本层行；`hit_test` 增加带层的变体；`select_line_at`、右键“选这一行”也要带层。
+跳过非本层行；句子/段落的走位改成“本层的行序列”（`layer_rows(layout, column, layer)`）；
+`select_line_at`、右键“选这一行”也要带层。
 
-### D6 跨层：钳位（**待确认，见 §9**）
+### D6 跨层：冻结（**已定**，用户 2026-12-03）
 
-`hit_test_in(page, layer, x, y)` 只在该层的行里找最近：拖进脚注时端点停在正文层最后一个
-可选项，而不是丢弃这次移动（旧版行为）。
+判据：一次移动的**目标行**必须与锚点同层，否则**丢弃这次移动**（选区保持原值，不清空）。
 
-两者在“按住往下拖、穿过脚注、直到下一页正文”这条路径上**结果相同**；差别在这三处：
+理由（用户原话）：正文与小字/页眉页脚本来是两类内容，本来就不该混在同一次选区里。
 
-1. **在脚注上松手**：结果相同。
-2. **锚点本身落在小字层**（点了一个脚注再拖）：冻结版此后完全不动，连这个脚注都扩展不了；
-   钳位版能沿着小字层把这个脚注选出来。
-3. **小字夹在正文中间**（页中图注、双栏页的题注）：冻结版经过它时会短暂“停一下”，钳位版
-   始终跟着离指针最近的本层行走。
+落法：
 
-实现上钳位更小：一个“只在本层里找最近行”的过滤，就是 `hit_test` 的层参数；冻结要多写
-一条“这次移动该不该丢”的分支，而这个分支正是手感卡顿的来源。
+- 锚点层 = 第一次按下那一行所属的层。
+- 拖动、Shift+拖动、Shift+点、双击、三击全部只在本层内走；层不匹配 = 不更新。
+- 不需要带层参数的 `hit_test`：先正常命中，再比 `layer_of(hit)` 与锚点层，不等就丢。
+  命中不到（`None`）本来就不更新（`selection.rs:82`）。
+- 页间空隙同一道判据：`page_at` 把空隙映射到最近的页（y 夹取），命中的行若在别的层
+  （页脚 / 页眉）就丢。所以“穿过页脚 / 页眉继续拖到下一页正文”仍然接得上——进入下一页
+  正文那一行时层又匹配了。
+
+已知代价（写进 `capabilities.md` 偏移列）：指针落在小字/页眉上继续移动时，高亮不动且没有
+任何提示，可能被读成“卡住了”。需不需要额外提示（比如拖动期光标变 `not_allowed`）不在本期。
 
 ### D7 跨页上限：沿用 ±1 页（**已定**，用户 2026-12-03）
 
@@ -190,7 +194,7 @@
 |---|---|---|---|
 | 1 | `refactor(pdf): 段距下界抽成一份实现` | D3 | `cargo test -p ueberneon-desktop`：既有段落/三击测试断言**不动** |
 | 2 | `feat(pdf): 行分层——正文/小字/页眉页脚，开页时算一次` | D2 + D4 | `cargo test -p ueberneon-pdf`：分层 6 条 + 「每行恰一层」不变式 |
-| 3 | `feat(desktop): 选区带层，跨层钳位` | D5 + D6 | 跨层不串、钳位 2 条 |
+| 3 | `feat(desktop): 选区带层，跨层冻结` | D5 + D6 | 跨层不串、冻结 2 条 |
 | 4 | `feat(desktop): 拖选跨页——拖动事件挪到阅读区容器` | D8 + `page_at` + ±1 页夹取（D7） | `page_at` 单测 + 两页视图测试 |
 | 5 | `feat(desktop): 双击选句、三击选段跨页（各 ≤1 页）` | 句子跨栏/跨页；段落向前续接（D7 上限） | 3 条跨页测试 |
 | 6 | `docs(desktop): capabilities / spec / GLOSSARY 同步` | 见 §6 | `--test docs_hygiene --test capabilities_evidence` |
@@ -205,7 +209,7 @@
 - `crates/pdf/src/layout.rs`：`Layer`、`Layout.layers`、`classify_layers`、
   `paragraph_gap_cut`、`page_layout`。
 - `crates/pdf/tests/layout_invariants.rs`：加「每行恰一层」。
-- `apps/desktop/src/reader.rs`：`Selection.layer`、`hit_test_in`、`layer_units`、
+- `apps/desktop/src/reader.rs`：`Selection.layer`、`layer_of`、`layer_rows`、`layer_units`、
   `sentence_span`、`paragraph_span`、`next_column`（带层）、`selected_text`、
   `selection_rects`、`selection_bounds`、`crop_selection_png`、`ColumnStats`
   （改用共用段距下界 + 只统计本层行）。
@@ -244,7 +248,8 @@
 | 测试 | 断言 |
 |---|---|
 | `a_drag_across_pages_selects_one_continuous_range` | 两页样张：页 1 底 → 页 2 顶，文本连续、两页都有矩形 |
-| `a_drag_into_the_footer_stops_at_the_last_body_line` | 拖进脚注：端点钳在正文层末尾（D6） |
+| `a_drag_into_the_footer_keeps_the_selection_where_it_was` | 拖进脚注：选区不变（冻结，D6），脚注不进文本 |
+| `a_shift_click_in_another_layer_keeps_the_selection` | Shift 路径同一道判据 |
 | `a_selection_never_includes_another_layer` | 跨页拖选时上一页脚注、下一页书眉都不进 `selection_text` |
 | `a_double_click_at_the_page_bottom_reaches_the_next_page` | 页底半句 → 选到下一页接上的部分 |
 | `a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page` | 段首在上一页时补齐前半 |
@@ -288,9 +293,11 @@ scripts/dev-desktop.sh
 
 ## 9. 需要用户拍板的决策点
 
-1. **D6 跨层**：钳位（推荐：拖进脚注停在正文层末尾）还是旧版的冻结？
+1. **D6 跨层**：**已定 · 冻结**（用户 2026-12-03）：层不匹配的移动直接丢弃，选区保持原值。
 2. **D7 跨页上限**：**已定 · 沿用 ±1 页**（用户 2026-12-03）。
 3. （已定）页眉页脚单独一层、共三层、判据全在页内；双击/三击必须能跨页。
+
+无待拍板项。
 
 ## 10. 进度
 
