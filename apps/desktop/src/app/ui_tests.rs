@@ -5887,6 +5887,16 @@ fn a_web_snapshot_can_be_imported_from_the_ui_and_reads_as_text() {
 /// 页脚按字号进**小字层**，这是跨层判据要挡住的典型形状：它在阅读顺序里紧跟
 /// 本页正文，跨页选区的两个端点之间必然夹着它。
 fn layered_reader_page(index: u32, lines: &[&str], footer: &str) -> crate::reader::RenderedPage {
+    layered_reader_page_with(index, lines, footer, None)
+}
+
+/// 同上，另外可以带一行**书眉**（页眉页脚层）。
+fn layered_reader_page_with(
+    index: u32,
+    lines: &[&str],
+    footer: &str,
+    header: Option<&str>,
+) -> crate::reader::RenderedPage {
     let page_h = 400.0;
     let mut chars = Vec::new();
     let mut push = |text: &str, top_pt: f64, size: f64| {
@@ -5906,6 +5916,9 @@ fn layered_reader_page(index: u32, lines: &[&str], footer: &str) -> crate::reade
     };
     for (row, text) in lines.iter().enumerate() {
         push(text, 40.0 + row as f64 * 12.0, 10.0);
+    }
+    if let Some(header) = header {
+        push(header, 10.0, 9.0);
     }
     push(footer, 300.0, 8.0);
 
@@ -6034,7 +6047,14 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
             view.reader_pages_material = Some(id);
             view.reader_pages = vec![
                 layered_reader_page(0, &["alpha one", "beta two"], "page 9"),
-                layered_reader_page(1, &["gamma three", "delta four"], "page 8"),
+                // 第 2 页带一行**书眉**（页眉页脚层）：它在阅读顺序上正好夹在
+                // “本页正文末 → 下一页正文首”之间，是被跨页拖选吞掉的头号嫌疑。
+                layered_reader_page_with(
+                    1,
+                    &["gamma three", "delta four", "theta five"],
+                    "page 8",
+                    Some("running head"),
+                ),
             ];
             view.page_index = 1;
             view.sel_anchor = None;
@@ -6078,6 +6098,7 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
             );
             assert!(text.contains("gamma"), "第 2 页正文该进来：{text:?}");
             assert!(!text.contains("page 9"), "页脚不进选区：{text:?}");
+            assert!(!text.contains("running head"), "书眉也不进选区：{text:?}");
             assert!(!view.sel_dragging, "抬手之后不该还在拖动状态");
             cx.notify();
         })
@@ -6199,6 +6220,13 @@ fn a_double_click_at_the_page_bottom_reaches_the_next_page() {
 }
 
 /// 三击：段首在上一页时，要把前半部分补齐（≤1 页）。
+///
+/// 造页要点：上一页**两段**（段距 24 → 段落判据有证据），要选的那段是第二段、
+/// 且一直延续到页底；下一页首行不缩进 → 它接着这一段。
+///
+/// 断言必须能区分「段落」与「句子」：所以上一段里写了两句（`carried one.` /
+/// `carried two.`）。按段落选会带上 `carried one.`；退回按句选则不会——这一条
+/// 早先的版本就因为**段落判据没证据、悄悄退化成句子**而假绿过。
 #[test]
 fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
     let (mut cx, handle, dir) = ui("paragraph-cross-page");
@@ -6207,10 +6235,19 @@ fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
             view.reader_pages = vec![
                 prose_page(
                     0,
-                    &[(true, &["first para line one", "first para line two"])],
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        (true, &["carried one.", "carried two."]),
+                    ],
                 ),
                 // 第 2 页的第一行**没有缩进** → 它接着上一页那一段。
-                prose_page(1, &[(false, &["continued line three", "and the end."])]),
+                prose_page(
+                    1,
+                    &[
+                        (false, &["carried three.", "carried four."]),
+                        (true, &["delta one.", "delta two."]),
+                    ],
+                ),
             ];
             view.page_index = 1;
             view.sel_anchor = None;
@@ -6224,10 +6261,68 @@ fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
                 "段首该补到第 1 页：{text:?}"
             );
             assert!(
-                text.contains("first para line one"),
-                "上一页的前半段要在：{text:?}"
+                text.contains("carried one."),
+                "上一页前半段的第一句要在（证明是整段，不是一句话）：{text:?}"
             );
-            assert!(text.contains("and the end."), "本页后半段要在：{text:?}");
+            assert!(
+                !text.contains("alpha one."),
+                "上一段之前的那一段不该并进来：{text:?}"
+            );
+            assert!(text.contains("carried four."), "本页后半段要在：{text:?}");
+            assert!(!text.contains("delta"), "下一页的下一段不该进来：{text:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 三击：段尾在**下一页**时，后半部分要接上（≤1 页）。
+///
+/// 与「段首在上一页」那条互为一对：段落续接有两个方向，`paragraph_end_extended`
+/// 的跨页分支之前没有断言，等于让“只补前半段”的错误实现照样全绿。
+#[test]
+fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
+    let (mut cx, handle, dir) = ui("paragraph-cross-page-forward");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                prose_page(
+                    0,
+                    &[
+                        (true, &["alpha one.", "alpha two."]),
+                        // 这一段写到页底、没有段落断 → 段尾落在本页最后一行。
+                        (true, &["carried one.", "carried two."]),
+                    ],
+                ),
+                prose_page(
+                    1,
+                    &[
+                        (false, &["carried three.", "carried four."]),
+                        (true, &["delta one.", "delta two."]),
+                    ],
+                ),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 点第 1 页第 3 行 = 第二段的第一行（y = 40 + 12*2 + 12 = 76..86）。
+            view.begin_selection(0, 42.0, 81.0, false, 3, cx);
+            let text = view.selection_text.clone();
+            assert_eq!(
+                view.selection.as_ref().map(|s| s.end.page),
+                Some(1),
+                "段尾该接到第 2 页：{text:?}"
+            );
+            assert!(text.contains("carried two."), "本页段尾要在：{text:?}");
+            assert!(
+                text.contains("carried four."),
+                "下一页的接续部分要在：{text:?}"
+            );
+            assert!(
+                !text.contains("delta"),
+                "第 2 页另起的那一段不该并进来：{text:?}"
+            );
+            assert!(!text.contains("alpha one."), "上一段不该并进来：{text:?}");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -139,13 +139,13 @@ impl WorkspaceView {
                 .iter()
                 .find(|p| p.index == anchor.page + 1)
                 // 向下拖：夹到下一页**末尾**。
-                .and_then(|p| reader::layer_edge(p, layer, true)),
+                .and_then(|p| reader::layer_edge(p, layer, reader::LayerEdge::Last)),
             d if d < -1 => self
                 .reader_pages
                 .iter()
                 .find(|p| p.index + 1 == anchor.page)
                 // 向上拖：夹到上一页**开头**。
-                .and_then(|p| reader::layer_edge(p, layer, false)),
+                .and_then(|p| reader::layer_edge(p, layer, reader::LayerEdge::First)),
             _ => Some(candidate),
         };
         let Some(candidate) = candidate else {

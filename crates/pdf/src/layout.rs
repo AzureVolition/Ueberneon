@@ -299,6 +299,26 @@ impl Layout {
         self.layers.get(line).copied().unwrap_or_default()
     }
 
+    /// 第 `col` 栏第 `row` 行（`row` 是 `column.lines` 的下标）。
+    ///
+    /// 端点定位与“整行选”都走这一处，免得每处各写一遍
+    /// `columns.get(col)?` + `lines.get(row)?` + `layout.lines.get(line)?`。
+    pub fn line_at(&self, col: usize, row: usize) -> Option<&Line> {
+        let line = *self.columns.get(col)?.lines.get(row)?;
+        self.lines.get(line)
+    }
+
+    /// 第 `col` 栏第 `row` 行属于哪一层。越界当成正文。
+    pub fn layer_at(&self, col: usize, row: usize) -> Layer {
+        let line = self
+            .columns
+            .get(col)
+            .and_then(|c| c.lines.get(row))
+            .copied();
+        line.map(|line| self.layer_of_line(line))
+            .unwrap_or_default()
+    }
+
     /// 第 `col` 栏中属于 `layer` 的行，按从上到下；返回的是 `column.lines` 的下标。
     ///
     /// 句子/段落的走位要在“本层的行序列”上做：跨层就意味着选区换了一份文本。
@@ -630,7 +650,20 @@ fn representative_body_font(lines: &[Line]) -> f64 {
 /// 栏检测（小字不参与栏缝投票）与分层共用这一条判据，不然同一页会出现
 /// “栏检测认为它是正文、分层认为它是脚注”。
 fn is_small_by_font(line: &Line, body_font: f64) -> bool {
-    body_font > 0.0 && line.font_size > 0.0 && line.font_size < body_font * SMALL_FONT_RATIO
+    body_font > TRUSTWORTHY_FONT_PT
+        && line.font_size > TRUSTWORTHY_FONT_PT
+        && line.font_size < body_font * SMALL_FONT_RATIO
+}
+
+/// 比较行长时用的量：字号可信就用字号，否则用行高（字形盒）。
+///
+/// “可信”只有一条：`> 4pt`。实测 Hatcher/Amann/Axler 一律报 1.0，拿它比大小必然错。
+fn line_size(line: &Line, body_font: f64) -> f64 {
+    if body_font > TRUSTWORTHY_FONT_PT {
+        line.font_size
+    } else {
+        line.height()
+    }
 }
 
 /// 给一页的每一行定层。`layers[i]` 与 `lines[i]` 一一对应。

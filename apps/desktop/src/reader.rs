@@ -75,12 +75,7 @@ impl Selection {
 
 /// 端点所在行的层。越界（行号不在了）当成正文。
 pub fn layer_of(page: &RenderedPage, pos: Pos) -> Layer {
-    page.layout
-        .columns
-        .get(pos.col)
-        .and_then(|column| column.lines.get(pos.row))
-        .map(|line| page.layout.layer_of_line(*line))
-        .unwrap_or_default()
+    page.layout.layer_at(pos.col, pos.row)
 }
 
 /// A rendered page plus everything needed to select text on it.
@@ -1174,12 +1169,8 @@ fn previous_column(
         }
         return Some((page_index, col - 1, rows));
     }
-    let prev_index = page_index.checked_sub(1)?;
+    let prev_index = adjacent_index(pages, page_index, -1)?;
     let prev = pages.get(prev_index)?;
-    // 只接**相邻页**：缺页时按切片位置取会跨过空档。
-    if prev.index + 1 != page.index {
-        return None;
-    }
     let last_col = prev.layout.columns.len().checked_sub(1)?;
     let rows = prev.layout.rows_in_layer(last_col, layer);
     if rows.is_empty() {
@@ -1206,12 +1197,8 @@ fn next_column(
         }
         return Some((page_index, col + 1, rows));
     }
-    let next_index = page_index + 1;
+    let next_index = adjacent_index(pages, page_index, 1)?;
     let next_page = pages.get(next_index)?;
-    // 只接**相邻页**。`pages` 是可见范围切片，缺页时按切片位置取会跨过空档。
-    if next_page.index != page.index + 1 {
-        return None;
-    }
     next_page.layout.columns.first()?;
     let rows = next_page.layout.rows_in_layer(0, layer);
     if rows.is_empty() {
@@ -1270,50 +1257,61 @@ pub fn sentence_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Selectio
     Selection::new(start, end, layer)
 }
 
-/// 阅读顺序上相邻的那一页（`delta` 为 ±1）；必须真的相邻，缺页就返回 `None`。
-fn adjacent_page(pages: &[RenderedPage], page_index: usize, delta: i64) -> Option<&RenderedPage> {
+/// 阅读顺序上相邻的那一页的**切片下标**（`delta` 为 ±1）。
+///
+/// 只有一处校验“真的相邻”：`pages` 是可见范围切片，缺页时按位置取会跨过空档。
+/// 句子窗口、段落续接、跨页夹取三处都从这里拿，免得各写一份。
+fn adjacent_index(pages: &[RenderedPage], page_index: usize, delta: i64) -> Option<usize> {
     let page = pages.get(page_index)?;
     let target = page.index as i64 + delta;
     if target < 0 {
         return None;
     }
     let target = target as u32;
-    let other = pages.iter().find(|p| p.index == target)?;
-    // 只接相邻页：`pages` 是可见范围切片，不校验就会跳过中间的页。
-    if other.index.abs_diff(page.index) != 1 {
-        return None;
-    }
-    Some(other)
+    let at = pages.iter().position(|p| p.index == target)?;
+    (pages[at].index.abs_diff(page.index) == 1).then_some(at)
 }
 
-/// 某一页某一层的**第一个/最后一个**可选端点（阅读顺序）。
+/// 相邻的那一页本身。
+fn adjacent_page(pages: &[RenderedPage], page_index: usize, delta: i64) -> Option<&RenderedPage> {
+    pages.get(adjacent_index(pages, page_index, delta)?)
+}
+
+/// 一页里某层的两端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerEdge {
+    /// 阅读顺序上的第一个可选端点。
+    First,
+    /// 阅读顺序上的最后一个可选端点（行尾）。
+    Last,
+}
+
+/// 某一页某一层的第一个/最后一个可选端点。
 ///
 /// 用途：跨页上限（±1 页）需要把端点夹到相邻页的对应端。页在该层里没有内容时
 /// 返回 `None`，调用方保持原端点。
-pub fn layer_edge(page: &RenderedPage, layer: Layer, at_end: bool) -> Option<Pos> {
+pub fn layer_edge(page: &RenderedPage, layer: Layer, edge: LayerEdge) -> Option<Pos> {
     let columns: Vec<usize> = (0..page.layout.columns.len())
         .filter(|col| !page.layout.rows_in_layer(*col, layer).is_empty())
         .collect();
-    let col = if at_end {
-        *columns.last()?
-    } else {
-        *columns.first()?
+    let col = match edge {
+        LayerEdge::First => *columns.first()?,
+        LayerEdge::Last => *columns.last()?,
     };
     let rows = page.layout.rows_in_layer(col, layer);
-    let row = if at_end {
-        *rows.last()?
-    } else {
-        *rows.first()?
+    let row = match edge {
+        LayerEdge::First => *rows.first()?,
+        LayerEdge::Last => *rows.last()?,
     };
-    let line = page
-        .layout
-        .lines
-        .get(*page.layout.columns[col].lines.get(row)?)?;
+    let line = page.layout.line_at(col, row)?;
     Some(Pos {
         page: page.index,
         col,
         row,
-        word: if at_end { line.words.len() } else { 0 },
+        word: match edge {
+            LayerEdge::First => 0,
+            LayerEdge::Last => line.words.len(),
+        },
         ch: 0,
     })
 }
@@ -1321,10 +1319,7 @@ pub fn layer_edge(page: &RenderedPage, layer: Layer, at_end: bool) -> Option<Pos
 /// 这一行有多少个词（"整行选中"的终点）。
 pub fn line_word_count(page: &RenderedPage, pos: Pos) -> usize {
     page.layout
-        .columns
-        .get(pos.col)
-        .and_then(|c| c.lines.get(pos.row))
-        .and_then(|i| page.layout.lines.get(*i))
+        .line_at(pos.col, pos.row)
         .map(|line| line.words.len())
         .unwrap_or(0)
 }

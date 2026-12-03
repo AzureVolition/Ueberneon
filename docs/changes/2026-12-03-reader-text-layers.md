@@ -2,12 +2,12 @@
 
 - 分支：`agent/reader-text-layers`
 - 日期：2026-12-03
-- 状态：**待用户确认后开始实现**
+- 状态：**已实现，待用户亲手验收**（评审见 `docs/reviews/2026-12-03-reader-text-layers.md`）
 
 ## 0. 一句话
 
 一页文本在**开页时**分成三层（正文 / 小字 / 页眉页脚），选区永远只在一层里成立；
-拖动事件从「每页各自接收」挪到阅读区容器，于是拖选能穿过页间空隙；
+拖动事件从「每页各自接收」挪到**每一项的页槽**，于是拖选能穿过页间空隙；
 双击选句、三击选段在**同一层内**跨栏、跨页续接。
 
 ## 1. 目标与验收标准
@@ -71,9 +71,8 @@
 ### 3.2 旧世界的“层”（要搬的形状）
 
 1. 枚举两值：`src/ui/components/reader_panel.rs:96-101` `Layer { Body, Small }`。
-2. 每页两份词表：`:208-213` `RenderedPage { body, small }`；分类入口 `:491`
-   `classify_words`，小字判定 `:811-839` `is_small_line`。
-3. 每层自己一套列：`:873-897` `PageLayout::new_with(layer_flat(...))`。
+2. 每页两份词表：`:208-213` `RenderedPage { body, small }`；分类入口 `:496` `classify_words`，小字判定 `:811-839` `is_small_line`。
+3. 每层自己一套列：`:921-922` `PageLayout::new_with(layer_flat(...))`。
 4. 选区带层、选区不跨层：`Selection { layer, .. }` `:142-152`；
    `shift_extend_selection` `:2700`；`extend_drag` `:2867`。
 5. 两块透明词覆盖只是**渲染手段**：`:6073-6074`。
@@ -110,16 +109,21 @@
 2. **正文代表字号 `body_font`**：只看 `font_size > 4.0` 的行，按**非空格字符数加权取众数档**
    （0.5pt 分箱）。不用中位数：整页图注、整页脚注会把中位拉走，层会整个翻过来
    （旧世界 `is_small_line` 就是这个毛病）。
-3. **Small**：`font_size > 4.0 && font_size < body_font × 0.9`；
+3. **Small**：`font_size > 4.0 && font_size < body_font × 0.9`（行字号本身也要可信，见
+   §11「评审后修正」）；
    字号全体不可信（`≤ 4.0`，Hatcher 这类报 1.0）时退回
    `line.height() < 本栏有内容行高 × 0.9`。`0.9` 沿用 `layout.rs:352` 的既有下界，
    不新造数字（同一页只有一条小字判据）。
-4. **Furniture**：按栏找「主正文块」= 相邻两行 `top` 差 ≤
-   `paragraph_gap_cut(本栏行距中位)` 的最长连续行串（见 D3）；块外、**单行孤立**、
-   且 `font_size ≤ body_font × 1.05` 的行归 Furniture。栏内有内容行 < 3 时不判（证据不足）。
-   - 失败方向：多行块外内容（图题、表格）留在 Body；大字号页边行（章标题）留在 Body。
-   - 已知缺口（写进 `capabilities.md` 的偏移列）：与正文同字号、且离正文不足一个段距的
-     书眉抓不到，会并进正文层。
+4. **Furniture**：栏内**最上/最下**那一行，且与邻行的间距 > `paragraph_gap_cut(本栏行距中位)`
+   （D3）、且 `size ≤ body_size × 1.05`（大字号那是章标题）→ Furniture。
+   栏内层内行数 < 4 时不判（两端 + 邻行，证据不足）。
+   - 为什么不用“主正文块之外只有一行”：正文块会被插图、标题、代码块切碎，块一碎这条
+     就永远不成立，整页页码都认不出来（实测中文技术书 p1 的页脚 `32` 就是这么漏的，见 §11）。
+   - 失败方向：页顶恰好是孤立单行段落（或缩进列表续行）时会被当成页眉——是“少选”方向，
+     那一行仍可双击选中。
+   - 已知缺口：与正文行距相连的书眉抓不到，会并进正文层（两处缺口记在
+     `docs/product/capabilities-spec.md` §2.7；`capabilities.md` 这一行状态是 `半通`，
+     按表契约 `偏移` 必须为空，等用户验收后转 `可用(偏移)` 时再把它们挪进去）。
 5. 其余归 Body。**每一行恰好一层**（不变式，进 `layout_invariants.rs`）。
 
 ### D3 段距下界只留一份实现
@@ -168,23 +172,27 @@
 
 句子、段落走位与拖选一律最多跨 1 页：
 
-- 拖选：端点页与锚点页相差超过 1 页时，端点夹到相邻页的对应端（向下拖 = 锚点页 +1 页在
-  锚点层的第一行；向上拖 = 锚点页 −1 页在该层的最后一行）。只在屏幕小到一屏能看见 3 页时
-  才可能触发。
+- 拖选：端点页与锚点页相差超过 1 页时，端点夹到相邻页的对应端——**向下拖取 +1 页该层的
+  最后一行，向上拖取 −1 页该层的第一行**（阅读顺序的方向，不是页面的上下）。
+  只在屏幕小到一屏能看见 3 页时才可能触发。
 - 句子：向前、向后各最多续 1 页；段落：向后、向前各最多续 1 页（与旧世界口径一致，
   `sentence_backward_with` `reader_panel.rs:1996`、`paragraph_backward_with:2560`）。
 - `next_column` 的“必须相邻页”守卫（`:1019-1021`）保留：`reader_pages` 是切片，按位置取
   会跨过空档。
 
-### D8 拖动事件挪到阅读区容器
+### D8 拖动事件挪到页槽
 
-`on_mouse_move` / `on_mouse_up` 从每页覆盖层（`view.rs:582`、`:595`）挪到阅读区容器
-（`view.rs:181-200`，已有 `on_scroll` 的那一层——祖先 hitbox 在指针位于子元素上时仍在
-命中路径里，所以整块阅读区都能收到 move）。
+`on_mouse_move` / `on_mouse_up` 从每页覆盖层挪到**每一项的页槽**（`reader_page_slot` 的
+外层 div，槽高 = 页高 + 页间距）——于是页与页之间那 16px 空隙也有事件。
 
-新增 `geometry::page_at(&page_bounds, position, &metrics) -> Option<(u32, f32, f32)>`：
-落在某页内就用那页；落在页间空隙就用**最近的页**并把 y 夹到 `[0, page_h]`；x 不夹
+**不能挂在更外层的阅读区容器上**：虚拟列表的滚动块是一个挡点，`gpui-pre` 的
+`hit_test` 从后往前扫、遇到挡点就停，容器在指针位于列表内部时不算 hovered（实测一行
+都收不到）。见 §11。
+
+新增 `geometry::page_at(page_bounds, metrics, zoom, position) -> Option<(u32, f32, f32)>`：
+落在某页内就用那页；落在页间空隙就用**最近的页**并把 y 夹到 `[0, page_h]`；**x 不夹**
 （点在页面左右留白之外仍然让 `hit_test` 返回 `None`，与今天一致）。
+页框的宽高按 `metrics × zoom` 算，不取 prepaint bounds（canvas 高度实测是 0）。
 `on_mouse_down` 留在页上（要 `click_count` 与页内坐标）。
 代价：点在页间空隙仍然不清选区（与今天一致，不在本期改）。
 
@@ -195,7 +203,7 @@
 | 1 | `refactor(pdf): 段距下界抽成一份实现` | D3 | `cargo test -p ueberneon-desktop`：既有段落/三击测试断言**不动** |
 | 2 | `feat(pdf): 行分层——正文/小字/页眉页脚，开页时算一次` | D2 + D4 | `cargo test -p ueberneon-pdf`：分层 6 条 + 「每行恰一层」不变式 |
 | 3 | `feat(desktop): 选区带层，跨层冻结` | D5 + D6 | 跨层不串、冻结 2 条 |
-| 4 | `feat(desktop): 拖选跨页——拖动事件挪到阅读区容器` | D8 + `page_at` + ±1 页夹取（D7） | `page_at` 单测 + 两页视图测试 |
+| 4 | `feat(desktop): 拖选跨页——拖动事件挂到页槽上` | D8 + `page_at` + ±1 页夹取（D7） | `page_at` 单测 + 两页视图测试 |
 | 5 | `feat(desktop): 双击选句、三击选段跨页（各 ≤1 页）` | 句子跨栏/跨页；段落向前续接（D7 上限） | 3 条跨页测试 |
 | 6 | `docs(desktop): capabilities / spec / GLOSSARY 同步` | 见 §6 | `--test docs_hygiene --test capabilities_evidence` |
 
@@ -206,17 +214,18 @@
 
 **改动**：
 
-- `crates/pdf/src/layout.rs`：`Layer`、`Layout.layers`、`classify_layers`、
-  `paragraph_gap_cut`、`page_layout`。
+- `crates/pdf/src/layout.rs`：`Layer`、`Layout.layers`、`classify_layers`、`line_size`、
+  `paragraph_gap_cut`、`page_layout`、`Layout::line_at` / `layer_at` / `rows_in_layer`。
 - `crates/pdf/tests/layout_invariants.rs`：加「每行恰一层」。
-- `apps/desktop/src/reader.rs`：`Selection.layer`、`layer_of`、`layer_rows`、`layer_units`、
+- `apps/desktop/src/reader.rs`：`Selection.layer`、`layer_of`、`layer_edge` / `LayerEdge`、
+  `layer_units`、`Layer`、
   `sentence_span`、`paragraph_span`、`next_column`（带层）、`selected_text`、
   `selection_rects`、`selection_bounds`、`crop_selection_png`、`ColumnStats`
   （改用共用段距下界 + 只统计本层行）。
 - `apps/desktop/src/app/reading/selection.rs`：`begin_selection` 记层、
   `extend_selection` 传层、`select_line_at` 带层。
-- `apps/desktop/src/app/reading/view.rs`：move / up 挪到容器。
-- `apps/desktop/src/app/reading/geometry.rs`：`page_at`。
+- `apps/desktop/src/app/reading/view.rs`：move / up 挂到**页槽**（不是页覆盖层、也不是阅读区容器）。
+- `apps/desktop/src/app/reading/geometry.rs`：`page_at`（窗口坐标 → 页 + 页内坐标）。
 - `apps/desktop/src/app/ui_tests.rs`：两页样张的分层与跨页断言。
 
 **文档**（同一次改动的最后一个 commit）：
@@ -250,10 +259,12 @@
 | `a_drag_across_pages_selects_one_continuous_range` | 两页样张：页 1 底 → 页 2 顶，文本连续、两页都有矩形 |
 | `a_drag_into_the_footer_keeps_the_selection_where_it_was` | 拖进脚注：选区不变（冻结，D6），脚注不进文本 |
 | `a_shift_click_in_another_layer_keeps_the_selection` | Shift 路径同一道判据 |
-| `a_selection_never_includes_another_layer` | 跨页拖选时上一页脚注、下一页书眉都不进 `selection_text` |
+| `dragging_from_one_page_into_the_next_selects_across_pages` | 跨页拖选时上一页脚注、下一页**书眉**都不进 `selection_text` |
 | `a_double_click_at_the_page_bottom_reaches_the_next_page` | 页底半句 → 选到下一页接上的部分 |
 | `a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page` | 段首在上一页时补齐前半 |
-| `page_at_maps_the_page_gap_to_the_nearest_page` | 空隙上/下两个方向各一条：最近的页 + y 夹取 |
+| `a_point_in_the_gap_maps_to_the_nearest_page` | 空隙上/下两个方向各一条：最近的页 + y 夹取 |
+| `a_point_beside_a_page_keeps_x_outside` | 页面左右留白：x 不被夹进页面 |
+| `a_triple_click_at_the_page_bottom_reaches_the_next_page` | 段尾落在本页最后一行 → 三击接到下一页 |
 | 既有测试不改断言 | `click_count_and_shift_choose_the_selection_grain`、`a_triple_click_selects_the_whole_paragraph`、`hit_test_*` |
 
 ### 7.3 命令
@@ -419,7 +430,7 @@ prepaint 只提供原点。
 
 **测试**：
 
-- `page_at_maps_the_page_gap_to_the_nearest_page`（4 条 `geometry::page_at_tests`）：
+- `a_point_in_the_gap_maps_to_the_nearest_page` 等 4 条（`geometry::page_at_tests`）：
   页内、空隙上下两个方向、左右留白不夹 x、一页未画时返回 `None`。
 - `dragging_from_one_page_into_the_next_selects_across_pages`（`ui_tests`）：
   **真的模拟鼠标**（down → move → up，`VisualTestContext::simulate_mouse_*`），
@@ -477,7 +488,7 @@ prepaint 只提供原点。
 
 ```
 cargo test -p ueberneon-pdf         # 26 passed
-cargo test -p ueberneon-desktop     # 253 passed, 1 ignored
+cargo test -p ueberneon-desktop     # 254 passed, 1 ignored
 cargo check -p ueberneon            # 通过（旧代码不回归）
 PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
   cargo test -p ueberneon-pdf --test layout_invariants   # 21 页 / 9 份文件全部成立
@@ -492,7 +503,44 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
    且那一行自成一层、双击可选中。要压掉它需要“缩进 + 是否段首”的组合证据，风险是又把
    同字号书眉放回来。
 3. **拖到视口边缘不自动滚动**（非目标）。跨页上限 1 页，一屏能看见 3 页时才有夹取。
-4. **`reader.rs` 仍约 3500 行**：选区/分层/段落全在里面。按层拆分（`selection/`、`paragraph/`）
+4. **`(page, x, y)` 三元组还没收敛成 `PagePoint`**（评审给的 smell，判断题）：`page_at`
+   返回三元组、`begin/extend_selection` 也收三个参数。改动面在 4 处调用 + 若干测试，
+   本期没做，留着。
+5. **`reader.rs` 仍约 3500 行**：选区/分层/段落全在里面。按层拆分（`selection/`、`paragraph/`）
    是下一笔技术债，本期不动。
-5. **数学排版页仍过切**（arXiv / Dummit，上一轮就记着的缺口）：分层不改善段落判据本身；
+6. **数学排版页仍过切**（arXiv / Dummit，上一轮就记着的缺口）：分层不改善段落判据本身；
    那两条要另开票（行末标点 + 下一行首字符类别）。
+
+### 评审后修正（2026-12-03，双轴评审）
+
+评审报告：`docs/reviews/2026-12-03-reader-text-layers.md`。按报告改的四处：
+
+1. **小字判据的字号门槛对不上**（Spec P2-3）：文档写 `font_size > 4.0`，实现是 `> 0.0`
+   ——于是“字号报 1.0 的垃圾行”在可信页上会被塞进小字层。现在行字号本身也要 `> 4.0`
+   才算小字（`is_small_by_font`），判据与文档一致。同一处把“字号可信就用字号、否则用行高”
+   收成 `line_size(line, body_font)`，`classify_layers` 里不再写两遍。
+2. **`page_at` 夹了 x 的右缘**（Spec P2-6）：文档承诺“x 不夹”，实现却有 `x.min(w)`。
+   现在两侧都不夹，补一条 `a_point_beside_a_page_keeps_x_outside`。
+3. **重复的“导航链”与“相邻页守卫”**（Standards P2-smell）：
+   `layer_of` / `line_word_count` 改走 `Layout::line_at` / `layer_at`；
+   句子窗口、段落续接、跨页夹取三处的“必须相邻页”收成 `adjacent_index`。
+   `layer_edge(..., at_end: bool)` 换成 `LayerEdge::{First, Last}`——bool 参数看不出方向。
+4. **注释与现状不符**（Standards P2、Spec P2-8）：`page_at` 的文档注释、页覆盖层上那句
+   “三击留给 P3”都改掉了；§4 的 D2/D7/D8 与 §6 的文件清单回写成实现的样子。
+
+**一处假绿（评审双方都没抓到，补测试时自己撞出来的）**：`a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page`
+原来的样张**没有段落证据**（一页只一段、行距处处相同、只有一行缩进 → `indent_unit` 学不出来），
+于是 `paragraph_span` 返回 `None`，三击悄悄退化成“选句”，而断言恰好也满足。
+现在两条段落跨页测试都用“两段 + 段距 24”的样张，并额外断言 `carried one.`
+（整段才有的第一句）——退化成选句时这条会红。
+
+**补的两条测试**（Spec P1-1、P1-2）：
+
+- `a_triple_click_at_the_page_bottom_reaches_the_next_page`：段尾落在本页最后一行 →
+  三击接到下一页，且不吞下一页另起的那一段。`paragraph_end_extended` 的跨页分支之前没有断言。
+- `dragging_from_one_page_into_the_next_selects_across_pages` 追加**书眉**：第 2 页带一行
+  `running head`（Furniture），它在阅读顺序上正好夹在两端点之间 → 断言不进 `selection_text`。
+
+**`capabilities.md` 的偏移列**（Spec P2-5）：已知缺口**不**写进那一列。表契约规定
+`半通` 时 `偏移` 必须为空；现在状态是 `半通`（行为变了、等用户亲手验收）。缺口先写在
+`docs/product/capabilities-spec.md` §2.7，等验收通过、状态转 `可用(偏移)` 时再挪进偏移列。

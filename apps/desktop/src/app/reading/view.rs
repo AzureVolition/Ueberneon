@@ -595,7 +595,8 @@ impl WorkspaceView {
                                     let (x, y) =
                                         page_local(&this.page_bounds, index, event.position);
                                     // 单击 = 最小单位（拉丁词 / 中文字），双击 = 句，
-                                    // Shift+点 = 从锚点扩展。三击留给 P3 的"整段"。
+                                    // 三击 = 整段，Shift+点 = 从锚点扩展。
+                                    // 粒度与层都在 `begin_selection` 里定。
                                     this.begin_selection(
                                         index,
                                         x,
