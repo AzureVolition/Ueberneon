@@ -6,14 +6,16 @@
 
 ## 0. 一句话
 
-三件小事：阅读窗口的页签标题**接回主窗口那套限宽+省略号**（它是另一份实现，漏了那次修复）；
-材料库卡片的标题单行省略；阅读窗口里那个**导入按钮删掉**（导入是材料库的动作，不是阅读的动作）。
+三件小事：阅读窗口的页签**整条换成主窗口那一条**（它是另一份实现，连"限宽+省略号"和
+溢出策略都漏了）；材料库卡片的标题单行省略；阅读窗口里那个**导入按钮删掉**
+（导入是材料库的动作，不是阅读的动作）。
 
 ## 1. 目标与验收标准
 
 | 验收项 | 判定 | 证法 |
 |---|---|---|
-| 阅读窗口页签标题限宽 | 长书名的页签宽度停在与主窗口同一个上限，标题以 `…` 收尾，`×` 仍可见可点 | UI 测试：在阅读窗口里量 `reader-tab-label-*` 的宽 |
+| 阅读窗口页签标题限宽 | 长书名的页签宽度停在与主窗口同一个上限，标题以 `…` 收尾，`×` 仍可见可点 | UI 测试：在阅读窗口里量标题元素的宽 |
+| 阅读窗口页签溢出与主窗口一致 | 页签多了：内层横滚、`⋯` 按钮**始终留在右边缘**、新开/切到的页签自动滚进可视区、菜单是贴按钮的浮层 | 与主窗口同一套组件（`workspace_tabs`），既有三条标签栏测试覆盖 |
 | 阅读窗口页签悬停看全名 | 悬停浮出完整标题 | 手工（`Tooltip` 与主窗口同一处实现） |
 | 材料库卡片标题单行 | 卡片里长书名不换行、不撑破 104px 卡片，以 `…` 收尾 | UI 测试：卡片标题元素的宽度 ≤ 卡片宽 |
 | 材料库卡片悬停看全名 | 悬停浮出完整标题 | 手工 |
@@ -27,10 +29,10 @@
 
 **非目标**：
 
-- 不改阅读窗口的页签交互（不加拖拽换位、不加 `⋯` 菜单、不加滚动条）。页签多了怎么办
-  是另一个问题：这个窗口只开材料，通常两三张；真要溢出，先按第 4 步把标题限住。
-- 不动主窗口的标签栏（`shell/tabs.rs` 的拖拽/菜单/溢出逻辑一个字不改，只把 `tab_title`
-  的可见性从私有放宽到 `pub(super)`）。
+- 不改主窗口标签栏的行为（拖拽/菜单/溢出逻辑一个字不改；只加一个"要不要显示拆分提示"
+  的参数、以及与阅读窗口共用的入口）。
+- 不给阅读窗口加**新的**页签能力（比如"新建材料页签"按钮）。这次只是让它用主窗口那条。
+- 不改 `×` 关闭行为、不改页签的持久化（`reading/tabs.rs`）。
 - 不加「导入」的新入口，也不改导入流程本身。
 - 不改 `×` 关闭行为、不改页签的持久化（`reading/tabs.rs`）。
 
@@ -65,14 +67,30 @@
 
 ## 4. 设计决策
 
-### D1 共用一份「标题盒」，不再各写一遍
+### D1 阅读窗口**整条**页签栏换成主窗口那一条（用户：按主窗口的策略来）
 
-把 `shell/tabs.rs:154` 的 `tab_title` 放宽到 `pub(super)`，阅读窗口直接调它；
-`debug_selector` 的 id 前缀做成参数（`tab_title(id: String, title: String)`）——
-主窗口传 `workspace-tab-label-{ix}`，阅读窗口传 `reader-tab-label-{ix}`。
+`shell/reader.rs::material_tabs` 整块删掉，`reader.rs::render` 直接用
+`tabs::workspace_tabs(view, cx)`。于是"限宽 + 省略号 + 悬停看全名"**和**溢出策略一起接回来：
 
-理由：这两个标题盒的规则必须永远一致（同一个上限、同一个省略号、同一种 tooltip）。
-各写一份就是这次这个 bug 的来源；再写一份，下次改上限又要漏一处。
+- 内层 `overflow_x_scroll` + `track_scroll`，新开/切到的页签 `reveal_tab` 自动滚进来；
+- 外层不滚，`⋯` 按钮固定在右边缘（`the_tab_menu_button_stays_inside_the_window` 守的就是这条）；
+- `⋯` 菜单是贴按钮的浮层，动作是「关闭其他 / 关闭全部」。
+
+理由：这次 bug 的根因就是"同一条页签栏写了两份，修一份漏一份"。溢出策略也是同一件事——
+只共用标题盒，下次改溢出又要写两遍。
+
+**唯一的差异**：阅读窗口里没有"拖到正文区域拆分为新窗口"的落点（拆窗的 drop target 在
+主窗口中栏，`shell/mod.rs` 的 `tear_off_tab`），所以 `⋯` 菜单里那句提示按参数隐去：
+`workspace_tabs(view, tear_off: bool, cx)`，主窗口 `true`、阅读窗口 `false`。
+
+空状态：页签全关时主窗口那条只剩 `⋯`，阅读窗口则要保留今天那句
+"没有打开的材料。在主窗口材料库里双击一份材料。"——由 `reader.rs` 在页签为空时补一行。
+
+### D1b 阅读窗口也要画 `⋯` 的浮层
+
+`tabs::tab_menu_overlay` 现在只在主窗口外壳里画（`shell/mod.rs:1225`）。阅读窗口用了同一条
+页签栏，就必须在同一层也画它，否则点 `⋯` 什么都不出现。两个窗口各是各的 `WorkspaceView`，
+`tab_menu_open` / `tab_menu_at` 是各自的状态，不会互串。
 
 ### D2 材料库卡片：标题单行 + 悬停看全名
 
@@ -89,10 +107,10 @@
 
 | # | commit | 内容 | 验证 |
 |---|---|---|---|
-| 1 | `refactor(desktop): 页签标题盒抽成共用件` | `tab_title` 带 id 参数、放宽到 `pub(super)`；主窗口调用点跟着改（行为不变） | 既有 `long_tab_titles_stop_at_the_width_cap` / `short_tab_titles_keep_their_own_width` 断言不动且全绿 |
-| 2 | `fix(desktop): 阅读窗口页签标题限宽 + 悬停看全名` | `reader.rs` 用共用标题盒 + `Tooltip` | 新测试：阅读窗口里量 `reader-tab-label-*` |
+| 1 | `refactor(desktop): 页签栏加一个"有没有拆分窗口落点"的参数` | `tabs.rs`：`workspace_tabs` / `tab_menu_overlay` 收 `tear_off: bool`；主窗口传 `true`，行为不变 | 既有标签栏 4 条测试断言不动且全绿 |
+| 2 | `fix(desktop): 阅读窗口改用主窗口那条页签栏` | `reader.rs` 删 `material_tabs`、用共用条 + 补 `⋯` 浮层 + 空状态提示 | 新测试：阅读窗口里长书名的标题宽停在上限 |
 | 3 | `fix(desktop): 材料库卡片标题单行省略 + 悬停看全名` | `library.rs` 卡片标题 | 新测试：卡片标题宽 ≤ 卡片宽 |
-| 4 | `fix(desktop): 阅读窗口去掉导入按钮` | `pages/materials.rs` 删那一个按钮 | 新测试：阅读窗口里没有 `material-import`，主窗口材料页仍有 `library-open-import` |
+| 4 | `fix(desktop): 阅读窗口去掉导入按钮` | `pages/materials.rs` 删那一个按钮 | 新测试：阅读窗口工具栏里没有导入；主窗口材料页仍有 `library-open-import` |
 | 5 | `docs(desktop): capabilities / 变更文档回填` | 见 §6 | `--test docs_hygiene --test capabilities_evidence` |
 
 ## 6. 涉及的文件 / crate / 数据 / 文档
@@ -113,9 +131,10 @@
 
 | 测试 | 断言 |
 |---|---|
-| `long_tab_titles_stop_at_the_width_cap`（既有） | 主窗口长标题停在 `TAB_TITLE_MAX_W`（改成共用件后仍成立） |
+| `long_tab_titles_stop_at_the_width_cap`（既有） | 主窗口长标题停在 `TAB_TITLE_MAX_W`（共用之后仍成立） |
 | `short_tab_titles_keep_their_own_width`（既有） | 短标题不被撑满 |
-| `the_reader_tab_title_stops_at_the_width_cap`（新） | 阅读窗口里长书名的 `reader-tab-label-*` 宽 ≤ 上限；去掉限宽必红 |
+| `the_tab_menu_button_stays_inside_the_window`（既有） | `⋯` 不被标签推出窗口 |
+| `the_reader_tab_title_stops_at_the_width_cap`（新） | 阅读窗口里长书名的标题宽 ≤ 上限；把阅读窗口改回裸 `div` 必红 |
 | `a_library_card_title_stays_inside_the_card`（新） | 卡片标题宽 ≤ 卡片宽（104px）；去掉省略必红 |
 | `the_reader_window_has_no_import_button`（新） | 阅读窗口里找不到 `material-import`；同时断言主窗口的 `library-open-import` 还在（防止"顺手把别处的导入也删了"） |
 
@@ -143,7 +162,8 @@ scripts/dev-desktop.sh
 | 风险 | 应对 |
 |---|---|
 | `tab_title` 改签名波及主窗口（拖拽浮标 `TabDragPreview` 也用 `tab_drag_preview`） | 第一步只改签名、行为不变；既有两条测试断言不动，红了就说明行为变了 |
-| 阅读窗口的页签条在窄窗口里溢出（限宽之后更明显） | 本次非目标：只限宽不滚动；溢出时页签被裁掉。若实测不可用，另开一票做滚动/菜单 |
+| 阅读窗口换成共用页签栏后外观变了（背景/间距/激活样式与主窗口一致） | 这是"按主窗口的策略来"的直接后果，记进文档；不满意就只共用标题盒、保留原样式（一步之差） |
+| 阅读窗口的 `⋯` 菜单没画 | 第二/三步：`reader.rs::render` 必须同时加 `tab_menu_overlay`，否则点 `⋯` 无反应 |
 | 卡片标题加 `nowrap` 后长词（无空格中文）仍撑破 | `text_ellipsis` + `overflow_hidden` 已在同一级；测试直接量宽度 |
 | 删导入按钮连带删了主窗口入口 | 新测试同时断言主窗口的 `library-open-import` 仍在 |
 | 回滚 | 四步各自独立 commit；第 1 步是纯重构可单独回退 |
@@ -157,4 +177,5 @@ scripts/dev-desktop.sh
 ## 10. 进度
 
 - [x] worktree `.worktrees/reader-tabs-and-import` + 变更文档
-- [ ] 等用户确认后开始第 1 步
+- [x] §9 两条已定：按主窗口策略（整条共用）、卡片标题单行省略
+- [ ] 第 1 步
