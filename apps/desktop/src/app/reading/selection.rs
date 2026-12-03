@@ -14,7 +14,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Begin a drag at a page-local point.
+    /// 在页内像素点按下：选中该点所在的那个词。
+    ///
+    /// 命中拿不到（点在页边、图里、空白）就什么也不做——不编造锚点。
     pub(in crate::app) fn begin_selection(
         &mut self,
         page: u32,
@@ -25,22 +27,20 @@ impl WorkspaceView {
         let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
-        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+        let Some(hit) = reader::hit_test(rendered, x, y) else {
             return;
         };
-        let start = reader::snap_to_word(&rendered.chars, index);
-        let end = reader::snap_to_word_end(&rendered.chars, index);
-        let anchor = Pos { page, ch: start };
-        self.sel_anchor = Some(anchor);
-        self.selection = Some(Selection {
-            start: anchor,
-            end: Pos { page, ch: end },
-        });
+        let (start, end) = reader::word_span(hit);
+        self.sel_anchor = Some(start);
+        self.selection = Some(Selection { start, end });
         self.update_selection_text();
         cx.notify();
     }
 
-    /// Extend the drag to a page-local point.
+    /// 拖到页内像素点：按阅读顺序扩展，端点吸附到**词**边界。
+    ///
+    /// 往阅读顺序后方拖取词的末尾，往前方拖取词的开头——所以拖出来的永远
+    /// 是完整的词，不会切半个字。
     pub(in crate::app) fn extend_selection(
         &mut self,
         page: u32,
@@ -54,18 +54,13 @@ impl WorkspaceView {
         let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
-        let Some(index) = reader::hit_test(&rendered.chars, x, y) else {
+        let Some(hit) = reader::hit_test(rendered, x, y) else {
             return;
         };
-        // Snap outward: dragging left takes the word start, dragging right the
-        // word end. Compared in reading order so cross-page drags behave.
-        let candidate = Pos { page, ch: index };
-        let ch = if candidate >= anchor {
-            reader::snap_to_word_end(&rendered.chars, index)
-        } else {
-            reader::snap_to_word(&rendered.chars, index)
-        };
-        self.selection = Some(Selection::new(anchor, Pos { page, ch }));
+        // 锚点在前 → 终点取词的末尾；锚点在后 → 起点取词的开头。
+        let (word_start, word_end) = reader::word_span(hit);
+        let candidate = if hit >= anchor { word_end } else { word_start };
+        self.selection = Some(Selection::new(anchor, candidate));
         self.update_selection_text();
         cx.notify();
     }
@@ -412,8 +407,8 @@ fn menu_trace_enabled() -> bool {
 impl WorkspaceView {
     /// 把指针所在的那一行整行选中。
     ///
-    /// 行的判定与渲染用同一套几何（同一基线 ±0.6 倍行高），所以选中的就是看到的
-    /// 那一行；点在空白处什么也不做——编造一个选区比不响应更糟。
+    /// 行与词都来自同一份排版几何（`layout`），所以"选中的就是看到的那一行"；
+    /// 点在空白处什么也不做——编造一个选区比不响应更糟。
     pub(in crate::app) fn select_line_at(
         &mut self,
         page_index: u32,
@@ -424,30 +419,13 @@ impl WorkspaceView {
         let Some(page) = self.reader_pages.iter().find(|p| p.index == page_index) else {
             return;
         };
-        let Some(hit) = crate::reader::hit_test(&page.chars, x, y) else {
+        let Some(hit) = crate::reader::hit_test(page, x, y) else {
             return;
         };
-        let chars = &page.chars;
-        let same_line = |a: &crate::reader::CharBox, b: &crate::reader::CharBox| {
-            (a.y - b.y).abs() <= a.h.max(8.0) * 0.6
-        };
-        let mut lo = hit;
-        while lo > 0 && same_line(&chars[lo - 1], &chars[hit]) {
-            lo -= 1;
-        }
-        let mut hi = hit;
-        while hi + 1 < chars.len() && same_line(&chars[hi + 1], &chars[hit]) {
-            hi += 1;
-        }
+        let words = crate::reader::line_word_count(page, hit);
         self.selection = Some(Selection {
-            start: Pos {
-                page: page_index,
-                ch: lo,
-            },
-            end: Pos {
-                page: page_index,
-                ch: hi + 1,
-            },
+            start: Pos { word: 0, ..hit },
+            end: Pos { word: words, ..hit },
         });
         self.update_selection_text();
     }

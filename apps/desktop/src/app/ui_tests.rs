@@ -157,7 +157,7 @@ fn fake_page(index: u32) -> crate::reader::RenderedPage {
         scale: 1.5,
         width: 918.0,
         height: 1188.0,
-        chars: std::sync::Arc::new(Vec::new()),
+        layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(&[], 612.0, 792.0)),
     }
 }
 
@@ -844,38 +844,43 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
     let (mut cx, handle, dir) = ui("right-click-menu");
     handle
         .update(&mut cx, |view, _window, cx| {
+            // 造三行文字：abc / def / ghi（每字符 8pt 宽、行高 12pt）。
             let mut chars = Vec::new();
             for (row, text) in ["abc", "def", "ghi"].iter().enumerate() {
                 for (col, ch) in text.chars().enumerate() {
-                    chars.push(crate::reader::CharBox {
+                    let x = 4.0 + col as f64 * 8.0;
+                    let top = 10.0 + row as f64 * 12.0;
+                    chars.push(ueberneon_pdf::TextChar {
                         ch,
-                        x: col as f32 * 10.0,
-                        y: row as f32 * 20.0,
-                        w: 8.0,
-                        h: 12.0,
+                        left: x,
+                        right: x + 8.0,
+                        top: 300.0 - top,
+                        bottom: 300.0 - top - 10.0,
+                        font_size: 10.0,
                     });
                 }
             }
+            let layout = ueberneon_pdf::layout::page_layout(&chars, 100.0, 300.0);
             view.reader_pages = vec![crate::reader::RenderedPage {
                 index: 0,
                 image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
                 scale: 1.0,
                 width: 100.0,
-                height: 200.0,
-                chars: std::sync::Arc::new(chars),
+                height: 300.0,
+                layout: std::sync::Arc::new(layout),
             }];
             view.selection = None;
             view.selection_text.clear();
 
             // 点在第二行的中间字符上：整行选中，不是单个字。
-            view.open_selection_menu(0, 15.0, 21.0, gpui::point(px(10.), px(20.)), cx);
+            view.open_selection_menu(0, 15.0, 27.0, gpui::point(px(10.), px(26.)), cx);
             assert!(view.selection_menu.is_some(), "右键要唤出操作栏");
             assert_eq!(view.selection_text.trim(), "def", "选中要扩到整行");
 
             // 已经有选区时不再重选：右键是"对这段做什么"，不是"换一段"。
             view.selection_text = "abc".into();
             view.selection = None;
-            view.open_selection_menu(0, 15.0, 21.0, gpui::point(px(10.), px(20.)), cx);
+            view.open_selection_menu(0, 15.0, 27.0, gpui::point(px(10.), px(26.)), cx);
             assert_eq!(view.selection_text, "abc", "已有选区时不覆盖");
 
             view.close_selection_menu(cx);

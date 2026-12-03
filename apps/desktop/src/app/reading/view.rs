@@ -211,7 +211,7 @@ impl WorkspaceView {
             .reader_pages
             .iter()
             .find(|p| p.index == self.page_index)
-            .is_some_and(|p| p.chars.is_empty());
+            .is_some_and(|p| !crate::reader::page_has_text(p));
         let has_card = self.translation.is_some() || self.formula_latex.is_some();
         if count == 0 && !has_card && !scanned_page {
             return div().into_any_element();
@@ -376,7 +376,7 @@ impl WorkspaceView {
             .reader_pages
             .iter()
             .find(|p| p.index == self.page_index)
-            .is_some_and(|p| p.chars.is_empty());
+            .is_some_and(|p| !crate::reader::page_has_text(p));
 
         h_flex()
             .w_full()

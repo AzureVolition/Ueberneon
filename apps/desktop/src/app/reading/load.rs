@@ -393,7 +393,7 @@ impl WorkspaceView {
                 // 扫描页没有文字层：记下这一页的位图，等所有页都上屏后再补 OCR。
                 if let Ok(staged) = page.as_ref()
                     && index == source.focus_page
-                    && staged.page.chars.is_empty()
+                    && !reader::page_has_text(&staged.page)
                 {
                     ocr_job = Some((
                         index,
@@ -484,7 +484,7 @@ impl WorkspaceView {
                     .update(cx, |this, _cx| {
                         this.reader_pages
                             .iter()
-                            .find(|page| page.index == focus && page.chars.is_empty())
+                            .find(|page| page.index == focus && !reader::page_has_text(page))
                             .map(|page| (page.image.clone(), page.width, page.height))
                     })
                     .ok()
@@ -496,12 +496,12 @@ impl WorkspaceView {
 
             if let Some((index, image, width, height)) = ocr_job {
                 let job = source.clone();
-                let boxes = cx
+                let layout = cx
                     .background_spawn(
                         async move { job.ocr_focus_page(index, &image, width, height) },
                     )
                     .await;
-                if !boxes.is_empty() {
+                if let Some(layout) = layout {
                     let _ = this.update(cx, |this, cx| {
                         if this.page_load_gen != generation {
                             return;
@@ -511,7 +511,7 @@ impl WorkspaceView {
                             .iter_mut()
                             .find(|page| page.index == index)
                         {
-                            page.chars = Arc::new(boxes);
+                            page.layout = layout;
                             cx.notify();
                         }
                     });
@@ -865,12 +865,12 @@ impl PageSource {
         &self,
         index: u32,
         image: &Arc<gpui_kit::RenderImage>,
-        width: f32,
-        height: f32,
-    ) -> Vec<reader::CharBox> {
+        _width: f32,
+        _height: f32,
+    ) -> Option<Arc<ueberneon_pdf::layout::Layout>> {
         let (pw_pt, ph_pt) = self.doc.page_size(index).unwrap_or((612.0, 792.0));
         let size = image.size(0);
-        let boxes = reader::ocr_page_chars(
+        let layout = reader::ocr_page_layout(
             &self.workspace_root,
             &self.material_id,
             &self.file,
@@ -880,8 +880,6 @@ impl PageSource {
                 height: size.height.0.max(0) as u32,
                 bgra: image.as_bytes(0).unwrap_or(&[]),
             },
-            width,
-            height,
             pw_pt,
             ph_pt,
         );
@@ -891,7 +889,7 @@ impl PageSource {
         {
             eprintln!("[pkos] 扫描页文本获取失败（第 {} 页）: {e}", index + 1);
         }
-        boxes
+        layout
     }
 }
 

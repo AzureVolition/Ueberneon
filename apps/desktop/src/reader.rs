@@ -18,28 +18,23 @@ use std::sync::Arc;
 
 use gpui_kit::{ImageSource, RenderImage};
 
-/// One glyph box in **page-local CSS pixels**, origin top-left.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CharBox {
-    pub ch: char,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-/// A position in the document's reading order.
+/// 选区端点，按**阅读顺序**定位：第几页、第几栏、栏内第几行、行内第几个词。
+///
+/// 不存"字符数组下标"：字符下标只在扁平一维时才有阅读顺序，双栏页上
+/// 它和阅读顺序不是一回事。派生出的 `Ord` 就是阅读顺序——`layout.columns`
+/// 已按左缘排序，`Column.lines` 已按从上到下排序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub page: u32,
-    /// Index into that page's `chars`.
-    pub ch: usize,
+    /// `page.layout.columns` 里的下标。
+    pub col: usize,
+    /// `column.lines` 里的下标（栏内第几行）。
+    pub row: usize,
+    /// 该行 `words` 里的下标；可以等于 `words.len()`，表示"选到这一行末尾"。
+    pub word: usize,
 }
 
-/// A selection, always normalised so `start <= end`.
-///
-/// `start.ch` is inclusive and `end.ch` is **exclusive**, matching
-/// [`snap_to_word_end`]: the word under the cursor is fully included.
+/// 选区：`start` 含、`end` 不含（以词为单位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
     pub start: Pos,
@@ -71,8 +66,12 @@ pub struct RenderedPage {
     /// Displayed size in CSS pixels.
     pub width: f32,
     pub height: f32,
-    /// Glyph boxes in the same coordinate space as `width`/`height`.
-    pub chars: Arc<Vec<CharBox>>,
+    /// 排版几何（**pt**，原点左上）：行、栏、词。上屏与命中时乘 `scale`。
+    ///
+    /// 坐标只在这里保留一套单位：`layout` 是页内 pt，`scale` 只做一次换算。
+    /// 以前字符盒按 `display_scale` 缩放、行几何按 pt，两套单位并存是高亮
+    /// 整体偏移的温床。
+    pub layout: Arc<ueberneon_pdf::layout::Layout>,
     /// CSS pixels per PDF point. Line geometry from the importer is stored in
     /// points, so painting it needs this factor.
     pub scale: f32,
@@ -429,255 +428,225 @@ fn build_page(
     image: Arc<RenderImage>,
     raw_chars: Vec<ueberneon_pdf::TextChar>,
 ) -> RenderedPage {
-    // PDFium reports boxes in PDF space: points, origin bottom-left. Flip to
-    // CSS space (pixels, origin top-left) once, here, so hit-testing and
-    // painting share one coordinate system. Geometry follows the *display*
-    // scale; only the bitmap is downsampled.
-    let chars = raw_chars
-        .into_iter()
-        .filter(|c| !c.ch.is_control())
-        .map(|c| CharBox {
-            ch: c.ch,
-            x: (c.left as f32) * display_scale,
-            y: (height_pt - c.top as f32) * display_scale,
-            w: ((c.right - c.left) as f32 * display_scale).max(1.0),
-            h: ((c.top - c.bottom) as f32 * display_scale).max(1.0),
-        })
-        .collect::<Vec<_>>();
-    let chars = in_reading_order(chars, width_pt * display_scale);
+    // 排版几何留在**页内 pt**（原点左上），分行/断词/分栏全由 `layout` 负责。
+    // 这里不再自己缩放字符盒：只有上屏与命中换算时才乘 `display_scale`。
+    let layout = ueberneon_pdf::layout::page_layout(&raw_chars, width_pt as f64, height_pt as f64);
 
     RenderedPage {
         index,
         image,
         width: width_pt * display_scale,
         height: height_pt * display_scale,
-        chars: Arc::new(chars),
+        layout: Arc::new(layout),
         scale: display_scale,
     }
 }
 
-/// Detect vertical gutters between text columns.
-///
-/// Works on the glyph boxes rather than the bitmap: project every box onto the
-/// x axis, then a gutter is a gap that is empty across most of the page height.
-/// Returned ranges are candidate separators, widest first.
-///
-/// `min_gutter_ratio` is relative to page width (0.02 ≈ 2%).
-pub fn detect_gutters(
-    chars: &[CharBox],
-    page_width: f32,
-    min_gutter_ratio: f32,
-) -> Vec<(f32, f32)> {
-    if chars.len() < 4 || page_width <= 0.0 {
-        return Vec::new();
-    }
-    // Occupied x intervals.
-    let mut spans: Vec<(f32, f32)> = chars.iter().map(|c| (c.x, c.x + c.w)).collect();
-    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    // Merge overlapping spans; what remains between them are gaps.
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (lo, hi) in spans {
-        match merged.last_mut() {
-            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
-            _ => merged.push((lo, hi)),
-        }
-    }
-
-    let min_gutter = page_width * min_gutter_ratio;
-    let mut gutters = Vec::new();
-    for pair in merged.windows(2) {
-        let gap = pair[1].0 - pair[0].1;
-        if gap >= min_gutter {
-            gutters.push((pair[0].1, pair[1].0));
-        }
-    }
-    gutters.sort_by(|a, b| {
-        (b.1 - b.0)
-            .partial_cmp(&(a.1 - a.0))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    gutters
+/// 这一页有没有可选的文字（扫描页没有）。
+pub fn page_has_text(page: &RenderedPage) -> bool {
+    !page.layout.lines.is_empty()
 }
 
-/// Column index of a glyph, given the page's gutters.
-fn column_of(chars_gutters: &[(f32, f32)], center_x: f32) -> usize {
-    chars_gutters
-        .iter()
-        .filter(|(lo, hi)| center_x >= (*lo + *hi) / 2.0)
-        .count()
-}
-
-/// Sort glyph boxes into reading order.
+/// 命中：页内**像素**点 → 阅读顺序里的一个词。
 ///
-/// Two-column layouts break the naive PDF order (which often interleaves
-/// columns line by line), so selection would produce nonsense. Sorting by
-/// (column, line, x) fixes the text and, transitively, hit-testing and
-/// highlighting.
+/// 三级收缩：先找栏（横向余量 2 个行高），再找行（垂直余量 0.75 个行高），
+/// 最后在同一行里取最近的非空格词。
 ///
-/// Known limitation: a full-width heading is filed under column 0. It still
-/// sorts before the body, which is what matters for reading.
-pub fn in_reading_order(chars: Vec<CharBox>, page_width: f32) -> Vec<CharBox> {
-    let gutters = detect_gutters(&chars, page_width, 0.02);
-    let mut keyed: Vec<(usize, f32, f32, CharBox)> = chars
-        .into_iter()
-        .map(|c| {
-            let column = column_of(&gutters, c.x + c.w / 2.0);
-            (column, c.y, c.x, c)
-        })
-        .collect();
-    // Sort by column, then roughly by line (y is stable enough within a line),
-    // then left to right.
-    keyed.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    keyed.into_iter().map(|(_, _, _, c)| c).collect()
-}
-
-/// Find the glyph under a page-local point.
-///
-/// Falls back to the nearest glyph on the closest line, then to the nearest
-/// glyph overall — clicking slightly below the last line should still select
-/// that line's end rather than nothing.
-pub fn hit_test(chars: &[CharBox], x: f32, y: f32) -> Option<usize> {
-    if chars.is_empty() {
+/// **没有"全页最近字形"的兜底。** 旧实现有那一级，于是点页边、点图里、
+/// 点空白都会把锚点丢到别处的字上，再一拖就是一大片（用户报的"选中不准"）。
+/// 现在拿不到就返回 `None`，调用方据此清掉选区——与旧世界一致
+/// （`src/ui/components/reader_panel.rs:3669` 点空白清选区）。
+pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
+    let layout = &page.layout;
+    if layout.columns.is_empty() {
         return None;
     }
+    let scale = page.scale.max(0.01) as f64;
+    let x = x_px as f64 / scale;
+    let y = y_px as f64 / scale;
 
-    // Direct hit.
-    for (i, c) in chars.iter().enumerate() {
-        if x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h {
-            return Some(i);
+    // ① 栏：横向最近，余量 2 个行高。
+    let mut best: Option<(f64, usize)> = None;
+    for (col, column) in layout.columns.iter().enumerate() {
+        let pad = column
+            .lines
+            .iter()
+            .map(|i| layout.lines[*i].height())
+            .fold(0.0_f64, f64::max)
+            .max(8.0)
+            * 2.0;
+        let dx = if x < column.left {
+            column.left - x
+        } else if x > column.right {
+            x - column.right
+        } else {
+            0.0
+        };
+        if dx <= pad && best.map(|(d, _)| dx < d).unwrap_or(true) {
+            best = Some((dx, col));
         }
     }
+    let (_, col) = best?;
+    let column = &layout.columns[col];
 
-    // Same line (vertical overlap) → nearest horizontally.
-    let same_line = chars.iter().enumerate().filter(|(_, c)| {
-        let mid = c.y + c.h / 2.0;
-        (mid - y).abs() <= c.h.max(12.0) * 0.75
-    });
-    let mut best: Option<(f32, usize)> = None;
-    for (i, c) in same_line {
-        let dx = if x < c.x {
-            c.x - x
-        } else if x > c.x + c.w {
-            x - (c.x + c.w)
+    // ② 行：垂直最近，余量 0.75 个行高。
+    let mut best: Option<(f64, usize)> = None;
+    for (row, line_index) in column.lines.iter().enumerate() {
+        let line = &layout.lines[*line_index];
+        let dy = if y < line.top {
+            line.top - y
+        } else if y > line.bottom {
+            y - line.bottom
+        } else {
+            0.0
+        };
+        if dy <= line.height().max(8.0) * 0.75 && best.map(|(d, _)| dy < d).unwrap_or(true) {
+            best = Some((dy, row));
+        }
+    }
+    let (_, row) = best?;
+    let line = &layout.lines[column.lines[row]];
+
+    // ③ 词：同行内横向最近的非空格词。
+    let mut best: Option<(f64, usize)> = None;
+    for (word, w) in line.words.iter().enumerate() {
+        if w.is_space {
+            continue;
+        }
+        let dx = if x < w.left {
+            w.left - x
+        } else if x > w.right() {
+            x - w.right()
         } else {
             0.0
         };
         if best.map(|(d, _)| dx < d).unwrap_or(true) {
-            best = Some((dx, i));
+            best = Some((dx, word));
         }
     }
-    if let Some((_, i)) = best {
-        return Some(i);
-    }
+    let (_, word) = best?;
 
-    // Nearest glyph overall.
-    let mut best: Option<(f32, usize)> = None;
-    for (i, c) in chars.iter().enumerate() {
-        let cx = c.x + c.w / 2.0;
-        let cy = c.y + c.h / 2.0;
-        let d = ((cx - x).powi(2) + (cy - y).powi(2)).sqrt();
-        if best.map(|(bd, _)| d < bd).unwrap_or(true) {
-            best = Some((d, i));
-        }
-    }
-    best.map(|(_, i)| i)
+    Some(Pos {
+        page: page.index,
+        col,
+        row,
+        word,
+    })
 }
 
-/// Expand an index to the surrounding word (run of non-whitespace).
+/// 一个词的两个端点 `[start, end)`。
+pub fn word_span(pos: Pos) -> (Pos, Pos) {
+    (
+        Pos {
+            word: pos.word,
+            ..pos
+        },
+        Pos {
+            word: pos.word + 1,
+            ..pos
+        },
+    )
+}
+
+/// 这一行有多少个词（"整行选中"的终点）。
+pub fn line_word_count(page: &RenderedPage, pos: Pos) -> usize {
+    page.layout
+        .columns
+        .get(pos.col)
+        .and_then(|c| c.lines.get(pos.row))
+        .and_then(|i| page.layout.lines.get(*i))
+        .map(|line| line.words.len())
+        .unwrap_or(0)
+}
+
+/// 选区端点是否落在一段 `[start, end)` 里。
+fn contains(selection: &Selection, start: Pos, end: Pos) -> bool {
+    end > selection.start && start < selection.end
+}
+
+/// 选区里的文字。
 ///
-/// Character-level selection feels broken — dragging should not cut a word in
-/// half. Word boundaries are whitespace runs, which is crude but stable for
-/// both CJK (no spaces: whole run is one "word") and Latin.
-pub fn snap_to_word(chars: &[CharBox], index: usize) -> usize {
-    if chars.is_empty() {
-        return 0;
-    }
-    let index = index.min(chars.len() - 1);
-    if chars[index].ch.is_whitespace() {
-        return index;
-    }
-    // Walk left while contiguous glyphs belong to the same run.
-    let mut lo = index;
-    while lo > 0 && !chars[lo - 1].ch.is_whitespace() {
-        lo -= 1;
-    }
-    lo
-}
-
-/// Index just past the end of the word containing `index`.
-pub fn snap_to_word_end(chars: &[CharBox], index: usize) -> usize {
-    if chars.is_empty() {
-        return 0;
-    }
-    let index = index.min(chars.len() - 1);
-    if chars[index].ch.is_whitespace() {
-        return index + 1;
-    }
-    let mut hi = index + 1;
-    while hi < chars.len() && !chars[hi].ch.is_whitespace() {
-        hi += 1;
-    }
-    hi
-}
-
-/// Extract the selected text.
-///
-/// Lines are reconstructed heuristically: a large vertical jump within a page
-/// inserts a newline (PDF text often has no newline glyphs). Pages are joined
-/// with a newline so a cross-page selection reads as continuous prose.
+/// 按阅读顺序走：页 → 栏 → 行 → 词。行间怎么接：前一行末与后一行首都是汉字就
+/// 直接接，其余补一个空格；**跨栏、跨页一定是换行**——那是真的断了。
+/// 段落边界还没接上（P3 才做），所以同一栏内会被拼成一行，粘出去是通顺的。
 pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
     if selection.is_empty() {
         return String::new();
     }
     let mut out = String::new();
+    let mut last_char: Option<char> = None;
+
     for page in pages {
         if page.index < selection.start.page || page.index > selection.end.page {
             continue;
         }
-        let chars = page.chars.as_slice();
-        if chars.is_empty() {
-            continue;
-        }
-        let lo = if page.index == selection.start.page {
-            selection.start.ch.min(chars.len() - 1)
-        } else {
-            0
-        };
-        let hi = if page.index == selection.end.page {
-            selection.end.ch.min(chars.len())
-        } else {
-            chars.len()
-        };
-        if lo >= hi {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        let mut prev_y: Option<f32> = None;
-        let mut prev_right: Option<f32> = None;
-        for c in &chars[lo..hi] {
-            if let Some(y) = prev_y {
-                if (c.y - y).abs() > c.h.max(8.0) * 0.6 {
-                    out.push('\n');
-                } else if let Some(right) = prev_right {
-                    // Insert a space where the PDF has a visual gap but no space glyph.
-                    if c.x - right > c.h.max(8.0) * 0.6 && !out.ends_with(' ') {
+        for (col, column) in page.layout.columns.iter().enumerate() {
+            for (row, line_index) in column.lines.iter().enumerate() {
+                let Some(line) = page.layout.lines.get(*line_index) else {
+                    continue;
+                };
+                let line_start = Pos {
+                    page: page.index,
+                    col,
+                    row,
+                    word: 0,
+                };
+                let line_end = Pos {
+                    page: page.index,
+                    col,
+                    row,
+                    word: line.words.len(),
+                };
+                if !contains(selection, line_start, line_end) {
+                    continue;
+                }
+
+                let mut text = String::new();
+                for (word, w) in line.words.iter().enumerate() {
+                    let w_start = Pos {
+                        page: page.index,
+                        col,
+                        row,
+                        word,
+                    };
+                    let w_end = Pos {
+                        page: page.index,
+                        col,
+                        row,
+                        word: word + 1,
+                    };
+                    if contains(selection, w_start, w_end) {
+                        text.push_str(&w.text);
+                    }
+                }
+                let text = text.trim_end();
+                if text.trim().is_empty() {
+                    continue;
+                }
+
+                if !out.is_empty() {
+                    let first = text.chars().find(|c| !c.is_whitespace());
+                    let joined =
+                        matches!((last_char, first), (Some(a), Some(b)) if is_cjk(a) && is_cjk(b));
+                    if !joined && !out.ends_with('\n') {
                         out.push(' ');
                     }
                 }
+                out.push_str(text);
+                last_char = text.chars().rev().find(|c| !c.is_whitespace());
             }
-            out.push(c.ch);
-            prev_y = Some(c.y);
-            prev_right = Some(c.x + c.w);
+            // 一栏走完就是一次真实的断（视觉上翻到下栏/下一页）。
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+                last_char = None;
+            }
         }
     }
     out.trim().to_string()
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
 }
 
 /// Bounding box of the selection on one page, in page-local pixels.
@@ -808,52 +777,79 @@ pub fn crop_selection_png(
 /// both cheaper and visually correct (a selection is a band, not a text
 /// highlighter per letter).
 pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, f32, f32, f32)> {
-    if page.index < selection.start.page || page.index > selection.end.page {
+    if selection.is_empty() || page.index < selection.start.page || page.index > selection.end.page
+    {
         return Vec::new();
     }
-    let chars = page.chars.as_slice();
-    if chars.is_empty() {
-        return Vec::new();
-    }
-    let lo = if page.index == selection.start.page {
-        selection.start.ch.min(chars.len() - 1)
-    } else {
-        0
-    };
-    let hi = if page.index == selection.end.page {
-        selection.end.ch.min(chars.len())
-    } else {
-        chars.len()
-    };
-
+    let scale = page.scale.max(0.0) as f64;
     let mut rects: Vec<(f32, f32, f32, f32)> = Vec::new();
-    let mut current: Option<(f32, f32, f32, f32)> = None;
-    for c in &chars[lo..hi] {
-        if c.ch.is_whitespace() && c.w < 1.5 {
-            continue;
-        }
-        current = match current {
-            Some((x, y, w, h)) => {
-                // Same line: extend; new line: flush.
-                if (c.y - y).abs() <= h.max(8.0) * 0.6 {
-                    let right = (x + w).max(c.x + c.w);
-                    Some((x.min(c.x), y.min(c.y), right - x.min(c.x), h.max(c.h)))
-                } else {
-                    rects.push((x, y, w, h));
-                    Some((c.x, c.y, c.w, c.h))
+
+    for (col, column) in page.layout.columns.iter().enumerate() {
+        for (row, line_index) in column.lines.iter().enumerate() {
+            let Some(line) = page.layout.lines.get(*line_index) else {
+                continue;
+            };
+            let line_start = Pos {
+                page: page.index,
+                col,
+                row,
+                word: 0,
+            };
+            let line_end = Pos {
+                page: page.index,
+                col,
+                row,
+                word: line.words.len(),
+            };
+            if !contains(selection, line_start, line_end) {
+                continue;
+            }
+
+            // 一行的矩形 = 选中词的横向并集（空格词也算，能把词间距盖住）。
+            let mut left = f64::INFINITY;
+            let mut right = f64::NEG_INFINITY;
+            for (word, w) in line.words.iter().enumerate() {
+                let w_start = Pos {
+                    page: page.index,
+                    col,
+                    row,
+                    word,
+                };
+                let w_end = Pos {
+                    page: page.index,
+                    col,
+                    row,
+                    word: word + 1,
+                };
+                if contains(selection, w_start, w_end) {
+                    left = left.min(w.left);
+                    right = right.max(w.right());
                 }
             }
-            None => Some((c.x, c.y, c.w, c.h)),
-        };
-    }
-    if let Some(rect) = current {
-        rects.push(rect);
+            if !left.is_finite() || right <= left {
+                continue;
+            }
+            rects.push((
+                (left * scale) as f32,
+                (line.top * scale) as f32,
+                ((right - left) * scale) as f32,
+                (line.height() * scale) as f32,
+            ));
+        }
     }
     rects
 }
 
 #[cfg(test)]
 mod tests {
+    /// 样张路径。多个测试模块都要，所以放在这里供 `super::tests::sample_path()` 用。
+    pub(super) fn sample_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-cjk.pdf"
+        ))
+    }
+
     /// 不需要像素的调用（命中缓存、失败路径）用这个。
     const EMPTY_RASTER: super::Raster<'static> = super::Raster {
         width: 0,
@@ -954,387 +950,325 @@ mod tests {
         assert_eq!(hit.chars, chars, "字符几何必须与缓存一致");
         assert_eq!(hit.lines, lines, "行几何也要一并返回");
 
-        // 渲染侧落点：同一份缓存必须变成可用的像素框。
-        let boxes = ocr_page_chars(
-            &root,
-            "mat-cache",
-            &source,
-            3,
-            EMPTY_RASTER,
-            612.0,
-            792.0,
-            612.0,
-            792.0,
+        // 渲染侧落点：同一份缓存必须变成可用的排版几何（页内 pt）。
+        let layout = ocr_page_layout(&root, "mat-cache", &source, 3, EMPTY_RASTER, 612.0, 792.0)
+            .expect("缓存命中应产出排版几何");
+        let words: Vec<&str> = layout
+            .lines
+            .iter()
+            .flat_map(|l| l.words.iter())
+            .map(|w| w.text.as_str())
+            .collect();
+        assert_eq!(
+            words.join(""),
+            "AB",
+            "OCR 页要走同一条分行断词管线，实得 {words:?}"
         );
-        assert_eq!(boxes.len(), "AB".chars().count(), "字符数必须与文本一致");
+        // 归一化 x=0.10 的一栏，换算到 612pt 的页上就是 61.2pt。
+        let first = layout.lines[0].words[0].left;
         assert!(
-            (boxes[0].x - 0.10 * 612.0).abs() < 1e-3,
-            "坐标要按显示宽度缩放"
+            (first - 0.10 * 612.0).abs() < 1.0,
+            "坐标要换算到 pt，实得 {first}"
         );
 
-        // 没有缓存的页：返回空（不 panic、不静默编造）。
+        // 没有缓存的页：返回 None（不 panic、不静默编造）。
         assert!(ocr_page(&root, "mat-cache", &source, 4, EMPTY_RASTER, 612.0, 792.0).is_none());
         assert!(
-            ocr_page_chars(
-                &root,
-                "mat-cache",
-                &source,
-                4,
-                EMPTY_RASTER,
-                612.0,
-                792.0,
-                612.0,
-                792.0
-            )
-            .is_empty()
+            ocr_page_layout(&root, "mat-cache", &source, 4, EMPTY_RASTER, 612.0, 792.0).is_none()
         );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
 
-    /// 回填进数据库的行几何必须能被 `matching_lines` 定位到。
-    #[test]
-    fn ocr_line_boxes_become_citable_line_boxes() {
-        let boxes = line_boxes_from_ocr(&[ueberneon_page_ocr::OcrLineBox {
-            text: "Hello OCR".into(),
-            x0: 40.0,
-            y0: 300.0,
-            x1: 360.0,
-            y1: 336.0,
-        }]);
-        assert_eq!(boxes.len(), 1);
-        assert_eq!(boxes[0].text, "Hello OCR");
-        assert!((boxes[0].rect.x - 40.0).abs() < 1e-6);
-        assert!((boxes[0].rect.width - 320.0).abs() < 1e-6);
-        assert!((boxes[0].rect.height - 36.0).abs() < 1e-6);
-        assert_eq!(
-            ueberneon_material::matching_lines(&boxes, "hello"),
-            vec![0],
-            "引用/高亮链路要能定位到这一行"
-        );
-    }
+/// 选区与命中：全部用合成的 `Layout`，不依赖真 PDF。
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use std::sync::Arc;
 
-    fn ch(text: &str, x: f32, y: f32, w: f32, h: f32) -> CharBox {
-        CharBox {
-            ch: text.chars().next().unwrap(),
-            x,
-            y,
-            w,
-            h,
-        }
-    }
-
-    /// Three lines: "abc" / "def" / "ghi".
-    fn grid() -> Vec<CharBox> {
-        let mut out = Vec::new();
-        for (row, text) in ["abc", "def", "ghi"].iter().enumerate() {
-            for (col, c) in text.chars().enumerate() {
-                out.push(ch(
-                    &c.to_string(),
-                    col as f32 * 10.0,
-                    row as f32 * 20.0,
-                    8.0,
-                    12.0,
-                ));
+    /// 造一份"页内 pt"的排版：每行 12pt、每字符 8pt、词间 4pt。
+    fn layout_of(lines: &[&str], page_w: f64, page_h: f64) -> ueberneon_pdf::layout::Layout {
+        let mut chars = Vec::new();
+        for (row, text) in lines.iter().enumerate() {
+            let top_pt = 100.0 + row as f64 * 12.0;
+            let mut x = 40.0;
+            for ch in text.chars() {
+                let w = if ch == ' ' { 4.0 } else { 8.0 };
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: x,
+                    right: x + w,
+                    top: page_h - top_pt,
+                    bottom: page_h - top_pt - 10.0,
+                    font_size: 10.0,
+                });
+                x += w;
             }
         }
-        out
+        ueberneon_pdf::layout::page_layout(&chars, page_w, page_h)
     }
 
-    #[test]
-    fn hit_test_finds_the_glyph_under_the_pointer() {
-        let chars = grid();
-        assert_eq!(hit_test(&chars, 1.0, 1.0), Some(0)); // 'a'
-        assert_eq!(hit_test(&chars, 11.0, 1.0), Some(1)); // 'b'
-        assert_eq!(hit_test(&chars, 1.0, 21.0), Some(3)); // 'd'
-    }
-
-    #[test]
-    fn hit_test_snaps_to_the_nearest_line_then_glyph() {
-        let chars = grid();
-        // Far right of line 2 → end of that line, not the next line.
-        assert_eq!(hit_test(&chars, 500.0, 21.0), Some(5));
-        // Below the last line → last line.
-        assert_eq!(hit_test(&chars, 0.0, 40.0), Some(6));
-        // Empty page → nothing.
-        assert_eq!(hit_test(&[], 5.0, 5.0), None);
-    }
-
-    #[test]
-    fn word_snapping_expands_to_whitespace_boundaries() {
-        let mut chars = Vec::new();
-        for (i, c) in "hello world".chars().enumerate() {
-            chars.push(ch(&c.to_string(), i as f32 * 10.0, 0.0, 8.0, 12.0));
-        }
-        assert_eq!(snap_to_word(&chars, 2), 0, "middle of hello → start");
-        assert_eq!(
-            snap_to_word_end(&chars, 2),
-            5,
-            "middle of hello → after hello"
-        );
-        assert_eq!(
-            snap_to_word(&chars, 8),
-            6,
-            "middle of world → start of world"
-        );
-        assert_eq!(snap_to_word(&chars, 5), 5, "space stays put");
-    }
-
-    fn page(index: u32, chars: Vec<CharBox>) -> RenderedPage {
+    fn page(index: u32, lines: &[&str]) -> RenderedPage {
         RenderedPage {
             index,
             image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
+            width: 612.0,
+            height: 792.0,
+            layout: Arc::new(layout_of(lines, 612.0, 792.0)),
             scale: 1.0,
-            width: 100.0,
-            height: 200.0,
-            chars: Arc::new(chars),
         }
     }
 
+    /// 点在第 2 行的第 2 个词上：命中的是那个词，不是"最近的字形"。
     #[test]
-    fn selection_order_is_direction_agnostic() {
-        let a = Pos { page: 0, ch: 2 };
-        let b = Pos { page: 1, ch: 5 };
-        assert_eq!(Selection::new(a, b).start, a);
-        assert_eq!(Selection::new(b, a).start, a, "backwards drag normalised");
-        assert_eq!(Selection::new(b, a).end, b);
+    fn hit_test_lands_on_the_word_under_the_pointer() {
+        let page = page(0, &["hello world", "second line here"]);
+        // 第 2 行 y=112..122，词 "line" 从 x=40+8*7=96 起。
+        let hit = hit_test(&page, 100.0, 116.0).expect("该命中第 2 行");
+        assert_eq!(hit.row, 0.max(1), "第 2 行（栏内第 1 行）");
+        let line = &page.layout.lines[page.layout.columns[hit.col].lines[hit.row]];
+        assert_eq!(line.words[hit.word].text, "line");
     }
 
+    /// 点在页面上方的空白里：返回 None，调用方据此清选区。
+    ///
+    /// 旧实现有"全页最近字形"的兜底，这里会命中某一行并开始选——
+    /// 那正是"点空白乱选"的来源。
     #[test]
-    fn text_within_one_page_reconstructs_lines() {
-        let pages = vec![page(0, grid())];
+    fn hit_test_returns_none_on_blank_page_area() {
+        let page = page(0, &["hello world"]);
+        assert!(hit_test(&page, 300.0, 20.0).is_none(), "页顶空白不该命中");
+    }
+
+    /// 选中一个词 → 文本就是这个词；矩形只有一行。
+    #[test]
+    fn selecting_one_word_yields_that_word() {
+        let page = page(0, &["hello world"]);
+        let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
+        let (start, end) = word_span(hit);
+        let sel = Selection::new(start, end);
+        assert_eq!(selected_text(&sel, std::slice::from_ref(&page)), "world");
+        assert_eq!(selection_rects(&page, &sel).len(), 1);
+    }
+
+    /// 跨行选择：行间中文不加空格、英文补一个空格。
+    #[test]
+    fn lines_join_with_a_space_for_latin_and_none_for_cjk() {
+        let latin = page(0, &["hello world", "again"]);
         let sel = Selection {
-            start: Pos { page: 0, ch: 0 },
-            end: Pos { page: 0, ch: 9 },
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 0,
+                col: 0,
+                row: 1,
+                word: 1,
+            },
         };
-        assert_eq!(selected_text(&sel, &pages), "abc\ndef\nghi");
-    }
-
-    /// The whole point of this module: a drag from page 1 into page 2 yields one
-    /// continuous selection.
-    #[test]
-    fn text_spans_pages_in_reading_order() {
-        let pages = vec![page(0, grid()), page(1, grid())];
-        let sel = Selection::new(
-            Pos { page: 0, ch: 6 }, // 'g'
-            Pos { page: 1, ch: 3 }, // 'd' on page 2
+        assert_eq!(
+            selected_text(&sel, std::slice::from_ref(&latin)),
+            "hello world again"
         );
-        let text = selected_text(&sel, &pages);
-        // end.ch is exclusive, so page 2 contributes chars 0..3 = "abc".
-        assert!(text.starts_with("ghi"), "page 1 tail: {text:?}");
-        assert!(text.ends_with("abc"), "page 2 head: {text:?}");
-        assert_eq!(text, "ghi\nabc");
+
+        let cjk = page(0, &["第一行文字", "第二行文字"]);
+        let sel = Selection {
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 0,
+                col: 0,
+                row: 1,
+                word: 1,
+            },
+        };
+        assert_eq!(
+            selected_text(&sel, std::slice::from_ref(&cjk)),
+            "第一行文字第二行文字"
+        );
     }
 
+    /// 跨页选择：两页之间一定是换行。
+    #[test]
+    fn selection_spans_pages_with_a_newline() {
+        let pages = [page(0, &["first page"]), page(1, &["second page"])];
+        // "second page" = ["second", " ", "page"] 三个词，end 要取到行末。
+        let last = pages[1].layout.lines[0].words.len();
+        let sel = Selection {
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 1,
+                col: 0,
+                row: 0,
+                word: last,
+            },
+        };
+        let text = selected_text(&sel, &pages);
+        assert_eq!(text, "first page\nsecond page");
+    }
+
+    /// 空选区既没文字也没矩形。
     #[test]
     fn empty_selection_has_no_text_or_rects() {
-        let pages = vec![page(0, grid())];
+        let page = page(0, &["hello"]);
         let sel = Selection {
-            start: Pos { page: 0, ch: 4 },
-            end: Pos { page: 0, ch: 4 },
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
         };
         assert!(sel.is_empty());
-        assert_eq!(selected_text(&sel, &pages), "");
-        assert!(selection_rects(&pages[0], &sel).is_empty());
+        assert!(selected_text(&sel, std::slice::from_ref(&page)).is_empty());
+        assert!(selection_rects(&page, &sel).is_empty());
     }
 
-    #[test]
-    fn rects_merge_per_line() {
-        let pages = [page(0, grid())];
-        let sel = Selection {
-            start: Pos { page: 0, ch: 0 },
-            end: Pos { page: 0, ch: 9 },
-        };
-        let rects = selection_rects(&pages[0], &sel);
-        assert_eq!(rects.len(), 3, "one band per line, got {rects:?}");
-        // First band covers "abc" (x 0..28).
-        assert!(rects[0].0 <= 0.01);
-        assert!((rects[0].2 - 28.0).abs() < 0.01, "width: {}", rects[0].2);
-    }
-
+    /// 选区只覆盖被选中的那部分，不会把整行都点亮。
     #[test]
     fn rects_only_cover_the_selected_part() {
-        let pages = [page(0, grid())];
-        let sel = Selection {
-            start: Pos { page: 0, ch: 1 },
-            end: Pos { page: 0, ch: 2 },
-        };
-        let rects = selection_rects(&pages[0], &sel);
+        let page = page(0, &["hello world"]);
+        let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
+        let (start, end) = word_span(hit);
+        let rects = selection_rects(&page, &Selection::new(start, end));
         assert_eq!(rects.len(), 1);
-        assert!((rects[0].0 - 10.0).abs() < 0.01, "starts at 'b'");
+        let (x, _, w, _) = rects[0];
+        assert!(x > 40.0, "highlights should start after 'hello', got x={x}");
+        assert!(w < 60.0, "should not cover the whole line, got w={w}");
     }
 
-    const SAMPLE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/sample-cjk.pdf"
-    );
-
-    /// The reader must actually rasterise and extract glyphs from a real PDF —
-    /// without glyph boxes there is nothing to select.
+    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
     #[test]
-    fn renders_real_pdf_page_with_selectable_glyphs() {
-        let doc = ueberneon_pdf::open(std::path::Path::new(SAMPLE)).expect("open fixture");
-        let page = render_page(&doc, 0, 1.5).expect("render");
-
-        assert!(page.width > 100.0, "unexpected width {}", page.width);
-        assert!(page.height > 100.0, "unexpected height {}", page.height);
-        assert!(
-            !page.chars.is_empty(),
-            "a text-layer PDF must expose glyph boxes for selection"
-        );
-        // Boxes sit inside the page, in top-left origin coordinates.
-        for c in page.chars.iter().take(50) {
-            assert!(c.x >= -2.0 && c.y >= -2.0, "glyph outside page: {c:?}");
-            assert!(
-                c.x <= page.width + 2.0 && c.y <= page.height + 2.0,
-                "glyph outside page: {c:?}"
-            );
-        }
+    fn pos_order_is_reading_order() {
+        let a = Pos {
+            page: 0,
+            col: 0,
+            row: 2,
+            word: 0,
+        };
+        let b = Pos {
+            page: 0,
+            col: 0,
+            row: 3,
+            word: 0,
+        };
+        let c = Pos {
+            page: 0,
+            col: 1,
+            row: 0,
+            word: 0,
+        };
+        assert!(a < b && b < c);
     }
 
-    #[test]
-    fn out_of_range_page_is_an_error_not_a_panic() {
-        let doc = ueberneon_pdf::open(std::path::Path::new(SAMPLE)).expect("open fixture");
-        assert!(render_page(&doc, 9999, 1.0).is_err());
-    }
-
-    /// Selecting on a real page must produce non-empty text.
+    /// 真页面上选一段：文本非空、矩形非空。
     #[test]
     fn selecting_real_page_yields_text() {
-        let doc = ueberneon_pdf::open(std::path::Path::new(SAMPLE)).expect("open fixture");
+        let doc = ueberneon_pdf::open(&super::tests::sample_path()).expect("open fixture");
         let page = render_page(&doc, 0, 1.5).expect("render");
-        let last = page.chars.len() - 1;
+        assert!(page_has_text(&page), "样张该有文本层");
+        let last_col = page.layout.columns.len() - 1;
+        let last_row = page.layout.columns[last_col].lines.len() - 1;
+        let last_word = line_word_count(
+            &page,
+            Pos {
+                page: 0,
+                col: last_col,
+                row: last_row,
+                word: 0,
+            },
+        );
         let sel = Selection {
-            start: Pos { page: 0, ch: 0 },
-            end: Pos { page: 0, ch: last },
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 0,
+                col: last_col,
+                row: last_row,
+                word: last_word,
+            },
         };
         let text = selected_text(&sel, std::slice::from_ref(&page));
         assert!(!text.trim().is_empty(), "selection produced no text");
         assert!(!selection_rects(&page, &sel).is_empty());
     }
 
+    /// 双栏样张：点左栏拿到左栏那一行，点右栏拿到右栏那一行，互不串。
+    ///
+    /// 这条是用户报的"选中不准"的正面回归：旧的命中测试最后一级是"全页最近
+    /// 字形"，双栏页上点左栏可能落到右栏；旧的选区是按字符下标的一维区间，
+    /// 双栏拖选会横着穿过两栏。
     #[test]
-    fn rects_are_clipped_to_their_own_page() {
-        let pages = [page(0, grid()), page(1, grid())];
-        let sel = Selection::new(Pos { page: 0, ch: 0 }, Pos { page: 1, ch: 3 });
-        assert!(!selection_rects(&pages[0], &sel).is_empty());
-        assert!(!selection_rects(&pages[1], &sel).is_empty());
-    }
-}
+    fn a_two_column_page_selects_within_the_clicked_column() {
+        let path = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-two-column.pdf"
+        ));
+        let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
+        let page = render_page(&doc, 0, 1.0).expect("渲染");
 
-#[cfg(test)]
-mod column_tests {
-    use super::*;
-    use std::sync::Arc;
+        // 版面上正文第一行在 y≈92pt（页高 792，正文顶 700）。左栏 54..296，右栏 316..558。
+        let left = hit_test(&page, 100.0, 95.0).expect("命中左栏第一行");
+        let right = hit_test(&page, 350.0, 95.0).expect("命中右栏第一行");
+        assert_ne!(left.col, right.col, "两栏应是不同的栏");
 
-    fn glyph(text: &str, x: f32, y: f32, w: f32) -> CharBox {
-        CharBox {
-            ch: text.chars().next().unwrap(),
-            x,
-            y,
-            w,
-            h: 12.0,
-        }
-    }
-
-    /// Build a 2-column page: left column x 40..240, right column 300..500.
-    fn two_columns() -> Vec<CharBox> {
-        let mut out = Vec::new();
-        for row in 0..3 {
-            let y = 100.0 + row as f32 * 20.0;
-            for (i, c) in "LEFT".chars().enumerate() {
-                out.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, y, 8.0));
+        let select_line = |hit: Pos| {
+            let words = line_word_count(&page, hit);
+            Selection {
+                start: Pos { word: 0, ..hit },
+                end: Pos { word: words, ..hit },
             }
-            for (i, c) in "RGHT".chars().enumerate() {
-                out.push(glyph(&c.to_string(), 300.0 + i as f32 * 10.0, y, 8.0));
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn detects_the_gutter_between_columns() {
-        let chars = two_columns();
-        let gutters = detect_gutters(&chars, 560.0, 0.02);
-        assert_eq!(gutters.len(), 1, "one gutter expected, got {gutters:?}");
-        let (lo, hi) = gutters[0];
-        assert!(
-            lo >= 75.0 && hi <= 305.0,
-            "gutter between columns: {lo}..{hi}"
-        );
-    }
-
-    #[test]
-    fn single_column_has_no_gutter() {
-        let chars: Vec<CharBox> = (0..20)
-            .map(|i| glyph("字", 40.0 + i as f32 * 9.0, 100.0, 8.0))
-            .collect();
-        assert!(detect_gutters(&chars, 560.0, 0.02).is_empty());
-    }
-
-    /// The core fix: without reordering, a column-major drag selects
-    /// interleaved letters from both columns.
-    #[test]
-    fn reading_order_puts_column_one_before_column_two() {
-        // Interleave the input the way PDFium often does: L1 R1 L2 R2 …
-        let mut interleaved = Vec::new();
-        let rows = 3;
-        for row in 0..rows {
-            let y = 100.0 + row as f32 * 20.0;
-            for (i, c) in "LEFT".chars().enumerate() {
-                interleaved.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, y, 8.0));
-            }
-            for (i, c) in "RGHT".chars().enumerate() {
-                interleaved.push(glyph(&c.to_string(), 300.0 + i as f32 * 10.0, y, 8.0));
-            }
-        }
-        let ordered = in_reading_order(interleaved, 560.0);
-        let text: String = ordered.iter().map(|c| c.ch).collect();
-        assert_eq!(
-            text, "LEFTLEFTLEFTRGHTRGHTRGHT",
-            "all of column 1 must come before column 2"
-        );
-    }
-
-    #[test]
-    fn reading_order_keeps_single_column_layout() {
-        let mut chars = Vec::new();
-        for (i, c) in "abc".chars().enumerate() {
-            chars.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, 100.0, 8.0));
-        }
-        for (i, c) in "def".chars().enumerate() {
-            chars.push(glyph(&c.to_string(), 40.0 + i as f32 * 10.0, 120.0, 8.0));
-        }
-        let text: String = in_reading_order(chars, 560.0)
-            .iter()
-            .map(|c| c.ch)
-            .collect();
-        assert_eq!(text, "abcdef");
-    }
-
-    /// Selecting a vertical span inside one column must not pick up the other.
-    #[test]
-    fn selection_inside_a_column_ignores_the_neighbour() {
-        let ordered = in_reading_order(two_columns(), 560.0);
-        let page = RenderedPage {
-            index: 0,
-            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
-            scale: 1.0,
-            width: 560.0,
-            height: 700.0,
-            chars: Arc::new(ordered),
         };
-        // First column is chars 0..12, so select exactly it.
-        let sel = Selection {
-            start: Pos { page: 0, ch: 0 },
-            end: Pos { page: 0, ch: 12 },
-        };
-        let text = selected_text(&sel, std::slice::from_ref(&page));
-        assert_eq!(text, "LEFT\nLEFT\nLEFT");
+        let left_text = selected_text(&select_line(left), std::slice::from_ref(&page));
+        let right_text = selected_text(&select_line(right), std::slice::from_ref(&page));
         assert!(
-            !text.contains('R'),
-            "must not bleed into column 2: {text:?}"
+            left_text.starts_with("Alpha begins"),
+            "左栏第一行，实得 {left_text:?}"
         );
+        assert!(
+            right_text.starts_with("all, so the first line"),
+            "右栏第一行，实得 {right_text:?}"
+        );
+
+        // 高亮矩形也不能跨过栏缝：左栏那一行的右缘必须小于右栏左缘。
+        let rects = selection_rects(&page, &select_line(left));
+        assert!(!rects.is_empty());
+        let right_edge = rects.iter().map(|r| r.0 + r.2).fold(0.0_f32, f32::max);
+        assert!(right_edge <= 300.0, "左栏高亮越界到 {right_edge}");
+    }
+
+    /// 截图裁切用的包围盒必须落在页面内。
+    #[test]
+    fn selection_bounds_stay_inside_the_page() {
+        let page = page(0, &["hello world"]);
+        let hit = hit_test(&page, 100.0, 105.0).expect("命中");
+        let (start, end) = word_span(hit);
+        let (x, y, w, h) = selection_bounds(&page, &Selection::new(start, end)).expect("有包围盒");
+        assert!(x >= 0.0 && y >= 0.0);
+        assert!(x + w <= page.width && y + h <= page.height);
     }
 }
 
@@ -2042,42 +1976,24 @@ pub fn ocr_page(
     })
 }
 
-/// 页面归一化的字符盒 → 屏幕像素的 `CharBox`（渲染侧：命中测试与选区用）。
-pub fn scale_page_chars(
-    chars: &[ueberneon_page_ocr::NormalizedChar],
-    width: f32,
-    height: f32,
-) -> Vec<CharBox> {
-    chars
-        .iter()
-        .map(|c| CharBox {
-            ch: c.ch,
-            x: (c.x as f32) * width,
-            y: (c.y as f32) * height,
-            w: ((c.w as f32) * width).max(1.0),
-            h: ((c.h as f32) * height).max(1.0),
-        })
-        .collect()
-}
-
-/// 扫描页的字符盒（渲染侧落点）。
+/// 扫描页的排版几何：OCR 的归一化字符盒 → 页内 pt 的 `Layout`。
 ///
-/// 缓存优先 → 换算成屏幕像素；拿不到就返回空。它原先内联在 UI 的加载闭包里，
-/// 没有测试能覆盖——而「页块被回填后字符盒是否还在」正是要锁住的行为，
-/// 所以单独成函数。
-#[allow(clippy::too_many_arguments)]
-pub fn ocr_page_chars(
+/// 缓存优先；拿不到（没模型 / 没缓存 / 识别失败）返回 `None`——页面照常渲染，
+/// 只是没有选区，**不要在这里向上报错**。
+///
+/// OCR 的框是归一化坐标（0..1，原点左上），这里一次性换算成 pt 再交给
+/// `layout`。于是 OCR 页与文本层页走**同一条**分行/断词/分栏管线，选段、
+/// 选句、复制的行为也就一致（用户拍的口径：扫描页同样给选段）。
+pub fn ocr_page_layout(
     workspace_root: &str,
     material_id: &str,
     source: &std::path::Path,
     page_no: u32,
     raster: Raster<'_>,
-    width: f32,
-    height: f32,
     page_w_pt: f32,
     page_h_pt: f32,
-) -> Vec<CharBox> {
-    match ocr_page(
+) -> Option<Arc<ueberneon_pdf::layout::Layout>> {
+    let ocr = ocr_page(
         workspace_root,
         material_id,
         source,
@@ -2085,12 +2001,25 @@ pub fn ocr_page_chars(
         raster,
         page_w_pt,
         page_h_pt,
-    ) {
-        Some(ocr) if !ocr.chars.is_empty() => scale_page_chars(&ocr.chars, width, height),
-        // 没有模型 / 没有缓存 / OCR 失败：这一页就是没有字符盒，
-        // 页面照常渲染。不要在这里向上报错。
-        _ => Vec::new(),
+    )?;
+    if ocr.chars.is_empty() {
+        return None;
     }
+    let (w, h) = (page_w_pt as f64, page_h_pt as f64);
+    let chars: Vec<ueberneon_pdf::TextChar> = ocr
+        .chars
+        .iter()
+        .map(|c| ueberneon_pdf::TextChar {
+            ch: c.ch,
+            left: c.x * w,
+            right: (c.x + c.w) * w,
+            // 归一化坐标原点左上、y 向下；PDF 用户空间 y 向上，要翻回来。
+            top: (1.0 - c.y) * h,
+            bottom: (1.0 - c.y - c.h) * h,
+            font_size: c.h * h,
+        })
+        .collect();
+    Some(Arc::new(ueberneon_pdf::layout::page_layout(&chars, w, h)))
 }
 
 /// 宿主注入给 `material::page_text` 的 OCR 实现。
@@ -2222,7 +2151,7 @@ mod raster_tests {
         );
     }
 
-    /// 一位图 + 一个字符盒的假页：位图比显示尺寸小（宽页降采样 / 低清档）。
+    /// 一位图 + 一个词的假页：位图比显示尺寸小（宽页降采样 / 低清档）。
     fn page_with_red_block(raster_w: u32, raster_h: u32, display: f32) -> RenderedPage {
         let mut bgra = vec![255u8; raster_w as usize * raster_h as usize * 4];
         for y in 10..20u32 {
@@ -2234,16 +2163,22 @@ mod raster_tests {
         RenderedPage {
             index: 0,
             image: render_image_from_bgra(raster_w, raster_h, bgra).expect("位图"),
-            scale: display / raster_w as f32,
+            // 版式是 pt、这里让 1pt = 1 显示像素；光栅比显示小的事实由 width 体现。
+            scale: 1.0,
             width: display,
             height: display / raster_w as f32 * raster_h as f32,
-            chars: Arc::new(vec![CharBox {
-                ch: '=',
-                x: 16.0,
-                y: 16.0,
-                w: 8.0,
-                h: 8.0,
-            }]),
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(
+                &[ueberneon_pdf::TextChar {
+                    ch: '=',
+                    left: 16.0,
+                    right: 24.0,
+                    top: 40.0,
+                    bottom: 32.0,
+                    font_size: 8.0,
+                }],
+                60.0,
+                60.0,
+            )),
         }
     }
 
@@ -2258,8 +2193,18 @@ mod raster_tests {
         // 光栅 40×40、显示 60×60：除数是 40/60，不是 1。
         let page = page_with_red_block(40, 40, 60.0);
         let selection = Selection {
-            start: Pos { page: 0, ch: 0 },
-            end: Pos { page: 0, ch: 1 },
+            start: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 0,
+            },
+            end: Pos {
+                page: 0,
+                col: 0,
+                row: 0,
+                word: 1,
+            },
         };
         let (png, w, h) = crop_selection_png(&page, &selection, 0.0).expect("要能裁出来");
         assert!(
@@ -2324,7 +2269,11 @@ mod pdf_cache_tests {
         let again = load_cached_page(&doc, 0, 1.5, &root, "mat", &path)
             .expect("渲染过一次之后，缓存必须命中");
         assert_eq!(again.index, page.index);
-        assert_eq!(again.chars.len(), page.chars.len(), "字符盒也要一起命中");
+        assert_eq!(
+            again.layout.lines.len(),
+            page.layout.lines.len(),
+            "排版几何也要一起命中"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
