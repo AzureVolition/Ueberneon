@@ -1,0 +1,601 @@
+//! 字符 → 行 → 词的排版几何。
+//!
+//! 阅读器的选区、双击选词、三击选句、选段全部建立在这一层上：先把 PDFium 的
+//! 字符盒按内容顺序切成**行**，再把行内的字符切成**词**。切词的粒度决定了
+//! 拖选的手感，切行的粒度决定了复制出来的换行。
+//!
+//! 这套算法从遗留世界搬过来（`src/pdf/mod.rs:79` `build_text_overlay`、
+//! `:266` `group_words`、`:349` `word_gap_threshold`），但**坐标换了单位**：
+//! 那边用 `cqw`（相对页宽的百分比）和"距页顶百分比"，这里一律用页内 pt、
+//! 原点左上。理由是阅读器本身按 pt 排版（`RenderedPage.scale` 把 pt 换成
+//! 像素只做一次），两套单位并存是高亮整体偏移这类 bug 的温床。
+//!
+//! 搬过来保留的三条关键性质：
+//!
+//! * **分行按 PDFium 内容顺序贪心做**，不按坐标重排——多栏页的内容顺序本身
+//!   就是对的，按坐标重排反而会把整行标题塞进左栏（桌面端旧的
+//!   `in_reading_order` 就是这个毛病，`apps/desktop/src/reader.rs:520`）。
+//! * **空格字符是独立的词**，不是分隔符：复制时靠它还原词间距，选词时靠它
+//!   当"词边界停靠点"。所以中文页（没有空格字形）里每一行会聚成一个词，
+//!   而英文页里词是词——这正是旧世界"点一下选一个词"的来源。
+//! * **断词阈值自适应**（[`word_gap_threshold`]）：宽字距的书不会被拆碎，
+//!   小字号的行也不会把整行粘成一个词。
+
+/// 零宽字符的最小宽度：给它们一个可点中的面积。
+const MIN_WIDTH_PT: f64 = 0.3;
+
+/// 行内的一个词（页内 pt，原点左上）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    pub text: String,
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    /// 是否纯空格词。空格词用来还原词间距，选中时不单独画高亮。
+    pub is_space: bool,
+}
+
+impl Word {
+    pub fn right(&self) -> f64 {
+        self.left + self.width
+    }
+
+    pub fn bottom(&self) -> f64 {
+        self.top + self.height
+    }
+}
+
+/// 一行文本（页内 pt，原点左上）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub top: f64,
+    pub bottom: f64,
+    /// 行内非空格字符的字号中位数（pt）。
+    ///
+    /// 用**字号**而不是字形盒高度来判"小字层"：全小写的正文行字形盒偏矮，
+    /// 拿高度判定会把正文判成脚注。
+    pub font_size: f64,
+    /// 行内词，按 PDFium 内容顺序排列（正常书里也就是从左到右）。
+    pub words: Vec<Word>,
+}
+
+impl Line {
+    pub fn height(&self) -> f64 {
+        (self.bottom - self.top).max(0.001)
+    }
+
+    pub fn left(&self) -> f64 {
+        self.words
+            .iter()
+            .filter(|w| !w.is_space)
+            .map(|w| w.left)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    pub fn right(&self) -> f64 {
+        self.words
+            .iter()
+            .filter(|w| !w.is_space)
+            .map(|w| w.right())
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// 这行有哪些字（空格保留）。
+    pub fn text(&self) -> String {
+        self.words.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    /// 行内最后一个非空白字符（判段末句读用）。
+    pub fn last_char(&self) -> Option<char> {
+        self.words
+            .iter()
+            .rev()
+            .flat_map(|w| w.text.chars().rev())
+            .find(|c| !c.is_whitespace())
+    }
+
+    /// 非空格词的个数（判"这行有没有内容"用）。
+    pub fn word_count(&self) -> usize {
+        self.words.iter().filter(|w| !w.is_space).count()
+    }
+}
+
+/// 页内坐标（原点左上）的一个字形。
+#[derive(Debug, Clone, Copy)]
+struct Glyph {
+    ch: char,
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+    font_size: f64,
+}
+
+impl Glyph {
+    fn effective_right(&self) -> f64 {
+        self.right.max(self.left + MIN_WIDTH_PT)
+    }
+
+    fn height(&self) -> f64 {
+        self.bottom - self.top
+    }
+}
+
+/// 一页的行（按内容顺序）。
+pub fn page_lines(chars: &[super::TextChar], page_width_pt: f64, page_height_pt: f64) -> Vec<Line> {
+    if page_width_pt <= 0.0 || page_height_pt <= 0.0 {
+        return Vec::new();
+    }
+
+    // 控制字符丢掉，但空格留着——它是词距与换行的证据。
+    let glyphs: Vec<Glyph> = chars
+        .iter()
+        .filter(|c| !c.ch.is_control())
+        .map(|c| Glyph {
+            ch: c.ch,
+            left: c.left,
+            right: c.right,
+            // PDF 用户空间原点在左下、y 向上：翻成页内左上原点。
+            top: page_height_pt - c.top,
+            bottom: page_height_pt - c.bottom,
+            font_size: c.font_size,
+        })
+        .collect();
+    if glyphs.is_empty() {
+        return Vec::new();
+    }
+
+    // 零宽/零高（空格字形、零宽连字）不参与分行，之后按垂直中心挂到最近的行。
+    // 注意：只用"零面积"判退化，不用"是空白字符"——真实存在的空格字形
+    // 往往有正面积，它必须留在自己的行里。
+    let degenerate: Vec<bool> = glyphs
+        .iter()
+        .map(|g| g.right <= g.left || g.bottom <= g.top)
+        .collect();
+
+    let mut line_glyphs: Vec<Vec<Glyph>> = Vec::new();
+    let mut line_top: Vec<f64> = Vec::new();
+    let mut line_bottom: Vec<f64> = Vec::new();
+
+    for (glyph, &degenerate) in glyphs.iter().zip(&degenerate) {
+        if degenerate {
+            continue;
+        }
+        let height = glyph.height();
+        if !line_glyphs.is_empty() {
+            let idx = line_glyphs.len() - 1;
+            let overlap = line_bottom[idx].min(glyph.bottom) - line_top[idx].max(glyph.top);
+            // 与当前行垂直带重叠 ≥ 25% 就并进这一行。
+            if overlap > 0.0 && overlap >= 0.25 * height {
+                line_top[idx] = line_top[idx].min(glyph.top);
+                line_bottom[idx] = line_bottom[idx].max(glyph.bottom);
+                line_glyphs[idx].push(*glyph);
+                continue;
+            }
+        }
+        line_glyphs.push(vec![*glyph]);
+        line_top.push(glyph.top);
+        line_bottom.push(glyph.bottom);
+    }
+
+    // 退化字形挂到垂直中心最近的行（空格常常是零宽度盒，落在这里）。
+    for (glyph, &degenerate) in glyphs.iter().zip(&degenerate) {
+        if !degenerate {
+            continue;
+        }
+        let center = (glyph.top + glyph.bottom) / 2.0;
+        let mut best: Option<usize> = None;
+        let mut best_dist = f64::INFINITY;
+        for idx in 0..line_glyphs.len() {
+            let dist = if center >= line_top[idx] && center <= line_bottom[idx] {
+                0.0
+            } else if center < line_top[idx] {
+                line_top[idx] - center
+            } else {
+                center - line_bottom[idx]
+            };
+            if dist < best_dist {
+                best_dist = dist;
+                best = Some(idx);
+            }
+        }
+        if let Some(idx) = best {
+            line_top[idx] = line_top[idx].min(glyph.top);
+            line_bottom[idx] = line_bottom[idx].max(glyph.bottom);
+            line_glyphs[idx].push(*glyph);
+        }
+    }
+
+    // 整页都是退化字形（极少见）：当成一行，总比什么都不给强。
+    if line_glyphs.is_empty() {
+        let top = glyphs.iter().map(|g| g.top).fold(f64::INFINITY, f64::min);
+        let bottom = glyphs
+            .iter()
+            .map(|g| g.bottom)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if top.is_finite() {
+            line_glyphs.push(glyphs.clone());
+            line_top.push(top);
+            line_bottom.push(bottom);
+        }
+    }
+
+    let mut lines = Vec::with_capacity(line_glyphs.len());
+    for (idx, glyphs) in line_glyphs.into_iter().enumerate() {
+        let words = group_words(&glyphs, page_width_pt);
+        if words.is_empty() {
+            continue;
+        }
+        let mut fonts: Vec<f64> = glyphs
+            .iter()
+            .filter(|g| !g.ch.is_whitespace() && g.font_size > 0.0)
+            .map(|g| g.font_size)
+            .collect();
+        fonts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let font_size = fonts
+            .get(fonts.len().saturating_sub(1) / 2)
+            .copied()
+            .unwrap_or(0.0);
+        lines.push(Line {
+            top: line_top[idx],
+            bottom: line_bottom[idx],
+            font_size,
+            words,
+        });
+    }
+    lines
+}
+
+/// 把一行内的字形按内容顺序合并成词。
+///
+/// * 空格字形累计成独立的空格词（复制时靠它还原间距）。
+/// * 非空格字形与上一个词的水平间隙超过阈值时断词——公式、排版的碎片
+///   本来就没有空格字形，靠间隙断。
+fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
+    /// 正在累计的非空格词。
+    struct Run {
+        text: String,
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+    }
+    /// 正在累计的空格串。
+    struct Spaces {
+        text: String,
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+    }
+
+    let threshold = word_gap_threshold(glyphs);
+    // 空格词的宽度上限：对齐/两端对齐产生的空格字形可能非常宽，不封顶会盖住
+    // 相邻列的文字。取页宽的 2%（与旧世界 `make_space_word` 同口径）。
+    let space_cap = (page_width_pt * 0.02).max(MIN_WIDTH_PT);
+
+    let mut words: Vec<Word> = Vec::new();
+    let mut run: Option<Run> = None;
+    let mut spaces: Option<Spaces> = None;
+
+    let flush_run = |run: &mut Option<Run>, words: &mut Vec<Word>| {
+        if let Some(r) = run.take() {
+            words.push(Word {
+                text: r.text,
+                left: r.left,
+                top: r.top,
+                width: (r.right - r.left).max(MIN_WIDTH_PT),
+                height: (r.bottom - r.top).max(0.01),
+                is_space: false,
+            });
+        }
+    };
+    let flush_spaces = |spaces: &mut Option<Spaces>, words: &mut Vec<Word>| {
+        if let Some(s) = spaces.take() {
+            words.push(Word {
+                text: s.text,
+                left: s.left,
+                top: s.top,
+                width: (s.right - s.left).max(MIN_WIDTH_PT).min(space_cap),
+                height: (s.bottom - s.top).max(0.01),
+                is_space: true,
+            });
+        }
+    };
+
+    for g in glyphs {
+        let right = g.effective_right();
+        if g.ch == ' ' {
+            flush_run(&mut run, &mut words);
+            match spaces.as_mut() {
+                Some(s) => {
+                    s.text.push(' ');
+                    s.right = s.right.max(right);
+                    s.top = s.top.min(g.top);
+                    s.bottom = s.bottom.max(g.bottom);
+                }
+                None => {
+                    spaces = Some(Spaces {
+                        text: " ".to_string(),
+                        left: g.left,
+                        right,
+                        top: g.top,
+                        bottom: g.bottom,
+                    });
+                }
+            }
+            continue;
+        }
+
+        flush_spaces(&mut spaces, &mut words);
+        match run.as_mut() {
+            Some(r) => {
+                if g.left - r.right > threshold {
+                    flush_run(&mut run, &mut words);
+                    run = Some(Run {
+                        text: g.ch.to_string(),
+                        left: g.left,
+                        right,
+                        top: g.top,
+                        bottom: g.bottom,
+                    });
+                } else {
+                    r.text.push(g.ch);
+                    r.right = r.right.max(right);
+                    r.top = r.top.min(g.top);
+                    r.bottom = r.bottom.max(g.bottom);
+                }
+            }
+            None => {
+                run = Some(Run {
+                    text: g.ch.to_string(),
+                    left: g.left,
+                    right,
+                    top: g.top,
+                    bottom: g.bottom,
+                });
+            }
+        }
+    }
+
+    flush_run(&mut run, &mut words);
+    flush_spaces(&mut spaces, &mut words);
+    words
+}
+
+/// 按行统计出一个自适应断词阈值：
+/// * 字母间隙中位数 ×3（宽字距的书不把词拆散）；
+/// * 下限为字号中位数 ×0.3（防止小间隙也误拆）；
+/// * 至少 1pt，封顶 12pt（避免整行合成一个词）。
+fn word_gap_threshold(glyphs: &[Glyph]) -> f64 {
+    const BASE_GAP_PT: f64 = 1.0;
+    const GAP_MULT: f64 = 3.0;
+    const HEIGHT_RATIO: f64 = 0.3;
+    const MAX_GAP_PT: f64 = 12.0;
+
+    let mut gaps: Vec<f64> = Vec::new();
+    let mut heights: Vec<f64> = Vec::new();
+    let mut prev_right: Option<f64> = None;
+    for g in glyphs {
+        if g.ch == ' ' {
+            prev_right = None;
+            continue;
+        }
+        heights.push(g.height().max(0.0));
+        if let Some(prev) = prev_right {
+            let gap = g.left - prev;
+            if gap > 0.0 {
+                gaps.push(gap);
+            }
+        }
+        prev_right = Some(g.effective_right());
+    }
+
+    let median = |mut v: Vec<f64>| -> Option<f64> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        Some(v[(v.len() - 1) / 2])
+    };
+    let from_gap = median(gaps).unwrap_or(0.0) * GAP_MULT;
+    let from_height = median(heights).unwrap_or(0.0) * HEIGHT_RATIO;
+    (from_gap.max(from_height).max(BASE_GAP_PT)).min(MAX_GAP_PT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures")).join(name)
+    }
+
+    fn lines_of(name: &str, page: u32) -> Vec<Line> {
+        let doc = super::super::open(&fixture(name)).expect("打开样张");
+        let (w, h) = doc.page_size(page).expect("页尺寸");
+        let chars = doc.page_text_chars(page).expect("字符");
+        page_lines(&chars, w as f64, h as f64)
+    }
+
+    /// 页内坐标（原点左上）的一个字形 → `TextChar`（PDF 用户空间，原点左下）。
+    ///
+    /// 造测试数据用：只关心几何时不必真造一份 PDF。
+    fn glyph(x: f64, y_top: f64, w: f64, h: f64, ch: char, page_h: f64) -> super::super::TextChar {
+        super::super::TextChar {
+            ch,
+            left: x,
+            right: x + w,
+            top: page_h - y_top,
+            bottom: page_h - y_top - h,
+            font_size: h,
+        }
+    }
+
+    fn cjk_chars(page_h: f64) -> Vec<super::super::TextChar> {
+        // 一行中文：字宽 10、无人为间隙（相邻字紧挨着），PDF 里也没有空格字形。
+        "空间结构与线性映射"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| glyph(72.0 + i as f64 * 10.0, 100.0, 10.0, 10.0, ch, page_h))
+            .collect()
+    }
+
+    /// 中文行没有空格字形，所以**一行就是一个词**。
+    ///
+    /// 这正是桌面端按空白符断词会把整页吞掉的原因：`snap_to_word` 一路走到
+    /// 页首/页尾（`apps/desktop/src/reader.rs:596`）。词表里它只是"这一行是一个词"，
+    /// 语义完全不同。
+    #[test]
+    fn a_cjk_line_collapses_into_one_word() {
+        let lines = page_lines(&cjk_chars(792.0), 612.0, 792.0);
+        assert_eq!(lines.len(), 1, "一行中文就是一行");
+        assert_eq!(
+            lines[0].word_count(),
+            1,
+            "中文行只有一个词：{:?}",
+            lines[0].text()
+        );
+        assert_eq!(lines[0].text(), "空间结构与线性映射");
+        // 每个字都还在，没有被断词丢掉。
+        assert_eq!(lines[0].words[0].text.chars().count(), 9);
+    }
+
+    /// 拉丁文按间隙断词：同一行里间距超过阈值就断。
+    #[test]
+    fn a_latin_line_breaks_on_a_wide_gap() {
+        let mut chars = Vec::new();
+        // "ab" 紧挨着，然后空 20pt（远大于阈值），再 "cd"。
+        chars.push(glyph(72.0, 100.0, 10.0, 10.0, 'a', 792.0));
+        chars.push(glyph(82.0, 100.0, 10.0, 10.0, 'b', 792.0));
+        chars.push(glyph(112.0, 100.0, 10.0, 10.0, 'c', 792.0));
+        chars.push(glyph(122.0, 100.0, 10.0, 10.0, 'd', 792.0));
+        let lines = page_lines(&chars, 612.0, 792.0);
+        assert_eq!(lines.len(), 1);
+        let words: Vec<&str> = lines[0]
+            .words
+            .iter()
+            .filter(|w| !w.is_space)
+            .map(|w| w.text.as_str())
+            .collect();
+        assert_eq!(words, vec!["ab", "cd"], "宽间隙要断词");
+    }
+
+    /// 零宽的空格字形（PDF 里很常见）要挂到同一行，不能自成一页。
+    #[test]
+    fn a_zero_width_space_stays_on_its_line() {
+        let mut chars = Vec::new();
+        chars.push(glyph(72.0, 100.0, 10.0, 10.0, 'a', 792.0));
+        // 零宽空格：right == left。
+        let mut space = glyph(82.0, 100.0, 0.0, 10.0, ' ', 792.0);
+        space.right = space.left;
+        chars.push(space);
+        chars.push(glyph(84.0, 100.0, 10.0, 10.0, 'b', 792.0));
+        let lines = page_lines(&chars, 612.0, 792.0);
+        assert_eq!(lines.len(), 1, "零宽空格不该另起一行");
+        assert!(lines[0].words.iter().any(|w| w.is_space));
+    }
+
+    /// 英文页：一行里有多个词，且空格词单独存在（复制时靠它还原间距）。
+    #[test]
+    fn a_latin_line_splits_into_words_and_keeps_its_spaces() {
+        let lines = lines_of("sample-two-column.pdf", 0);
+        let body: Vec<&Line> = lines
+            .iter()
+            .filter(|l| l.text().starts_with("Alpha begins"))
+            .collect();
+        let line = body.first().expect("该找到 Alpha 那一行");
+        assert!(
+            line.word_count() >= 4,
+            "英文行该切成多个词，实得 {}",
+            line.word_count()
+        );
+        assert!(
+            line.words.iter().any(|w| w.is_space),
+            "空格词要留着：{:?}",
+            line.words
+        );
+        // 词拼回去等于整行文本（空格词带的就是那个空格）。
+        assert_eq!(
+            line.text().trim(),
+            "Alpha begins with an indent on its first line"
+        );
+    }
+
+    /// 双栏样张：左栏的行不越到右栏，右栏的行不回到左栏。
+    ///
+    /// 这一条锁的是"分行按内容顺序做，不按坐标重排"——重排会把满宽标题塞进左栏，
+    /// 也会把两栏的第一行并成一行。
+    #[test]
+    fn two_columns_keep_their_own_x_ranges() {
+        let lines = lines_of("sample-two-column.pdf", 0);
+        assert!(
+            lines.len() >= 45,
+            "样张该有 45 行以上，实得 {}",
+            lines.len()
+        );
+
+        let left_max = lines
+            .iter()
+            .filter(|l| l.right() < 300.0)
+            .map(|l| l.right())
+            .fold(f64::NEG_INFINITY, f64::max);
+        let right_min = lines
+            .iter()
+            .filter(|l| l.left() > 300.0)
+            .map(|l| l.left())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            left_max.is_finite() && right_min.is_finite(),
+            "两栏都该有行"
+        );
+        assert!(
+            left_max < right_min,
+            "左栏右缘 {left_max:.1} 必须小于右栏左缘 {right_min:.1}"
+        );
+
+        // 标题是满宽的一行：它必须**单独**是一行，不能和左栏第一行并在一起。
+        let title = lines
+            .iter()
+            .find(|l| l.text().contains("Two-Column Layout"))
+            .expect("标题那一行");
+        assert_eq!(
+            title.word_count(),
+            3,
+            "标题是 9 / Two-Column / Layout 三个词"
+        );
+    }
+
+    /// 字号走 `Line.font_size`，脚注行明显小于正文行。
+    #[test]
+    fn line_font_size_separates_the_footnote_from_the_body() {
+        let lines = lines_of("sample-two-column.pdf", 0);
+        let body = lines
+            .iter()
+            .find(|l| l.text().starts_with("Alpha begins"))
+            .expect("正文行");
+        let footnote = lines
+            .iter()
+            .find(|l| l.text().contains("footnote is set"))
+            .expect("脚注行");
+        assert!(
+            footnote.font_size < body.font_size * 0.8,
+            "脚注字号 {:.1} 该明显小于正文 {:.1}",
+            footnote.font_size,
+            body.font_size
+        );
+    }
+
+    /// 空页/坏页参数不能 panic，返回空。
+    #[test]
+    fn a_page_without_geometry_yields_no_lines() {
+        let chars = super::super::open(&fixture("sample-cjk.pdf"))
+            .expect("打开样张")
+            .page_text_chars(0)
+            .expect("字符");
+        assert!(page_lines(&chars, 0.0, 0.0).is_empty());
+        assert!(page_lines(&[], 612.0, 792.0).is_empty());
+    }
+}

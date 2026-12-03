@@ -23,6 +23,7 @@ use std::sync::{Mutex, OnceLock};
 
 use libloading::{Library, Symbol};
 
+pub mod layout;
 mod paths;
 
 const PDFIUM_VERSION: &str = "7961";
