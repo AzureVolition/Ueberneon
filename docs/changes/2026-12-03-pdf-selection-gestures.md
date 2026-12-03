@@ -289,7 +289,12 @@ corpus 不存在时该测试 skip（沿用 `apps/desktop/src/reader.rs:871` 的"
 - [ ] **P0 的人工验证**（进行中）：① 高亮半透明 ✅ 用户 2026-12-03 目视正常；③ 出译文正文不动 ✅ 同上；
       ② 右键栏位置对但**瞬间消失** → 已修（150ms 宽限 + 滚动关闭看真动，见下一行）；④ 滚动收起待复验
 - [x] P0.2 补丁：右键栏"刚出来就消失"（`7b1` 后一个 fix commit）
-- [ ] P1.1 起（待用户放行开始 P1）
+- [x] **P1.3 + P1.4 合并落地**（`067ffe9`）：`RenderedPage.chars` → `layout`；
+      `Pos { page, ch }` → `Pos { page, col, row, word }`；`hit_test` 改成 行→词 两级并删掉
+      "全页最近字形"；`selected_text`/`selection_rects` 按 页→栏→行→词 走；OCR 走同一条管线。
+      正面回归：点双栏页左栏只拿左栏那一行、点页顶空白返回 `None`。
+      **偏差**：P1.3 与 P1.4 拆不开（字符下标就是被删掉的那个数组的索引），合并成一个 commit。
+- [ ] P2.1 双击选词 / P2.2 三击选句 / P2.3 Shift 扩展（`click_count` 已在手）
 - [ ] `text/` 6 份的段落标注（`{sha256, page, line_prefix, is_para_start}`）
 - [ ] P1.1 起（待用户放行开始 P1）
 - [ ] P1.1 …
