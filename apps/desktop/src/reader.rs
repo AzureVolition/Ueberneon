@@ -3836,3 +3836,88 @@ mod paragraph_metrics {
         }
     }
 }
+
+/// 三击为什么退化成了“选句”：逐行打印这一页（以及前后各一页）的判定。
+///
+/// 跑法（不进 CI，`#[ignore]`，只在人工排查时跑）：
+///
+/// ```bash
+/// PKOS_PROBE_PDF=<某本书.pdf> PKOS_PROBE_PAGE=<1-based> \
+///   cargo test -p ueberneon-desktop --bins probe_paragraph_evidence -- --ignored --nocapture
+/// ```
+///
+/// 逐行打印：所属层、该层在本栏的行数、段落证据成不成立、三击结果（`None` = 退化成选句）。
+#[cfg(test)]
+mod probe_paragraph_evidence {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    #[ignore = "手动诊断工具：打印某页逐行的分层与三击结果，不做断言"]
+    fn probe_paragraph_evidence() {
+        let Ok(path) = std::env::var("PKOS_PROBE_PDF") else {
+            eprintln!("设置 PKOS_PROBE_PDF=<pdf> [PKOS_PROBE_PAGE=<1-based>]");
+            return;
+        };
+        let page_no: u32 = std::env::var("PKOS_PROBE_PAGE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let doc = ueberneon_pdf::open(std::path::Path::new(&path)).expect("打开 PDF");
+        let root = std::env::temp_dir().join("ueberneon-probe");
+        let root = root.to_str().expect("临时目录");
+        // 像阅读器一样：锚点页前后各一页都在内存里。
+        let from = page_no.saturating_sub(1).saturating_sub(1);
+        let mut pages = Vec::new();
+        for index in from..from + 3 {
+            let (page, _) = load_page(&doc, index, 1.0, root, "probe", std::path::Path::new(&path))
+                .expect("加载页面");
+            pages.push(page);
+        }
+        let page_index = pages
+            .iter()
+            .position(|p| p.index + 1 == page_no)
+            .expect("目标页在窗口里");
+        let page = &pages[page_index];
+        println!(
+            "== 第 {page_no} 页：{} 行、{} 栏；窗口 {}..{}",
+            page.layout.lines.len(),
+            page.layout.columns.len(),
+            pages.first().map(|p| p.index + 1).unwrap_or(0),
+            pages.last().map(|p| p.index + 1).unwrap_or(0)
+        );
+        for (col, column) in page.layout.columns.iter().enumerate() {
+            println!("-- 栏 {col}（{} 行）", column.lines.len());
+            for (row, line_index) in column.lines.iter().enumerate() {
+                let line = &page.layout.lines[*line_index];
+                let pos = Pos {
+                    page: page.index,
+                    col,
+                    row,
+                    word: 0,
+                    ch: 0,
+                };
+                let layer = layer_of(page, pos);
+                let rows = page.layout.rows_in_layer(col, layer);
+                let evidence = column_stats_of_layer(page, col, &rows)
+                    .map(|s| s.has_paragraph_evidence())
+                    .unwrap_or(false);
+                let span = paragraph_span(&pages, pos, layer);
+                println!(
+                    "  row {row:>2} y={:>6.1} layer={layer:?} 本层行 {:>2} 证据 {} 三击 {} {:?}",
+                    line.top,
+                    rows.len(),
+                    if evidence { "有" } else { "无" },
+                    match span {
+                        Some(sel) => format!(
+                            "({}, row {}) → ({}, row {})",
+                            sel.start.page, sel.start.row, sel.end.page, sel.end.row
+                        ),
+                        None => "None（退化选句）".to_string(),
+                    },
+                    line.text().chars().take(26).collect::<String>()
+                );
+            }
+        }
+    }
+}
