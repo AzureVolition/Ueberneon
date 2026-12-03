@@ -65,20 +65,32 @@ impl Line {
         (self.bottom - self.top).max(0.001)
     }
 
+    /// 行左缘。优先用非空格词；整行只有空格词时退回全部词——
+    /// 那种行也是行（对齐留下的空行），它仍需要有几何才能归到某一栏。
     pub fn left(&self) -> f64 {
-        self.words
-            .iter()
-            .filter(|w| !w.is_space)
-            .map(|w| w.left)
-            .fold(f64::INFINITY, f64::min)
+        let content = || self.words.iter().filter(|w| !w.is_space);
+        let words = content();
+        if words.clone().next().is_none() {
+            return self
+                .words
+                .iter()
+                .map(|w| w.left)
+                .fold(f64::INFINITY, f64::min);
+        }
+        words.map(|w| w.left).fold(f64::INFINITY, f64::min)
     }
 
+    /// 行右缘。与 [`Line::left`] 同口径。
     pub fn right(&self) -> f64 {
-        self.words
-            .iter()
-            .filter(|w| !w.is_space)
-            .map(|w| w.right())
-            .fold(f64::NEG_INFINITY, f64::max)
+        let words = self.words.iter().filter(|w| !w.is_space);
+        if words.clone().next().is_none() {
+            return self
+                .words
+                .iter()
+                .map(|w| w.right())
+                .fold(f64::NEG_INFINITY, f64::max);
+        }
+        words.map(|w| w.right()).fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// 这行有哪些字（空格保留）。
@@ -99,6 +111,184 @@ impl Line {
     pub fn word_count(&self) -> usize {
         self.words.iter().filter(|w| !w.is_space).count()
     }
+}
+
+/// 页内的一栏。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    /// 栏内行的左缘最小值。
+    pub left: f64,
+    /// 栏内行的右缘最大值。
+    pub right: f64,
+    /// 属于这一栏的行下标（指向 [`Layout::lines`]），按垂直顺序排列。
+    pub lines: Vec<usize>,
+}
+
+impl Column {
+    pub fn width(&self) -> f64 {
+        (self.right - self.left).max(0.001)
+    }
+}
+
+/// 一页的排版：行、栏，以及"每一行属于哪一栏"。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    /// 全部行，按内容顺序（与 [`page_lines`] 一致）。
+    pub lines: Vec<Line>,
+    /// 栏，按左缘从左到右排列。
+    pub columns: Vec<Column>,
+    /// `per_line[i]` = `lines[i]` 所属的栏（`columns` 的下标）。
+    pub per_line: Vec<usize>,
+}
+
+impl Layout {
+    /// 本页有几栏（含只有标题的整行栏）。
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+}
+
+/// 字符 → 行 → 栏。阅读器与段落判定都用这一个入口。
+pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt: f64) -> Layout {
+    let lines = page_lines(chars, page_width_pt, page_height_pt);
+    let (columns, per_line) = cluster_columns(&lines, page_width_pt);
+    Layout {
+        lines,
+        columns,
+        per_line,
+    }
+}
+
+/// 按"整栏高的空白带"把行聚成栏。
+///
+/// 判据不是"左缘间隙有多大"，而是**这条竖带铺满整栏高度之后还是空的**：
+/// 每一行的 `[left, right]` 区间里，凡是没被任何行覆盖、宽度 ≥ 页宽 2% 的带子
+/// 就是栏缝。行被缩进时左缘会移动，但右缘仍然铺满本栏，所以缩进不会造出栏缝；
+/// 而真栏缝几乎没有行跨过去。
+///
+/// 允许少数行跨过栏缝（满宽标题、跨栏图表题）：跨过的行数不超过 15% 也算栏缝。
+/// 这条容差是必须的——满宽标题会把"字符投影"式的栏检测直接抹平（桌面端
+/// `detect_gutters` 就是那样，`apps/desktop/src/reader.rs:466`）。
+///
+/// 为什么不用"全书一个列间距常数"：旧世界是 `column_gap_cqw`（全书一份、
+/// 只采样前 5 页，`src/pdf/calibration.rs:24`）。双栏页的栏缝只有页宽的 3%，
+/// 缩进也有 2%，常数不可能同时适配单栏与双栏。
+///
+/// 已知取舍：**跨栏的行按左缘归栏**，所以满宽标题进最左一栏。它本来就在最前，
+/// 阅读顺序不受影响；但那一栏的 `right` 会被标题撑大，所以 `Column::width()`
+/// 不适合当"正文栏宽"用——段落判定要的是 `left` 与行距，不受影响。
+fn cluster_columns(lines: &[Line], page_width_pt: f64) -> (Vec<Column>, Vec<usize>) {
+    const MIN_GAP_RATIO: f64 = 0.02;
+    /// 跨过栏缝的行占比上限：再多就不算栏缝了，这页就是单栏。
+    const CROSSING_PERCENT: usize = 15;
+
+    // 所有行都要归栏（纯空格行也有几何），但只有**有词的行**参与"栏缝否决"：
+    // 一行只有空格，它不该把栏缝投否决票。
+    let all: Vec<usize> = (0..lines.len())
+        .filter(|i| lines[*i].left().is_finite() && lines[*i].right().is_finite())
+        .collect();
+    let body: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|i| lines[*i].word_count() > 0)
+        .collect();
+    if body.is_empty() {
+        return (Vec::new(), vec![0; lines.len()]);
+    }
+
+    let min_gap = (page_width_pt * MIN_GAP_RATIO).max(2.0);
+
+    // 候选边界：所有行的左缘与右缘。栏缝只可能落在这些点上。
+    let mut edges: Vec<f64> = Vec::with_capacity(body.len() * 2);
+    for i in &body {
+        edges.push(lines[*i].left());
+        edges.push(lines[*i].right());
+    }
+    edges.retain(|x| x.is_finite());
+    edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    edges.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+
+    // 每条候选带：宽度够，且跨过去的行不超过 15% → 栏缝。
+    let mut gutters: Vec<f64> = Vec::new();
+    for pair in edges.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        if hi - lo < min_gap {
+            continue;
+        }
+        let crossings = body
+            .iter()
+            .filter(|i| {
+                let line = &lines[**i];
+                line.left() <= lo + 0.5 && line.right() >= hi - 0.5
+            })
+            .count();
+        if std::env::var_os("PKOS_LAYOUT_DEBUG").is_some() {
+            eprintln!(
+                "[cols] band {lo:.1}..{hi:.1} w={:.1} crossings={crossings}/{}",
+                hi - lo,
+                body.len()
+            );
+        }
+        if crossings * 100 <= body.len() * CROSSING_PERCENT {
+            gutters.push((lo + hi) / 2.0);
+        }
+    }
+
+    // 栏缝切出栏区间，按行的左缘归栏。
+    let mut bounds: Vec<f64> = Vec::with_capacity(gutters.len() + 2);
+    bounds.push(f64::NEG_INFINITY);
+    bounds.extend(gutters);
+    bounds.push(f64::INFINITY);
+
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); bounds.len() - 1];
+    for i in &all {
+        let left = lines[*i].left();
+        let bucket = bounds
+            .windows(2)
+            .position(|w| left >= w[0] && left < w[1])
+            .unwrap_or(0);
+        groups[bucket].push(*i);
+    }
+
+    let mut columns: Vec<Column> = groups
+        .into_iter()
+        .filter(|members| !members.is_empty())
+        .map(|mut members| {
+            // 栏内按垂直顺序排（段落行走就按这个顺序走）。
+            members.sort_by(|a, b| {
+                lines[*a]
+                    .top
+                    .partial_cmp(&lines[*b].top)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let left = members
+                .iter()
+                .map(|i| lines[*i].left())
+                .fold(f64::INFINITY, f64::min);
+            let right = members
+                .iter()
+                .map(|i| lines[*i].right())
+                .fold(f64::NEG_INFINITY, f64::max);
+            Column {
+                left,
+                right,
+                lines: members,
+            }
+        })
+        .collect();
+    columns.sort_by(|a, b| {
+        a.left
+            .partial_cmp(&b.left)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut per_line = vec![usize::MAX; lines.len()];
+    for (col_index, column) in columns.iter().enumerate() {
+        for line_index in &column.lines {
+            per_line[*line_index] = col_index;
+        }
+    }
+    (columns, per_line)
 }
 
 /// 页内坐标（原点左上）的一个字形。
@@ -585,6 +775,88 @@ mod tests {
             "脚注字号 {:.1} 该明显小于正文 {:.1}",
             footnote.font_size,
             body.font_size
+        );
+    }
+
+    /// 双栏样张：两栏，标题归最左一栏，每行都有着落。
+    #[test]
+    fn a_two_column_page_yields_two_columns() {
+        let doc = super::super::open(&fixture("sample-two-column.pdf")).expect("打开样张");
+        let (w, h) = doc.page_size(0).expect("页尺寸");
+        let chars = doc.page_text_chars(0).expect("字符");
+        let layout = page_layout(&chars, w as f64, h as f64);
+
+        assert_eq!(layout.column_count(), 2, "双栏样张该判成两栏");
+        assert!(
+            layout.per_line.iter().all(|c| *c != usize::MAX),
+            "每一行都该有着落"
+        );
+
+        let left = &layout.columns[0];
+        let right = &layout.columns[1];
+        assert!(
+            left.right < right.left,
+            "左栏右缘 {:.1} 必须小于右栏左缘 {:.1}",
+            left.right,
+            right.left
+        );
+        // 栏内行按垂直顺序排列。
+        let tops: Vec<f64> = left.lines.iter().map(|i| layout.lines[*i].top).collect();
+        assert!(
+            tops.windows(2).all(|w| w[0] <= w[1]),
+            "栏内行该按从上到下排序"
+        );
+    }
+
+    /// 单栏页带段首缩进：缩进不能把行拆成两栏。
+    ///
+    /// 这条锁的是"阈值从本页分布推"——旧世界用全书常数（页宽 1%），缩进 12pt
+    /// 在双栏页上就超过阈值了，于是每一行缩进都变成"新的一栏"。
+    #[test]
+    fn an_indent_does_not_create_a_column() {
+        let mut chars = Vec::new();
+        // 三行：第一行缩进 12pt，后两行齐头。
+        for (row, indent) in [(0, 12.0), (1, 0.0), (2, 0.0)] {
+            for (i, ch) in "abcdefghij".chars().enumerate() {
+                chars.push(glyph(
+                    72.0 + indent + i as f64 * 10.0,
+                    100.0 + row as f64 * 12.0,
+                    10.0,
+                    10.0,
+                    ch,
+                    792.0,
+                ));
+            }
+        }
+        let layout = page_layout(&chars, 612.0, 792.0);
+        assert_eq!(layout.lines.len(), 3);
+        assert_eq!(layout.column_count(), 1, "缩进不是分栏");
+    }
+
+    /// 三栏页也能判对（栏间隙远大于缩进的普遍情形）。
+    #[test]
+    fn a_three_column_page_yields_three_columns() {
+        let mut chars = Vec::new();
+        for col in 0..3 {
+            for row in 0..4 {
+                let x0 = 40.0 + col as f64 * 170.0;
+                for (i, ch) in "abcde".chars().enumerate() {
+                    chars.push(glyph(
+                        x0 + i as f64 * 10.0,
+                        100.0 + row as f64 * 12.0,
+                        10.0,
+                        10.0,
+                        ch,
+                        792.0,
+                    ));
+                }
+            }
+        }
+        let layout = page_layout(&chars, 612.0, 792.0);
+        assert_eq!(layout.column_count(), 3);
+        assert!(
+            layout.columns.windows(2).all(|w| w[0].left < w[1].left),
+            "栏该按左缘排序"
         );
     }
 

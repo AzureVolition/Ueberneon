@@ -58,7 +58,9 @@ fn main() {
                 }
             };
             let chars = doc.page_text_chars(page).unwrap_or_default();
-            let lines = ueberneon_pdf::layout::page_lines(&chars, w, h);
+            let layout = ueberneon_pdf::layout::page_layout(&chars, w, h);
+            let lines = &layout.lines;
+            let col_sizes: Vec<usize> = layout.columns.iter().map(|c| c.lines.len()).collect();
 
             let non_space: usize = chars.iter().filter(|c| !c.ch.is_whitespace()).count();
             let mut word_counts: Vec<usize> = lines.iter().map(|l| l.word_count()).collect();
@@ -87,7 +89,7 @@ fn main() {
                 .count();
 
             println!(
-                "  p{}\tchars={}\tlines={}\twords={}\twords/line={}\tfont={:.1}\twidth={:.1}\tsuspicious={}",
+                "  p{}\tchars={}\tlines={}\twords={}\twords/line={}\tfont={:.1}\twidth={:.1}\tcols={}\tcol-lines={:?}\tsuspicious={}",
                 page + 1,
                 non_space,
                 lines.len(),
@@ -95,6 +97,8 @@ fn main() {
                 median_usize(&mut word_counts),
                 median(&mut fonts),
                 median(&mut widths),
+                layout.columns.len(),
+                col_sizes,
                 suspicious,
             );
         }
