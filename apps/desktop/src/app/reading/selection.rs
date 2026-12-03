@@ -51,11 +51,18 @@ impl WorkspaceView {
             return;
         }
 
+        // 三击 = 整段；这一栏没有段落证据时退回"句"（宁可选少，不把公式行
+        // 当段落边界）。两击 = 句。多击之后不跟着鼠标拖动（浏览器同理），
+        // 要扩展就用 Shift。
         if click_count >= 2 {
-            // 句：多击之后不跟着鼠标拖动（浏览器同理），要扩展就用 Shift。
-            let sentence = reader::sentence_span(rendered, hit);
-            self.sel_anchor = Some(sentence.start);
-            self.selection = Some(sentence);
+            let paragraph = if click_count >= 3 {
+                reader::paragraph_span(&self.reader_pages, hit)
+            } else {
+                None
+            };
+            let selection = paragraph.unwrap_or_else(|| reader::sentence_span(rendered, hit));
+            self.sel_anchor = Some(selection.start);
+            self.selection = Some(selection);
             self.sel_dragging = false;
             self.update_selection_text();
             cx.notify();

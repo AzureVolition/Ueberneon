@@ -649,6 +649,12 @@ struct ColumnStats {
     /// 学到的缩进单位。缩进**远超**它的行不算段首——公式、定理正文、图注的
     /// 缩进常常是段首缩进的三四倍（实测数学书里 42pt vs 12pt）。
     indent_unit: f64,
+    /// 缩进这条证据**可不可信**。
+    ///
+    /// 判据：本栏"缩进的行"里，多数（≥60%）的**上一行是以句末标点结尾的**。
+    /// 数学排版页的缩进行多是公式/定理正文，上一行常常是 `= … )` 结尾，
+    /// 于是这条证据不成立——实测 arXiv 一页会因此切出 30+ 段。
+    indent_credible: bool,
 }
 
 impl ColumnStats {
@@ -660,45 +666,26 @@ impl ColumnStats {
             .map(|w| layout.lines[w[1]].top - layout.lines[w[0]].top)
             .filter(|p| *p > 0.0)
             .collect();
-        // 段距：行距也是一维二分类问题——**行距**与**段距**两个量级。
-        // 用同一套 Otsu 判据（`bimodal_threshold`）：
-        //   * 有段距的书 → 两簇分得开，切点就是段界；
-        //   * 只有行距的书（LaTeX 论文、纯缩进排版）→ 单峰，**没有段距证据**。
+        // 段距判定：**行距中位数的 1.6 倍**。
         //
-        // 以前用 `中位行距 + 3×MAD`：行距极整齐时 MAD≈0，阈值只比行距大零点几
-        // 个点，于是排版器的 0.5pt 抖动都被当成段距——实测 arXiv 一页切出 40 段。
-        let em_pitch = {
-            let fonts: Vec<f64> = column
-                .lines
-                .iter()
-                .map(|i| layout.lines[*i].font_size)
-                .filter(|f| *f > 4.0)
-                .collect();
-            if fonts.is_empty() {
-                let heights: Vec<f64> = column
-                    .lines
-                    .iter()
-                    .map(|i| layout.lines[*i].height())
-                    .collect();
-                (median(&heights) * 1.35).max(1.0)
-            } else {
-                median(&fonts)
-            }
+        // 为什么不用一维二分类（Otsu）：段距不是一个独立的簇，它是"行距 + 一点"
+        // 的一簇，而排版里还混着标题/图表造成的更大空档。方差最大的切点会落在
+        // "段距 24 vs 标题空档 44" 之间，真正的段距反而判不出来（实测样张的
+        // pitch_cut 被推到 28–34，Alpha 与 Beta 粘成一段）。
+        //
+        // 1.6 是个**下界**，不是拟合出来的参数：段距的定义就是"明显大于行距"，
+        // 小于 1.6 倍的差别读者看不出来（行距 12 → 段距 24 是 2 倍，很典型）。
+        // 本栏一次都没超过这个下界 → 这一栏没有段距证据（LaTeX 论文、纯缩进书）。
+        let leading = median(&pitches);
+        let pitch_cut = if leading > 0.0 && pitches.iter().any(|p| *p >= leading * 1.6) {
+            leading * 1.6
+        } else {
+            f64::INFINITY
         };
-        // 段距的下界：**本栏行距中位数的 1.15 倍**。段距的定义就是"比行距明显大"，
-        // 比 1.15 更小的差别读者看不出来，只会是排版器的舍入抖动。
-        // 少了这条下界，数学书里"正文行距 11.9 / 上下标行距 2.8"这种天然多峰会
-        // 被 Otsu 切开，一页切出 40 段（实测 Dummit / Hatcher / arXiv 都是）。
-        let pitch_floor = median(&pitches) * 1.15;
-        let pitch_cut = ueberneon_pdf::layout::bimodal_threshold(&pitches, pitch_floor)
-            .unwrap_or(f64::INFINITY);
-        let _ = em_pitch;
 
         // 正文左缘 = 本栏行左缘的**众数**（1pt 分箱），不是最小值。
-        //
-        // 最小值会被一两条外凸的行（列表项目符号、公式编号、悬挂缩进）拉走，
-        // 于是正常正文行全都"看起来缩进了 30pt"，缩进证据从此恒真——实测中文书
-        // 因此被切成 52 段（真实是每页几段）。
+        // 最小值会被一两条外凸的行（列表符号、悬挂缩进）拉走，正常正文行全都
+        // "看起来缩进了 30pt"，缩进证据从此恒真。
         let body_left = {
             let mut bins: std::collections::BTreeMap<i64, usize> =
                 std::collections::BTreeMap::new();
@@ -707,8 +694,10 @@ impl ColumnStats {
                     .entry(layout.lines[*i].left().round() as i64)
                     .or_insert(0) += 1;
             }
-            let mode = bins.iter().max_by_key(|(_, n)| **n).map(|(x, _)| *x as f64);
-            mode.unwrap_or(column.left)
+            bins.iter()
+                .max_by_key(|(_, n)| **n)
+                .map(|(x, _)| *x as f64)
+                .unwrap_or(column.left)
         };
 
         // 填充率：本栏各行"右缘 - 栏左缘"占栏宽的比例。
@@ -770,12 +759,61 @@ impl ColumnStats {
             _ => f64::INFINITY, // 这一栏没有反复出现的缩进 → 这条证据不成立
         };
 
+        // 缩进证据的**事后校验**：先用缩进规则切一遍，再看切出来的段像不像散文。
+        //
+        // 判据：段末以句末标点收尾的比例 ≥ 60%，且单行段不超过 25%。
+        // 数学排版页用缩进规则切出来的是"公式行 + 定理正文"的碎片，这两个数会
+        // 立刻塌下来（实测 arXiv 句末 27%、Dummit 13%、Hatcher 37%），于是这条
+        // 证据被判为不可信——**宁可退化到"选句"，也不把公式行当段落边界**。
+        let indent_credible = {
+            let unit = indent_unit.unwrap_or(f64::INFINITY);
+            let width = (column.right - body_left).max(1.0);
+            let mut segments = 0usize;
+            let mut ends_sentence = 0usize;
+            let mut single_line = 0usize;
+            let mut segment_start = 0usize;
+            let rows = column.lines.len();
+            let breaks_at = |row: usize| -> bool {
+                let Some(next) = column.lines.get(row + 1) else {
+                    return true;
+                };
+                let current = &layout.lines[column.lines[row]];
+                let next_line = &layout.lines[*next];
+                let indent = next_line.left() - body_left;
+                let fill = ((current.right() - body_left) / width).clamp(0.0, 1.0);
+                let hyphenated = current
+                    .last_char()
+                    .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
+                indent > indent_cut
+                    && indent <= unit * 1.6
+                    && fill < last_line_fill_cut
+                    && !hyphenated
+            };
+            for row in 0..rows {
+                if !breaks_at(row) {
+                    continue;
+                }
+                segments += 1;
+                if row + 1 - segment_start <= 1 {
+                    single_line += 1;
+                }
+                if ends_with_sentence_punct(&layout.lines[column.lines[row]]) {
+                    ends_sentence += 1;
+                }
+                segment_start = row + 1;
+            }
+            segments >= 2
+                && ends_sentence * 100 >= segments * 60
+                && single_line * 100 <= segments * 25
+        };
+
         Self {
             pitch_cut,
             last_line_fill_cut,
             indent_cut,
             body_left,
             indent_unit: indent_unit.unwrap_or(f64::INFINITY),
+            indent_credible,
         }
     }
 
@@ -789,6 +827,12 @@ impl ColumnStats {
     ///
     /// 只有缩进的排版（最常见的书）段距等于行距，证据 1 永远不成立，
     /// 全靠证据 2——旧世界没有它，于是"上一段以冒号结尾"就把下一段吞进同一句。
+    /// 本栏有没有任何段落证据。没有就**不该给"选段"**——宁可退化到"选句"，
+    /// 也不要把公式行当成段落边界（那会让三击选出一堆碎片）。
+    fn has_paragraph_evidence(&self) -> bool {
+        self.pitch_cut.is_finite() || self.indent_credible
+    }
+
     fn paragraph_ends_at(
         &self,
         layout: &ueberneon_pdf::layout::Layout,
@@ -816,6 +860,23 @@ impl ColumnStats {
     }
 }
 
+/// 行末是不是句子说完（含闭合引号/括号的情况：`…(proof.)”` 的行末是 `”`）。
+fn ends_with_sentence_punct(line: &ueberneon_pdf::layout::Line) -> bool {
+    let text = line.text();
+    let trimmed = text.trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '”' | '’' | '"' | '\'' | ')' | ']' | '）' | '】' | '」' | '』' | '》' | ' '
+        )
+    });
+    trimmed.chars().last().is_some_and(|c| {
+        matches!(
+            c,
+            '.' | '。' | '!' | '！' | '?' | '？' | ';' | '；' | ':' | '：'
+        )
+    })
+}
+
 fn median(values: &[f64]) -> f64 {
     percentile(values, 0.5).unwrap_or(0.0)
 }
@@ -835,6 +896,93 @@ fn percentile(values: &[f64], q: f64) -> Option<f64> {
     }
     let t = pos - lo as f64;
     Some(sorted[lo] * (1.0 - t) + sorted[hi] * t)
+}
+
+/// 把锚点所在的**整段**选出来；这一栏没有段落证据时返回 `None`。
+///
+/// 跨栏/跨页续段：本栏最后一行就是段尾、而下一栏的第一行**没有缩进**（说明它
+/// 不是新段首）时，接着往下选——最多再看一栏/一页，与旧世界的自我限制一致。
+pub fn paragraph_span(pages: &[RenderedPage], pos: Pos) -> Option<Selection> {
+    let page_index = pages.iter().position(|p| p.index == pos.page)?;
+    let page = &pages[page_index];
+    let column = page.layout.columns.get(pos.col)?;
+    let stats = ColumnStats::of(&page.layout, column);
+    if !stats.has_paragraph_evidence() {
+        return None;
+    }
+
+    let row = pos.row.min(column.lines.len().saturating_sub(1));
+    let mut start_row = row;
+    while start_row > 0 && !stats.paragraph_ends_at(&page.layout, column, start_row - 1) {
+        start_row -= 1;
+    }
+    let mut end_row = row;
+    while end_row + 1 < column.lines.len()
+        && !stats.paragraph_ends_at(&page.layout, column, end_row)
+    {
+        end_row += 1;
+    }
+
+    let start = Pos {
+        page: page.index,
+        col: pos.col,
+        row: start_row,
+        word: 0,
+        ch: 0,
+    };
+    let mut end = Pos {
+        page: page.index,
+        col: pos.col,
+        row: end_row,
+        word: page.layout.lines[column.lines[end_row]].words.len(),
+        ch: 0,
+    };
+
+    // 跨栏/跨页续段：只在段尾正好是本栏最后一行时往前看一栏。
+    if end_row + 1 == column.lines.len()
+        && let Some((next_page, next_col, next_stats)) = next_column(pages, page_index, pos.col)
+        && next_stats.has_paragraph_evidence()
+        && let Some(first_line_index) = next_page.layout.columns[next_col].lines.first()
+    {
+        let first = &next_page.layout.lines[*first_line_index];
+        // 下一栏首行**没有缩进** → 这一段接着走。
+        if first.left() - next_stats.body_left <= next_stats.indent_cut {
+            let next_column = &next_page.layout.columns[next_col];
+            let mut last_row = 0usize;
+            while last_row + 1 < next_column.lines.len()
+                && !next_stats.paragraph_ends_at(&next_page.layout, next_column, last_row)
+            {
+                last_row += 1;
+            }
+            end = Pos {
+                page: next_page.index,
+                col: next_col,
+                row: last_row,
+                word: next_page.layout.lines[next_column.lines[last_row]]
+                    .words
+                    .len(),
+                ch: 0,
+            };
+        }
+    }
+
+    Some(Selection { start, end })
+}
+
+/// 阅读顺序里的下一栏：同页下一栏；没有就下一份已加载页面的第一栏。
+fn next_column<'a>(
+    pages: &'a [RenderedPage],
+    page_index: usize,
+    col: usize,
+) -> Option<(&'a RenderedPage, usize, ColumnStats)> {
+    let page = pages.get(page_index)?;
+    if col + 1 < page.layout.columns.len() {
+        let next = &page.layout.columns[col + 1];
+        return Some((page, col + 1, ColumnStats::of(&page.layout, next)));
+    }
+    let next_page = pages.get(page_index + 1)?;
+    let first = next_page.layout.columns.first()?;
+    Some((next_page, 0, ColumnStats::of(&next_page.layout, first)))
 }
 
 /// 把锚点所在的**一句话**选出来：向前扩到上一个句末之后，向后扩到句末（含）。
@@ -1662,9 +1810,29 @@ mod selection_tests {
         let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
         let page = render_page(&doc, 0, 1.0).expect("渲染");
 
-        // 右栏 "no indent, so it is the same one:" 一行在 y≈205 之上；
-        // 双击它，句子不该扩到 Delta。
-        let hit = hit_test(&page, 350.0, 205.0 - 24.0).expect("命中");
+        // 按文本找那一行，别猜坐标（行距/段距改一次坐标就漂）。
+        let (col, row) = page
+            .layout
+            .columns
+            .iter()
+            .enumerate()
+            .find_map(|(ci, column)| {
+                column.lines.iter().enumerate().find_map(|(row, i)| {
+                    page.layout.lines[*i]
+                        .text()
+                        .contains("no indent, so it is the same one")
+                        .then_some((ci, row))
+                })
+            })
+            .expect("右栏该有那一行");
+        let line_index = page.layout.columns[col].lines[row];
+        let line = &page.layout.lines[line_index];
+        let hit = hit_test(
+            &page,
+            ((line.left() + line.right()) / 2.0) as f32,
+            ((line.top + line.bottom) / 2.0) as f32,
+        )
+        .expect("命中冒号那一行");
         let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
         assert!(
             !text.contains("Delta starts"),
@@ -1757,6 +1925,66 @@ mod selection_tests {
         };
         let text = selected_text(&sel, std::slice::from_ref(&page));
         assert_eq!(text, "Water molecules", "缺空格要补回来，实得 {text:?}");
+    }
+
+    /// 三击 = 整段：从段首到段尾，不带上一段/下一段。
+    ///
+    /// 样张的段距是 24pt（行距 12），段距证据清楚，所以 `paragraph_span` 可用。
+    #[test]
+    fn a_triple_click_selects_the_whole_paragraph() {
+        let path = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-two-column.pdf"
+        ));
+        let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
+        let page = render_page(&doc, 0, 1.0).expect("渲染");
+        let pages = std::slice::from_ref(&page);
+
+        // 左栏第一段（Alpha）第一行在 y≈95。
+        let hit = hit_test(&page, 100.0, 95.0).expect("命中 Alpha 段");
+        let sel = paragraph_span(pages, hit).expect("段距证据该成立");
+        let text = selected_text(&sel, pages);
+        assert!(text.starts_with("Alpha begins"), "该从段首起：{text:?}");
+        assert!(!text.contains("Beta starts"), "不该带上下一段：{text:?}");
+        // 一段多行：矩形至少两条。
+        assert!(selection_rects(&page, &sel).len() >= 2, "整段应该跨多行");
+    }
+
+    /// 没有段落证据的页（这里是造出来的"数学页"：行距抖动、行末无标点、
+    /// 缩进行跟在公式后面）**不给选段**——`paragraph_span` 返回 `None`，
+    /// 调用方退回"选句"，而不是把公式行当段落边界。
+    #[test]
+    fn a_column_without_paragraph_evidence_refuses_to_select_a_paragraph() {
+        let mut chars = Vec::new();
+        // 12 行"公式"：行距在 9 与 13 之间抖动，行末没有标点，缩进零星。
+        for row in 0..12 {
+            let top = 100.0 + row as f64 * if row % 2 == 0 { 9.0 } else { 13.0 };
+            for (i, ch) in "x=1".chars().enumerate() {
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: 40.0 + i as f64 * 8.0,
+                    right: 48.0 + i as f64 * 8.0,
+                    top: 792.0 - top,
+                    bottom: 782.0 - top,
+                    font_size: 10.0,
+                });
+            }
+        }
+        let page = RenderedPage {
+            index: 0,
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+            width: 612.0,
+            height: 792.0,
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, 612.0, 792.0)),
+            scale: 1.0,
+        };
+        let hit = hit_test(&page, 45.0, 105.0).expect("命中");
+        assert!(
+            paragraph_span(std::slice::from_ref(&page), hit).is_none(),
+            "没有段落证据就不该给整段"
+        );
+        // 但句还是能选（退回"选句"由调用方做，这里只确认句走位仍然可用）。
+        assert!(!sentence_span(&page, hit).is_empty());
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
@@ -3031,6 +3259,17 @@ mod paragraph_metrics {
         column: &ueberneon_pdf::layout::Column,
     ) {
         let stats = ColumnStats::of(layout, column);
+        if std::env::var_os("PKOS_PARA_DEBUG").is_some() {
+            eprintln!(
+                "[col] rows={} pitch_cut={:.2} indent_cut={:.1} unit={:.1} credible={} body_left={:.1}",
+                column.lines.len(),
+                stats.pitch_cut,
+                stats.indent_cut,
+                stats.indent_unit,
+                stats.indent_credible,
+                stats.body_left
+            );
+        }
         let rows = column.lines.len();
         if rows == 0 {
             return;

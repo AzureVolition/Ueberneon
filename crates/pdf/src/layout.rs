@@ -1002,6 +1002,8 @@ fn is_connector(c: char) -> bool {
 pub fn bimodal_threshold(values: &[f64], floor: f64) -> Option<f64> {
     /// 两类的均值差到这个倍数才算"两种量级"。
     const CLUSTER_SEPARATION: f64 = 1.5;
+    /// 两类之间还要有空隙：上类最小值 ≥ 下类最大值 × 这个倍数。
+    const CLUSTER_GAP: f64 = 1.25;
 
     let mut sorted: Vec<f64> = values.iter().copied().filter(|g| *g > 0.0).collect();
     if sorted.len() < 2 {
@@ -1009,42 +1011,37 @@ pub fn bimodal_threshold(values: &[f64], floor: f64) -> Option<f64> {
     }
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Otsu：让两类之间的方差最大。
-    let mut best: Option<(f64, f64, f64, f64)> = None; // (variance, lower_mean, upper_mean, upper_min)
-    let mut total = 0.0;
-    for g in &sorted {
-        total += g;
-    }
+    // 取**最小的可行切点**，不是方差最大的那个。
+    //
+    // 排版里"两种量级"通常有多层：字距 12 / 段距 24 / 标题与正文之间 44。
+    // 方差最大的切点会落在 24 与 44 之间，于是真正的段距（24）反而判不出来
+    // （实测双栏样张的 pitch_cut 被推到 28–34，Alpha 与 Beta 粘成一段）。
+    // 从小到大扫，第一个同时满足三条判据的切点才是"最小的那一级分辨"。
+    let total: f64 = sorted.iter().sum();
     let mut lower_sum = 0.0;
+    let mut lower_max = 0.0_f64;
     for split in 1..sorted.len() {
-        lower_sum += sorted[split - 1];
+        let value = sorted[split - 1];
+        lower_sum += value;
+        lower_max = lower_max.max(value);
         let lower_n = split as f64;
         let upper_n = (sorted.len() - split) as f64;
         let lower_mean = lower_sum / lower_n;
         let upper_mean = (total - lower_sum) / upper_n;
-        let variance = lower_n * upper_n * (upper_mean - lower_mean).powi(2);
-        if best.map(|(v, _, _, _)| variance > v).unwrap_or(true) {
-            best = Some((
-                variance,
-                lower_mean,
-                upper_mean,
-                sorted[split], // 上类的最小值
-            ));
-        }
-    }
+        let upper_min = sorted[split];
 
-    let (_, lower_mean, upper_mean, upper_min) = best?;
-    let separated = lower_mean > 0.0 && upper_mean / lower_mean >= CLUSTER_SEPARATION;
-    if !separated || upper_min < floor {
-        return None;
+        if upper_min < floor {
+            continue;
+        }
+        if lower_mean <= 0.0 || upper_mean / lower_mean < CLUSTER_SEPARATION {
+            continue;
+        }
+        if upper_min < lower_max * CLUSTER_GAP {
+            continue;
+        }
+        return Some((lower_max + upper_min) / 2.0);
     }
-    // 切点取"下类最大值"与"上类最小值"的中点。
-    let lower_max = sorted
-        .iter()
-        .copied()
-        .take_while(|g| *g < upper_min)
-        .fold(0.0_f64, f64::max);
-    Some((lower_max + upper_min) / 2.0)
+    None
 }
 
 /// 行内字形的 em 大小：优先用 PDFium 报的字号，报不出来（有些书一律给 1.0）
@@ -1442,33 +1439,27 @@ mod tests {
         assert_eq!(words, vec!["Water", "molecules"], "空格大小的间隙要断词");
     }
 
-    /// 行级阈值没切开时（同一行里还有一个更大的间隙把分界拉高了），
-    /// 复制仍靠 `spaced_text` 按**词内**分布补空格。
+    /// 字距里混着一次词间空隙时，按**这一行自己的分布**断词。
+    ///
+    /// 用"最小的可行切点"（Otsu 从小到大扫）：字距 12 / 段距 24 / 标题空档 44
+    /// 这种多层结构里，方差最大的切点会落在 24 与 44 之间，真正的词/段边界
+    /// 反而判不出来。
     #[test]
-    fn spaced_text_uses_the_words_own_gap_distribution() {
-        // 同一行：`Watermolecules` 内部有一次 2.0 的空隙，后面还有 20 的空隙。
-        // 行级分界被 20 拉高 → 2.0 不切开；词内分布（0.5 vs 2.0）能切开 → 补空格。
-        let mut chars = Vec::new();
-        let mut x = 72.0;
-        for (i, ch) in "Watermolecules".chars().enumerate() {
-            if i == 5 {
-                x += 2.0;
-            }
-            chars.push(glyph(x, 100.0, 5.0, 10.0, ch, 792.0));
-            x += 5.5;
-        }
-        x += 20.0;
-        for ch in "Next".chars() {
-            chars.push(glyph(x, 100.0, 5.0, 10.0, ch, 792.0));
-            x += 5.5;
-        }
-        let lines = page_lines(&chars, 612.0, 792.0);
-        let merged = lines[0]
-            .words
-            .iter()
-            .find(|w| w.text.starts_with("Water"))
-            .expect("有词");
-        assert_eq!(merged.spaced_text(), "Water molecules");
+    fn the_smallest_valid_split_wins() {
+        // 字间 0.5、词间 2.0、另有一处 20 的大空档。
+        let gaps = [0.5, 0.5, 0.5, 2.0, 0.5, 0.5, 20.0];
+        let cut = bimodal_threshold(&gaps, 1.5).expect("双峰");
+        assert!(
+            (cut - 1.25).abs() < 0.01,
+            "该切在 0.5 与 2.0 之间，实得 {cut}"
+        );
+    }
+
+    /// 单峰（中文行、宽字距）返回 `None`：行内不该被切开。
+    #[test]
+    fn a_unimodal_distribution_has_no_split() {
+        assert!(bimodal_threshold(&[0.8, 0.9, 1.0, 1.1, 1.2], 1.0).is_none());
+        assert!(bimodal_threshold(&[0.5], 1.0).is_none());
     }
 
     /// 中文不补空格：字距均匀，中位数就等于字距本身。
