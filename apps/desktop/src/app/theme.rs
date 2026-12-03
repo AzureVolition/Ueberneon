@@ -126,7 +126,10 @@ fn color_theme(dark: bool, base: ThemeColor) -> ThemeColor {
     c.input = hex(p.border);
     c.ring = accent;
     c.caret = accent;
-    c.selection = hex(p.accent_soft);
+    // 选区高亮必须**半透明**：它直接盖在 PDF 位图上，不透明色块会把选中的字整个吃掉。
+    // 旧世界用的是 `rgba(98,177,255,0.38)`（`src/ui/components/style.css:2005`）。
+    // 这里跟品牌色走，取 28%：白底上能看出范围，黑字仍然清楚。
+    c.selection = accent.opacity(0.28);
     c.muted = hex(p.surface_secondary);
     c.muted_foreground = hex(p.text_secondary);
     c.accent = accent;
@@ -294,5 +297,26 @@ mod tests {
         assert_eq!(dark.background, hex(DARK.background));
         assert_eq!(dark.foreground, hex(DARK.text_primary));
         assert_eq!(dark.accent, hex(DARK.accent));
+    }
+
+    /// 选区高亮必须半透明。
+    ///
+    /// 它直接盖在 PDF 位图上（`app/reading/view.rs` 的 `paint_quad`），
+    /// 一旦回到不透明色块，选中的字就被完全盖住——这是用户报过的“挡字”。
+    /// 两个主题都要钉，因为深浅色用的不是同一份调色板。
+    #[test]
+    fn selection_highlight_stays_translucent() {
+        for dark in [false, true] {
+            let base = if dark {
+                (*ThemeColor::dark()).clone()
+            } else {
+                ThemeColor::default()
+            };
+            let alpha = color_theme(dark, base).selection.a;
+            assert!(
+                alpha > 0.1 && alpha < 0.6,
+                "dark={dark}: 选区 alpha={alpha}，半透明才能看清被选中的字"
+            );
+        }
     }
 }
