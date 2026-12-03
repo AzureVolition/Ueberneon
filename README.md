@@ -186,7 +186,8 @@ ueberneon/
 - 辅助强调色：霓虹粉 (`oklch(68% 0.22 330)`)
 - 排版光晕效果 + blueprint 网格线
 
-完整的 design tokens 定义在 [`tokens.css`](./tokens.css) 中。
+完整的 design tokens 定义在 [`apps/desktop/src/app/theme.rs`](./apps/desktop/src/app/theme.rs)
+（全应用唯一的颜色来源）；改色改那里，不要再散落写十六进制值。
 
 ## License
 
