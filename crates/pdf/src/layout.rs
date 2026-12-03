@@ -70,7 +70,8 @@ impl Word {
                 continue;
             }
             total += 1;
-            if matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}') {
+            if matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
+            {
                 cjk += 1;
             }
         }
@@ -90,6 +91,49 @@ impl Word {
             }
         }
         self.chars.len()
+    }
+
+    /// 复制用的文本：**字符之间的大间隙补一个空格**。
+    ///
+    /// 扫描件/OCR 文本层常常没有空格字形（"Watermoleculesin the
+    /// immediatevicinity…"），靠 `text` 直接拼出来就是连字。这里按词内字符盒的
+    /// 间隙判：间隙 > max(0.18 × 行高, 2.2 × 中位字符间隙) 就补一个空格。
+    ///
+    /// 两道门槛缺一不可：
+    /// * 0.18 × 行高挡住"宽字距"的书（间距 0.1em 也不会被切碎）；
+    /// * 2.2 × 中位间隙挡住中文（字距均匀，中位数就等于字距本身）。
+    pub fn spaced_text(&self) -> String {
+        if self.chars.len() < 2 {
+            return self.text.clone();
+        }
+        // **零间隙也要算**：正常排版里相邻字形的间隙常常正好是 0，
+        // 把它们滤掉会让"中位间隙"变成那个唯一的空格间隙本身，阈值跟着放大，
+        // 结果反而补不出空格（实测 "Water molecules" 就是这样缩回去的）。
+        let mut gaps: Vec<f64> = self
+            .chars
+            .windows(2)
+            .map(|w| (w[1].left - w[0].right).max(0.0))
+            .collect();
+        gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median_gap = gaps
+            .get(gaps.len().saturating_sub(1) / 2)
+            .copied()
+            .unwrap_or(0.0);
+        let threshold = (self.height * 0.18).max(median_gap * 2.2);
+
+        let mut out = String::with_capacity(self.text.len() + 8);
+        for (i, cell) in self.chars.iter().enumerate() {
+            if i > 0 {
+                let gap = cell.left - self.chars[i - 1].right;
+                // 标点前面不补空格（`word ,` 很丑），已经有空格也不重复补。
+                let before_punct = is_punct(cell.ch);
+                if gap > threshold && !before_punct && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            out.push(cell.ch);
+        }
+        out
     }
 
     /// 第 `ch` 个字符的左缘与第 `end` 个字符的右缘；越界时退化成整词。
@@ -1133,6 +1177,44 @@ mod tests {
         let lines = page_lines(&chars, 612.0, 792.0);
         let words: Vec<&str> = lines[0].words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(words, vec!["这是一句", "。", "下一句"]);
+    }
+
+    /// OCR 文本层缺空格时靠字符间隙补回来（"Watermoleculesin the …"）。
+    ///
+    /// 扫描件的人工反馈：复制出来词粘在一起。判据是词内字符间隙，
+    /// 两道门槛挡住宽字距与中文（它们的间隙都远小于 0.18 行高）。
+    #[test]
+    fn missing_spaces_are_rebuilt_from_char_gaps() {
+        // "Water" 之后空 2.5pt（相当于一个空格），词内其余间隙 0.5pt。
+        let mut chars = Vec::new();
+        let mut x = 72.0;
+        for (i, ch) in "Watermolecules".chars().enumerate() {
+            if i == 5 {
+                x += 2.5;
+            }
+            chars.push(glyph(x, 100.0, 5.0, 10.0, ch, 792.0));
+            x += 5.5;
+        }
+        let lines = page_lines(&chars, 612.0, 792.0);
+        let word = lines[0].words.iter().find(|w| !w.is_space).expect("有词");
+        assert_eq!(
+            word.spaced_text(),
+            "Water molecules",
+            "大间隙要补空格；没有空格字形也要补"
+        );
+    }
+
+    /// 中文不补空格：字距均匀，中位数就等于字距本身。
+    #[test]
+    fn cjk_never_gets_invented_spaces() {
+        let text = "空间结构与线性映射";
+        let chars: Vec<super::super::TextChar> = text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| glyph(72.0 + i as f64 * 10.0, 100.0, 10.0, 10.0, ch, 792.0))
+            .collect();
+        let lines = page_lines(&chars, 612.0, 792.0);
+        assert_eq!(lines[0].words[0].spaced_text(), text);
     }
 
     /// 空页/坏页参数不能 panic，返回空。

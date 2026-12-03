@@ -1024,6 +1024,12 @@ fn click_count_and_shift_choose_the_selection_grain() {
             view.extend_selection(0, 60.0, 15.0, cx);
             assert_eq!(view.selection_text, "First one.", "多击后不被拖动改掉");
 
+            // 走一遍真实流程：单击 → 抬起 → Shift+点。
+            // `finish_selection`（抬起）以前会把锚点一起清掉，Shift+点没有起点可用。
+            view.begin_selection(0, 12.0, 15.0, false, 1, cx);
+            view.finish_selection(cx);
+            assert!(view.sel_anchor.is_some(), "抬手之后锚点要留着给 Shift");
+
             // Shift+点第二句：从锚点扩展到那里。
             view.begin_selection(0, 90.0, 15.0, true, 1, cx);
             assert_eq!(

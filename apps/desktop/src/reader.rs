@@ -544,6 +544,10 @@ pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
     })
 }
 
+/// 段界判定：本列相邻两行"顶到顶"的行距超过中位数的这个倍数，就算换段。
+/// 与旧世界同一个口径（`src/ui/components/reader_panel.rs:94`）。
+const PARAGRAPH_PITCH_RATIO: f64 = 1.35;
+
 /// 最小可选单位的两端 `[start, end)`。
 ///
 /// * 中文（一行没有空格、整行聚成一个词）：**一个字**。按词选会直接吞掉一整句。
@@ -586,30 +590,69 @@ fn is_sentence_end(word: &ueberneon_pdf::layout::Word) -> bool {
             .any(|c| matches!(c, '。' | '！' | '？' | '；' | '…' | '!' | '?' | ';'))
 }
 
-/// 一段话在**这一页**里的全部词，按阅读顺序排好，附上"是不是句末"。
+/// 一段话在**这一页**里的全部词，按阅读顺序排好，附上"这个词之后断不断"。
 ///
-/// 句的走位只需要这一份展平表：标点已经独立成词，句末就是表里的标记，
-/// 跨行、跨栏都是表里的相邻关系，不用再算几何。
+/// 断的条件有两个，命中任一即断：
+///
+/// * 词本身是句末标点（`。！？；…!?;` 或独立成词的 `.`）；
+/// * **段落断**：这一行与下一行的行距显著大于本列行距中位数
+///   （`PARAGRAPH_PITCH_RATIO`）。没有这一条，一段以冒号/逗号结尾的散文会
+///   和下一段黏成"一句"——实测双栏样张上双击就跨段选到了下一段开头。
 fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(Pos, bool)> = Vec::new();
+
     for (col, column) in page.layout.columns.iter().enumerate() {
+        // 本列的行距中位数（顶到顶）：段距判定用它做基准。
+        let mut pitches: Vec<f64> = column
+            .lines
+            .windows(2)
+            .map(|w| {
+                let a = page.layout.lines[w[0]].top;
+                let b = page.layout.lines[w[1]].top;
+                b - a
+            })
+            .filter(|p| *p > 0.0)
+            .collect();
+        pitches.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median_pitch = pitches
+            .get(pitches.len().saturating_sub(1) / 2)
+            .copied()
+            .unwrap_or(0.0);
+        let paragraph_break_after_row = |row: usize| -> bool {
+            let Some(next) = column.lines.get(row + 1) else {
+                return false;
+            };
+            let Some(current) = column.lines.get(row) else {
+                return false;
+            };
+            let pitch = page.layout.lines[*next].top - page.layout.lines[*current].top;
+            median_pitch > 0.0 && pitch > median_pitch * PARAGRAPH_PITCH_RATIO
+        };
+
         for (row, line_index) in column.lines.iter().enumerate() {
             let Some(line) = page.layout.lines.get(*line_index) else {
                 continue;
             };
-            for (word, w) in line.words.iter().enumerate() {
-                if w.is_space {
-                    continue;
-                }
+            let words: Vec<usize> = line
+                .words
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| !w.is_space)
+                .map(|(i, _)| i)
+                .collect();
+            for (n, word) in words.iter().enumerate() {
+                let last_on_line = n + 1 == words.len();
+                let break_after = is_sentence_end(&line.words[*word])
+                    || (last_on_line && paragraph_break_after_row(row));
                 out.push((
                     Pos {
                         page: page.index,
                         col,
                         row,
-                        word,
+                        word: *word,
                         ch: 0,
                     },
-                    is_sentence_end(w),
+                    break_after,
                 ));
             }
         }
@@ -706,6 +749,10 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                 }
 
                 let mut text = String::new();
+                // 词与词之间也可能缺空格字形（OCR 文本层），靠视觉间隙补：
+                // 间隙 > 0.18 行高且下一个词不是标点，就补一个空格。
+                let gap_space = (line.height() * 0.18) as f64;
+                let mut prev_right: Option<f64> = None;
                 for (word, w) in line.words.iter().enumerate() {
                     let w_start = Pos {
                         page: page.index,
@@ -724,7 +771,8 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                     if !contains_overlap(selection, w_start, w_end) {
                         continue;
                     }
-                    // 部分选中（中文选单字）时报文按字符裁。
+                    // 部分选中（中文选单字）时按字符裁；整词选中时用 `spaced_text`，
+                    // 把 OCR 文本层缺失的空格按字符间隙补回来。
                     let from = if w_start >= selection.start {
                         0
                     } else {
@@ -735,7 +783,19 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                     } else {
                         selection.end.ch
                     };
-                    text.extend(w.text.chars().skip(from).take(to.saturating_sub(from)));
+                    if let Some(prev) = prev_right
+                        && w.left - prev > gap_space
+                        && !w.is_punct
+                        && !text.ends_with(' ')
+                    {
+                        text.push(' ');
+                    }
+                    if from == 0 && to >= w.text.chars().count() {
+                        text.push_str(&w.spaced_text());
+                    } else {
+                        text.extend(w.text.chars().skip(from).take(to.saturating_sub(from)));
+                    }
+                    prev_right = Some(w.right());
                 }
                 let text = text.trim_end();
                 if text.trim().is_empty() {
@@ -1390,6 +1450,120 @@ mod selection_tests {
         let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
         let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
         assert_eq!(text, "First part of a sentence.");
+    }
+
+    /// 双击不许跨段：段距 24pt 与行距 12pt 在样张里交替出现，
+    /// 双击右栏冒号那一行，句子必须停在段落断处。
+    #[test]
+    fn a_double_click_does_not_cross_a_paragraph_gap() {
+        let path = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-two-column.pdf"
+        ));
+        let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
+        let page = render_page(&doc, 0, 1.0).expect("渲染");
+
+        // 右栏中段（y≈205pt）。段距 24 与行距 12 交替，句必须停在段界。
+        let hit = hit_test(&page, 350.0, 205.0).expect("命中右栏某一段");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert!(
+            !text.contains("no indent, so it is the same one"),
+            "不该跨段吞掉上一段，实得 {text:?}"
+        );
+        assert!(
+            !text.contains("This footnote"),
+            "也不该吞到页脚，实得 {text:?}"
+        );
+        // 一页里最多就是一段，不会整栏通吃。
+        assert!(text.len() < 400, "句子太长，跨段了：{text:?}");
+    }
+
+    /// 高亮与文本要**同一段范围**：最左边那条矩形必须从第一个选中词开始。
+    #[test]
+    fn highlight_starts_where_the_selected_text_starts() {
+        let path = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sample-two-column.pdf"
+        ));
+        let doc = ueberneon_pdf::open(&path).expect("打开双栏样张");
+        let page = render_page(&doc, 0, 1.0).expect("渲染");
+
+        let hit = hit_test(&page, 350.0, 205.0).expect("命中 Delta 那一段");
+        let sel = sentence_span(&page, hit);
+        let text = selected_text(&sel, std::slice::from_ref(&page));
+        let first_word = text
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        assert!(!first_word.is_empty());
+
+        // 选区起点那个词的左缘，以及起始行在页面上的 y。
+        let start_line_index = page.layout.columns[sel.start.col].lines[sel.start.row];
+        let start_line = &page.layout.lines[start_line_index];
+        let expected_left = start_line.words[sel.start.word].left as f32;
+        let expected_top = start_line.top as f32;
+
+        // 只看**起始行那一条**矩形：后面每一行都从栏左缘起（首行缩进只有第一行有），
+        // 拿"所有矩形的最小左缘"去比会把它们误当越界。
+        let rects = selection_rects(&page, &sel);
+        let start_rect = rects
+            .iter()
+            .find(|(_, y, _, _)| (y - expected_top).abs() < 0.5)
+            .unwrap_or_else(|| panic!("没有起始行的矩形，rects={rects:?}"));
+        assert!(
+            (start_rect.0 - expected_left).abs() < 1.0,
+            "起始行高亮左缘 {} 与首个词左缘 {expected_left} 不一致（文本从 {first_word:?} 起）",
+            start_rect.0
+        );
+    }
+
+    /// 两个词之间没有空格字形时，复制也要把空格补回来。
+    #[test]
+    fn missing_space_between_tokens_is_rebuilt() {
+        // "Water" 与 "molecules" 之间空 2.5pt（大于 0.18×10pt），但没有空格字形。
+        let mut chars = Vec::new();
+        let mut x = 40.0;
+        for (i, ch) in "Watermolecules".chars().enumerate() {
+            if i == 5 {
+                x += 3.4; // 大于断词阈值，也会被切成两个词
+            }
+            chars.push(ueberneon_pdf::TextChar {
+                ch,
+                left: x,
+                right: x + 5.0,
+                top: 692.0,
+                bottom: 682.0,
+                font_size: 10.0,
+            });
+            x += 5.0;
+        }
+        let page = RenderedPage {
+            index: 0,
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+            width: 612.0,
+            height: 792.0,
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, 612.0, 792.0)),
+            scale: 1.0,
+        };
+        let hit = hit_test(&page, 42.0, 105.0).expect("命中");
+        let words = line_word_count(&page, hit);
+        let text = selected_text(
+            &Selection {
+                start: Pos {
+                    word: 0,
+                    ch: 0,
+                    ..hit
+                },
+                end: Pos {
+                    word: words,
+                    ch: 0,
+                    ..hit
+                },
+            },
+            std::slice::from_ref(&page),
+        );
+        assert_eq!(text, "Water molecules", "缺空格要补回来，实得 {text:?}");
     }
 
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。

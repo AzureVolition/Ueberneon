@@ -99,7 +99,8 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn finish_selection(&mut self, cx: &mut Context<Self>) {
-        self.sel_anchor = None;
+        // **锚点要留着**：它是 Shift+点的起点。以前这里连锚点一起清了，
+        // 于是"单击一个词 → Shift+点另一个词"没有锚点可用，只能重新选一个词。
         self.sel_dragging = false;
         if self.selection_text.is_empty() {
             self.selection = None;
