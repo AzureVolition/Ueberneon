@@ -246,6 +246,15 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 - 样张本身由 `crates/pdf/src/lib.rs` 的 `two_column_fixture_keeps_its_whole_text_layer`
   钉住（关键文本在、整页字符数在 2280..=2340），改样张必须同步改这条。
 
+### 7.4b 不变量（已落地，`crates/pdf/tests/layout_invariants.rs`）
+
+段落边界没有唯一真值，但有一批性质无论版式如何都必须成立。逐页检查：
+字符守恒（每个非空格字形恰好落在一个词里）、同一基线上的词按 x 有序、
+词不越行框、每个有词的行恰好属于一个栏且栏内按从上到下排序、同页两次计算结果一致。
+
+跑法：`PKOS_LAYOUT_CORPUS=<目录>` 加本地语料（默认每份前 40 页）。**第一次跑就抓到一个
+真 bug**（零宽字形被追加到行尾，行内 x 序被打乱），已修。当前 9 份文件 / 21 页全通过。
+
 ### 7.4 跑分指标
 
 - `precision` / `recall` of 段落起点（以人工标注为准）。
@@ -328,6 +337,10 @@ corpus 不存在时该测试 skip（沿用 `apps/desktop/src/reader.rs:871` 的"
       `Pos` 多一维 `ch`；新增 `sel_dragging`（多击之后不被拖动改掉）。
       偏差：原计划 P2.1/P2.2/P2.3 分三个 commit，实际合成一个——三档粒度共用同一套端点逻辑，
       拆开会出现"双击能选句但 Pos 还落不到词中间"的编不过状态。
+- [x] **列缝去写死比例**（`120e226`）：em 基准、小字层/跨栏元素不投票、两侧要有实打实文本、
+      窄栏合并。实测 false split 从 3 处降到 1 处（中文书 p3 待人工确认）。
+- [x] **不变量测试**（`1cb3e1a`）：字符守恒 / 行内有序 / 词不越行 / 栏划分完整 / 幂等，
+      第一次跑就抓到零宽字形排序的真 bug。
 - [ ] `text/` 6 份的段落标注（`{sha256, page, line_prefix, is_para_start}`）
 - [ ] P1.1 起（待用户放行开始 P1）
 - [ ] P1.1 …
