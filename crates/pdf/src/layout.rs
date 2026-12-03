@@ -50,6 +50,8 @@ pub struct Word {
     pub is_punct: bool,
     /// 词内每个字符的横向范围（页内 pt）。空格词为空。
     pub chars: Vec<CharCell>,
+    /// 词的字号中位数（pt）。`spaced_text` 用它当 em 参照。
+    pub font_size: f64,
 }
 
 impl Word {
@@ -106,28 +108,28 @@ impl Word {
         if self.chars.len() < 2 {
             return self.text.clone();
         }
-        // **零间隙也要算**：正常排版里相邻字形的间隙常常正好是 0，
-        // 把它们滤掉会让"中位间隙"变成那个唯一的空格间隙本身，阈值跟着放大，
-        // 结果反而补不出空格（实测 "Water molecules" 就是这样缩回去的）。
-        let mut gaps: Vec<f64> = self
+        // 用这个**词自己的**间隙分布定分界：双峰（说明这串里混进了词间空隙）
+        // 才补空格；单峰（真的是一整个词，或中文）原样返回。
+        let gaps: Vec<f64> = self
             .chars
             .windows(2)
-            .map(|w| (w[1].left - w[0].right).max(0.0))
+            .map(|w| w[1].left - w[0].right)
             .collect();
-        gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let median_gap = gaps
-            .get(gaps.len().saturating_sub(1) / 2)
-            .copied()
-            .unwrap_or(0.0);
-        let threshold = (self.height * 0.18).max(median_gap * 2.2);
+        let em = if self.font_size > 4.0 {
+            self.font_size
+        } else {
+            self.height * 1.35
+        };
+        let Some(threshold) = space_gap_threshold(&gaps, em) else {
+            return self.text.clone();
+        };
 
         let mut out = String::with_capacity(self.text.len() + 8);
         for (i, cell) in self.chars.iter().enumerate() {
             if i > 0 {
                 let gap = cell.left - self.chars[i - 1].right;
                 // 标点前面不补空格（`word ,` 很丑），已经有空格也不重复补。
-                let before_punct = is_punct(cell.ch);
-                if gap > threshold && !before_punct && !out.ends_with(' ') {
+                if gap > threshold && !is_punct(cell.ch) && !out.ends_with(' ') {
                     out.push(' ');
                 }
             }
@@ -575,6 +577,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         top: f64,
         bottom: f64,
         cells: Vec<CharCell>,
+        fonts: Vec<f64>,
     }
     /// 正在累计的空格串。
     struct Spaces {
@@ -585,7 +588,10 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         bottom: f64,
     }
 
-    let threshold = word_gap_threshold(glyphs);
+    // 分界由这一行自己的间隙分布定；单峰（中文行、宽字距）时只在**空格字形**
+    // 处断词，不在行内切。
+    let threshold =
+        space_gap_threshold(&glyph_gaps(glyphs), em_size(glyphs)).unwrap_or(f64::INFINITY);
     // 空格词的宽度上限：对齐/两端对齐产生的空格字形可能非常宽，不封顶会盖住
     // 相邻列的文字。取页宽的 2%（与旧世界 `make_space_word` 同口径）。
     let space_cap = (page_width_pt * 0.02).max(MIN_WIDTH_PT);
@@ -598,6 +604,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         top: f64,
         bottom: f64,
         cells: Vec<CharCell>,
+        fonts: Vec<f64>,
     }
 
     let mut words: Vec<Word> = Vec::new();
@@ -616,6 +623,13 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 is_space: false,
                 is_punct: false,
                 chars: r.cells,
+                font_size: {
+                    let mut f = r.fonts;
+                    f.sort_by(|a: &f64, b: &f64| {
+                        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    f.get(f.len().saturating_sub(1) / 2).copied().unwrap_or(0.0)
+                },
             });
         }
     };
@@ -630,6 +644,13 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 is_space: false,
                 is_punct: true,
                 chars: p.cells,
+                font_size: {
+                    let mut f = p.fonts;
+                    f.sort_by(|a: &f64, b: &f64| {
+                        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    f.get(f.len().saturating_sub(1) / 2).copied().unwrap_or(0.0)
+                },
             });
         }
     };
@@ -644,6 +665,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 is_space: true,
                 is_punct: false,
                 chars: Vec::new(),
+                font_size: 0.0,
             });
         }
     };
@@ -699,6 +721,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                             left: g.left,
                             right,
                         });
+                        p.fonts.push(g.font_size);
                     }
                     None => {
                         punct = Some(Punctuation {
@@ -712,6 +735,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                                 left: g.left,
                                 right,
                             }],
+                            fonts: vec![g.font_size],
                         });
                     }
                 }
@@ -736,6 +760,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                             left: g.left,
                             right,
                         }],
+                        fonts: vec![g.font_size],
                     });
                 } else {
                     r.text.push(g.ch);
@@ -747,6 +772,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                         left: g.left,
                         right,
                     });
+                    r.fonts.push(g.font_size);
                 }
             }
             None => {
@@ -761,6 +787,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                         left: g.left,
                         right,
                     }],
+                    fonts: vec![g.font_size],
                 });
             }
         }
@@ -811,29 +838,104 @@ fn is_connector(c: char) -> bool {
     matches!(c, '.' | ',' | '\'' | '-' | '/' | ':')
 }
 
-/// 按行统计出一个自适应断词阈值：
-/// * 字母间隙中位数 ×3（宽字距的书不把词拆散）；
-/// * 下限为字号中位数 ×0.3（防止小间隙也误拆）；
-/// * 至少 1pt，封顶 12pt（避免整行合成一个词）。
-fn word_gap_threshold(glyphs: &[Glyph]) -> f64 {
-    const BASE_GAP_PT: f64 = 1.0;
-    const GAP_MULT: f64 = 3.0;
-    // 0.22 而不是 0.3：OCR 文本层常常没有空格字形，词间只有 0.25–0.3em 的
-    // 视觉间隙。0.3 会让整行粘成一两个"词"（"Watermoleculesin the …"），
-    // 点一下选一大片。0.22 在 10pt 正文上是 2.2pt，空格（2.5–3pt）能断开，
-    // 而宽字距的书由下面的 `median_gap * 3` 兜住。
-    const HEIGHT_RATIO: f64 = 0.22;
-    const MAX_GAP_PT: f64 = 12.0;
+/// 一行之内"字间"与"词间"两种空隙的分界线；**从这一行自己的间隙分布里推**，
+/// 不用写死的比例（既不是 0.22 行高，也不是全书的常数）。
+///
+/// 做法是经典的一维二分类（Otsu）：在排序后的间隙上试每个切点，取"两类均值
+/// 差距最大"的那个。切点本身来自这一行的数据，比例只用来判断"算不算两种空隙"：
+///
+/// * [`CLUSTER_SEPARATION`]：两类的均值至少要差这么多倍，否则算单峰；
+/// * [`SPACE_MIN_EM`]：上类的下界至少要有一个"薄空格"的量级（1em 的 15%），
+///   否则那是字距/字偶距，不是词间空隙。参照是**字号**而不是字形盒高度：
+///   16pt 标题的字形盒高只有 15pt，用盒高当 em 会把 1.8pt 的字距算成空格
+///   （实测样张标题 "Two-Column" 被拆成了 "Two-Co" + "l" + "u" + …）。
+///
+/// 这两条是**判据**，不是排版常数：真正的位置由 Otsu 从数据里定。实测：
+/// Sheldon 散文（字距 1.0–1.9 / 词距 2.3–3.9，行高 10.4）切在 2.0；
+/// arXiv 双栏（0.33 / 2.5–4.3）切在 1.2；OCR 的 Lehninger（0.9 / 4.0，行高 15.1）
+/// 切在 2.4。同一个 0.22×行高 在 Sheldon 上切得动、在 Lehninger 上切不动，
+/// 所以必须按分布算。
+fn space_gap_threshold(gaps: &[f64], em: f64) -> Option<f64> {
+    /// 两类的均值差到这个倍数才算"两种空隙"。
+    const CLUSTER_SEPARATION: f64 = 1.5;
+    /// 词间空隙至少得有"薄空格"的量级（1em 的 15%）。
+    const SPACE_MIN_EM: f64 = 0.15;
 
-    let mut gaps: Vec<f64> = Vec::new();
-    let mut heights: Vec<f64> = Vec::new();
+    let mut sorted: Vec<f64> = gaps.iter().copied().filter(|g| *g > 0.0).collect();
+    if sorted.len() < 2 {
+        return None;
+    }
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let floor = em.max(1.0) * SPACE_MIN_EM;
+
+    // Otsu：让两类之间的方差最大。
+    let mut best: Option<(f64, f64, f64, f64)> = None; // (variance, lower_mean, upper_mean, upper_min)
+    let mut total = 0.0;
+    for g in &sorted {
+        total += g;
+    }
+    let mut lower_sum = 0.0;
+    for split in 1..sorted.len() {
+        lower_sum += sorted[split - 1];
+        let lower_n = split as f64;
+        let upper_n = (sorted.len() - split) as f64;
+        let lower_mean = lower_sum / lower_n;
+        let upper_mean = (total - lower_sum) / upper_n;
+        let variance = lower_n * upper_n * (upper_mean - lower_mean).powi(2);
+        if best.map(|(v, _, _, _)| variance > v).unwrap_or(true) {
+            best = Some((
+                variance,
+                lower_mean,
+                upper_mean,
+                sorted[split], // 上类的最小值
+            ));
+        }
+    }
+
+    let (_, lower_mean, upper_mean, upper_min) = best?;
+    let separated = lower_mean > 0.0 && upper_mean / lower_mean >= CLUSTER_SEPARATION;
+    if !separated || upper_min < floor {
+        return None;
+    }
+    // 切点取"下类最大值"与"上类最小值"的中点。
+    let lower_max = sorted
+        .iter()
+        .copied()
+        .take_while(|g| *g < upper_min)
+        .fold(0.0_f64, f64::max);
+    Some((lower_max + upper_min) / 2.0)
+}
+
+/// 行内字形的 em 大小：优先用 PDFium 报的字号，报不出来（有些书一律给 1.0）
+/// 时用字形盒高度 ×1.35 近似（字形盒 ≈ 0.74 em）。
+fn em_size(glyphs: &[Glyph]) -> f64 {
+    let mut fonts: Vec<f64> = glyphs
+        .iter()
+        .filter(|g| g.font_size > 4.0)
+        .map(|g| g.font_size)
+        .collect();
+    if !fonts.is_empty() {
+        fonts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        return fonts[(fonts.len() - 1) / 2];
+    }
+    let mut heights: Vec<f64> = glyphs.iter().map(|g| g.height().max(0.0)).collect();
+    if heights.is_empty() {
+        return 0.0;
+    }
+    heights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    heights[(heights.len() - 1) / 2] * 1.35
+}
+
+/// 把一行的字形间隙收出来（跳过空格字形：它本身就是词边界）。
+fn glyph_gaps(glyphs: &[Glyph]) -> Vec<f64> {
+    let mut gaps = Vec::new();
     let mut prev_right: Option<f64> = None;
     for g in glyphs {
         if g.ch == ' ' {
             prev_right = None;
             continue;
         }
-        heights.push(g.height().max(0.0));
         if let Some(prev) = prev_right {
             let gap = g.left - prev;
             if gap > 0.0 {
@@ -842,17 +944,7 @@ fn word_gap_threshold(glyphs: &[Glyph]) -> f64 {
         }
         prev_right = Some(g.effective_right());
     }
-
-    let median = |mut v: Vec<f64>| -> Option<f64> {
-        if v.is_empty() {
-            return None;
-        }
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        Some(v[(v.len() - 1) / 2])
-    };
-    let from_gap = median(gaps).unwrap_or(0.0) * GAP_MULT;
-    let from_height = median(heights).unwrap_or(0.0) * HEIGHT_RATIO;
-    (from_gap.max(from_height).max(BASE_GAP_PT)).min(MAX_GAP_PT)
+    gaps
 }
 
 #[cfg(test)]
@@ -914,15 +1006,19 @@ mod tests {
         assert_eq!(lines[0].words[0].text.chars().count(), 9);
     }
 
-    /// 拉丁文按间隙断词：同一行里间距超过阈值就断。
+    /// 拉丁文按间隙断词：字间 0.5、词间 20，跳变点就是词边界。
     #[test]
     fn a_latin_line_breaks_on_a_wide_gap() {
+        // 真实 PDF 的字形盒互相不接触，字间有 0.3–1pt 的空隙；这里用 0.5。
         let mut chars = Vec::new();
-        // "ab" 紧挨着，然后空 20pt（远大于阈值），再 "cd"。
-        chars.push(glyph(72.0, 100.0, 10.0, 10.0, 'a', 792.0));
-        chars.push(glyph(82.0, 100.0, 10.0, 10.0, 'b', 792.0));
-        chars.push(glyph(112.0, 100.0, 10.0, 10.0, 'c', 792.0));
-        chars.push(glyph(122.0, 100.0, 10.0, 10.0, 'd', 792.0));
+        for (i, ch) in "ab".chars().enumerate() {
+            let x = 72.0 + i as f64 * 10.5;
+            chars.push(glyph(x, 100.0, 10.0, 10.0, ch, 792.0));
+        }
+        for (i, ch) in "cd".chars().enumerate() {
+            let x = 72.0 + 2.0 * 10.5 + 20.0 + i as f64 * 10.5;
+            chars.push(glyph(x, 100.0, 10.0, 10.0, ch, 792.0));
+        }
         let lines = page_lines(&chars, 612.0, 792.0);
         assert_eq!(lines.len(), 1);
         let words: Vec<&str> = lines[0]
@@ -1206,24 +1302,33 @@ mod tests {
         assert_eq!(words, vec!["Water", "molecules"], "空格大小的间隙要断词");
     }
 
-    /// 间隙不够断词时（窄字号 + 窄空格），复制仍靠 `spaced_text` 补空格。
+    /// 行级阈值没切开时（同一行里还有一个更大的间隙把分界拉高了），
+    /// 复制仍靠 `spaced_text` 按**词内**分布补空格。
     #[test]
-    fn a_gap_below_the_split_threshold_still_copies_with_a_space() {
-        // 字号 14、字距 5.5/字宽 5（字间间隙 0.5），缺一个空格 → 那道间隙 2.8pt：
-        // 断词阈值 = max(0.5×3=1.5, 14×0.22=3.08) → 2.8 不够断；
-        // 补空格阈值 = max(14×0.18=2.52, 0.5×2.2=1.1) → 2.8 够补。
+    fn spaced_text_uses_the_words_own_gap_distribution() {
+        // 同一行：`Watermolecules` 内部有一次 2.0 的空隙，后面还有 20 的空隙。
+        // 行级分界被 20 拉高 → 2.0 不切开；词内分布（0.5 vs 2.0）能切开 → 补空格。
         let mut chars = Vec::new();
         let mut x = 72.0;
         for (i, ch) in "Watermolecules".chars().enumerate() {
             if i == 5 {
-                x += 2.3;
+                x += 2.0;
             }
-            chars.push(glyph(x, 100.0, 5.0, 14.0, ch, 792.0));
+            chars.push(glyph(x, 100.0, 5.0, 10.0, ch, 792.0));
+            x += 5.5;
+        }
+        x += 20.0;
+        for ch in "Next".chars() {
+            chars.push(glyph(x, 100.0, 5.0, 10.0, ch, 792.0));
             x += 5.5;
         }
         let lines = page_lines(&chars, 612.0, 792.0);
-        let word = lines[0].words.iter().find(|w| !w.is_space).expect("有词");
-        assert_eq!(word.spaced_text(), "Water molecules");
+        let merged = lines[0]
+            .words
+            .iter()
+            .find(|w| w.text.starts_with("Water"))
+            .expect("有词");
+        assert_eq!(merged.spaced_text(), "Water molecules");
     }
 
     /// 中文不补空格：字距均匀，中位数就等于字距本身。
