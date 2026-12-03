@@ -44,7 +44,7 @@
 - **不改任何行为**：不动 `crates/*` / `apps/*` 的逻辑，只搬路径。
 - **不重命名 `llm` 包**（见决策点 D1）。
 - **不删** `tokens.css` / `design/` / `knowledgegraph.html` / `docs/personal-knowledge-os-ui-prototype.html`
-  ——它们不是编译单元，是设计原型（决策点 D3）。
+  ——D3 已拍：这几个**要删**（老设计产物，新系统不读）。
 - **不动** `~/.ueberneon/data.db` / `books/`（遗留运行期数据，不在仓库里），也不写迁移。
 - **不删** `tests/fixtures/`：新世界的 `crates/pdf`、`crates/material`、`apps/desktop` 都在用它
   （`crates/pdf/src/lib.rs:789`、`crates/material/src/tests.rs:6`、`apps/desktop/tests/phase3_import.rs:14`）。
@@ -173,13 +173,13 @@ git rm -r src build.rs tests/approval_wait.rs
 
 | 类别 | 内容 |
 |---|---|
-| 删除 | `src/`（114 个 `.rs`，45,941 行，去掉两个子 crate 后 45,941）、根 `build.rs`、`tests/approval_wait.rs`、`src/llm/Cargo.lock` |
+| 删除 | `src/`（114 个 `.rs`，45,941 行）、根 `build.rs`、`tests/approval_wait.rs`、`src/llm/Cargo.lock`、`tokens.css`、`design/`（4 个文件）、`knowledgegraph.html`、`docs/personal-knowledge-os-ui-prototype.html` |
 | 移动 | `src/llm` → `crates/llm`；`src/ueberneon-macros` → `crates/macros` |
 | 改 manifest | 根 `Cargo.toml`（变虚拟）、`apps/desktop`、`crates/agent`、`crates/agent-loop`、`crates/macros`、`crates/pdf`（只改 description） |
 | 改注释 | 10 处 `src/...` 引用（见步骤 4） |
 | 改文档 | `AGENTS.md`、`README.md`、`rust-toolchain.toml`、新增 `docs/decisions/0008-*.md`、本文件 |
 | 数据库 | **无 migration**，不动 `~/.ueberneon/knowledge-os/` |
-| 保留不动 | `tests/fixtures/`、`migrations/`、`scripts/`、`tokens.css`、`design/` |
+| 保留不动 | `tests/fixtures/`、`migrations/`、`scripts/` |
 
 ## 6. 验证命令与测试
 
@@ -229,14 +229,16 @@ rg -n 'cargo check -p ueberneon\b|cargo run\b' AGENTS.md README.md        # 期�
 **收尾建议（不在本计划内）**：`target/` 11G + `src/llm/target/` 517M 可以在合并后
 `rm -rf src/llm/target target`，重建一次；git 里这些都被 ignore，不影响仓库体积。
 
-## 8. 决策点（需要用户拍板）
+## 8. 决策点（已拍板，2026-12-03）
 
-| # | 问题 | 我的建议 |
+| # | 问题 | 结论 |
 |---|---|---|
-| D1 | `llm` 包要不要顺手改名 `ueberneon-llm`（跟其它 crate 一个前缀）？代价：22 个文件、175 处 `llm::` 要改 | **不改**。这次的目标是「删掉第二个项目」，改名会把这 175 处噪音混进同一个 PR，评审看不出结构性变化。要改另开一票 |
-| D2 | 归档分支 + tag 要不要 push 到 origin？ | **push**。只在本机的分支等于没有备份；代价是一次性上传 520 个 commit |
-| D3 | `tokens.css` / `design/` / `knowledgegraph.html` / `docs/personal-knowledge-os-ui-prototype.html` 这些老设计产物删不删？ | **保留**。它们不是编译单元，`README.md:189` 还在引用 `tokens.css`；真要删可以后一步做 |
-| D4 | 归档分支名 | `archive/legacy-agent` + tag `legacy-final-2026-12-03` |
+| D1 | `llm` 包要不要顺手改名 `ueberneon-llm`？ | **不改**。这次的目标是「删掉第二个项目」，175 处改名的噪音会把这 175 处混进同一个 PR，评审看不出结构性变化。要改另开一票 |
+| D2 | 归档分支 + tag 要不要 push 到 origin？ | **已 push**：`archive/legacy-agent` 与 `legacy-final-2026-12-03` 都在 origin 上 |
+| D3 | 老设计产物删不删？ | **删**：`tokens.css`、`design/`（4 个文件）、`knowledgegraph.html`、`docs/personal-knowledge-os-ui-prototype.html`。新系统不读它们（`apps/desktop` 的 Night Foundry 调色盘在 `apps/desktop/src/app/theme.rs`，不读 `tokens.css`）；`README.md:175,189` 的引用同步删 |
+| D4 | 归档分支名 | `archive/legacy-agent` + tag `legacy-final-2026-12-03`（已建、已 push） |
 | D5 | 合并方式 | 按 `AGENTS.md`：`--ff-only` 合回 `main`，然后删 worktree 和分支 |
 
-**确认方式**：回一句「D1 不改 / D2 push / D3 保留，开工」这种就行；有异议直接说哪条。
+## 9. 执行记录
+
+（实现过程中逐步回写：实际改动、测试结果、偏差、未做项。）
