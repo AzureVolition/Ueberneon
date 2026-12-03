@@ -308,7 +308,7 @@ scripts/dev-desktop.sh
 - [x] 第 3 步：`feat(desktop): 选区带层，跨层冻结`
 - [x] 第 4 步：`feat(desktop): 拖选跨页——拖动事件挂到页槽上`
 - [x] 第 5 步：`feat(desktop): 双击选句、三击选段跨页`
-- [ ] 第 6 步：capabilities / spec / GLOSSARY 同步
+- [x] 第 6 步：`docs(desktop): capabilities / spec / GLOSSARY 同步`
 
 ## 11. 实现记录（实测与偏差，逐次回填）
 
@@ -449,3 +449,50 @@ prepaint 只提供原点。
   文本接上下一页的 `off here.`，且不吞下一句。
 - `a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page`：第 2 页首行不缩进
   → 三击补齐第 1 页的前半段，`selection.start.page == 0`。
+
+### 第 6 步
+
+- `docs/capabilities.md` 的「跨页选区与复制」：证据列补齐（分层 5 条 + 选区 7 条），
+  **状态从 `可用(偏移)` 退回 `半通`**——行为变了（分层 + 跨页拖动 + 跨页手势），
+  而 `可用` 的门槛是人手留痕，上一轮的留痕验的是旧行为。`可用` 只能由用户验过再填。
+- `docs/product/capabilities-spec.md` 新增 `§2.7 阅读与选区`：三层、选区只在一层、
+  手势在层内跨页（≤1 页）、高亮与复制同源、失败方向偏少选（含两条已知代价）。
+- `GLOSSARY.md` 新增「文字层（Text layer）」，并写明它不是图层、不是 z 序。
+
+## 12. 收尾
+
+### 实际改动
+
+| 位置 | 改了什么 |
+|---|---|
+| `crates/pdf/src/layout.rs` | `Layer`（正文/小字/页眉页脚）、`Layout.layers`、`classify_layers`、`representative_body_font`、`paragraph_gap_cut`、`Layout::layer_of_line` / `rows_in_layer`；`cluster_columns` 改用共用的正文代表字号 |
+| `crates/pdf/tests/layout_invariants.rs` | 新增不变量：`layers` 与 `lines` 对齐、每栏三层行数之和等于栏内行数 |
+| `crates/pdf/examples/layout_dump.rs` | 每页打印 `layers=b/s/f`；`PKOS_LAYOUT_LINES=1` 逐行打印层/字号/行高/左右缘/文本 |
+| `apps/desktop/src/reader.rs` | `Selection.layer`、`layer_of`、`layer_units`、`layer_edge`、`ColumnStats::over`、`breaks_after`、`ends_between`、`sentence_span`（跨页窗口）、`paragraph_span` + 向前/向后续接、`selected_text`/`selection_rects` 按层过滤 |
+| `apps/desktop/src/app/reading/selection.rs` | 锚点记层（`sel_layer`）、拖动与 Shift 跨层冻结、±1 页夹取 |
+| `apps/desktop/src/app/reading/view.rs` | 拖动/抬手挂到页槽（不是页覆盖层、也不是阅读区容器） |
+| `apps/desktop/src/app/reading/geometry.rs` | `page_at`（窗口坐标 → 页 + 页内坐标，空隙取最近页） |
+
+### 测试结果
+
+```
+cargo test -p ueberneon-pdf         # 26 passed
+cargo test -p ueberneon-desktop     # 253 passed, 1 ignored
+cargo check -p ueberneon            # 通过（旧代码不回归）
+PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
+  cargo test -p ueberneon-pdf --test layout_invariants   # 21 页 / 9 份文件全部成立
+```
+
+### 未做 / 后续建议
+
+1. **同字号、贴着正文的书眉抓不到**（实测 `t01` p2/p3）。要抓得靠“相邻页同一垂直位置
+   重复出现”这条证据；那会让一页的层依赖邻居，破坏“开页即定”与随页缓存，本期不做。
+   将来做的话建议：只在**重建某页**时用一次“事后校准”，不改当次点选的依据。
+2. **页顶孤立的单行段落可能被当成页眉**（实测 `t03` p3 的 `(4) Let ...`）。是“少选”方向，
+   且那一行自成一层、双击可选中。要压掉它需要“缩进 + 是否段首”的组合证据，风险是又把
+   同字号书眉放回来。
+3. **拖到视口边缘不自动滚动**（非目标）。跨页上限 1 页，一屏能看见 3 页时才有夹取。
+4. **`reader.rs` 仍约 3500 行**：选区/分层/段落全在里面。按层拆分（`selection/`、`paragraph/`）
+   是下一笔技术债，本期不动。
+5. **数学排版页仍过切**（arXiv / Dummit，上一轮就记着的缺口）：分层不改善段落判据本身；
+   那两条要另开票（行末标点 + 下一行首字符类别）。
