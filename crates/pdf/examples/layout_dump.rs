@@ -6,7 +6,8 @@
 //! cargo run -p ueberneon-pdf --example layout_dump -- ~/Downloads/a.pdf ~/Downloads/b.pdf
 //! ```
 //!
-//! 每页一行汇总：字符数、行数、词数、每行词数的中位数、字号中位数、行宽中位数。
+//! 每页一行汇总：字符数、行数、词数、每行词数的中位数、字号中位数、行宽中位数、
+//! 栏数与每栏行数，以及**三层各有多少行**（正文 / 小字 / 页眉页脚）。
 //!
 //! 三种典型输出，对应基准集分类的三档：
 //!
@@ -61,6 +62,9 @@ fn main() {
             let layout = ueberneon_pdf::layout::page_layout(&chars, w, h);
             let lines = &layout.lines;
             let col_sizes: Vec<usize> = layout.columns.iter().map(|c| c.lines.len()).collect();
+            let layer_count = |layer: ueberneon_pdf::layout::Layer| {
+                layout.layers.iter().filter(|l| **l == layer).count()
+            };
 
             let non_space: usize = chars.iter().filter(|c| !c.ch.is_whitespace()).count();
             let mut word_counts: Vec<usize> = lines.iter().map(|l| l.word_count()).collect();
@@ -89,7 +93,7 @@ fn main() {
                 .count();
 
             println!(
-                "  p{}\tchars={}\tlines={}\twords={}\twords/line={}\tfont={:.1}\twidth={:.1}\tcols={}\tcol-lines={:?}\tsuspicious={}",
+                "  p{}\tchars={}\tlines={}\twords={}\twords/line={}\tfont={:.1}\twidth={:.1}\tcols={}\tcol-lines={:?}\tlayers={}/{}/{}\tsuspicious={}",
                 page + 1,
                 non_space,
                 lines.len(),
@@ -99,8 +103,32 @@ fn main() {
                 median(&mut widths),
                 layout.columns.len(),
                 col_sizes,
+                layer_count(ueberneon_pdf::layout::Layer::Body),
+                layer_count(ueberneon_pdf::layout::Layer::Small),
+                layer_count(ueberneon_pdf::layout::Layer::Furniture),
                 suspicious,
             );
+
+            // `PKOS_LAYOUT_LINES=1`：逐行打层与文本，用来回答“这一行为什么是小字/页眉”。
+            // 版面判定出错时，只有看到行本身才能判断是判据错还是那一页真的长这样。
+            if std::env::var_os("PKOS_LAYOUT_LINES").is_some() {
+                for (i, line) in lines.iter().enumerate() {
+                    let layer = match layout.layer_of_line(i) {
+                        ueberneon_pdf::layout::Layer::Body => 'B',
+                        ueberneon_pdf::layout::Layer::Small => 'S',
+                        ueberneon_pdf::layout::Layer::Furniture => 'F',
+                    };
+                    println!(
+                        "    [{layer}] y={:.1} h={:.1} font={:.1} x={:.1}..{:.1} {:?}",
+                        line.top,
+                        line.height(),
+                        line.font_size,
+                        line.left(),
+                        line.right(),
+                        line.text().chars().take(40).collect::<String>()
+                    );
+                }
+            }
         }
     }
 }

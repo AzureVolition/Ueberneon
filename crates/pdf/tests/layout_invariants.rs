@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ueberneon_pdf::layout::{Layout, page_layout};
+use ueberneon_pdf::layout::{Layer, Layout, page_layout};
 
 fn fixtures() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
@@ -151,6 +151,27 @@ fn violations(page: usize, layout: &Layout, page_chars: usize) -> Vec<String> {
             bad.push(tag(format!(
                 "第 {i} 行被归进 {seen} 个栏（应当恰好 1 个）",
                 seen = seen[i]
+            )));
+        }
+    }
+
+    // ── ⑤ 每行恰好一层：`layers` 与 `lines` 对齐，且 `rows_in_layer` 加起来等于本栏行数 ──
+    if layout.layers.len() != layout.lines.len() {
+        bad.push(tag(format!(
+            "层数 {} 与行数 {} 对不上",
+            layout.layers.len(),
+            layout.lines.len()
+        )));
+    }
+    for (ci, column) in layout.columns.iter().enumerate() {
+        let grouped: usize = [Layer::Body, Layer::Small, Layer::Furniture]
+            .into_iter()
+            .map(|layer| layout.rows_in_layer(ci, layer).len())
+            .sum();
+        if grouped != column.lines.len() {
+            bad.push(tag(format!(
+                "第 {ci} 栏有 {} 行，三层加起来只有 {grouped} 行",
+                column.lines.len()
             )));
         }
     }

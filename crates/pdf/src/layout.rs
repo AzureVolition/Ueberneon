@@ -256,7 +256,26 @@ impl Column {
     }
 }
 
-/// 一页的排版：行、栏，以及"每一行属于哪一栏"。
+/// 一页文本的**文字层**。
+///
+/// 同一页上有三类可选性不同的内容：正文、小字（脚注/图注/角标）、页眉页脚。
+/// 选区永远只在一层里成立——跨层拼出来的文本没有意义（正文中间会插进一句脚注），
+/// 所以层是选区的属性，不是渲染的图层。
+///
+/// 判别在**开页时**算一次（[`page_layout`]），是“这一页的行几何 → 层”的纯函数；
+/// 不做跨页证据（那会让一页的层依赖邻居，破坏缓存与可测性）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layer {
+    /// 正文。也是其它两类的“参照物”。
+    #[default]
+    Body,
+    /// 小字：脚注、图注、角标、公式编号。字号明显小于本页正文。
+    Small,
+    /// 页眉、页脚、页码：在主正文块之外、孤立的那一行。
+    Furniture,
+}
+
+/// 一页的排版：行、栏、“每一行属于哪一栏”，以及“每一行属于哪一层”。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     /// 全部行，按内容顺序（与 [`page_lines`] 一致）。
@@ -265,6 +284,8 @@ pub struct Layout {
     pub columns: Vec<Column>,
     /// `per_line[i]` = `lines[i]` 所属的栏（`columns` 的下标）。
     pub per_line: Vec<usize>,
+    /// `layers[i]` = `lines[i]` 所属的文字层，与 `lines` 一一对齐。
+    pub layers: Vec<Layer>,
 }
 
 impl Layout {
@@ -272,16 +293,40 @@ impl Layout {
     pub fn column_count(&self) -> usize {
         self.columns.len()
     }
+
+    /// 第 `line` 行属于哪一层。越界当成正文（调用方拿到的一定是真实行号）。
+    pub fn layer_of_line(&self, line: usize) -> Layer {
+        self.layers.get(line).copied().unwrap_or_default()
+    }
+
+    /// 第 `col` 栏中属于 `layer` 的行，按从上到下；返回的是 `column.lines` 的下标。
+    ///
+    /// 句子/段落的走位要在“本层的行序列”上做：跨层就意味着选区换了一份文本。
+    pub fn rows_in_layer(&self, col: usize, layer: Layer) -> Vec<usize> {
+        self.columns
+            .get(col)
+            .map(|column| {
+                (0..column.lines.len())
+                    .filter(|row| self.layer_of_line(column.lines[*row]) == layer)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
-/// 字符 → 行 → 栏。阅读器与段落判定都用这一个入口。
+/// 字符 → 行 → 栏 → 层。阅读器、段落判定与选区都用这一个入口。
 pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt: f64) -> Layout {
     let lines = page_lines(chars, page_width_pt, page_height_pt);
-    let (columns, per_line) = cluster_columns(&lines);
+    // 正文代表字号只算一次：栏检测（小字不参与栏缝投票）与分层共用，
+    // 两处各算一份会出现“栏检测认为的大字”与“分层认为的小字”打架。
+    let body_font = representative_body_font(&lines);
+    let (columns, per_line) = cluster_columns(&lines, body_font);
+    let layers = classify_layers(&lines, &columns, body_font);
     Layout {
         lines,
         columns,
         per_line,
+        layers,
     }
 }
 
@@ -303,7 +348,7 @@ pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt
 /// 已知取舍：**跨栏的行按左缘归栏**，所以满宽标题进最左一栏。它本来就在最前，
 /// 阅读顺序不受影响；但那一栏的 `right` 会被标题撑大，所以 `Column::width()`
 /// 不适合当"正文栏宽"用——段落判定要的是 `left` 与行距，不受影响。
-fn cluster_columns(lines: &[Line]) -> (Vec<Column>, Vec<usize>) {
+fn cluster_columns(lines: &[Line], body_font: f64) -> (Vec<Column>, Vec<usize>) {
     // 所有行都要归栏（纯空格行也有几何），但只有**有词的行**参与"栏缝否决"：
     // 一行只有空格，它不该把栏缝投否决票。
     let all: Vec<usize> = (0..lines.len())
@@ -329,27 +374,16 @@ fn cluster_columns(lines: &[Line]) -> (Vec<Column>, Vec<usize>) {
         .fold(f64::NEG_INFINITY, f64::max);
     let text_width = (text_right - text_left).max(1.0);
 
-    // 正文字号的中位数：比它小 10% 以上的行算"小字层"（脚注、图注、公式编号）。
+    // 正文字号由 `page_layout` 算一次传进来（与行分层共用同一份代表字号）。
     // 小字层不参与栏缝判定——它按栏宽排版，常常跨过栏缝（实测样张那条 7pt 脚注
     // 就横跨栏缝，把两栏粘连成一栏）。
-    let fonts: Vec<f64> = body
-        .iter()
-        .map(|i| lines[*i].font_size)
-        .filter(|f| *f > 4.0)
-        .collect();
-    let body_font = if fonts.is_empty() {
-        0.0
-    } else {
-        median_of(&fonts)
-    };
-
     let body_lines: Vec<usize> = body
         .iter()
         .copied()
         .filter(|i| {
             let line = &lines[*i];
             // 小字层：字体明显小于正文。
-            let small = body_font > 0.0 && line.font_size > 0.0 && line.font_size < body_font * 0.9;
+            let small = is_small_by_font(line, body_font);
             // 跨栏元素：覆盖大半个文本区（满宽标题、跨栏图注、整宽表格行）。
             // 它们本来就要跨过栏缝，不能拿来否决栏缝。
             let spanning = line.right() - line.left() > text_width * 0.6;
@@ -546,6 +580,161 @@ fn median_of(values: &[f64]) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     v[(v.len() - 1) / 2]
+}
+
+/// “小字”的字号下界比例（相对本页正文代表字号）。
+///
+/// 这是“明显更小”的下界，不是拟合参数：脚注/图注普遍是正文的 0.6–0.85，
+/// 而全小写正文行的字形盒会偏矮——所以判小字看**字号**，不看字形盒。
+const SMALL_FONT_RATIO: f64 = 0.9;
+
+/// 页眉/页脚允许的字号上界比例（相对正文代表字号）。
+///
+/// 超过它的页边孤立行是**标题**，不是书眉：拖选跨页时章标题本来就应该能选。
+const FURNITURE_FONT_CEILING: f64 = 1.05;
+
+/// 正文字号的可靠下限：低于它的报告值不可信（实测 Hatcher/Amann/Axler 一律报 1.0）。
+const TRUSTWORTHY_FONT_PT: f64 = 4.0;
+
+/// 本页的**正文代表字号**（pt）；`0.0` = 本页没有任何可信字号。
+///
+/// 取“非空格字符数加权的**众数档**”（0.5pt 分箱），不是中位数：
+/// 整页图注/整页脚注的页，中位数会跟着图注走，于是层会整个翻过来
+/// （旧世界 `is_small_line` 用列中位字号，就是这个毛病，
+/// `src/ui/components/reader_panel.rs:825`）。
+///
+/// 同票时取**较大**的字号：正文通常是较大的那个，图注要能被排除。
+fn representative_body_font(lines: &[Line]) -> f64 {
+    let mut bins: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for line in lines {
+        if line.font_size <= TRUSTWORTHY_FONT_PT || line.word_count() == 0 {
+            continue;
+        }
+        let bin = (line.font_size * 2.0).round() as i64;
+        // 权重 = 这一行的非空白字符数：整页图注的页，图注字数压过一两个正文行。
+        *bins.entry(bin).or_insert(0) += line
+            .text()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count()
+            .max(1);
+    }
+    bins.iter()
+        .max_by_key(|(bin, weight)| (**weight, **bin))
+        .map(|(bin, _)| *bin as f64 / 2.0)
+        .unwrap_or(0.0)
+}
+
+/// 这一行是否按字号属于小字层。
+///
+/// 栏检测（小字不参与栏缝投票）与分层共用这一条判据，不然同一页会出现
+/// “栏检测认为它是正文、分层认为它是脚注”。
+fn is_small_by_font(line: &Line, body_font: f64) -> bool {
+    body_font > 0.0 && line.font_size > 0.0 && line.font_size < body_font * SMALL_FONT_RATIO
+}
+
+/// 给一页的每一行定层。`layers[i]` 与 `lines[i]` 一一对应。
+///
+/// 顺序不能变：先认小字，再从剩下的“正文”里认页眉页脚。
+fn classify_layers(lines: &[Line], columns: &[Column], body_font: f64) -> Vec<Layer> {
+    let mut layers = vec![Layer::Body; lines.len()];
+
+    // ① 小字：字号明显小于正文。
+    for (i, line) in lines.iter().enumerate() {
+        if line.word_count() > 0 && is_small_by_font(line, body_font) {
+            layers[i] = Layer::Small;
+        }
+    }
+
+    // ② 字号全体不可信时，退回“本栏行高”判小字（行高噪声比字号大一个档，
+    //    所以只在没有字号可用时才用）。
+    let body_height = if body_font <= TRUSTWORTHY_FONT_PT {
+        let heights: Vec<f64> = columns
+            .iter()
+            .flat_map(|c| c.lines.iter())
+            .map(|i| lines[*i].height())
+            .filter(|h| *h > 0.0)
+            .collect();
+        median_of(&heights)
+    } else {
+        0.0
+    };
+    if body_height > 0.0 {
+        for column in columns {
+            // 证据不足就不判：两行的“中位”就是其中一行，闸值会恒真。
+            if column.lines.len() < 3 {
+                continue;
+            }
+            for &i in &column.lines {
+                let line = &lines[i];
+                if line.word_count() > 0 && line.height() < body_height * SMALL_FONT_RATIO {
+                    layers[i] = Layer::Small;
+                }
+            }
+        }
+    }
+
+    // ③ 页眉/页脚：栏内**最上/最下**那一段，孤立且不比正文大。
+    //
+    // 判据只有两条，全部是页内证据：
+    //   1. 它在栏的两端，且与邻行的间距超过段距下界（正文里不会有这么大的空档）；
+    //   2. 它不比正文大——大字号那是章标题，拖选跨页时标题本来就应该能选。
+    //
+    // 为什么不用"主正文块之外只有一行"：正文块会被插图、标题、代码块切碎，
+    // 一旦碎掉，"块外只有一行"就永远不成立，于是整页的页码都认不出来
+    // （实测中文技术书 p1 的页脚 "32" 就是这么漏掉的）。
+    //
+    // 失败方向：页底恰好是一个孤立单行段落（段距 > 下界、且没有缩进差异）时，
+    // 它会被当成页脚。这是"少选"方向的错，且那一行仍可双击选中（它自成一层的句子）。
+    for column in columns {
+        let body_size = if body_font > TRUSTWORTHY_FONT_PT {
+            body_font
+        } else {
+            body_height
+        };
+        if body_size <= 0.0 {
+            continue;
+        }
+        let rows: Vec<usize> = (0..column.lines.len())
+            .filter(|row| {
+                let line = &lines[column.lines[*row]];
+                layers[column.lines[*row]] == Layer::Body && line.word_count() > 0
+            })
+            .collect();
+        // 两端 + 邻行，至少要四行才谈得上"页边"。
+        if rows.len() < 4 {
+            continue;
+        }
+        let pitches: Vec<f64> = rows
+            .windows(2)
+            .map(|w| lines[column.lines[w[1]]].top - lines[column.lines[w[0]]].top)
+            .filter(|p| *p > 0.0)
+            .collect();
+        let leading = median_of(&pitches);
+        if leading <= 0.0 {
+            continue;
+        }
+        let cut = paragraph_gap_cut(leading);
+        let extremes = [(0usize, 1usize), (rows.len() - 1, rows.len() - 2)];
+        for (edge, neighbour) in extremes {
+            let row = rows[edge];
+            let line = &lines[column.lines[row]];
+            let gap = (lines[column.lines[rows[neighbour]]].top - line.top).abs();
+            if gap <= cut {
+                continue;
+            }
+            let size = if body_font > TRUSTWORTHY_FONT_PT {
+                line.font_size
+            } else {
+                line.height()
+            };
+            if size > 0.0 && size <= body_size * FURNITURE_FONT_CEILING {
+                layers[column.lines[row]] = Layer::Furniture;
+            }
+        }
+    }
+
+    layers
 }
 
 /// 页内坐标（原点左上）的一个字形。
@@ -1125,6 +1314,215 @@ mod tests {
             bottom: page_h - y_top - h,
             font_size: h,
         }
+    }
+
+    /// 造一行字：`size` 是字形盒高、`font` 是 PDFium 报的字号（两者可以不一致——
+    /// Hatcher 这类书字号恒报 1.0，但字形盒是真实的）。
+    fn push_line(
+        chars: &mut Vec<super::super::TextChar>,
+        x: f64,
+        y_top: f64,
+        size: f64,
+        font: f64,
+        text: &str,
+        page_h: f64,
+    ) {
+        let mut cursor = x;
+        for ch in text.chars() {
+            let w = if ch == ' ' { size * 0.3 } else { size * 0.55 };
+            chars.push(super::super::TextChar {
+                ch,
+                left: cursor,
+                right: cursor + w,
+                top: page_h - y_top,
+                bottom: page_h - y_top - size,
+                font_size: font,
+            });
+            // 字间留一点空隙，词间也够断词（分层不看词，但别把整行粘死）。
+            cursor += w + size * 0.12;
+        }
+    }
+
+    /// 一页的层：`(层, 行首几字)`，便于断言。
+    fn layer_rows(layout: &Layout) -> Vec<(Layer, String)> {
+        layout
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                (
+                    layout.layer_of_line(i),
+                    line.text().chars().take(12).collect::<String>(),
+                )
+            })
+            .collect()
+    }
+
+    /// 正文 6 行 + 脚注 2 行：脚注按字号进小字层。
+    #[test]
+    fn a_smaller_line_goes_to_the_small_layer() {
+        let page_h = 300.0;
+        let mut chars = Vec::new();
+        for row in 0..6 {
+            push_line(
+                &mut chars,
+                72.0,
+                40.0 + row as f64 * 12.0,
+                10.0,
+                10.0,
+                "body text here",
+                page_h,
+            );
+        }
+        for row in 0..2 {
+            push_line(
+                &mut chars,
+                72.0,
+                160.0 + row as f64 * 9.5,
+                8.0,
+                8.0,
+                "footnote text",
+                page_h,
+            );
+        }
+        let layout = page_layout(&chars, 612.0, page_h);
+        let rows = layer_rows(&layout);
+        assert_eq!(rows.len(), 8, "八行：{rows:?}");
+        assert!(
+            rows[..6].iter().all(|(layer, _)| *layer == Layer::Body),
+            "正文行都该是正文层：{rows:?}"
+        );
+        assert!(
+            rows[6..].iter().all(|(layer, _)| *layer == Layer::Small),
+            "脚注行该进小字层：{rows:?}"
+        );
+    }
+
+    /// 整页都是图注（字号一样）时，代表字号跟着图注走，而不是把图注写成正文、
+    /// 把真正的正文写成小字（旧世界拿列中位字号做参照，就会翻过来）。
+    #[test]
+    fn a_page_of_captions_keeps_its_body_layer() {
+        let page_h = 300.0;
+        let mut chars = Vec::new();
+        for row in 0..6 {
+            push_line(
+                &mut chars,
+                72.0,
+                40.0 + row as f64 * 11.0,
+                8.0,
+                8.0,
+                "figure caption line",
+                page_h,
+            );
+        }
+        let layout = page_layout(&chars, 612.0, page_h);
+        assert!(
+            layout.layers.iter().all(|l| *l == Layer::Body),
+            "整页同字号就没有小字层：{:?}",
+            layer_rows(&layout)
+        );
+    }
+
+    /// 字号不可信（全部报 1.0，实测 Hatcher/Amann/Axler）时，靠**行高**兜底。
+    ///
+    /// 旧世界这条写的是一串 `if / else if`（`reader_panel.rs:825`），字体恒为 1.0
+    /// 时第一个分支永远成立、`else if` 永远进不去——小字层在该书上恒为空。
+    #[test]
+    fn font_size_reported_as_one_still_finds_the_small_layer() {
+        let page_h = 300.0;
+        let mut chars = Vec::new();
+        for row in 0..6 {
+            push_line(
+                &mut chars,
+                72.0,
+                40.0 + row as f64 * 12.0,
+                10.0,
+                1.0,
+                "body text here",
+                page_h,
+            );
+        }
+        for row in 0..2 {
+            push_line(
+                &mut chars,
+                72.0,
+                160.0 + row as f64 * 9.0,
+                8.5,
+                1.0,
+                "footnote text",
+                page_h,
+            );
+        }
+        let layout = page_layout(&chars, 612.0, page_h);
+        let rows = layer_rows(&layout);
+        assert!(
+            rows[..6].iter().all(|(layer, _)| *layer == Layer::Body),
+            "正文行仍该是正文：{rows:?}"
+        );
+        assert!(
+            rows[6..].iter().all(|(layer, _)| *layer == Layer::Small),
+            "靠行高把脚注认出来：{rows:?}"
+        );
+    }
+
+    /// 页眉与页脚：都是“主正文块之外、孤立的一行”。
+    #[test]
+    fn an_isolated_margin_line_is_furniture() {
+        let page_h = 300.0;
+        let mut chars = Vec::new();
+        push_line(&mut chars, 72.0, 30.0, 9.0, 9.0, "running header", page_h);
+        for row in 0..6 {
+            push_line(
+                &mut chars,
+                72.0,
+                90.0 + row as f64 * 12.0,
+                10.0,
+                10.0,
+                "body text here",
+                page_h,
+            );
+        }
+        push_line(&mut chars, 72.0, 200.0, 9.0, 9.0, "page 42", page_h);
+        let layout = page_layout(&chars, 612.0, page_h);
+        let rows = layer_rows(&layout);
+        assert_eq!(rows[0].0, Layer::Furniture, "书眉进页眉页脚层：{rows:?}");
+        assert_eq!(
+            rows[rows.len() - 1].0,
+            Layer::Furniture,
+            "页码同理：{rows:?}"
+        );
+        assert!(
+            rows[1..rows.len() - 1]
+                .iter()
+                .all(|(layer, _)| *layer == Layer::Body),
+            "正文块不受影响：{rows:?}"
+        );
+    }
+
+    /// 页边孤立行如果**比正文大**，那是章标题，不是书眉——拖选跨页时标题该能选。
+    #[test]
+    fn a_chapter_title_above_the_body_stays_body() {
+        let page_h = 300.0;
+        let mut chars = Vec::new();
+        push_line(&mut chars, 72.0, 20.0, 18.0, 18.0, "Chapter 3", page_h);
+        for row in 0..6 {
+            push_line(
+                &mut chars,
+                72.0,
+                90.0 + row as f64 * 12.0,
+                10.0,
+                10.0,
+                "body text here",
+                page_h,
+            );
+        }
+        let layout = page_layout(&chars, 612.0, page_h);
+        assert_eq!(
+            layout.layers[0],
+            Layer::Body,
+            "大字号页边行留在正文层：{:?}",
+            layer_rows(&layout)
+        );
     }
 
     fn cjk_chars(page_h: f64) -> Vec<super::super::TextChar> {
