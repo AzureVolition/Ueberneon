@@ -1126,6 +1126,38 @@ pub fn sentence_span(page: &RenderedPage, pos: Pos, layer: Layer) -> Selection {
     Selection::new(start, end, layer)
 }
 
+/// 某一页某一层的**第一个/最后一个**可选端点（阅读顺序）。
+///
+/// 用途：跨页上限（±1 页）需要把端点夹到相邻页的对应端。页在该层里没有内容时
+/// 返回 `None`，调用方保持原端点。
+pub fn layer_edge(page: &RenderedPage, layer: Layer, at_end: bool) -> Option<Pos> {
+    let columns: Vec<usize> = (0..page.layout.columns.len())
+        .filter(|col| !page.layout.rows_in_layer(*col, layer).is_empty())
+        .collect();
+    let col = if at_end {
+        *columns.last()?
+    } else {
+        *columns.first()?
+    };
+    let rows = page.layout.rows_in_layer(col, layer);
+    let row = if at_end {
+        *rows.last()?
+    } else {
+        *rows.first()?
+    };
+    let line = page
+        .layout
+        .lines
+        .get(*page.layout.columns[col].lines.get(row)?)?;
+    Some(Pos {
+        page: page.index,
+        col,
+        row,
+        word: if at_end { line.words.len() } else { 0 },
+        ch: 0,
+    })
+}
+
 /// 这一行有多少个词（"整行选中"的终点）。
 pub fn line_word_count(page: &RenderedPage, pos: Pos) -> usize {
     page.layout

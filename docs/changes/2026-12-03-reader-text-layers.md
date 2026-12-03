@@ -306,7 +306,7 @@ scripts/dev-desktop.sh
 - [x] 第 1 步：`refactor(pdf): 段距下界抽成一份实现`
 - [x] 第 2 步：`feat(pdf): 行分层——正文/小字/页眉页脚，开页时算一次`
 - [x] 第 3 步：`feat(desktop): 选区带层，跨层冻结`
-- [ ] 第 4 步：拖选跨页（事件挪到阅读区容器）
+- [x] 第 4 步：`feat(desktop): 拖选跨页——拖动事件挂到页槽上`
 - [ ] 第 5 步：双击选句、三击选段跨页
 - [ ] 第 6 步：capabilities / spec / GLOSSARY 同步
 
@@ -395,3 +395,35 @@ PKOS_LAYOUT_CORPUS=~/.ueberneon/test-corpus/text \
   拖进页脚时选区不动；回到正文层能接着扩展；页脚始终不进文本。
 - `a_shift_click_in_another_layer_keeps_the_selection`：Shift 同一道判据；
   点页脚本身则锚点换到小字层（单击一个词、双击整句）。
+
+### 第 4 步
+
+**事件挂点改了两次，第一次是错的（记录在这里，省得下次再试）**：
+
+- 先挂在**阅读区容器**（`material_view` 里那层 `div().flex_1().relative()`）上——实测一行都
+  收不到。原因：虚拟列表的滚动块是一个**挡点**，`gpui-pre` `window.rs:1169` `hit_test` 是从
+  后往前扫 hitbox、遇到挡点就停，容器在列表内部被挡在后面，`is_hovered` 恒为假。
+  祖先并不天然可 hover。
+- 改成挂在**每一项的槽**（`reader_page_slot` 的外层 div）上：槽高 = 页高 + 页间距，
+  所以页与页之间那 16px 空隙也有事件。这是本次跨页拖选能成立的唯一改动点。
+
+**`page_at` 的页框尺寸不能取 prepaint bounds**：canvas 元素在流式布局里高度是 0，
+实测记下来的是 `200×0`，于是任何点都判成“在空隙里”。现在宽度/高度一律按
+`reader_metrics × zoom` 算（与 `reader_page_slot` 给 item 定的尺寸同源），
+prepaint 只提供原点。
+
+**±1 页夹取**：`extend_selection` 里判 `|candidate.page - anchor.page| > 1`，
+向下拖夹到下一页该层的**末尾**、向上拖夹到上一页该层的**开头**（`reader::layer_edge`）。
+方向一开始写反了（两个分支的 `at_end` 对调），`a_drag_beyond_one_page_stops_at_the_neighbour`
+当场抓住。
+
+**测试**：
+
+- `page_at_maps_the_page_gap_to_the_nearest_page`（4 条 `geometry::page_at_tests`）：
+  页内、空隙上下两个方向、左右留白不夹 x、一页未画时返回 `None`。
+- `dragging_from_one_page_into_the_next_selects_across_pages`（`ui_tests`）：
+  **真的模拟鼠标**（down → move → up，`VisualTestContext::simulate_mouse_*`），
+  断言第 1 页最后一行与第 2 页第一行都在文本里、页脚不在、抬手后 `sel_dragging` 归假。
+  这条锁的是**事件路由**——只测 `page_at` 或只测 `extend_selection` 都证明不了它。
+- `a_drag_beyond_one_page_stops_at_the_neighbour`：三页样张，向下/向上各拖过两页，
+  端点分别停在中间那页的末行/首行。

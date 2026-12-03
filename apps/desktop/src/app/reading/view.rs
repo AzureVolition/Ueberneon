@@ -363,6 +363,33 @@ impl WorkspaceView {
             .flex()
             .justify_center()
             .items_start()
+            // 拖动与抬手挂在**这一项的槽**上，不是页覆盖层上：槽的高度是
+            // “页 + 页间距”，于是页与页之间那 16px 空隙也有事件——挂在页上的话
+            // 指针走到空隙里就收不到事件，跨页拖选会在页边界断一次。
+            //
+            // 也不挂在更外层的阅读区容器上：虚拟列表的滚动块会挡住它后面的 hitbox
+            // （`gpui-pre` `window.rs:1169` `hit_test`），指针在列表内部时容器根本
+            // 不算 hovered —— 实测那里收不到任何 move。
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if !this.sel_dragging || event.pressed_button != Some(gpui::MouseButton::Left) {
+                    return;
+                }
+                // 槽比页高（含页间距）：空隙里取最近的那一页，y 夹进页框。
+                let Some((page, x, y)) = page_at(
+                    &this.page_bounds,
+                    &this.reader_metrics,
+                    this.reader_zoom,
+                    event.position,
+                ) else {
+                    return;
+                };
+                this.extend_selection(page, x, y, cx);
+            }))
+            // 抬手也挂在这里：在页间空隙松手不能留着 `sel_dragging`。
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_selection(cx)),
+            )
             .child(child)
             .into_any_element()
     }
@@ -577,25 +604,6 @@ impl WorkspaceView {
                                         event.click_count,
                                         cx,
                                     );
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(
-                                move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                                    if this.sel_anchor.is_none() || !this.sel_dragging {
-                                        return;
-                                    }
-                                    if event.pressed_button != Some(gpui::MouseButton::Left) {
-                                        return;
-                                    }
-                                    let (x, y) =
-                                        page_local(&this.page_bounds, index, event.position);
-                                    this.extend_selection(index, x, y, cx);
-                                },
-                            ))
-                            .on_mouse_up(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.finish_selection(cx);
                                 }),
                             )
                             // 右键唤出操作栏：没有选区就先选中指针所在的那一行，

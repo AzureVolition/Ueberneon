@@ -129,6 +129,85 @@ pub(in crate::app) fn page_origin(
         .unwrap_or((gpui::px(0.), gpui::px(0.)))
 }
 
+/// 窗口坐标 → (哪一页, 页内像素 x, y)。
+///
+/// 鼠标事件挂在**阅读区容器**上（不是每页各自的覆盖层），于是要自己把窗口坐标
+/// 分派到页：页与页之间有 `READER_PAGE_GAP` 的空隙，空隙不属于任何一页。
+///
+/// 规则：
+/// * 指在某页框内 → 就是那页；
+/// * 在页间空隙 → **最近**的那页，y 夹到页框内（x 不夹：点在页面左右留白之外，
+///   `hit_test` 本来就会返回 `None`，选区停住即可）。
+///
+/// 空隙必须映射到“最近页”，否则“从本页底部拖到下一页”会在空隙里断一次：
+/// 选区不会重置，但也不动，手感像掉帧。
+pub(in crate::app) fn page_at(
+    map: &std::rc::Rc<
+        std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>,
+    >,
+    metrics: &[(f32, f32)],
+    zoom: f32,
+    position: gpui::Point<gpui::Pixels>,
+) -> Option<(u32, f32, f32)> {
+    let map = map.borrow();
+    if map.is_empty() {
+        return None;
+    }
+    // 页框高度**不能**从 prepaint 记下的 bounds 取：那里只有原点是真的
+    // （canvas 元素在流式布局里高度是 0，实测 200×0）。高度与宽度一律按
+    // 版式尺寸 × 缩放算——与 `reader_page_slot` 给 item 定的尺寸同源。
+    let size_of = |page: u32| -> (f32, f32) {
+        metrics
+            .get(page as usize)
+            .map(|(w, h)| (w * zoom, h * zoom))
+            .unwrap_or((0.0, 0.0))
+    };
+    let local = |page: u32, origin: gpui::Point<gpui::Pixels>| {
+        let (w, h) = size_of(page);
+        let y = position
+            .y
+            .clamp(origin.y, origin.y + gpui::px(h))
+            .max(origin.y);
+        (
+            page,
+            f32::from(position.x - origin.x).min(w),
+            f32::from(y - origin.y),
+        )
+    };
+    // ① 指在某页框内：就是那页。
+    if let Some((&page, bounds)) = map.iter().find(|(page, bounds)| {
+        let page = **page;
+        let (w, h) = size_of(page);
+        let x = f32::from(position.x - bounds.origin.x);
+        let y = f32::from(position.y - bounds.origin.y);
+        x >= 0.0 && x <= w && y >= 0.0 && y <= h
+    }) {
+        return Some(local(page, bounds.origin));
+    }
+    // ② 页间空隙：按垂直距离取最近的一页（同距取页码小的，保证确定性）。
+    map.iter()
+        .map(|(&page, bounds)| {
+            let (_, h) = size_of(page);
+            let top = bounds.origin.y;
+            let bottom = top + gpui::px(h);
+            let dy = if position.y < top {
+                top - position.y
+            } else if position.y > bottom {
+                position.y - bottom
+            } else {
+                gpui::px(0.)
+            };
+            (dy, page, bounds)
+        })
+        .min_by(|a, b| {
+            a.0.as_f32()
+                .partial_cmp(&b.0.as_f32())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        })
+        .map(|(_, page, bounds)| local(page, bounds.origin))
+}
+
 /// Window position → page-local pixels.
 pub(in crate::app) fn page_local(
     map: &std::rc::Rc<
@@ -248,5 +327,118 @@ mod tests {
             assert_eq!(back, page);
             assert_eq!(visible_pages(&metrics, offset, 120.0, 1.0).0, page as usize);
         }
+    }
+}
+
+#[cfg(test)]
+mod page_at_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::prelude::v1::test;
+    use std::rc::Rc;
+
+    /// 三页竖排：页 0 在 0..100，页 1 在 116..216，页 2 在 232..332（间隔 16）。
+    fn metrics() -> Vec<(f32, f32)> {
+        vec![(200.0, 100.0); 3]
+    }
+
+    fn map() -> Rc<RefCell<HashMap<u32, gpui::Bounds<gpui::Pixels>>>> {
+        let mut m = HashMap::new();
+        for page in 0..3u32 {
+            let top = page as f32 * 116.0;
+            m.insert(
+                page,
+                gpui::Bounds {
+                    origin: gpui::point(gpui::px(10.), gpui::px(top)),
+                    size: gpui::size(gpui::px(200.), gpui::px(100.)),
+                },
+            );
+        }
+        Rc::new(RefCell::new(m))
+    }
+
+    /// 指在页里：就是那页，页内坐标等于窗口坐标减页原点。
+    #[test]
+    fn a_point_inside_a_page_maps_to_that_page() {
+        let (page, x, y) = page_at(
+            &map(),
+            &metrics(),
+            1.0,
+            gpui::point(gpui::px(30.), gpui::px(150.)),
+        )
+        .unwrap();
+        assert_eq!(page, 1);
+        assert_eq!((x, y), (20.0, 34.0));
+    }
+
+    /// 指针在页间空隙里：按**最近页**报，y 夹到页框内。
+    ///
+    /// 两个方向都要对——向下拖时指针从页 0 的底部进入空隙，应当仍然报页 0、
+    /// y 夹在页底；向上拖时从页 1 顶部进入空隙，应当报页 1、y 夹在页顶。
+    /// 反了的话，跨页拖选会在越过页边界那一瞬跳到另一页的端点。
+    #[test]
+    fn a_point_in_the_gap_maps_to_the_nearest_page() {
+        // 页 0 底 100，页 1 顶 116：y=105 离页 0 近。
+        let (page, _, y) = page_at(
+            &map(),
+            &metrics(),
+            1.0,
+            gpui::point(gpui::px(30.), gpui::px(105.)),
+        )
+        .unwrap();
+        assert_eq!(page, 0);
+        assert_eq!(y, 100.0, "夹到页底");
+
+        // y=112 离页 1 近。
+        let (page, _, y) = page_at(
+            &map(),
+            &metrics(),
+            1.0,
+            gpui::point(gpui::px(30.), gpui::px(112.)),
+        )
+        .unwrap();
+        assert_eq!(page, 1);
+        assert_eq!(y, 0.0, "夹到页顶");
+
+        // 页 1 底 216 / 页 2 顶 232，同理。
+        let (page, _, y) = page_at(
+            &map(),
+            &metrics(),
+            1.0,
+            gpui::point(gpui::px(30.), gpui::px(230.)),
+        )
+        .unwrap();
+        assert_eq!(page, 2);
+        assert_eq!(y, 0.0);
+    }
+
+    /// 左右留白：x 不夹（页内 x 为负），交给 `hit_test` 返回 `None`。
+    #[test]
+    fn a_point_beside_a_page_keeps_x_outside() {
+        let (page, x, _) = page_at(
+            &map(),
+            &metrics(),
+            1.0,
+            gpui::point(gpui::px(1.), gpui::px(150.)),
+        )
+        .unwrap();
+        assert_eq!(page, 1);
+        assert!(x < 0.0, "x 不该被夹进页面：{x}");
+    }
+
+    /// 一页都没画（还没布局）时返回 `None`，调用方直接忽略这次移动。
+    #[test]
+    fn no_painted_page_yields_nothing() {
+        let empty: Rc<RefCell<HashMap<u32, gpui::Bounds<gpui::Pixels>>>> = Rc::default();
+        assert!(
+            page_at(
+                &empty,
+                &metrics(),
+                1.0,
+                gpui::point(gpui::px(30.), gpui::px(30.))
+            )
+            .is_none()
+        );
     }
 }

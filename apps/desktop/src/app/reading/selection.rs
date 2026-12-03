@@ -5,6 +5,11 @@
 
 use super::super::*;
 
+/// `to` 相对 `from` 跨了几页（带符号）。
+fn page_delta(from: u32, to: u32) -> i64 {
+    to as i64 - from as i64
+}
+
 impl WorkspaceView {
     pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
@@ -126,6 +131,26 @@ impl WorkspaceView {
         }
         let (unit_start, unit_end) = reader::unit_span(rendered, hit);
         let candidate = if hit >= anchor { unit_end } else { unit_start };
+        // 跨页最多 1 页（D7）：指针跑到更远的页上时，端点夹到相邻页的对应端，
+        // 而不是悄悄选过两页——停在哪儿要让用户看得见。
+        let candidate = match page_delta(anchor.page, candidate.page) {
+            d if d > 1 => self
+                .reader_pages
+                .iter()
+                .find(|p| p.index == anchor.page + 1)
+                // 向下拖：夹到下一页**末尾**。
+                .and_then(|p| reader::layer_edge(p, layer, true)),
+            d if d < -1 => self
+                .reader_pages
+                .iter()
+                .find(|p| p.index + 1 == anchor.page)
+                // 向上拖：夹到上一页**开头**。
+                .and_then(|p| reader::layer_edge(p, layer, false)),
+            _ => Some(candidate),
+        };
+        let Some(candidate) = candidate else {
+            return;
+        };
         self.selection = Some(Selection::new(anchor, candidate, layer));
         self.update_selection_text();
         cx.notify();

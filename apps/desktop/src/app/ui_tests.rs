@@ -6003,3 +6003,121 @@ fn a_shift_click_in_another_layer_keeps_the_selection() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 真的拖过去：从第 1 页正文拖到第 2 页正文（模拟鼠标按下 → 移动 → 抬起）。
+///
+/// 这条锁的是**事件路由**，不是选区数学：拖动/抬手的监听原来挂在每页自己的覆盖层上，
+/// 页与页之间有 16px 空隙，指针走到那里就没有事件——跨页拖选会在页边界断一次。
+/// 现在挂在阅读区容器上，由 `page_at` 把窗口坐标分派到页。
+/// （只测 `page_at` 或只测 `extend_selection` 都证明不了这一条：真正的 bug 在“谁来收事件”。）
+#[test]
+fn dragging_from_one_page_into_the_next_selects_across_pages() {
+    let (mut cx, handle, dir) = ui("drag-cross-page");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = 1.0;
+            view.reader_metrics = vec![(200.0, 400.0), (200.0, 400.0)];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id);
+            view.reader_pages = vec![
+                layered_reader_page(0, &["alpha one", "beta two"], "page 9"),
+                layered_reader_page(1, &["gamma three", "delta four"], "page 8"),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+            view.selection = None;
+            view.selection_text.clear();
+        })
+        .unwrap();
+    // 第一帧量视口，第二帧才有页面界框。
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let first = visual
+        .debug_bounds("reader-page-0")
+        .expect("第 1 页要有界框");
+    let second = visual
+        .debug_bounds("reader-page-1")
+        .expect("第 2 页要画出来（视口里两页都看得见）");
+
+    // 第 1 页正文第 1 行 → 第 2 页正文第 1 行。
+    let start = gpui::point(
+        first.origin.x + gpui::px(45.),
+        first.origin.y + gpui::px(45.),
+    );
+    let end = gpui::point(
+        second.origin.x + gpui::px(45.),
+        second.origin.y + gpui::px(45.),
+    );
+    visual.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let text = &view.selection_text;
+            assert!(text.contains("alpha"), "第 1 页正文该进来：{text:?}");
+            assert!(
+                text.contains("beta"),
+                "第 1 页最后一行也要在（端点落在下一页，中间不该断）：{text:?}"
+            );
+            assert!(text.contains("gamma"), "第 2 页正文该进来：{text:?}");
+            assert!(!text.contains("page 9"), "页脚不进选区：{text:?}");
+            assert!(!view.sel_dragging, "抬手之后不该还在拖动状态");
+            cx.notify();
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 拖过两页以上：端点夹在相邻页的对应端（跨页最多 1 页，D7）。
+///
+/// 为什么必须夹而不是"随便选到哪算哪"：`reader_pages` 是可见范围切片，
+/// 一屏放下三页时指针能跑到第 3 页上；不夹就会悄悄选出 2 页。
+#[test]
+fn a_drag_beyond_one_page_stops_at_the_neighbour() {
+    let (mut cx, handle, dir) = ui("drag-one-page-cap");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reader_pages = vec![
+                layered_reader_page(0, &["alpha one", "beta two"], "page 9"),
+                layered_reader_page(1, &["gamma three", "delta four"], "page 8"),
+                layered_reader_page(2, &["epsilon five", "zeta six"], "page 7"),
+            ];
+            view.page_index = 1;
+            view.sel_anchor = None;
+            view.sel_layer = None;
+
+            // 向下拖过两页：停在第 2 页（页 1）的最后一个正文行。
+            view.begin_selection(0, 42.0, 45.0, false, 1, cx);
+            view.extend_selection(2, 42.0, 45.0, cx);
+            let down = view.selection_text.clone();
+            assert!(down.contains("delta"), "该接到第 2 页最后一行：{down:?}");
+            assert!(!down.contains("epsilon"), "不该跨到第 3 页：{down:?}");
+            assert!(!down.contains("page 7"), "页脚当然也不进：{down:?}");
+
+            // 向上拖过两页：停在第 2 页（页 1）的第一个正文行。
+            view.begin_selection(2, 42.0, 45.0, false, 1, cx);
+            view.extend_selection(0, 42.0, 45.0, cx);
+            let up = view.selection_text.clone();
+            assert!(up.contains("gamma"), "该从第 2 页第一行起：{up:?}");
+            assert!(!up.contains("alpha"), "不该跨到第 1 页：{up:?}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
