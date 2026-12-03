@@ -667,19 +667,19 @@ impl ColumnStats {
             .map(|w| layout.lines[w[1]].top - layout.lines[w[0]].top)
             .filter(|p| *p > 0.0)
             .collect();
-        // 段距判定：**行距中位数的 1.6 倍**。
+        // 段距判定：**行距中位数的 1.6 倍**（`paragraph_gap_cut`，与行分层共用一份
+        // 实现）。
         //
         // 为什么不用一维二分类（Otsu）：段距不是一个独立的簇，它是"行距 + 一点"
         // 的一簇，而排版里还混着标题/图表造成的更大空档。方差最大的切点会落在
         // "段距 24 vs 标题空档 44" 之间，真正的段距反而判不出来（实测样张的
         // pitch_cut 被推到 28–34，Alpha 与 Beta 粘成一段）。
         //
-        // 1.6 是个**下界**，不是拟合出来的参数：段距的定义就是"明显大于行距"，
-        // 小于 1.6 倍的差别读者看不出来（行距 12 → 段距 24 是 2 倍，很典型）。
         // 本栏一次都没超过这个下界 → 这一栏没有段距证据（LaTeX 论文、纯缩进书）。
         let leading = median(&pitches);
-        let pitch_cut = if leading > 0.0 && pitches.iter().any(|p| *p >= leading * 1.6) {
-            leading * 1.6
+        let cut = ueberneon_pdf::layout::paragraph_gap_cut(leading);
+        let pitch_cut = if leading > 0.0 && pitches.iter().any(|p| *p >= cut) {
+            cut
         } else {
             f64::INFINITY
         };

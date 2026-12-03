@@ -1082,6 +1082,21 @@ fn glyph_gaps(glyphs: &[Glyph]) -> Vec<f64> {
     gaps
 }
 
+/// 段距的下界比例：行距中位数的多少倍以上才算“下一段”。
+///
+/// 这是个**下界**，不是拟合出来的参数：段距的定义就是“明显大于行距”，小于 1.6 倍的
+/// 差别读者看不出来（行距 12 → 段距 24 是 2 倍，很典型）。
+///
+/// 放在这个 crate 里，是因为它有两个使用者：桌面端的段落判据
+/// （`apps/desktop/src/reader.rs::ColumnStats`）与行分层（页眉页脚要判“主正文块”）。
+/// 同一判据写两份，基准迟早走散（`ea88b2f`）。
+pub const PARAGRAPH_GAP_RATIO: f64 = 1.6;
+
+/// 行距中位数为 `median_pitch` 的一栏，段落之间的距离下界（页内 pt）。
+pub fn paragraph_gap_cut(median_pitch: f64) -> f64 {
+    median_pitch * PARAGRAPH_GAP_RATIO
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1482,5 +1497,18 @@ mod tests {
             .expect("字符");
         assert!(page_lines(&chars, 0.0, 0.0).is_empty());
         assert!(page_lines(&[], 612.0, 792.0).is_empty());
+    }
+
+    /// 段距下界是**判据**，钉死它：改动要同步文中注与两处使用者
+    /// （段落判定 `ColumnStats`、行分层的主正文块）。
+    #[test]
+    fn the_paragraph_gap_ratio_is_a_pinned_judgement() {
+        assert_eq!(PARAGRAPH_GAP_RATIO, 1.6, "段距下界不是拟合参数，改要改文档");
+        // 下界必须高于行距本身，否则每一行都成段。
+        assert!(paragraph_gap_cut(12.0) > 12.0);
+        assert_eq!(paragraph_gap_cut(12.5), 20.0);
+        // 行距量不到（0）时切点是 0，调用方必须自己挡这个值——
+        // 两个使用者都要求 `leading > 0.0`。
+        assert_eq!(paragraph_gap_cut(0.0), 0.0);
     }
 }
