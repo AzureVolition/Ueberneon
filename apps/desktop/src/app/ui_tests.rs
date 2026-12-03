@@ -942,14 +942,95 @@ fn clicking_blank_page_area_clears_the_selection() {
             view.page_index = 1;
 
             // 先点在文字上：有选区。
-            view.begin_selection(0, 20.0, 15.0, cx);
+            view.begin_selection(0, 20.0, 15.0, false, 1, cx);
             assert!(view.selection.is_some(), "先要有选区");
             assert_eq!(view.selection_text, "hello");
 
             // 再点文字下方很远的地方（y=250）：命中不到 → 清掉。
-            view.begin_selection(0, 20.0, 250.0, cx);
+            view.begin_selection(0, 20.0, 250.0, false, 1, cx);
             assert!(view.selection.is_none(), "点空白要清选区");
             assert!(view.selection_text.is_empty(), "文字也要清");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 手势阶梯（视图层）：单击选一个单位、双击选一句、Shift+点从锚点扩展。
+///
+/// 这条锁的是"谁决定粒度"：粒度在 `reader::unit_span` / `reader::sentence_span`，
+/// 视图只把 `click_count` 与 `modifiers.shift` 传下去。把这三条串起来，
+/// 免得以后改手势时把某一路忘了。
+#[test]
+fn click_count_and_shift_choose_the_selection_grain() {
+    let (mut cx, handle, dir) = ui("gesture-grain");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.chrome = ViewChrome::Reader;
+            view.current_material = Some(0);
+            view.page_task = None;
+            view.page_loading = false;
+            view.reader_loading_range = None;
+            view.reader_zoom = 1.0;
+            view.reader_metrics = vec![(612.0, 792.0)];
+            view.reader_metrics_material = Some(id.clone());
+            view.reader_pages_material = Some(id);
+
+            // "First one. Second two." 一行，行高 10pt。
+            let text = "First one. Second two.";
+            let mut chars = Vec::new();
+            let mut x = 10.0;
+            for ch in text.chars() {
+                let w = if ch == ' ' { 4.0 } else { 6.0 };
+                chars.push(ueberneon_pdf::TextChar {
+                    ch,
+                    left: x,
+                    right: x + w,
+                    top: 290.0,
+                    bottom: 280.0,
+                    font_size: 10.0,
+                });
+                x += w;
+            }
+            view.reader_pages = vec![crate::reader::RenderedPage {
+                index: 0,
+                image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+                scale: 1.0,
+                width: 612.0,
+                height: 300.0,
+                layout: std::sync::Arc::new(ueberneon_pdf::layout::page_layout(
+                    &chars, 612.0, 300.0,
+                )),
+            }];
+            view.page_index = 1;
+
+            // 单击：一个词。
+            view.begin_selection(0, 12.0, 15.0, false, 1, cx);
+            assert_eq!(view.selection_text, "First", "单击选一个词");
+
+            // 双击：整句（句末点跟着，第二句不进来）。
+            view.begin_selection(0, 12.0, 15.0, false, 2, cx);
+            assert_eq!(view.selection_text, "First one.", "双击选一句");
+            assert!(view.sel_anchor.is_some(), "双击后要留锚点给 Shift 扩展");
+
+            // 双击之后拖鼠标不该改选区（浏览器同理）。
+            view.extend_selection(0, 60.0, 15.0, cx);
+            assert_eq!(view.selection_text, "First one.", "多击后不被拖动改掉");
+
+            // Shift+点第二句：从锚点扩展到那里。
+            view.begin_selection(0, 90.0, 15.0, true, 1, cx);
+            assert_eq!(
+                view.selection_text, "First one. Second",
+                "Shift+点从锚点扩展，实得 {:?}",
+                view.selection_text
+            );
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);

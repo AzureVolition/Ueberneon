@@ -24,6 +24,14 @@
 /// 零宽字符的最小宽度：给它们一个可点中的面积。
 const MIN_WIDTH_PT: f64 = 0.3;
 
+/// 词里一个字符的横向范围（页内 pt）。中文"选一个字"要靠它。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharCell {
+    pub ch: char,
+    pub left: f64,
+    pub right: f64,
+}
+
 /// 行内的一个词（页内 pt，原点左上）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
@@ -40,12 +48,71 @@ pub struct Word {
     /// 而整段选择时标点仍在阅读顺序里，不会丢。命中测试优先跳过标点词
     /// （点在 `(` 上会吸附到旁边的词），见 `apps/desktop/src/reader.rs::hit_test`。
     pub is_punct: bool,
+    /// 词内每个字符的横向范围（页内 pt）。空格词为空。
+    pub chars: Vec<CharCell>,
 }
 
 impl Word {
     /// 可以被"点选"的词：既不是空格，也不是纯标点。
     pub fn is_word(&self) -> bool {
         !self.is_space && !self.is_punct
+    }
+
+    /// 这一串是否以中日韩字符为主。
+    ///
+    /// 决定"最小可选单位"：拉丁文按词，中文按字。中文没有空格字形，
+    /// 一整行会聚成一个词，按词选就会出现"点一下选一句"。
+    pub fn is_cjk_run(&self) -> bool {
+        let mut cjk = 0usize;
+        let mut total = 0usize;
+        for c in self.text.chars() {
+            if c.is_whitespace() {
+                continue;
+            }
+            total += 1;
+            if matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}') {
+                cjk += 1;
+            }
+        }
+        total > 0 && cjk * 2 >= total
+    }
+
+    /// 点在 `x` 上落在第几个字符（就近，返回 0..=chars.len()）。
+    pub fn char_at(&self, x: f64) -> usize {
+        if self.chars.is_empty() {
+            return 0;
+        }
+        for (i, cell) in self.chars.iter().enumerate() {
+            if x < cell.right {
+                // 落在字形左半边 → 这个字；右半边 → 下一个字，拖选更跟手。
+                let mid = (cell.left + cell.right) / 2.0;
+                return if x < mid { i } else { i + 1 };
+            }
+        }
+        self.chars.len()
+    }
+
+    /// 第 `ch` 个字符的左缘与第 `end` 个字符的右缘；越界时退化成整词。
+    pub fn span_x(&self, from: usize, to: usize) -> (f64, f64) {
+        if self.chars.is_empty() {
+            return (self.left, self.right());
+        }
+        let lo = from.min(self.chars.len());
+        let hi = to.min(self.chars.len()).max(lo);
+        let left = self
+            .chars
+            .get(lo)
+            .map(|c| c.left)
+            .unwrap_or_else(|| self.right());
+        let right = if hi == 0 {
+            self.chars.first().map(|c| c.left).unwrap_or(self.left)
+        } else {
+            self.chars
+                .get(hi - 1)
+                .map(|c| c.right)
+                .unwrap_or_else(|| self.right())
+        };
+        (left, right)
     }
 }
 
@@ -463,6 +530,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         right: f64,
         top: f64,
         bottom: f64,
+        cells: Vec<CharCell>,
     }
     /// 正在累计的空格串。
     struct Spaces {
@@ -485,6 +553,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
         right: f64,
         top: f64,
         bottom: f64,
+        cells: Vec<CharCell>,
     }
 
     let mut words: Vec<Word> = Vec::new();
@@ -502,6 +571,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 height: (r.bottom - r.top).max(0.01),
                 is_space: false,
                 is_punct: false,
+                chars: r.cells,
             });
         }
     };
@@ -515,6 +585,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 height: (p.bottom - p.top).max(0.01),
                 is_space: false,
                 is_punct: true,
+                chars: p.cells,
             });
         }
     };
@@ -528,6 +599,7 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                 height: (s.bottom - s.top).max(0.01),
                 is_space: true,
                 is_punct: false,
+                chars: Vec::new(),
             });
         }
     };
@@ -578,6 +650,11 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                         p.right = p.right.max(right);
                         p.top = p.top.min(g.top);
                         p.bottom = p.bottom.max(g.bottom);
+                        p.cells.push(CharCell {
+                            ch: g.ch,
+                            left: g.left,
+                            right,
+                        });
                     }
                     None => {
                         punct = Some(Punctuation {
@@ -586,6 +663,11 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                             right,
                             top: g.top,
                             bottom: g.bottom,
+                            cells: vec![CharCell {
+                                ch: g.ch,
+                                left: g.left,
+                                right,
+                            }],
                         });
                     }
                 }
@@ -605,12 +687,22 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                         right,
                         top: g.top,
                         bottom: g.bottom,
+                        cells: vec![CharCell {
+                            ch: g.ch,
+                            left: g.left,
+                            right,
+                        }],
                     });
                 } else {
                     r.text.push(g.ch);
                     r.right = r.right.max(right);
                     r.top = r.top.min(g.top);
                     r.bottom = r.bottom.max(g.bottom);
+                    r.cells.push(CharCell {
+                        ch: g.ch,
+                        left: g.left,
+                        right,
+                    });
                 }
             }
             None => {
@@ -620,6 +712,11 @@ fn group_words(glyphs: &[Glyph], page_width_pt: f64) -> Vec<Word> {
                     right,
                     top: g.top,
                     bottom: g.bottom,
+                    cells: vec![CharCell {
+                        ch: g.ch,
+                        left: g.left,
+                        right,
+                    }],
                 });
             }
         }

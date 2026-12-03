@@ -1030,6 +1030,9 @@ pub struct WorkspaceView {
     selection_menu_opened_at: Option<std::time::Instant>,
     /// Drag anchor, set on mouse-down.
     sel_anchor: Option<Pos>,
+    /// 鼠标移动要不要扩展选区。多击（选句）之后不放扩展——与浏览器一致，
+    /// 要扩展就 Shift+点。拖动与 Shift 都会把它置真。
+    sel_dragging: bool,
     /// Layout bounds of each loaded page, captured during prepaint so mouse
     /// handlers can convert window coordinates into page-local ones.
     page_bounds:
@@ -1457,6 +1460,7 @@ impl WorkspaceView {
             selection_menu_scroll: 0.0,
             selection_menu_opened_at: None,
             sel_anchor: None,
+            sel_dragging: false,
             page_bounds: Default::default(),
             selection_text: String::new(),
             formula_latex: None,

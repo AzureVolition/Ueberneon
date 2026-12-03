@@ -32,6 +32,9 @@ pub struct Pos {
     pub row: usize,
     /// 该行 `words` 里的下标；可以等于 `words.len()`，表示"选到这一行末尾"。
     pub word: usize,
+    /// 词内第几个**字符**。中文的最小可选单位是字，所以端点要能落在词中间；
+    /// 拉丁文永远取 0 或 `chars.len()`（整词）。
+    pub ch: usize,
 }
 
 /// 选区：`start` 含、`end` 不含（以词为单位）。
@@ -530,27 +533,116 @@ pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
         best
     };
     let (_, word) = nearest(true).or_else(|| nearest(false))?;
+    let ch = line.words[word].char_at(x);
 
     Some(Pos {
         page: page.index,
         col,
         row,
         word,
+        ch,
     })
 }
 
-/// 一个词的两个端点 `[start, end)`。
-pub fn word_span(pos: Pos) -> (Pos, Pos) {
-    (
-        Pos {
-            word: pos.word,
-            ..pos
-        },
-        Pos {
-            word: pos.word + 1,
-            ..pos
-        },
-    )
+/// 最小可选单位的两端 `[start, end)`。
+///
+/// * 中文（一行没有空格、整行聚成一个词）：**一个字**。按词选会直接吞掉一整句。
+/// * 拉丁文：**一个词**（不让拖选把词切一半）。
+pub fn unit_span(page: &RenderedPage, pos: Pos) -> (Pos, Pos) {
+    let word = page
+        .layout
+        .columns
+        .get(pos.col)
+        .and_then(|c| c.lines.get(pos.row))
+        .and_then(|i| page.layout.lines.get(*i))
+        .and_then(|line| line.words.get(pos.word));
+    match word {
+        Some(w) if w.is_cjk_run() => {
+            let ch = pos.ch.min(w.chars.len().saturating_sub(1));
+            (Pos { ch, ..pos }, Pos { ch: ch + 1, ..pos })
+        }
+        Some(_) => (
+            Pos { ch: 0, ..pos },
+            Pos {
+                word: pos.word + 1,
+                ch: 0,
+                ..pos
+            },
+        ),
+        None => (pos, pos),
+    }
+}
+
+/// 句末标点。`.` 单独成词才算句末——`3.14` / `e.g.` 的句点被"连接符规则"
+/// 留在词里，不会走到这里。
+fn is_sentence_end(word: &ueberneon_pdf::layout::Word) -> bool {
+    if !word.is_punct {
+        return false;
+    }
+    word.text == "."
+        || word
+            .text
+            .chars()
+            .any(|c| matches!(c, '。' | '！' | '？' | '；' | '…' | '!' | '?' | ';'))
+}
+
+/// 一段话在**这一页**里的全部词，按阅读顺序排好，附上"是不是句末"。
+///
+/// 句的走位只需要这一份展平表：标点已经独立成词，句末就是表里的标记，
+/// 跨行、跨栏都是表里的相邻关系，不用再算几何。
+fn page_units(page: &RenderedPage) -> Vec<(Pos, bool)> {
+    let mut out = Vec::new();
+    for (col, column) in page.layout.columns.iter().enumerate() {
+        for (row, line_index) in column.lines.iter().enumerate() {
+            let Some(line) = page.layout.lines.get(*line_index) else {
+                continue;
+            };
+            for (word, w) in line.words.iter().enumerate() {
+                if w.is_space {
+                    continue;
+                }
+                out.push((
+                    Pos {
+                        page: page.index,
+                        col,
+                        row,
+                        word,
+                        ch: 0,
+                    },
+                    is_sentence_end(w),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 把锚点所在的**一句话**选出来：向前扩到上一个句末之后，向后扩到句末（含）。
+///
+/// 只在本页内走（跨页的句子留给 P3 与段落判定一起做）。
+pub fn sentence_span(page: &RenderedPage, pos: Pos) -> Selection {
+    let units = page_units(page);
+    let Some(anchor) = units.iter().position(|(p, _)| *p == Pos { ch: 0, ..pos }) else {
+        let (start, end) = unit_span(page, pos);
+        return Selection::new(start, end);
+    };
+
+    let mut lo = anchor;
+    while lo > 0 && !units[lo - 1].1 {
+        lo -= 1;
+    }
+    let mut hi = anchor;
+    while hi + 1 < units.len() && !units[hi].1 {
+        hi += 1;
+    }
+    // 句末那个标点也算进这一句。
+    let start = units[lo].0;
+    let end = Pos {
+        word: units[hi].0.word + 1,
+        ch: 0,
+        ..units[hi].0
+    };
+    Selection::new(start, end)
 }
 
 /// 这一行有多少个词（"整行选中"的终点）。
@@ -564,8 +656,13 @@ pub fn line_word_count(page: &RenderedPage, pos: Pos) -> usize {
         .unwrap_or(0)
 }
 
-/// 选区端点是否落在一段 `[start, end)` 里。
+/// 段 `[start, end)` 是否整段落在选区内。
 fn contains(selection: &Selection, start: Pos, end: Pos) -> bool {
+    end > selection.start && start < selection.end
+}
+
+/// 段 `[start, end)` 与选区有没有交集（中文单字时一个词只被选中一部分）。
+fn contains_overlap(selection: &Selection, start: Pos, end: Pos) -> bool {
     end > selection.start && start < selection.end
 }
 
@@ -595,12 +692,14 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                     col,
                     row,
                     word: 0,
+                    ch: 0,
                 };
                 let line_end = Pos {
                     page: page.index,
                     col,
                     row,
                     word: line.words.len(),
+                    ch: 0,
                 };
                 if !contains(selection, line_start, line_end) {
                     continue;
@@ -613,16 +712,30 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                         col,
                         row,
                         word,
+                        ch: 0,
                     };
                     let w_end = Pos {
                         page: page.index,
                         col,
                         row,
                         word: word + 1,
+                        ch: 0,
                     };
-                    if contains(selection, w_start, w_end) {
-                        text.push_str(&w.text);
+                    if !contains_overlap(selection, w_start, w_end) {
+                        continue;
                     }
+                    // 部分选中（中文选单字）时报文按字符裁。
+                    let from = if w_start >= selection.start {
+                        0
+                    } else {
+                        selection.start.ch
+                    };
+                    let to = if w_end <= selection.end {
+                        w.text.chars().count()
+                    } else {
+                        selection.end.ch
+                    };
+                    text.extend(w.text.chars().skip(from).take(to.saturating_sub(from)));
                 }
                 let text = text.trim_end();
                 if text.trim().is_empty() {
@@ -799,18 +912,21 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
                 col,
                 row,
                 word: 0,
+                ch: 0,
             };
             let line_end = Pos {
                 page: page.index,
                 col,
                 row,
                 word: line.words.len(),
+                ch: 0,
             };
             if !contains(selection, line_start, line_end) {
                 continue;
             }
 
-            // 一行的矩形 = 选中词的横向并集（空格词也算，能把词间距盖住）。
+            // 一行的矩形 = 选中部分的横向并集。中文只选中一个词的一部分时，
+            // 靠词内的字符盒把矩形收窄到那个字（不然会整词发亮）。
             let mut left = f64::INFINITY;
             let mut right = f64::NEG_INFINITY;
             for (word, w) in line.words.iter().enumerate() {
@@ -819,17 +935,32 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
                     col,
                     row,
                     word,
+                    ch: 0,
                 };
                 let w_end = Pos {
                     page: page.index,
                     col,
                     row,
                     word: word + 1,
+                    ch: 0,
                 };
-                if contains(selection, w_start, w_end) {
-                    left = left.min(w.left);
-                    right = right.max(w.right());
+                if !contains_overlap(selection, w_start, w_end) {
+                    continue;
                 }
+                let total = w.text.chars().count();
+                let from = if w_start >= selection.start {
+                    0
+                } else {
+                    selection.start.ch.min(total)
+                };
+                let to = if w_end <= selection.end {
+                    total
+                } else {
+                    selection.end.ch.min(total)
+                };
+                let (lo, hi) = w.span_x(from, to);
+                left = left.min(lo);
+                right = right.max(hi);
             }
             if !left.is_finite() || right <= left {
                 continue;
@@ -1051,7 +1182,7 @@ mod selection_tests {
     fn selecting_one_word_yields_that_word() {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
-        let (start, end) = word_span(hit);
+        let (start, end) = unit_span(&page, hit);
         let sel = Selection::new(start, end);
         assert_eq!(selected_text(&sel, std::slice::from_ref(&page)), "world");
         assert_eq!(selection_rects(&page, &sel).len(), 1);
@@ -1067,12 +1198,14 @@ mod selection_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 0,
                 col: 0,
                 row: 1,
                 word: 1,
+                ch: 0,
             },
         };
         assert_eq!(
@@ -1087,12 +1220,14 @@ mod selection_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 0,
                 col: 0,
                 row: 1,
                 word: 1,
+                ch: 0,
             },
         };
         assert_eq!(
@@ -1113,12 +1248,14 @@ mod selection_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 1,
                 col: 0,
                 row: 0,
                 word: last,
+                ch: 0,
             },
         };
         let text = selected_text(&sel, &pages);
@@ -1135,12 +1272,14 @@ mod selection_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 0,
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
         };
         assert!(sel.is_empty());
@@ -1153,7 +1292,7 @@ mod selection_tests {
     fn rects_only_cover_the_selected_part() {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中 world");
-        let (start, end) = word_span(hit);
+        let (start, end) = unit_span(&page, hit);
         let rects = selection_rects(&page, &Selection::new(start, end));
         assert_eq!(rects.len(), 1);
         let (x, _, w, _) = rects[0];
@@ -1175,6 +1314,84 @@ mod selection_tests {
         );
     }
 
+    /// 中文单击选**一个字**：按词选会吞掉一整句。
+    #[test]
+    fn a_single_click_on_cjk_selects_one_character() {
+        let page = page(0, &["这是一句话"]);
+        // 第二个字 x 48..56。
+        let hit = hit_test(&page, 50.0, 105.0).expect("命中");
+        let (start, end) = unit_span(&page, hit);
+        assert_eq!(
+            selected_text(&Selection::new(start, end), std::slice::from_ref(&page)),
+            "是",
+            "中文最小单位是字"
+        );
+    }
+
+    /// 拉丁文单击仍然选整词（不切半个词）。
+    #[test]
+    fn a_single_click_on_latin_selects_the_whole_word() {
+        let page = page(0, &["hello world"]);
+        let hit = hit_test(&page, 60.0, 105.0).expect("命中 hello");
+        let (start, end) = unit_span(&page, hit);
+        assert_eq!(
+            selected_text(&Selection::new(start, end), std::slice::from_ref(&page)),
+            "hello"
+        );
+    }
+
+    /// 双击选句：句末标点跟着，下一句不进来。
+    #[test]
+    fn a_double_click_selects_one_sentence() {
+        let page = page(0, &["First one. Second two."]);
+        let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert_eq!(text, "First one.", "第一句；实得 {text:?}");
+
+        // 点第二句：只拿第二句。
+        let hit = hit_test(&page, 200.0, 105.0).expect("命中 Second");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert_eq!(text, "Second two.");
+    }
+
+    /// 中文双击：句子在中式标点处断开。
+    #[test]
+    fn a_double_click_on_cjk_breaks_at_the_full_stop() {
+        const PATHLESS: &str = "这是第一句。这是第二句。";
+        let chars: Vec<ueberneon_pdf::TextChar> = PATHLESS
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| ueberneon_pdf::TextChar {
+                ch,
+                left: 40.0 + i as f64 * 10.0,
+                right: 50.0 + i as f64 * 10.0,
+                top: 692.0,
+                bottom: 682.0,
+                font_size: 10.0,
+            })
+            .collect();
+        let page = RenderedPage {
+            index: 0,
+            image: render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
+            width: 612.0,
+            height: 792.0,
+            layout: Arc::new(ueberneon_pdf::layout::page_layout(&chars, 612.0, 792.0)),
+            scale: 1.0,
+        };
+        let hit = hit_test(&page, 50.0, 105.0).expect("命中第一句");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert_eq!(text, "这是第一句。", "中文句读也要断；实得 {text:?}");
+    }
+
+    /// 句的走位跨行也成立：一句话被折成两行时，双击仍然拿到整句。
+    #[test]
+    fn a_sentence_continues_across_lines() {
+        let page = page(0, &["First part of a", "sentence. Next one."]);
+        let hit = hit_test(&page, 45.0, 105.0).expect("命中 First");
+        let text = selected_text(&sentence_span(&page, hit), std::slice::from_ref(&page));
+        assert_eq!(text, "First part of a sentence.");
+    }
+
     /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。    /// 点 `Pos` 的序就是阅读顺序：栏 → 行 → 词。
     #[test]
     fn pos_order_is_reading_order() {
@@ -1183,18 +1400,21 @@ mod selection_tests {
             col: 0,
             row: 2,
             word: 0,
+            ch: 0,
         };
         let b = Pos {
             page: 0,
             col: 0,
             row: 3,
             word: 0,
+            ch: 0,
         };
         let c = Pos {
             page: 0,
             col: 1,
             row: 0,
             word: 0,
+            ch: 0,
         };
         assert!(a < b && b < c);
     }
@@ -1214,6 +1434,7 @@ mod selection_tests {
                 col: last_col,
                 row: last_row,
                 word: 0,
+                ch: 0,
             },
         );
         let sel = Selection {
@@ -1222,12 +1443,14 @@ mod selection_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 0,
                 col: last_col,
                 row: last_row,
                 word: last_word,
+                ch: 0,
             },
         };
         let text = selected_text(&sel, std::slice::from_ref(&page));
@@ -1257,8 +1480,16 @@ mod selection_tests {
         let select_line = |hit: Pos| {
             let words = line_word_count(&page, hit);
             Selection {
-                start: Pos { word: 0, ..hit },
-                end: Pos { word: words, ..hit },
+                start: Pos {
+                    word: 0,
+                    ch: 0,
+                    ..hit
+                },
+                end: Pos {
+                    word: words,
+                    ch: 0,
+                    ..hit
+                },
             }
         };
         let left_text = selected_text(&select_line(left), std::slice::from_ref(&page));
@@ -1284,7 +1515,7 @@ mod selection_tests {
     fn selection_bounds_stay_inside_the_page() {
         let page = page(0, &["hello world"]);
         let hit = hit_test(&page, 100.0, 105.0).expect("命中");
-        let (start, end) = word_span(hit);
+        let (start, end) = unit_span(&page, hit);
         let (x, y, w, h) = selection_bounds(&page, &Selection::new(start, end)).expect("有包围盒");
         assert!(x >= 0.0 && y >= 0.0);
         assert!(x + w <= page.width && y + h <= page.height);
@@ -2217,12 +2448,14 @@ mod raster_tests {
                 col: 0,
                 row: 0,
                 word: 0,
+                ch: 0,
             },
             end: Pos {
                 page: 0,
                 col: 0,
                 row: 0,
                 word: 1,
+                ch: 0,
             },
         };
         let (png, w, h) = crop_selection_png(&page, &selection, 0.0).expect("要能裁出来");

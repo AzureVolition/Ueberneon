@@ -567,12 +567,21 @@ impl WorkspaceView {
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                     let (x, y) =
                                         page_local(&this.page_bounds, index, event.position);
-                                    this.begin_selection(index, x, y, cx);
+                                    // 单击 = 最小单位（拉丁词 / 中文字），双击 = 句，
+                                    // Shift+点 = 从锚点扩展。三击留给 P3 的"整段"。
+                                    this.begin_selection(
+                                        index,
+                                        x,
+                                        y,
+                                        event.modifiers.shift,
+                                        event.click_count,
+                                        cx,
+                                    );
                                 }),
                             )
                             .on_mouse_move(cx.listener(
                                 move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                                    if this.sel_anchor.is_none() {
+                                    if this.sel_anchor.is_none() || !this.sel_dragging {
                                         return;
                                     }
                                     if event.pressed_button != Some(gpui::MouseButton::Left) {

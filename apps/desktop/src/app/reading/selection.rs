@@ -9,41 +9,69 @@ impl WorkspaceView {
     pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
         self.sel_anchor = None;
+        self.sel_dragging = false;
         self.selection_text.clear();
         self.formula_latex = None;
         cx.notify();
     }
 
-    /// 在页内像素点按下：选中该点所在的那个词。
+    /// 在页内像素点按下。
     ///
-    /// 命中拿不到（点在页边、图里、空白）就什么也不做——不编造锚点。
+    /// * `click_count == 1`：选**最小单位**——拉丁文一个词、中文一个字。
+    /// * `click_count >= 2`：选**一句**。
+    /// * `shift`：从锚点扩展到点击处，不改粒度。
+    ///
+    /// 命中拿不到（页边、图里、空白）就清掉旧选区——以前是"什么也不做"，
+    /// 于是上一次选的词一直亮着，看起来像"点空白没反应"。
     pub(in crate::app) fn begin_selection(
         &mut self,
         page: u32,
         x: f32,
         y: f32,
+        shift: bool,
+        click_count: usize,
         cx: &mut Context<Self>,
     ) {
         let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
-            // 点在页边、图里、空白处：清掉旧选区。以前是"什么也不做"，
-            // 于是上一次选的词一直亮着，看起来像"点空白没反应"。
             self.clear_selection(cx);
             return;
         };
-        let (start, end) = reader::word_span(hit);
+
+        // Shift：从已有锚点延伸到点击处（粒度仍是最小单位）。
+        if shift && let Some(anchor) = self.sel_anchor {
+            let (unit_start, unit_end) = reader::unit_span(rendered, hit);
+            let candidate = if hit >= anchor { unit_end } else { unit_start };
+            self.selection = Some(Selection::new(anchor, candidate));
+            self.sel_dragging = true;
+            self.update_selection_text();
+            cx.notify();
+            return;
+        }
+
+        if click_count >= 2 {
+            // 句：多击之后不跟着鼠标拖动（浏览器同理），要扩展就用 Shift。
+            let sentence = reader::sentence_span(rendered, hit);
+            self.sel_anchor = Some(sentence.start);
+            self.selection = Some(sentence);
+            self.sel_dragging = false;
+            self.update_selection_text();
+            cx.notify();
+            return;
+        }
+
+        let (start, end) = reader::unit_span(rendered, hit);
         self.sel_anchor = Some(start);
         self.selection = Some(Selection { start, end });
+        self.sel_dragging = true;
         self.update_selection_text();
         cx.notify();
     }
 
-    /// 拖到页内像素点：按阅读顺序扩展，端点吸附到**词**边界。
-    ///
-    /// 往阅读顺序后方拖取词的末尾，往前方拖取词的开头——所以拖出来的永远
-    /// 是完整的词，不会切半个字。
+    /// 拖到页内像素点：按最小单位（词/字）扩展，锚点在前面取单位末尾，
+    /// 在后面取单位开头——拖出来的永远是完整的单位，不会切半个词。
     pub(in crate::app) fn extend_selection(
         &mut self,
         page: u32,
@@ -51,6 +79,9 @@ impl WorkspaceView {
         y: f32,
         cx: &mut Context<Self>,
     ) {
+        if !self.sel_dragging {
+            return;
+        }
         let Some(anchor) = self.sel_anchor else {
             return;
         };
@@ -60,9 +91,8 @@ impl WorkspaceView {
         let Some(hit) = reader::hit_test(rendered, x, y) else {
             return;
         };
-        // 锚点在前 → 终点取词的末尾；锚点在后 → 起点取词的开头。
-        let (word_start, word_end) = reader::word_span(hit);
-        let candidate = if hit >= anchor { word_end } else { word_start };
+        let (unit_start, unit_end) = reader::unit_span(rendered, hit);
+        let candidate = if hit >= anchor { unit_end } else { unit_start };
         self.selection = Some(Selection::new(anchor, candidate));
         self.update_selection_text();
         cx.notify();
@@ -70,6 +100,7 @@ impl WorkspaceView {
 
     pub(in crate::app) fn finish_selection(&mut self, cx: &mut Context<Self>) {
         self.sel_anchor = None;
+        self.sel_dragging = false;
         if self.selection_text.is_empty() {
             self.selection = None;
         }
@@ -427,8 +458,16 @@ impl WorkspaceView {
         };
         let words = crate::reader::line_word_count(page, hit);
         self.selection = Some(Selection {
-            start: Pos { word: 0, ..hit },
-            end: Pos { word: words, ..hit },
+            start: Pos {
+                word: 0,
+                ch: 0,
+                ..hit
+            },
+            end: Pos {
+                word: words,
+                ch: 0,
+                ..hit
+            },
         });
         self.update_selection_text();
     }
