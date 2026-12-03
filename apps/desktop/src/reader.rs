@@ -42,7 +42,7 @@ pub struct Pos {
 ///
 /// 层不是渲染图层，是“这一页的文本属于哪一类内容”（正文 / 小字 / 页眉页脚）。
 /// 跨层拼出来的文本没有意义——正文中间会插进一句脚注——所以选区带层，
-/// 高亮与复制都只走本层（旧世界的 `Selection.layer`，`reader_panel.rs:142-152`）。
+/// 高亮与复制都只走本层（旧世界的 `Selection.layer`，`reader_panel.rs`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
     pub start: Pos,
@@ -477,7 +477,7 @@ pub fn page_has_text(page: &RenderedPage) -> bool {
 /// **没有"全页最近字形"的兜底。** 旧实现有那一级，于是点页边、点图里、
 /// 点空白都会把锚点丢到别处的字上，再一拖就是一大片（用户报的"选中不准"）。
 /// 现在拿不到就返回 `None`，调用方据此清掉选区——与旧世界一致
-/// （`src/ui/components/reader_panel.rs:3669` 点空白清选区）。
+/// （旧世界 `reader_panel.rs` 点空白清选区）。
 pub fn hit_test(page: &RenderedPage, x_px: f32, y_px: f32) -> Option<Pos> {
     let layout = &page.layout;
     if layout.columns.is_empty() {
@@ -1031,7 +1031,7 @@ pub fn paragraph_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Option<
 
 /// 段落的**前半部分**：本栏从头开始且首行无缩进时，向上一栏/上一页续接。
 ///
-/// 与旧世界 `paragraph_backward_with`（`src/ui/components/reader_panel.rs:2560`）
+/// 与旧世界 `paragraph_backward_with`（`reader_panel.rs`）
 /// 同一口径：段首缩进就不再往前；上一栏的段落如果自己也是从栏首开始的，继续往前。
 /// 上限是锚点页前后各 1 页（D7）。
 fn paragraph_start_extended(
@@ -1111,7 +1111,7 @@ fn paragraph_start_extended(
 
 /// 段落的**后半部分**：段尾落在本栏最后一行时，向下一栏/下一页续接。
 ///
-/// 与旧世界 `paragraph_forward_with`（`reader_panel.rs:2620`）同一口径：
+/// 与旧世界 `paragraph_forward_with`（`reader_panel.rs`）同一口径：
 /// 下一栏首行缩进就是新段；各 ≤1 页。
 fn paragraph_end_extended(
     pages: &[RenderedPage],
@@ -1293,7 +1293,7 @@ fn column_stats_of_layer(page: &RenderedPage, col: usize, rows: &[usize]) -> Opt
 ///
 /// 走位在本层的**跨页窗口**上做：锚点页 + 相邻页（各 1 页，D7），按阅读顺序拼成一串。
 /// 于是“页底的半句话双击”会接到下一页的接续部分——旧世界也是这个口径
-/// （`src/ui/components/reader_panel.rs:1890` `sentence_walk`，向前向后各 1 页）。
+/// （旧世界 `reader_panel.rs` 的 `sentence_walk`，向前向后各 1 页）。
 pub fn sentence_span(pages: &[RenderedPage], pos: Pos, layer: Layer) -> Selection {
     let Some(page_index) = pages.iter().position(|p| p.index == pos.page) else {
         return Selection::new(pos, pos, layer);

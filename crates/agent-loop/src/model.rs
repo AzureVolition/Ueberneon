@@ -1,7 +1,7 @@
 // ── 核心数据模型 ──
 //
 // 独立于 UI 层，供 agent、store、ui 等模块共享。
-// 从 src/ui/state.rs 迁移而来。
+// 从旧世界的 `state.rs` 迁移而来（`archive/legacy-agent`）。
 
 use chrono::{DateTime, Local, Utc};
 use schemars::JsonSchema;

@@ -62,7 +62,7 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
-                // 层不同：保持原选区（旧世界同一道判据，`reader_panel.rs:2700`）。
+                // 层不同：保持原选区（旧世界同一道判据，`reader_panel.rs`）。
                 (Some(_), Some(_)) => return,
                 // 没有锚点（此前没选过东西）：与普通按下一致。
                 _ => {}

@@ -127,7 +127,7 @@ fn color_theme(dark: bool, base: ThemeColor) -> ThemeColor {
     c.ring = accent;
     c.caret = accent;
     // 选区高亮必须**半透明**：它直接盖在 PDF 位图上，不透明色块会把选中的字整个吃掉。
-    // 旧世界用的是 `rgba(98,177,255,0.38)`（`src/ui/components/style.css:2005`）。
+    // 旧世界用的是 `rgba(98,177,255,0.38)`（旧世界 `style.css`）。
     // 这里跟品牌色走，取 28%：白底上能看出范围，黑字仍然清楚。
     c.selection = accent.opacity(0.28);
     c.muted = hex(p.surface_secondary);

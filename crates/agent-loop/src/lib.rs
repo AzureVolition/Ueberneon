@@ -1,6 +1,6 @@
 //! Agent loop：工具集 + 流式/执行状态机 + 审批。
 //!
-//! 这一层原本长在旧 App 里（`src/state_agent/`），2026-11-13 抽成 crate：
+//! 这一层原本长在旧 App 里（旧世界的 `state_agent/`，见 `archive/legacy-agent`），2026-11-13 抽成 crate：
 //! 新桌面端的对话要用**同一套循环**，而不是各自写一份。
 //!
 //! 模块路径刻意与旧 App 保持同形（`agent` / `model` / `permission` / `tools`），

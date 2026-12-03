@@ -438,7 +438,7 @@ fn resolve_from_env(env: &EnvView) -> Resolution {
 pub fn provider_for(config: &LlmConfig) -> Result<Box<dyn llm::Provider>, String> {
     llm::build_openai_compatible_provider(
         // `kind` 固定 `openai`：`base_url` 命中 coding-plan 端点时，
-        // `build_openai_compatible_provider` 自己会路由到专用实现（`src/llm/src/lib.rs:32`）。
+        // `build_openai_compatible_provider` 自己会路由到专用实现（`crates/llm/src/lib.rs:32`）。
         "openai",
         "ueberneon".into(),
         config.base_url.clone(),
@@ -502,7 +502,7 @@ pub fn cap_models(models: Vec<String>) -> (Vec<String>, usize) {
     (models.into_iter().take(MODEL_LIST_CAP).collect(), dropped)
 }
 
-/// 拉取模型列表：自建 runtime + 10 秒超时，协议细节在 `src/llm`。
+/// 拉取模型列表：自建 runtime + 10 秒超时，协议细节在 `crates/llm`。
 pub fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

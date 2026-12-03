@@ -4,8 +4,8 @@
 //! 字符盒按内容顺序切成**行**，再把行内的字符切成**词**。切词的粒度决定了
 //! 拖选的手感，切行的粒度决定了复制出来的换行。
 //!
-//! 这套算法从遗留世界搬过来（`src/pdf/mod.rs:79` `build_text_overlay`、
-//! `:266` `group_words`、`:349` `word_gap_threshold`），但**坐标换了单位**：
+//! 这套算法从遗留世界搬过来（`archive/legacy-agent` 的 `pdf/mod.rs`：`build_text_overlay`、
+//! `group_words`、`word_gap_threshold`），但**坐标换了单位**：
 //! 那边用 `cqw`（相对页宽的百分比）和"距页顶百分比"，这里一律用页内 pt、
 //! 原点左上。理由是阅读器本身按 pt 排版（`RenderedPage.scale` 把 pt 换成
 //! 像素只做一次），两套单位并存是高亮整体偏移这类 bug 的温床。
@@ -383,7 +383,7 @@ pub fn page_layout(chars: &[super::TextChar], page_width_pt: f64, page_height_pt
 /// `detect_gutters` 就是那样，`apps/desktop/src/reader.rs:466`）。
 ///
 /// 为什么不用"全书一个列间距常数"：旧世界是 `column_gap_cqw`（全书一份、
-/// 只采样前 5 页，`src/pdf/calibration.rs:24`）。双栏页的栏缝只有页宽的 3%，
+/// 只采样前 5 页，旧世界 `calibration.rs`）。双栏页的栏缝只有页宽的 3%，
 /// 缩进也有 2%，常数不可能同时适配单栏与双栏。
 ///
 /// 已知取舍：**跨栏的行按左缘归栏**，所以满宽标题进最左一栏。它本来就在最前，
@@ -643,8 +643,7 @@ const TRUSTWORTHY_FONT_PT: f64 = 4.0;
 ///
 /// 取“非空格字符数加权的**众数档**”（0.5pt 分箱），不是中位数：
 /// 整页图注/整页脚注的页，中位数会跟着图注走，于是层会整个翻过来
-/// （旧世界 `is_small_line` 用列中位字号，就是这个毛病，
-/// `src/ui/components/reader_panel.rs:825`）。
+/// （旧世界 `is_small_line` 用列中位字号，就是这个毛病）。
 ///
 /// 同票时取**较大**的字号：正文通常是较大的那个，图注要能被排除。
 fn representative_body_font(lines: &[Line]) -> f64 {
@@ -1480,7 +1479,7 @@ mod tests {
 
     /// 字号不可信（全部报 1.0，实测 Hatcher/Amann/Axler）时，靠**行高**兜底。
     ///
-    /// 旧世界这条写的是一串 `if / else if`（`reader_panel.rs:825`），字体恒为 1.0
+    /// 旧世界这条写的是一串 `if / else if`（`reader_panel.rs`），字体恒为 1.0
     /// 时第一个分支永远成立、`else if` 永远进不去——小字层在该书上恒为空。
     #[test]
     fn font_size_reported_as_one_still_finds_the_small_layer() {

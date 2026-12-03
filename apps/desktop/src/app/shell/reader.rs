@@ -104,7 +104,7 @@ const VIEWPORT_MARGIN: f32 = 8.0;
 ///
 /// 夹取用的是窗口视口而不是阅读区的实际边界：阅读区里还有大纲/详情侧栏，
 /// 所以贴侧栏右侧时可能压到侧栏一点点。旧世界同样按视口夹取
-/// （`src/ui/components/reader_panel.rs:4946`），这里保持一致；
+/// （旧世界 `reader_panel.rs`），这里保持一致；
 /// 等布局能把阅读区 bounds 报出来再收紧。
 fn menu_origin(
     at: gpui::Point<gpui::Pixels>,
