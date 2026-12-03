@@ -325,7 +325,27 @@ impl WorkspaceView {
                                 img(c.image).w(px(card_w)).h(px(cover_h)).into_any_element()
                             })),
                     )
-                    .child(div().text_xs().child(title))
+                    .child(
+                        // 卡片宽固定（`card_w`）：标题单行省略，长书名不换行、不撑破卡片。
+                        // 完整标题挂在悬停上——与页签标题同一种做法（`shell/tabs.rs::tab_title`）。
+                        div()
+                            .id(("card-title", ix))
+                            .debug_selector(move || format!("library-card-title-{ix}"))
+                            .w_full()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_xs()
+                            .tooltip({
+                                let full = title.clone();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                        .build(window, cx)
+                                }
+                            })
+                            .child(title),
+                    )
                     .child(
                         div()
                             .text_xs()

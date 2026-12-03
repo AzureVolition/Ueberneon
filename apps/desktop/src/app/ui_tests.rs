@@ -6629,3 +6629,49 @@ fn the_reader_tab_title_stops_at_the_width_cap() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 材料库卡片的标题被卡片宽度兜住：长书名不换行、不撑破卡片。
+///
+/// 卡片是固定宽（104px）的网格项；标题以前是裸 `div()`，长书名会换行把卡片撑成
+/// 两三行，网格高度跟着抖。去掉 `overflow_hidden` / `text_ellipsis` 这条会红。
+#[test]
+fn a_library_card_title_stays_inside_the_card() {
+    /// 卡片宽，与 `library_grid` 里的 `card_w` 同源；改一处就要改另一处。
+    const CARD_W: f32 = 104.0;
+
+    let (mut cx, handle, dir) = ui("library-card-title");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.materials[0].material.title =
+                "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射的进一步讨论".into();
+            view.page = WorkspacePage::Materials;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let bounds = visual
+        .debug_bounds("library-card-title-0")
+        .expect("卡片标题要带 debug_selector");
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    assert!(
+        width <= CARD_W + 1.0,
+        "卡片标题宽 {width:.1}px，不该越过卡片宽 {CARD_W}px"
+    );
+    // 真正的失败形状是**换行**：宽不会越界，高度会变成两三行。
+    assert!(
+        height <= 20.0,
+        "卡片标题高 {height:.1}px——它换行了，应该单行省略（`text_xs` 一行约 14–16px）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
