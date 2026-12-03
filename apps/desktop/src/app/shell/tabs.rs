@@ -220,12 +220,7 @@ fn tab_item(
                 .flex_none()
                 // 测试要量标题的真实宽度：没有选择器只能靠肉眼。
                 .debug_selector(move || format!("workspace-tab-label-{ix}"))
-                .tooltip({
-                    let full = title.clone();
-                    move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                    }
-                })
+                .tooltip(crate::app::theme::title_tooltip(title.clone()))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(ix, window, cx);

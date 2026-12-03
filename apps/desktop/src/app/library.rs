@@ -336,13 +336,7 @@ impl WorkspaceView {
                             .debug_selector(move || format!("library-card-title-{ix}"))
                             .w_full()
                             .text_xs()
-                            .tooltip({
-                                let full = title.clone();
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(full.clone())
-                                        .build(window, cx)
-                                }
-                            })
+                            .tooltip(crate::app::theme::title_tooltip(title.clone()))
                             .child(title),
                     )
                     .child(

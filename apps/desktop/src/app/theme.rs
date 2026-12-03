@@ -333,3 +333,23 @@ pub(crate) fn ellipsis_line() -> gpui_kit::Div {
         .whitespace_nowrap()
         .text_ellipsis()
 }
+
+/// 悬停看全名用的提示框：长文本**按 360px 上限换行**。
+///
+/// `Tooltip::new(text)` 会让弹层按整行排——一本长书名就拉出一条横跨屏幕的框
+/// （用户报的"悬停看到的书名的框太长了"）。这里用自定义内容把宽度兜住。
+pub(crate) fn title_tooltip(
+    text: String,
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| {
+        let shown = text.clone();
+        gpui_kit::component::tooltip::Tooltip::element(move |_window, _cx| {
+            use gpui_kit::*;
+            div()
+                .max_w(px(360.))
+                .whitespace_normal()
+                .child(shown.clone())
+        })
+        .build(window, cx)
+    }
+}

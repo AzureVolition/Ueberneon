@@ -51,3 +51,13 @@ Standards：4 项（1 blocker 已修、3 concern，其中 2 已修、1 改在文
 
 两轴合并后剩下的待办只有一件：`capabilities.md`「标签栏」的 `可用` 要等用户在**两个窗口**上
 都验过一次再填。
+
+## 追加：用户手工验后报的两条（同一天）
+
+| # | 轴 | 级别 | 发现 | 处理 |
+|---|---|---|---|---|
+| U1 | 用户 | blocker | 悬停提示的框太长（材料库与阅读器）：`Tooltip::new(text)` 按整行排，长书名拉出横跨屏幕的框 | **已修**：`theme::title_tooltip` 用自定义内容 `max_w(360px)` + 换行；两处共用 |
+| U2 | 用户 | blocker | 「关闭全部」与"关掉最后一个页签"应当**彻底关掉阅读窗口**，不是留一个空窗口 | **已修**：副窗口清空页签后 `persist_ui` + `window.remove_window()`；补 `closing_the_last_reader_tab_closes_the_reader_window`（量 `cx.windows()`），主窗口的「关闭全部」行为不变 |
+
+这两条是"做得不对"而不是"没做"——都不在变更文档的验收表里，是手工验才看得出来的形状。
+复验：`cargo test -p ueberneon-desktop` → 264 passed / 2 ignored。

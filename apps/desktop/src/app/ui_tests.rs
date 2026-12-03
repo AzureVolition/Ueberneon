@@ -6743,21 +6743,23 @@ fn the_reader_toolbar_source_has_no_import_button() {
     );
 }
 
-/// 阅读窗口点「关闭全部」之后不该冒出一个关不掉的「概览」页签。
+/// 阅读窗口「关闭全部」/ 关掉最后一个页签 = **彻底关掉阅读窗口**。
 ///
-/// 两个窗口共用同一条页签栏，`⋯` 菜单里的「关闭全部」在两个窗口都能点；
-/// `close_all_tabs` 原来无条件补一个固定的「概览」。在阅读窗口里那一页既关不掉
-/// （`pinned`），点了也不换正文（`apply_tab(Overview)` 不动 `current_material`）——
-/// 页签条写着「概览」、正文却还是原书。副窗口不该有这一页。
+/// 用户：「关闭全部应该是彻底关闭阅读器,关闭最后一个页签也是」。两个窗口共用页签栏之后，
+/// 阅读窗口也能点「关闭全部」——而它没有「概览」可留，空窗口对谁都没用。
+/// 这里量的是**窗口数**：关完之后 `cx.windows()` 少一个。
 #[test]
-fn closing_every_reader_tab_leaves_no_overview_tab() {
-    let (mut cx, handle, dir) = ui("reader-close-all");
+fn closing_the_last_reader_tab_closes_the_reader_window() {
+    let (mut cx, handle, dir) = ui("reader-close-last");
     let pdf = PathBuf::from(SAMPLE_PDF);
     handle
         .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
         .unwrap();
     cx.run_until_parked();
 
+    let windows_before = cx.update(|cx| cx.windows().len());
+
+    // ① 点页签上的 ×（`close_tab_at`）：最后一个 → 关窗。
     let reader = handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
@@ -6765,24 +6767,48 @@ fn closing_every_reader_tab_leaves_no_overview_tab() {
             view.reader_window.expect("阅读窗口要开起来")
         })
         .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows_before + 1,
+        "阅读窗口开起来了"
+    );
 
     reader
-        .update(&mut cx, |view, _window, cx| {
-            assert_eq!(view.tabs.len(), 1, "先有一个材料页签");
-            view.close_all_tabs(_window, cx);
-            assert!(
-                view.tabs.is_empty(),
-                "副窗口关空之后不该补「概览」，实得 {:?}",
-                view.tabs
-                    .iter()
-                    .map(|t| t.title.clone())
-                    .collect::<Vec<_>>()
-            );
-            assert_eq!(view.chrome, ViewChrome::Reader, "还在阅读窗口里");
+        .update(&mut cx, |view, window, cx| {
+            view.close_tab_at(0, window, cx);
         })
         .unwrap();
+    // 关掉的窗口不能再 `paint`（句柄已失效）：直接量窗口数。
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows_before,
+        "关掉最后一个页签＝关掉阅读窗口"
+    );
 
-    // 主窗口那边「关闭全部」仍然保留概览（行为不变）。
+    // ② 「关闭全部」（`⋯` 菜单）：同样关窗，而且不会留下一个空的阅读窗口。
+    let reader = handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.open_in_reader_window(&id, None, cx);
+            view.reader_window.expect("再开一次")
+        })
+        .unwrap();
+    cx.run_until_parked();
+    reader
+        .update(&mut cx, |view, window, cx| {
+            view.close_all_tabs(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows_before,
+        "「关闭全部」＝关掉阅读窗口"
+    );
+
+    // ③ 主窗口的「关闭全部」不受影响：仍然只留「概览」，窗口不关。
     handle
         .update(&mut cx, |view, window, cx| {
             view.close_all_tabs(window, cx);
@@ -6794,5 +6820,10 @@ fn closing_every_reader_tab_leaves_no_overview_tab() {
             );
         })
         .unwrap();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows_before,
+        "主窗口不该被关掉"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

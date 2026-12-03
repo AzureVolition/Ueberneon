@@ -423,9 +423,24 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 关闭全部标签，只保留固定的概览。
+    /// 关闭全部标签。主窗口只保留固定的概览；**阅读窗口没有别的可看，直接关窗**。
     pub(crate) fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_active_tab(cx);
+        if self.is_secondary_window {
+            if self.tabs.iter().any(|t| t.dirty) || self.dirty {
+                self.status = "有标签含未保存修改，先保存再关闭".into();
+                cx.notify();
+                return;
+            }
+            self.tabs.clear();
+            self.active_tab = 0;
+            self.tab_menu_open = false;
+            // 先把"开过哪几本"写回去（现在是空的），再关窗；否则下次打开会恢复出一堆
+            // 已经在这次关掉的页签。
+            self.persist_ui(cx);
+            window.remove_window();
+            return;
+        }
         let blocked =
             self.tabs.iter().enumerate().any(|(ix, t)| {
                 !t.kind.pinned() && (t.dirty || (ix == self.active_tab && self.dirty))
@@ -1064,11 +1079,15 @@ impl WorkspaceView {
         let was_active = ix == self.active_tab;
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
-            // 同上：只有主窗口才补「概览」。
-            if !self.is_secondary_window {
-                self.tabs
-                    .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            // 阅读窗口没有别的可看：关掉最后一本书就把窗口一起关掉（用户：彻底关闭）。
+            if self.is_secondary_window {
+                self.active_tab = 0;
+                self.persist_ui(cx);
+                window.remove_window();
+                return;
             }
+            self.tabs
+                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
             self.active_tab = 0;
         } else if was_active {
             self.active_tab = ix.min(self.tabs.len() - 1);
