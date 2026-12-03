@@ -190,10 +190,11 @@ impl WorkspaceView {
                     .child(self.selection_overlay(cx))
                     // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
                     // 监听挂在容器上，滚轮事件照样能到达。
-                    .on_scroll(cx.listener(|this, _event: &gpui::ScrollEvent, _, cx| {
-                        // 一滚就收起右键栏：它是“针对刚才那一行”的，滚远了就没有意义，
-                        // 而浮在页面上会盖住新位置的字。旧世界同样在滚动时关掉（`close_action_bar`）。
-                        this.close_selection_menu(cx);
+                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                        // 真的滚起来才收右键栏：它是“针对刚才那一行”的，滚远了就没意义。
+                        // 但触摸板两指右键会带出几像素抖动，那种不算滚（见
+                        // `close_selection_menu_on_scroll`）。
+                        this.close_selection_menu_on_scroll(event, cx);
                         this.schedule_progress_write(cx);
                     })),
             )

@@ -296,6 +296,15 @@ impl WorkspaceView {
 }
 
 impl WorkspaceView {
+    /// 菜单刚开出来的这段时间不响应“关掉”。
+    ///
+    /// 触摸板两指轻点右键时，同一串事件里可能补一个左键按下（会打到挡板上），
+    /// 或者带出几像素的滚动。没有这道门，菜单会“从指针右下出来、瞬间消失”。
+    const MENU_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// 滚动要真的动了这么多像素，才算“用户在滚”，才收菜单。
+    const MENU_SCROLL_CLOSE_PX: f32 = 24.0;
+
     /// 右键：没有选区就把指针所在的那一行选上，然后在指针处唤出操作栏。
     ///
     /// 「先拖选再右键」是两次动作；读的时候想抄一行，右键一次就够。
@@ -311,15 +320,95 @@ impl WorkspaceView {
             self.select_line_at(page_index, x, y, cx);
         }
         self.selection_menu = Some(at);
+        self.selection_menu_scroll = Some(self.reader_scroll.offset().y.as_f32());
+        self.selection_menu_opened_at = Some(std::time::Instant::now());
+        if menu_trace_enabled() {
+            eprintln!(
+                "[menu] open at ({:.0}, {:.0}) scroll={:.1}",
+                at.x.as_f32(),
+                at.y.as_f32(),
+                self.reader_scroll.offset().y.as_f32()
+            );
+        }
         cx.notify();
     }
 
     pub(in crate::app) fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
         if self.selection_menu.take().is_some() {
+            if menu_trace_enabled() {
+                eprintln!("[menu] close: explicit");
+            }
+            self.selection_menu_scroll = None;
+            self.selection_menu_opened_at = None;
             cx.notify();
         }
     }
 
+    /// 点挡板收起菜单。刚开出来的那一瞬间不响应（见 `MENU_GRACE`）。
+    pub(in crate::app) fn close_selection_menu_from_backdrop(&mut self, cx: &mut Context<Self>) {
+        if self.menu_is_fresh() {
+            if menu_trace_enabled() {
+                eprintln!("[menu] ignore backdrop click: still in grace period");
+            }
+            return;
+        }
+        if menu_trace_enabled() && self.selection_menu.is_some() {
+            eprintln!("[menu] close: backdrop click");
+        }
+        self.close_selection_menu(cx);
+    }
+
+    /// 滚动了：只有真的动了 ≥ `MENU_SCROLL_CLOSE_PX` 才收菜单。
+    ///
+    /// 以前是“来一个 scroll 事件就收”。触摸板两指右键会带出几像素的抖动，
+    /// 于是菜单刚画出来就被自己关掉（用户报的“瞬间消失”）。
+    pub(in crate::app) fn close_selection_menu_on_scroll(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection_menu.is_none() || self.menu_is_fresh() {
+            return;
+        }
+        let anchor = self.selection_menu_scroll.unwrap_or_default();
+        let now = self.reader_scroll.offset().y.as_f32();
+        let moved = scroll_worth_closing(anchor, now, event);
+        if menu_trace_enabled() {
+            eprintln!(
+                "[menu] scroll anchor={anchor:.1} now={now:.1} moved={moved} phase={:?}",
+                event.touch_phase
+            );
+        }
+        if moved {
+            self.close_selection_menu(cx);
+        }
+    }
+
+    fn menu_is_fresh(&self) -> bool {
+        self.selection_menu_opened_at
+            .is_some_and(|at| at.elapsed() < Self::MENU_GRACE)
+    }
+}
+
+/// 这次滚动是不是“用户在滚”。
+///
+/// 两条都要看：容器偏移真动了 `MENU_SCROLL_CLOSE_PX` 以上，而且这一帧的滚动
+/// 输入本身也不是零（触摸板的惯性尾巴可能只带来亚像素的 delta，而布局回正
+/// 会带来很大的偏移差）。
+fn scroll_worth_closing(anchor: f32, now: f32, event: &gpui::ScrollEvent) -> bool {
+    let shifted = (now - anchor).abs() > WorkspaceView::MENU_SCROLL_CLOSE_PX;
+    let input = event.delta.pixel_delta(gpui::px(16.));
+    let swept = input.x.as_f32().abs().max(input.y.as_f32().abs()) > 0.5;
+    shifted && swept
+}
+
+/// `PKOS_MENU_TRACE=1` 时打印菜单开合的原因（排查“瞬间消失”这类问题用）。
+fn menu_trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PKOS_MENU_TRACE").is_some())
+}
+
+impl WorkspaceView {
     /// 把指针所在的那一行整行选中。
     ///
     /// 行的判定与渲染用同一套几何（同一基线 ±0.6 倍行高），所以选中的就是看到的
@@ -360,5 +449,37 @@ impl WorkspaceView {
             },
         });
         self.update_selection_text();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scroll_worth_closing;
+
+    fn scroll(dx: f32, dy: f32) -> gpui::ScrollEvent {
+        gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(dx), gpui::px(dy))),
+            ..Default::default()
+        }
+    }
+
+    /// 只是抖动（偏移没动够）不算滚：触摸板两指右键会带出几像素。
+    #[test]
+    fn a_few_pixels_of_jitter_do_not_close_the_menu() {
+        assert!(!scroll_worth_closing(0.0, 5.0, &scroll(0.0, 5.0)));
+        assert!(!scroll_worth_closing(1000.0, 1010.0, &scroll(0.0, 10.0)));
+    }
+
+    /// 偏移动了很多、但这一帧根本没有滚动输入：那是布局回正，不是用户在滚。
+    #[test]
+    fn a_layout_correction_alone_does_not_close_the_menu() {
+        assert!(!scroll_worth_closing(0.0, 300.0, &scroll(0.0, 0.0)));
+    }
+
+    /// 真的滚起来了：偏移和输入都成立。
+    #[test]
+    fn a_real_scroll_closes_the_menu() {
+        assert!(scroll_worth_closing(0.0, 120.0, &scroll(0.0, 120.0)));
+        assert!(scroll_worth_closing(0.0, -120.0, &scroll(0.0, -120.0)));
     }
 }

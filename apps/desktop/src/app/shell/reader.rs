@@ -112,7 +112,7 @@ pub(crate) fn render(
             // 先铺一层透明挡板：点空白处收起菜单，不必再按一次 Esc。
             .child(div().absolute().inset_0().on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_selection_menu(cx)),
+                cx.listener(|this, _, _, cx| this.close_selection_menu_from_backdrop(cx)),
             ))
             .child(selection_menu(view, origin, cx));
     }

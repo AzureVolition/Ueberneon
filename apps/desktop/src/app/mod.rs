@@ -1020,6 +1020,13 @@ pub struct WorkspaceView {
     reader_pending_highres: std::collections::HashMap<u32, f32>,
     /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
     selection_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// 唤出菜单那一瞬间的滚动偏移。滚动要真的动了 ≥ `MENU_SCROLL_CLOSE_PX`
+    /// 才收菜单——触摸板两指轻点右键时会带出几像素的抖动，按"一滚就收"会把
+    /// 菜单刚画出来就自己关掉。
+    selection_menu_scroll: Option<f32>,
+    /// 唤出菜单的时刻。刚开出来的 150ms 内不响应"关掉"——有些输入法/触摸板
+    /// 会在右键的同一串事件里补一个左键按下，那个事件会打到挡板上。
+    selection_menu_opened_at: Option<std::time::Instant>,
     /// Drag anchor, set on mouse-down.
     sel_anchor: Option<Pos>,
     /// Layout bounds of each loaded page, captured during prepaint so mouse
@@ -1446,6 +1453,8 @@ impl WorkspaceView {
             reader_highres_task: None,
             reader_pending_highres: std::collections::HashMap::new(),
             selection_menu: None,
+            selection_menu_scroll: None,
+            selection_menu_opened_at: None,
             sel_anchor: None,
             page_bounds: Default::default(),
             selection_text: String::new(),
