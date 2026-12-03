@@ -129,7 +129,7 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 |---|---|---|
 | 词边界 | 行内间隙的一维二分类（Otsu：两类均值差最大处） | 两类均值至少差 1.5 倍；上类下界 ≥ 0.15 em（薄空格量级），em 取**字号**而不是字形盒高 |
 | 复制补空格 | 同上，作用在词内间隙上 | 同上 |
-| 段距 | 本栏 `中位行距 + 3×MAD`（MAD=0 时用 `×1.1`） | 3 是统计常规倍数，不是排版常数 |
+| 段距 | 本栏**行距中位数的 1.6 倍**（不是 Otsu） | 1.6 是下界：小于它读者看不出来 |
 | 段末行 | 填充率 < 本栏第 25 百分位 | 分位数是分布定义 |
 | 段首缩进 | 本栏"正缩进"的中位数当缩进单位 | 超过单位的一半算缩进 |
 
@@ -148,6 +148,28 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 ### D4 列模型按页算，列内走完再按列序续接
 
 保留 `detect_gutters` 的思路，但输出改成"列区间"，并让行**归属于一个列**（而不是把字符重排成一个扁平数组）。跨栏续段 = 列内走到列底 → 按列序接下一列首行。
+
+### D1 的偏差（实现后用两端点，不用 `steps`）
+
+决策写的是 `Selection { steps: Vec<Step>, anchor, formula }`。实现采用了
+`Selection { start: Pos, end: Pos }`，`Pos { page, col, row, word, ch }`。
+
+原因：`Pos` 已经带上了"栏"这一维，派生出的 `Ord` 就是完整的阅读顺序，
+跨栏/跨页都是同一维度的比较；`steps` 那套（每步带 `column_left` 过滤）是为
+"一维字符下标表达不了跨栏"准备的，换成四元组之后就成了多余的一层。
+
+**代价（必须记下来）**：D5 的"选区边界可拖"没有落点——两个端点无法表达
+"同一栏里两段不连续区间"。目前只能整体重选或撤销。P3 的段落选区也只有一个
+区间，够用；等真的需要多区间时再加 `steps`。
+
+### D3 的偏差（"弱"证据那一档没做）
+
+决策里的三档证据只实现了两档：强（段距）、中（缩进 + 段末行短）。
+**"弱（上一行末无句读）最多抵消一次"没做**：实现里标点完全不参与段界判定。
+
+原因：加了"缩进 + 段末行短"之后，实测的四种语料都不再需要标点兜底；
+而标点参与判定正是旧世界"跨段"的病根（`reader_panel.rs:2276`）。真要加，
+应该做成"标点只用来否决一次缩进"，不是硬豁免——留给需要它的语料再上。
 
 ### D5 失败方向：偏少选 + 一眼可见 + 一拖就改
 
@@ -186,7 +208,7 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 
 ## 6. 涉及的文件 / crate / 数据
 
-**新增**：`crates/pdf/src/layout.rs`（行/词/列几何）、`apps/desktop/src/app/reading/paragraph.rs`（段界判据与走位）、`apps/desktop/tests/paragraphs_baseline.rs`、`tests/fixtures/make_two_column_pdf.py` + `sample-two-column.pdf`。
+**新增**：`crates/pdf/src/layout.rs`（行/词/列几何）、~~`apps/desktop/src/app/reading/paragraph.rs`~~（**未创建**：段界判据与走位落在 `apps/desktop/src/reader.rs`，该文件已约 3400 行，拆分列为后续债）、`apps/desktop/tests/paragraphs_baseline.rs`、`tests/fixtures/make_two_column_pdf.py` + `sample-two-column.pdf`。
 
 **改动**：`apps/desktop/src/reader.rs`（`Selection`/`Pos`/`hit_test`/`selection_rects`/`selected_text`）、`reading/selection.rs`（手势入口）、`reading/view.rs`（高亮与选区条）、`reading/load.rs`（OCR 判据，P4 之后另议）、`app/shell/reader.rs`（右键栏）、`app/theme.rs`。
 
@@ -275,7 +297,7 @@ struct Selection { steps: Vec<Step>, anchor: WordId, formula: bool }
 跑法：`PKOS_LAYOUT_CORPUS=<目录>` 加本地语料（默认每份前 40 页）。**第一次跑就抓到一个
 真 bug**（零宽字形被追加到行尾，行内 x 序被打乱），已修。当前 9 份文件 / 21 页全通过。
 
-### 7.4 跑分指标
+### 7.4 跑分指标（**未落地**；下表已被 §7.4a 的自洽指标取代，保留作为将来有标注时的方案）
 
 - `precision` / `recall` of 段落起点（以人工标注为准）。
 - 门槛：`precision ≥ 0.90`、`recall ≥ 0.80`。
