@@ -644,6 +644,9 @@ struct ColumnStats {
     last_line_fill_cut: f64,
     /// 段首缩进的判定下界（缩进单位的 0.5 倍）。
     indent_cut: f64,
+    /// 学到的缩进单位：段首缩进必须落在它的 0.5–1.6 倍之间
+    /// （太小是字形抖动，太大是公式/图注的缩进）。
+    indent_unit: f64,
     /// 正文左缘（本栏行左缘的众数）。缩进、填充率都以它为基准。
     body_left: f64,
 
@@ -765,27 +768,23 @@ impl ColumnStats {
         // 证据被判为不可信——**宁可退化到"选句"，也不把公式行当段落边界**。
         let indent_credible = {
             let unit = indent_unit.unwrap_or(f64::INFINITY);
-            let width = (column.right - body_left).max(1.0);
             let mut segments = 0usize;
             let mut ends_sentence = 0usize;
             let mut single_line = 0usize;
             let mut segment_start = 0usize;
             let rows = column.lines.len();
+            // 复用**同一条**判据（只看缩进那一条，避免段距把它掩盖掉）。
+            // 自己再写一份判据，就等于拿另一条规则去评估这条规则。
             let breaks_at = |row: usize| -> bool {
-                let Some(next) = column.lines.get(row + 1) else {
-                    return true;
-                };
-                let current = &layout.lines[column.lines[row]];
-                let next_line = &layout.lines[*next];
-                let indent = next_line.left() - body_left;
-                let fill = ((current.right() - body_left) / width).clamp(0.0, 1.0);
-                let hyphenated = current
-                    .last_char()
-                    .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
-                indent > indent_cut
-                    && indent <= unit * 1.6
-                    && fill < last_line_fill_cut
-                    && !hyphenated
+                indent_break(
+                    layout,
+                    column,
+                    row,
+                    indent_cut,
+                    unit,
+                    last_line_fill_cut,
+                    body_left,
+                )
             };
             for row in 0..rows {
                 if !breaks_at(row) {
@@ -809,6 +808,7 @@ impl ColumnStats {
             pitch_cut,
             last_line_fill_cut,
             indent_cut,
+            indent_unit: indent_unit.unwrap_or(f64::INFINITY),
             body_left,
             indent_credible,
         }
@@ -846,15 +846,51 @@ impl ColumnStats {
             return true;
         }
 
-        let width = (column.right - column.left).max(1.0);
-        let fill = ((current_line.right() - column.left) / width).clamp(0.0, 1.0);
-        let hyphenated = current_line
-            .last_char()
-            .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
-        next_line.left() - column.left > self.indent_cut
-            && fill < self.last_line_fill_cut
-            && !hyphenated
+        // 缩进那一条与自检指标共用同一个实现（`indent_break`），
+        // 免得"判据"与"判据的自我校验"各写一份、基准再走散。
+        indent_break(
+            layout,
+            column,
+            row,
+            self.indent_cut,
+            self.indent_unit,
+            self.last_line_fill_cut,
+            self.body_left,
+        )
     }
+}
+
+/// **缩进那一条**段落证据的唯一实现。
+///
+/// 段首缩进要落在一个缩进单位的量级里（`indent_cut` 到 `indent_unit × 1.6`），
+/// 并且上一行看起来是段末（填充率低于本栏第 25 百分位、且不是被连字符拆开的）。
+/// 自我校验与实际判据都调用它——以前两处各写一份、基准不同，自检量的是另一条规则。
+#[allow(clippy::too_many_arguments)]
+fn indent_break(
+    layout: &ueberneon_pdf::layout::Layout,
+    column: &ueberneon_pdf::layout::Column,
+    row: usize,
+    indent_cut: f64,
+    indent_unit: f64,
+    last_line_fill_cut: f64,
+    body_left: f64,
+) -> bool {
+    let (Some(next), Some(current)) = (column.lines.get(row + 1), column.lines.get(row)) else {
+        return false;
+    };
+    let current_line = &layout.lines[*current];
+    let next_line = &layout.lines[*next];
+
+    let indent = next_line.left() - body_left;
+    if indent <= indent_cut || indent > indent_unit * 1.6 {
+        return false;
+    }
+    let width = (column.right - body_left).max(1.0);
+    let fill = ((current_line.right() - body_left) / width).clamp(0.0, 1.0);
+    let hyphenated = current_line
+        .last_char()
+        .is_some_and(|c| c == '-' || c == '\u{2010}' || c == '\u{2011}');
+    fill < last_line_fill_cut && !hyphenated
 }
 
 /// 行末是不是句子说完（含闭合引号/括号的情况：`…(proof.)”` 的行末是 `”`）。
@@ -978,6 +1014,11 @@ fn next_column<'a>(
         return Some((page, col + 1, ColumnStats::of(&page.layout, next)));
     }
     let next_page = pages.get(page_index + 1)?;
+    // 只接**相邻页**。`pages` 是可见范围切片，缺页时按切片位置取会跨过空档
+    // （spec 的非目标：不做超过 1 页的跨页选段）。
+    if next_page.index != page.index + 1 {
+        return None;
+    }
     let first = next_page.layout.columns.first()?;
     Some((next_page, 0, ColumnStats::of(&next_page.layout, first)))
 }
@@ -1023,11 +1064,6 @@ pub fn line_word_count(page: &RenderedPage, pos: Pos) -> usize {
 
 /// 段 `[start, end)` 是否整段落在选区内。
 fn contains(selection: &Selection, start: Pos, end: Pos) -> bool {
-    end > selection.start && start < selection.end
-}
-
-/// 段 `[start, end)` 与选区有没有交集（中文单字时一个词只被选中一部分）。
-fn contains_overlap(selection: &Selection, start: Pos, end: Pos) -> bool {
     end > selection.start && start < selection.end
 }
 
@@ -1090,7 +1126,7 @@ pub fn selected_text(selection: &Selection, pages: &[RenderedPage]) -> String {
                         word: word + 1,
                         ch: 0,
                     };
-                    if !contains_overlap(selection, w_start, w_end) {
+                    if !contains(selection, w_start, w_end) {
                         continue;
                     }
                     // 部分选中（中文选单字）时按字符裁；整词选中时用 `spaced_text`，
@@ -1322,7 +1358,7 @@ pub fn selection_rects(page: &RenderedPage, selection: &Selection) -> Vec<(f32, 
                     word: word + 1,
                     ch: 0,
                 };
-                if !contains_overlap(selection, w_start, w_end) {
+                if !contains(selection, w_start, w_end) {
                     continue;
                 }
                 let total = w.text.chars().count();
