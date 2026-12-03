@@ -320,14 +320,13 @@ impl WorkspaceView {
             self.select_line_at(page_index, x, y, cx);
         }
         self.selection_menu = Some(at);
-        self.selection_menu_scroll = Some(self.reader_scroll.offset().y.as_f32());
+        self.selection_menu_scroll = 0.0;
         self.selection_menu_opened_at = Some(std::time::Instant::now());
         if menu_trace_enabled() {
             eprintln!(
-                "[menu] open at ({:.0}, {:.0}) scroll={:.1}",
+                "[menu] open at ({:.0}, {:.0})",
                 at.x.as_f32(),
-                at.y.as_f32(),
-                self.reader_scroll.offset().y.as_f32()
+                at.y.as_f32()
             );
         }
         cx.notify();
@@ -338,7 +337,7 @@ impl WorkspaceView {
             if menu_trace_enabled() {
                 eprintln!("[menu] close: explicit");
             }
-            self.selection_menu_scroll = None;
+            self.selection_menu_scroll = 0.0;
             self.selection_menu_opened_at = None;
             cx.notify();
         }
@@ -358,28 +357,31 @@ impl WorkspaceView {
         self.close_selection_menu(cx);
     }
 
-    /// 滚动了：只有真的动了 ≥ `MENU_SCROLL_CLOSE_PX` 才收菜单。
+    /// 滚动了：把这一帧的滚动量**累加**起来，累计超过 `MENU_SCROLL_CLOSE_PX` 才收菜单。
     ///
     /// 以前是“来一个 scroll 事件就收”。触摸板两指右键会带出几像素的抖动，
     /// 于是菜单刚画出来就被自己关掉（用户报的“瞬间消失”）。
+    ///
+    /// 累加的是事件里的 delta，不是 `reader_scroll.offset()` 的差值——
+    /// 那个偏移在虚拟列表下是内容坐标系里的数，实测能读到 -431151 这种值
+    /// （单页材料也一样），拿它当基准是不可靠的。
     pub(in crate::app) fn close_selection_menu_on_scroll(
         &mut self,
         event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.selection_menu.is_none() || self.menu_is_fresh() {
+        if self.selection_menu.is_none() {
             return;
         }
-        let anchor = self.selection_menu_scroll.unwrap_or_default();
-        let now = self.reader_scroll.offset().y.as_f32();
-        let moved = scroll_worth_closing(anchor, now, event);
+        self.selection_menu_scroll += scroll_amount(event);
+        let close = scroll_worth_closing(self.selection_menu_scroll, self.menu_is_fresh());
         if menu_trace_enabled() {
             eprintln!(
-                "[menu] scroll anchor={anchor:.1} now={now:.1} moved={moved} phase={:?}",
-                event.touch_phase
+                "[menu] scroll accumulated={:.1} close={close} phase={:?}",
+                self.selection_menu_scroll, event.touch_phase
             );
         }
-        if moved {
+        if close {
             self.close_selection_menu(cx);
         }
     }
@@ -390,16 +392,15 @@ impl WorkspaceView {
     }
 }
 
-/// 这次滚动是不是“用户在滚”。
-///
-/// 两条都要看：容器偏移真动了 `MENU_SCROLL_CLOSE_PX` 以上，而且这一帧的滚动
-/// 输入本身也不是零（触摸板的惯性尾巴可能只带来亚像素的 delta，而布局回正
-/// 会带来很大的偏移差）。
-fn scroll_worth_closing(anchor: f32, now: f32, event: &gpui::ScrollEvent) -> bool {
-    let shifted = (now - anchor).abs() > WorkspaceView::MENU_SCROLL_CLOSE_PX;
-    let input = event.delta.pixel_delta(gpui::px(16.));
-    let swept = input.x.as_f32().abs().max(input.y.as_f32().abs()) > 0.5;
-    shifted && swept
+/// 这一帧滚了多少像素（取两个方向里大的那个）。
+fn scroll_amount(event: &gpui::ScrollEvent) -> f32 {
+    let delta = event.delta.pixel_delta(gpui::px(16.));
+    delta.x.as_f32().abs().max(delta.y.as_f32().abs())
+}
+
+/// 累计滚动量够不够收菜单。刚开出来的宽限期内一律不收。
+fn scroll_worth_closing(accumulated: f32, fresh: bool) -> bool {
+    !fresh && accumulated >= WorkspaceView::MENU_SCROLL_CLOSE_PX
 }
 
 /// `PKOS_MENU_TRACE=1` 时打印菜单开合的原因（排查“瞬间消失”这类问题用）。
@@ -454,7 +455,7 @@ impl WorkspaceView {
 
 #[cfg(test)]
 mod tests {
-    use super::scroll_worth_closing;
+    use super::{scroll_amount, scroll_worth_closing};
 
     fn scroll(dx: f32, dy: f32) -> gpui::ScrollEvent {
         gpui::ScrollEvent {
@@ -463,23 +464,31 @@ mod tests {
         }
     }
 
-    /// 只是抖动（偏移没动够）不算滚：触摸板两指右键会带出几像素。
+    /// 触摸板两指右键带出的几像素抖动不算滚。
     #[test]
     fn a_few_pixels_of_jitter_do_not_close_the_menu() {
-        assert!(!scroll_worth_closing(0.0, 5.0, &scroll(0.0, 5.0)));
-        assert!(!scroll_worth_closing(1000.0, 1010.0, &scroll(0.0, 10.0)));
+        assert_eq!(scroll_amount(&scroll(0.0, 5.0)), 5.0, "取绝对值");
+        assert!(!scroll_worth_closing(5.0, false));
+        assert!(!scroll_worth_closing(23.0, false));
     }
 
-    /// 偏移动了很多、但这一帧根本没有滚动输入：那是布局回正，不是用户在滚。
+    /// 零输入（布局回正）累加不起来，所以关不掉菜单。
     #[test]
     fn a_layout_correction_alone_does_not_close_the_menu() {
-        assert!(!scroll_worth_closing(0.0, 300.0, &scroll(0.0, 0.0)));
+        assert_eq!(scroll_amount(&scroll(0.0, 0.0)), 0.0);
+        assert!(!scroll_worth_closing(0.0, false));
     }
 
-    /// 真的滚起来了：偏移和输入都成立。
+    /// 真的滚起来了：累计够一个轮齿就收。
     #[test]
     fn a_real_scroll_closes_the_menu() {
-        assert!(scroll_worth_closing(0.0, 120.0, &scroll(0.0, 120.0)));
-        assert!(scroll_worth_closing(0.0, -120.0, &scroll(0.0, -120.0)));
+        assert!(scroll_worth_closing(24.0, false));
+        assert!(scroll_worth_closing(120.0, false));
+    }
+
+    /// 宽限期内累积再多也不收：那几毫秒里的事件都不是用户在滚。
+    #[test]
+    fn the_grace_period_wins_over_accumulated_scroll() {
+        assert!(!scroll_worth_closing(500.0, true));
     }
 }
