@@ -6,8 +6,8 @@ edition = "2024"
 [workspace]
 members = [
     "",
-    "src/llm",
-    "src/ueberneon-macros",
+    "crates/llm",
+    "crates/macros",
     "apps/desktop",
     "crates/agent-loop",
     "crates/pdf",
@@ -37,7 +37,7 @@ tracing = "0.1"
 tokio = { version = "1", features = ["full"] }
 ueberneon-agent-loop = { path = "crates/agent-loop" }
 ueberneon-providers = { path = "crates/providers" }
-ueberneon-macros = { path = "src/ueberneon-macros" }
+ueberneon-macros = { path = "crates/macros" }
 
 [dependencies]
 ueberneon-agent-loop = { workspace = true }
@@ -67,8 +67,8 @@ glob = "0.3"
 walkdir = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 url = "2"
-llm = { path = "src/llm" }
-ueberneon-macros = { path = "src/ueberneon-macros" }
+llm = { path = "crates/llm" }
+ueberneon-macros = { path = "crates/macros" }
 ueberneon-math = { path = "crates/math" }
 ueberneon-providers = { path = "crates/providers" }
 dioxus = { version = "0.7", features = ["desktop"] }

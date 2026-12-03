@@ -10056,16 +10056,12 @@ dependencies = [
 name = "ueberneon-macros"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "inventory",
  "llm",
  "proc-macro2",
  "quote",
  "schemars 0.8.22",
- "serde_json",
  "syn 2.0.118",
- "tokio",
- "ueberneon",
 ]
 
 [[package]]

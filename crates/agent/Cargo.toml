@@ -13,7 +13,7 @@ ueberneon-learner = { path = "../learner" }
 ueberneon-verify = { path = "../verify" }
 ueberneon-material = { path = "../material" }
 ueberneon-providers = { path = "../providers" }
-llm = { path = "../../src/llm" }
+llm = { path = "../llm" }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
