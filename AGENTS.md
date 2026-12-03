@@ -124,10 +124,11 @@ cd <repo>/.worktrees/<task-slug> && scripts/dev-desktop.sh
 cargo fmt -p <改动的包>          # 格式（见下方说明，不要用 --all）
 cargo check -p <改动的包>        # 至少覆盖改动的 crate
 cargo test  -p <改动的包>        # 有测试的包必须跑
-cargo check -p ueberneon         # 改动涉及公共依赖时，验证旧代码不回归
+cargo check --workspace          # 改动涉及公共依赖（llm / domain / storage）时，验证不回归
 ```
 
-> ⚠️ **不要跑 `cargo fmt --all`**。遗留的 `src/` 并不是 rustfmt-clean，全量格式化会产生一堆与当前改动无关的 diff。只格式化**你实际改动的包**。
+> **`cargo fmt`**：workspace 现在全是新世界的代码，`cargo fmt --all` 是干净的（0 diff）。
+> 改动局限在一个包时可以只跑 `cargo fmt -p <改动的包>`，但提交前不要留未格式化的改动。
 
 规则：**HEAD 必须可编译**。测试失败要么修好，要么在 commit message 里明确写出「已知失败 + 原因」，不能默默提交。
 
@@ -301,32 +302,40 @@ FTS5 的 `trigram` 有最小查询长度限制，`unicode61` 对中日韩分词�
 
 ```
 ueberneon/
-├── apps/desktop/          # GPUI Kit 三栏知识工作台（新 UI）
+├── apps/desktop/          # GPUI Kit 三栏知识工作台（唯一的 App）
 ├── crates/
 │   ├── domain/            # 领域模型，不依赖 UI/DB/模型
 │   ├── storage/           # Store + Workspace + Markdown + SQLite
 │   ├── knowledge/         # KnowledgeService
 │   ├── learner/           # LearnerService
 │   ├── material/          # DocumentBlock / SourceLocator / DocumentParser
-│   ├── agent-loop/        # agent 循环：工具集 + 流式/执行状态机 + 审批（新旧 App 共用）
+│   ├── agent-loop/        # agent 循环：工具集 + 流式/执行状态机 + 审批
 │   ├── agent/             # AgentTools / ProposalService / CurationPolicy / 各层 workflow
 │   ├── pdf/               # PDFium FFI（渲染 + 字符盒）
 │   ├── ocr/               # UniMERNet ONNX 公式识别
-│   ├── providers/         # 合法材料来源（Project Gutenberg / OpenStax）
-│   └── verify/            # SymPy 侧进程，推导步骤代数校验
+│   ├── page_ocr/          # PaddleOCR 整页 OCR（扫描件按需）
+│   ├── verify/            # SymPy 侧进程，推导步骤代数校验
+│   ├── math/              # MathJax 侧进程，LaTeX → SVG
+│   ├── providers/         # 合法材料来源（Project Gutenberg / OpenStax / 搜索）
+│   ├── llm/               # LLM 抽象层（Provider / 流式 / 重试 / 工具调用）
+│   └── macros/            # `#[derive(ToolMetaImpl)]` 过程宏（包名 ueberneon-macros）
 ├── migrations/            # SQLite schema
-├── src/                   # 旧代码（Legacy，保留不删）
-│   ├── llm/  pdf/  page_ocr/  formula_ocr/  permission/  tools/  ui/
+├── tests/fixtures/        # PDF 样张（crates/pdf、crates/material、apps/desktop 共用）
+├── scripts/               # dev-desktop.sh / setup-math.sh / ONNX 导出脚本
 ├── docs/
 │   ├── product/capabilities-spec.md   # 应该能做什么
 │   ├── decisions/                     # 已拍板的判断
 │   ├── capabilities.md                # 现在能不能用（唯一进度权威）
 │   ├── wayfinder/                     # 未决路线
 │   └── archive/                       # 历史档案，不作依据
+├── Cargo.toml             # 虚拟 workspace manifest（没有根包）
 └── GLOSSARY.md
 ```
 
-`src/` 是**遗留的编程 Agent**，保留可用但不在新 UI 暴露。不要在没有明确要求时删除或重写它。
+**仓库只有一个项目。** 遗留的 Dioxus 版 App 已整棵删除，代码留在
+`archive/legacy-agent` 分支与 tag `legacy-final-2026-12-03`（见
+`docs/decisions/0008-drop-legacy-src.md`）。需要翻旧实现时从那个分支取，
+不要往 `main` 上搬第二份。
 
 ---
 
@@ -334,7 +343,7 @@ ueberneon/
 
 `rust-toolchain.toml` 固定在 **1.99.1**。
 
-原因：`gpui-kit 0.9.1` → `gpui-pre 0.3.12` 使用了 `Option::map_or_default`，1.96 stable 上会报 `E0658`。旧代码在同一版本下同样通过。
+原因：`gpui-kit 0.9.1` → `gpui-pre 0.3.12` 使用了 `Option::map_or_default`，1.96 stable 上会报 `E0658`。
 
 `gpui-kit` 的 GPUI 来自 **`gpui-pre`（Zed 快照 crate）**，不是 crates.io 的 `gpui`。升级时三个快照 crate（`gpui-pre` / `gpui-pre-platform` / `gpui-pre-macros`）必须一起升。
 
@@ -353,10 +362,11 @@ cargo run -p ueberneon-desktop         # 等价写法，但必须先 cd
 
 cargo test  -p ueberneon-desktop       # PDFium 渲染 + Phase 1 验收
 cargo test  -p ueberneon-storage       # schema / 约束 / 前置链 / Markdown
-cargo check -p ueberneon               # 旧代码回归
+cargo test  --workspace                # 全量（提交前推荐）
 ```
 
-本地数据目录：`~/.ueberneon/knowledge-os/`（与遗留的 `~/.ueberneon/data.db`、`books/` 并列，互不覆盖）。
+本地数据目录：`~/.ueberneon/knowledge-os/`（与遗留版本留下的 `~/.ueberneon/data.db`、`books/`
+并列，互不覆盖）；`data.db` / `books/` 是旧版运行期数据，代码已不在仓库里，不要读也不要写。
 模型配置在 `~/.ueberneon/llm.json`（机器级、`0600`、不进仓库）：**文件存在即为权威**，
 不存在才看 `UEBERNEON_LLM_*` 环境变量。
 

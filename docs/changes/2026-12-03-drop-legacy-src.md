@@ -241,4 +241,48 @@ rg -n 'cargo check -p ueberneon\b|cargo run\b' AGENTS.md README.md        # 期�
 
 ## 9. 执行记录
 
-（实现过程中逐步回写：实际改动、测试结果、偏差、未做项。）
+**实际改动（6 个 commit，全按计划）**
+
+| # | commit | 内容 |
+|---|---|---|
+| 0 | （无 commit） | 建 `archive/legacy-agent` + tag `legacy-final-2026-12-03`（指向 `88996d0`），两个都已 push 到 origin |
+| 1 | `a5bc710` | 本文件 |
+| 2 | `4e355c3` | 决策落定（D3 改成删除） |
+| 3 | `81eb6c7` | `llm` / `ueberneon-macros` 搬进 `crates/`；断掉 macros 对根包的 dev-dep |
+| 4 | `df4000d` | 删 `src/`、根 `build.rs`、`tests/approval_wait.rs`；根 manifest 变虚拟 |
+| 5 | `86d4d11` | 删老设计产物 + README 改指 `theme.rs` |
+| 6 | `deaf2e3` | 15 处注释里的 `src/...` 改掉 |
+| 7 | 文档同步 | `AGENTS.md` §0/§3/§4/§5、`README.md` 整体重写、`rust-toolchain.toml` 注释、两个 crate 的 description、`docs/decisions/0008` |
+
+**测试结果（删除前后同一组命令，全部绿）**
+
+| 包 | 删除前 | 删除后 |
+|---|---|---|
+| `ueberneon-desktop` | 282 passed / 3 ignored | 282 / 3 |
+| `ueberneon-pdf` | 27 | 27 |
+| `ueberneon-storage` | 105 | 105 |
+| `ueberneon-material` | 42 / 1 ignored | 42 / 1 |
+| `ueberneon-agent` | 100 | 100 |
+| `ueberneon-agent-loop` | 45 / 1 ignored | 45 / 1 |
+| `ueberneon-macros` | 9 | 9 |
+| `ueberneon`（遗留包） | 575 + 5 = 580 | —（随包删除） |
+
+另跑过：`cargo check --workspace`（绿）、`cargo fmt --all --check`（0 diff）、
+`cargo test -p ueberneon-desktop --test docs_hygiene`、`--test capabilities_evidence`。
+
+**偏差**
+
+1. `tests/approval_wait.rs` 实际是 **5** 条测试（前面按 `#[test]` 标记数成 6，有一个标记是
+   `#[async_trait]`）。结论不变。
+2. 实际要改的注释是 **15 处**，不是 10 处：除带 `src/` 前缀的 10 处，还有 5 处只写了
+   `reader_panel.rs:行号`（没有 `src/` 前缀），同样是断了的行号，一并改了。
+3. `Cargo.lock` 净减 2838 行：**没有版本升级、没有新增包**，只是剪掉只被旧界面拖进来的
+   重复版本（`dioxus` / `reqwest 0.13` / `syn 1` / `cocoa 0.26` / `syntect` 等）。
+4. 建 worktree 时发现 `origin/main` 比本地 `main` 落后 520 个 commit（推送归档分支时一次性
+   上传）；本次**没有** push `main`，合并后是否推另议。
+
+**未做**
+
+- 没清 `target/`（11G）与已删的 `src/llm/target/`（517M，已 `rm -rf`）；
+  `target/` 留给用户或 CI 自己重建。
+- D1（`llm` 改名）按拍板结论不做。

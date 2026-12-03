@@ -2,7 +2,7 @@
 name = "ueberneon-agent-loop"
 version = "0.1.0"
 edition = "2024"
-description = "Agent loop: tools, state machine, approvals (shared by the legacy app and the desktop)"
+description = "Agent loop: tools, state machine, approvals"
 
 [dependencies]
 llm = { path = "../llm" }

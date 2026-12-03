@@ -1,4 +1,7 @@
 [workspace]
+# 2024 edition 隐含 resolver "3"；虚拟 manifest 必须显式写，否则 cargo 会退回 "1"
+# （那会把 dev-dependency 的 feature 并进普通构建，与拆包前不等价）。
+resolver = "3"
 members = [
     "crates/llm",
     "crates/macros",
