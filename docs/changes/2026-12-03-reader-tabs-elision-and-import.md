@@ -179,4 +179,51 @@ scripts/dev-desktop.sh
 
 - [x] worktree `.worktrees/reader-tabs-and-import` + 变更文档
 - [x] §9 两条已定：按主窗口策略（整条共用）、卡片标题单行省略
-- [ ] 第 1 步
+- [x] 第 1 步 `refactor(desktop): 页签栏菜单的"拆分窗口"提示改成调用方决定`
+- [x] 第 2 步 `fix(desktop): 阅读窗口改用主窗口那条页签栏`
+- [x] 第 3 步 `fix(desktop): 材料库卡片标题单行省略 + 悬停看全名`
+- [x] 第 4 步 `fix(desktop): 阅读窗口去掉导入按钮`
+- [x] 第 5 步 文档
+
+## 11. 实现记录
+
+1. **共用而不是再抄一份**：`shell/reader.rs::material_tabs` 里那 70 行自己画的页签条删掉，
+   只剩「调 `tabs::workspace_tabs`」+ 空状态提示 + status 提示。阅读窗口因此白拿到
+   横向滚动、右端固定的 `⋯`、`reveal_tab` 自动滚进可视区。
+2. **菜单浮层要有人画**：`tab_menu_overlay` 原来只在主窗口外壳里画；阅读窗口用了同一条
+   页签栏就也得画，否则点 `⋯` 什么都不出现。`render` 里补上（`tear_off = false`）。
+3. **`Button` 不会从 id 生成 debug selector**（踩过）：`debug_bounds` 找的是
+   `debug_selector`，不是 element id。所以工具栏三个动作、主窗口的「导入…」都显式挂了。
+   没有这一步，测试里 `debug_bounds` 永远是 `None`——那条"主窗口导入还在"的断言当场假绿。
+4. **两次变异都真跑过**：
+   - 卡片标题去掉 `nowrap/ellipsis` → 标题高 58.5px（三行）→ `a_library_card_title_stays_inside_the_card` 红；
+   - 把导入按钮加回去（带同一 selector）→ `the_reader_window_has_no_import_button` 红。
+
+## 12. 收尾
+
+### 实际改动
+
+| 位置 | 改了什么 |
+|---|---|
+| `apps/desktop/src/app/shell/tabs.rs` | `tab_menu_overlay` 收 `tear_off: bool`（阅读窗口隐去"拖到正文区域拆分为新窗口"）；`workspace_tabs` 的文档说明两个窗口共用同一条 |
+| `apps/desktop/src/app/shell/reader.rs` | `material_tabs` 改成调共用页签栏 + 空状态 + status；`render` 补 `tab_menu_overlay(view, false, ..)` |
+| `apps/desktop/src/app/shell/mod.rs` | 主窗口调用点传 `tear_off = true`（行为不变） |
+| `apps/desktop/src/app/library.rs` | 卡片标题单行省略 + 悬停看全名 + `debug_selector` |
+| `apps/desktop/src/app/pages/materials.rs` | 删阅读工具栏的导入按钮；工具栏三个动作与主窗口「导入…」挂 `debug_selector` |
+
+### 测试结果
+
+```
+cargo test -p ueberneon-desktop                          # 262 passed, 2 ignored
+cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
+cargo check -p ueberneon                                 # 旧代码不回归
+```
+
+### 未做 / 后续
+
+1. **没做的**：阅读窗口的页签栏外观现在与主窗口完全一致（背景色、间距、激活样式）。
+   如果不喜欢，回退方式是把 `material_tabs` 里那一行换回自己画的版本——但那就又回到
+   "两份实现"，不建议。
+2. **需要用户验**：长书名在阅读窗口里的截断与悬停；材料库卡片标题单行；阅读窗口没有导入。
+   验完我才把 `capabilities.md` 的「标签栏」从 `半通` 转回 `可用`（那一行的范围现在覆盖了
+   阅读窗口，按规矩要有新的亲手留痕）。
