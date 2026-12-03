@@ -32,6 +32,10 @@ impl Render for TabDragPreview {
     }
 }
 
+/// 页签栏。两个窗口共用**同一条**（渲染 `view.tabs` 与右端的 `⋯`）。
+///
+/// 两个窗口唯一的区别在菜单里那句"拖到正文区域可拆分为新窗口"——见
+/// [`tab_menu_overlay`] 的 `tear_off`：主窗口的正文区是拆窗落点，阅读窗口不是。
 pub(super) fn workspace_tabs(
     view: &WorkspaceView,
     cx: &mut Context<WorkspaceView>,
@@ -93,6 +97,7 @@ pub(super) fn workspace_tabs(
 /// 挂在这一层而不是标签行里：菜单浮在标签之上，且不参与标签行的布局。
 pub(super) fn tab_menu_overlay(
     view: &WorkspaceView,
+    tear_off: bool,
     window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
@@ -137,14 +142,16 @@ pub(super) fn tab_menu_overlay(
                         this.close_all_tabs(window, cx);
                     }),
                 ))
-                .child(
-                    div()
-                        .px_1p5()
-                        .py_1()
-                        .text_xs()
-                        .text_color(theme.text_muted())
-                        .child("拖到正文区域可拆分为新窗口"),
-                )
+                .when(tear_off, |this| {
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .py_1()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child("拖到正文区域可拆分为新窗口"),
+                    )
+                })
                 .into_any_element()
         },
     )

@@ -81,7 +81,8 @@
 
 **唯一的差异**：阅读窗口里没有"拖到正文区域拆分为新窗口"的落点（拆窗的 drop target 在
 主窗口中栏，`shell/mod.rs` 的 `tear_off_tab`），所以 `⋯` 菜单里那句提示按参数隐去：
-`workspace_tabs(view, tear_off: bool, cx)`，主窗口 `true`、阅读窗口 `false`。
+`tab_menu_overlay(view, tear_off: bool, window, cx)`，主窗口 `true`、阅读窗口 `false`。
+（`workspace_tabs` 本身不需要这个参数——提示长在菜单里。）
 
 空状态：页签全关时主窗口那条只剩 `⋯`，阅读窗口则要保留今天那句
 "没有打开的材料。在主窗口材料库里双击一份材料。"——由 `reader.rs` 在页签为空时补一行。

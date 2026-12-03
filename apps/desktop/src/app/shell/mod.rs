@@ -1222,7 +1222,7 @@ impl WorkspaceView {
                 self, window, cx,
             ))
             // 标签栏菜单同理：浮在最上层，才不会被标签行的横滚裁掉。
-            .child(tabs::tab_menu_overlay(self, window, cx))
+            .child(tabs::tab_menu_overlay(self, true, window, cx))
             .into_any_element()
     }
 
