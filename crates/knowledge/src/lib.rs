@@ -11,11 +11,9 @@ pub mod diff;
 use std::sync::Arc;
 
 use ueberneon_domain::{
-    Concept, ConceptStatus, KnowledgeRelation, KnowledgeRelationType, LearnerState, RelationStatus,
-    WikiPage,
+    Concept, ConceptStatus, KnowledgeRelation, KnowledgeRelationType, LearnerState, WikiPage,
 };
 use ueberneon_storage::Store;
-use ueberneon_storage::store::ProposedRelationRow;
 
 pub trait KnowledgeService: Send + Sync {
     fn create_concept(
@@ -98,14 +96,9 @@ pub trait KnowledgeService: Send + Sync {
 
     // ── Relation review ────────────────────────────────────────────────────
     //
-    // The Agent may only *propose* relations. These methods are the review
-    // surface: what is pending, and the user's decision.
-
-    fn proposed_relations(&self) -> anyhow::Result<Vec<ProposedRelationRow>>;
-    fn proposed_relation_count(&self) -> anyhow::Result<i64>;
-
-    fn accept_relation(&self, relation_id: &str) -> anyhow::Result<()>;
-    fn reject_relation(&self, relation_id: &str) -> anyhow::Result<()>;
+    // 关系没有审核队列了（2026-12-04）：人自己建的前置知识在创建时就是 accepted，
+    // Agent 也不再产 proposed 关系（抽取管线已删）。`RelationStatus` 仍然存在，
+    // 旧库里可能有 proposed 的行——它们不进图谱，也不再有界面去处理。
 }
 
 /// Standard section skeleton. Sections are optional guidance, not a
@@ -309,30 +302,6 @@ impl KnowledgeService for SqliteKnowledgeService {
     fn learner_state(&self, concept_id: &str) -> anyhow::Result<Option<LearnerState>> {
         self.store.get_learner_state(concept_id)
     }
-
-    fn proposed_relations(&self) -> anyhow::Result<Vec<ProposedRelationRow>> {
-        self.store.list_proposed_relations()
-    }
-
-    fn proposed_relation_count(&self) -> anyhow::Result<i64> {
-        self.store.proposed_relation_total()
-    }
-
-    fn accept_relation(&self, relation_id: &str) -> anyhow::Result<()> {
-        // Accepting a relation is what makes it part of the learning path, so it
-        // must fail loudly if the relation is not actually pending.
-        self.require_pending(relation_id)?;
-        self.store
-            .set_relation_status(relation_id, RelationStatus::Accepted)
-    }
-
-    fn reject_relation(&self, relation_id: &str) -> anyhow::Result<()> {
-        // Rejected relations are kept (history + evidence), just excluded from
-        // traversal. Deleting would destroy the record of a considered decision.
-        self.require_pending(relation_id)?;
-        self.store
-            .set_relation_status(relation_id, RelationStatus::Rejected)
-    }
 }
 
 impl SqliteKnowledgeService {
@@ -340,15 +309,6 @@ impl SqliteKnowledgeService {
     pub fn create_concept_full_svc(&self, title: &str) -> anyhow::Result<Concept> {
         self.store
             .create_concept_full(title, None, None, &[], ConceptStatus::Editing)
-    }
-
-    fn require_pending(&self, relation_id: &str) -> anyhow::Result<()> {
-        let proposed = self.store.list_proposed_relations()?;
-        if proposed.iter().any(|r| r.id == relation_id) {
-            Ok(())
-        } else {
-            anyhow::bail!("关系不存在或已处理: {relation_id}")
-        }
     }
 }
 
@@ -418,163 +378,6 @@ mod tests {
         assert!(
             svc.set_concept_status("nope", ConceptStatus::Saved)
                 .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-mod relation_review_tests {
-    use super::*;
-    use std::sync::Arc;
-    use ueberneon_domain::{ConceptStatus, KnowledgeRelationType, RelationStatus};
-    use ueberneon_storage::Store;
-
-    fn service() -> SqliteKnowledgeService {
-        SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))
-    }
-
-    fn pair(svc: &SqliteKnowledgeService) -> (Concept, Concept) {
-        let a = svc.create_concept("行列式", None, None).unwrap();
-        let b = svc.create_concept("特征值", None, None).unwrap();
-        (a, b)
-    }
-
-    fn propose(svc: &SqliteKnowledgeService, from: &Concept, to: &Concept) -> String {
-        svc.store()
-            .add_relation_full(
-                &from.id,
-                &to.id,
-                KnowledgeRelationType::PrerequisiteOf,
-                Some(0.86),
-                RelationStatus::Proposed,
-                &[],
-            )
-            .unwrap()
-            .id
-    }
-
-    #[test]
-    fn pending_relations_are_visible_with_titles() {
-        let svc = service();
-        let (a, b) = pair(&svc);
-        propose(&svc, &a, &b);
-
-        let pending = svc.proposed_relations().unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].source_title, "行列式");
-        assert_eq!(pending[0].target_title, "特征值");
-        assert_eq!(
-            pending[0].relation_type,
-            KnowledgeRelationType::PrerequisiteOf
-        );
-        assert_eq!(pending[0].confidence, Some(0.86));
-        assert_eq!(svc.proposed_relation_count().unwrap(), 1);
-    }
-
-    /// The whole point: pending edges are not part of the learning path until
-    /// accepted, and accepting is what adds them.
-    #[test]
-    fn accept_puts_the_relation_into_the_learning_path() {
-        let svc = service();
-        let (a, b) = pair(&svc);
-        let id = propose(&svc, &a, &b);
-
-        assert_eq!(svc.get_prerequisites(&b.id).unwrap().len(), 0);
-
-        svc.accept_relation(&id).unwrap();
-        let prerequisites = svc.get_prerequisites(&b.id).unwrap();
-        assert_eq!(prerequisites.len(), 1);
-        assert_eq!(prerequisites[0].title, "行列式");
-        assert!(svc.proposed_relations().unwrap().is_empty());
-        assert_eq!(svc.proposed_relation_count().unwrap(), 0);
-    }
-
-    #[test]
-    fn reject_keeps_the_row_but_excludes_it_from_the_graph() {
-        let svc = service();
-        let (a, b) = pair(&svc);
-        let id = propose(&svc, &a, &b);
-
-        svc.reject_relation(&id).unwrap();
-        assert!(svc.proposed_relations().unwrap().is_empty());
-        assert_eq!(
-            svc.get_prerequisites(&b.id).unwrap().len(),
-            0,
-            "rejected edges must not be traversed"
-        );
-
-        // The decision is recorded, not erased.
-        let status: String = svc.store().with_conn(|conn| {
-            conn.query_row(
-                "SELECT status FROM knowledge_relations WHERE id = ?1",
-                [&id],
-                |r| r.get(0),
-            )
-            .unwrap()
-        });
-        assert_eq!(status, "rejected");
-    }
-
-    /// Reviewing twice must fail loudly instead of silently re-applying a
-    /// decision the user already made.
-    #[test]
-    fn reviewing_an_already_handled_relation_is_an_error() {
-        let svc = service();
-        let (a, b) = pair(&svc);
-        let id = propose(&svc, &a, &b);
-
-        svc.accept_relation(&id).unwrap();
-        assert!(svc.accept_relation(&id).is_err());
-        assert!(svc.reject_relation(&id).is_err());
-
-        // Still exactly one edge, still accepted.
-        assert_eq!(svc.get_prerequisites(&b.id).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn unknown_relation_id_is_an_error() {
-        let svc = service();
-        assert!(svc.accept_relation("nope").is_err());
-        assert!(svc.reject_relation("nope").is_err());
-    }
-
-    #[test]
-    fn proposed_relations_survive_a_restart() {
-        let tmp = std::env::temp_dir().join(format!("ueberneon-relrev-{}", Store::next_id("t")));
-        let _ = std::fs::remove_dir_all(&tmp);
-
-        let id = {
-            let ws = ueberneon_storage::filesystem::Workspace::open(&tmp).unwrap();
-            let svc = SqliteKnowledgeService::new(Arc::new(Store::open(ws).unwrap()));
-            let (a, b) = pair(&svc);
-            propose(&svc, &a, &b)
-        };
-
-        let ws = ueberneon_storage::filesystem::Workspace::open(&tmp).unwrap();
-        let svc = SqliteKnowledgeService::new(Arc::new(Store::open(ws).unwrap()));
-        let pending = svc.proposed_relations().unwrap();
-        assert_eq!(pending.len(), 1, "pending review must survive a restart");
-        assert_eq!(pending[0].id, id);
-
-        // And it is still actionable after the restart.
-        svc.accept_relation(&id).unwrap();
-        assert_eq!(svc.proposed_relation_count().unwrap(), 0);
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn concept_status_is_independent_of_relation_review() {
-        let svc = service();
-        let a = svc.create_concept_full_svc("临时概念").unwrap();
-        assert_eq!(a.status, ConceptStatus::Editing);
-        // Reviewing relations must not implicitly publish concepts.
-        let b = svc.create_concept("正式概念", None, None).unwrap();
-        let id = propose(&svc, &a, &b);
-        svc.accept_relation(&id).unwrap();
-        assert_eq!(
-            svc.get_concept(&a.id).unwrap().unwrap().status,
-            ConceptStatus::Editing
         );
     }
 }

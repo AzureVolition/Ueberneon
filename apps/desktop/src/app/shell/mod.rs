@@ -295,10 +295,7 @@ impl WorkspaceView {
                 continue;
             };
             if tab.kind.page() == WorkspacePage::Knowledge {
-                tab.sub = match p.sub.as_deref() {
-                    Some("relations") => super::CenterPane::Relations,
-                    _ => super::CenterPane::Wiki,
-                };
+                tab.sub = super::CenterPane::Wiki;
             }
             if matches!(tab.kind, super::TabKind::Learning { .. }) {
                 tab.plan_sub = super::PlanSub::from_id(p.sub.as_deref().unwrap_or(""));
@@ -779,7 +776,6 @@ impl WorkspaceView {
 
     /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
     pub(crate) fn sync_active_tab(&mut self, cx: &Context<Self>) {
-        let center = self.center;
         let page_index = self.page_index;
         let dirty = self.dirty;
         let draft = dirty.then(|| self.editor.read(cx).value().to_string());
@@ -797,10 +793,7 @@ impl WorkspaceView {
         }
         match &tab.kind {
             super::TabKind::Knowledge { .. } => {
-                tab.sub = match center {
-                    super::CenterPane::Wiki | super::CenterPane::Relations => center,
-                    _ => super::CenterPane::Wiki,
-                };
+                tab.sub = super::CenterPane::Wiki;
                 if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) {
                     // 保存后（dirty=false）必须把标签里的旧草稿一起清掉，
                     // 否则「关闭全部」会一直以为它还有未保存修改。
@@ -833,7 +826,6 @@ impl WorkspaceView {
             return;
         };
         let kind = tab.kind.clone();
-        let sub = tab.sub;
         let page_index = tab.page_index;
         let draft = tab.draft.clone();
         let dirty = tab.dirty;
@@ -845,10 +837,7 @@ impl WorkspaceView {
             // 这里是唯一能回填输入框的时机（回填需要 `&mut Window`）。
             super::TabKind::Settings => self.refresh_model_form(window, cx),
             super::TabKind::Knowledge { concept_id } => {
-                self.center = match sub {
-                    super::CenterPane::Relations => sub,
-                    _ => super::CenterPane::Wiki,
-                };
+                self.center = super::CenterPane::Wiki;
                 if let Some(id) = concept_id {
                     if let Some(row_ix) = self.rows.iter().position(|r| r.concept.id == id) {
                         self.select(row_ix, window, cx);
@@ -925,12 +914,12 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match center {
-            // 知识页的两个子页走同一条路：复用（或新开）知识页签，再把子页切过去。
+            // 知识页只有一个子页（概念）。点它就复用（或新开）知识页签并落到概念。
             //
-            // 以前 `Wiki` 走的是 `go_to`，而 `go_to` 只会激活已有的知识页签、
-            // 再按页签记着的 `sub` 恢复——页签记着"关系审核"时点「知识空间」
-            // 就停在关系审核上，看起来像点不进去（用户 2026-12-04 报的）。
-            super::CenterPane::Wiki | super::CenterPane::Relations => {
+            // 以前这里有个坑：`Wiki` 走的是 `go_to`，而 `go_to` 只激活已有的
+            // 知识页签、再按页签记着的 `sub` 恢复——页签记着别的子页时点了没反应
+            // （用户 2026-12-04 报的"点不进去"）。现在统一显式设 sub 与 center。
+            super::CenterPane::Wiki => {
                 let on_knowledge = matches!(
                     self.tabs.get(self.active_tab).map(|t| &t.kind),
                     Some(super::TabKind::Knowledge { .. })
@@ -943,13 +932,10 @@ impl WorkspaceView {
                         cx,
                     );
                 }
-                self.center = center;
-                if center == super::CenterPane::Relations {
-                    self.reload_pending_relations(cx);
-                }
+                self.center = super::CenterPane::Wiki;
                 let active = self.active_tab;
                 if let Some(tab) = self.tabs.get_mut(active) {
-                    tab.sub = center;
+                    tab.sub = super::CenterPane::Wiki;
                 }
                 self.persist_ui(cx);
                 cx.notify();

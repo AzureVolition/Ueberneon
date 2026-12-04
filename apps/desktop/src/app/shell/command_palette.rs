@@ -22,8 +22,6 @@ pub(crate) enum PaletteCmd {
     ImportMaterial,
     /// 新开一个对话页签（没有「智能体工作区」页面了）。
     NewChat,
-    /// 直落知识页的关系审核子页。
-    Relations,
 }
 
 impl PaletteCmd {
@@ -34,7 +32,6 @@ impl PaletteCmd {
             Self::NewConcept => "新建知识概念".into(),
             Self::ImportMaterial => "导入材料".into(),
             Self::NewChat => "新建对话".into(),
-            Self::Relations => "打开 关系审核".into(),
         }
     }
 
@@ -50,7 +47,6 @@ impl PaletteCmd {
             Self::NewConcept => "知识",
             Self::ImportMaterial => "资源",
             Self::NewChat => "对话",
-            Self::Relations => "知识",
         }
     }
 
@@ -66,18 +62,16 @@ impl PaletteCmd {
             Self::NewConcept => "new concept 新建 概念",
             Self::ImportMaterial => "import 导入 pdf",
             Self::NewChat => "new chat 新建 对话 提问",
-            Self::Relations => "relations 关系 审核 前置",
         }
     }
 }
 
-const COMMANDS: [PaletteCmd; 10] = [
+const COMMANDS: [PaletteCmd; 9] = [
     PaletteCmd::Page(WorkspacePage::Knowledge),
     PaletteCmd::Page(WorkspacePage::Learner),
     PaletteCmd::Page(WorkspacePage::Materials),
     PaletteCmd::Page(WorkspacePage::Learning),
     PaletteCmd::NewChat,
-    PaletteCmd::Relations,
     PaletteCmd::Page(WorkspacePage::Settings),
     PaletteCmd::ToggleFocus,
     PaletteCmd::NewConcept,
@@ -277,7 +271,6 @@ impl WorkspaceView {
         match cmd {
             PaletteCmd::Page(page) => self.go_to(page, window, cx),
             PaletteCmd::NewChat => self.new_chat_tab(window, cx),
-            PaletteCmd::Relations => self.show_center(CenterPane::Relations, window, cx),
             PaletteCmd::ToggleFocus => {
                 self.focus_mode = !self.focus_mode;
             }
@@ -313,7 +306,7 @@ mod tests {
                 .any(|c| matches!(c, PaletteCmd::Page(WorkspacePage::Chat))),
             "对话不是页面，一律走「新建对话」"
         );
-        for cmd in [PaletteCmd::NewChat, PaletteCmd::Relations] {
+        for cmd in [PaletteCmd::NewChat] {
             assert!(COMMANDS.contains(&cmd), "{cmd:?} 应当出现在命令面板里");
         }
     }
@@ -323,6 +316,6 @@ mod tests {
     fn the_new_commands_are_searchable() {
         assert!(matches(PaletteCmd::NewChat, "新建"));
         assert!(matches(PaletteCmd::NewChat, "对话"));
-        assert!(matches(PaletteCmd::Relations, "关系"));
+        assert!(matches(PaletteCmd::NewConcept, "概念"));
     }
 }

@@ -64,7 +64,6 @@ impl CenterPane {
     pub fn id(self) -> &'static str {
         match self {
             Self::Wiki => "wiki",
-            Self::Relations => "relations",
             Self::Material => "material",
             Self::Chat => "chat",
             Self::Learner => "learner",
@@ -77,7 +76,6 @@ impl CenterPane {
 pub enum CenterPane {
     Wiki,
     Material,
-    Relations,
     Chat,
     Learner,
     Learning,
@@ -1034,10 +1032,6 @@ pub struct WorkspaceView {
     /// 1-based pages of the current material's chapters, for the chapter list.
     sections: Vec<ueberneon_material::DocumentSection>,
 
-    /// Proxy for the Agent scan over the current material.
-    /// Relations the Agent proposed and the user has not judged yet.
-    pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
-
     /// 左侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
     /// 对话里点开了思考过程的那些消息 id。只为手感存在，不落偏好：
@@ -1401,7 +1395,6 @@ impl WorkspaceView {
             active_hit: None,
             hit_highlight: None,
             sections: Vec::new(),
-            pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
             chat_process_open: std::collections::HashSet::new(),
             chat_renders: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1632,7 +1625,6 @@ impl WorkspaceView {
 
         view.reload_materials(cx);
         view.reload_material_folders(cx);
-        view.reload_pending_relations(cx);
         view.reload_chat_sessions();
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
@@ -2127,73 +2119,6 @@ fn ability_label(ability: ueberneon_domain::Ability) -> &'static str {
     }
 }
 
-/// Human-readable form of a relation type, for the review panel.
-struct RelationKind {
-    name: &'static str,
-    arrow: &'static str,
-    explanation: &'static str,
-}
-
-impl RelationKind {
-    fn label(&self) -> &'static str {
-        self.name
-    }
-    fn arrow(&self) -> &'static str {
-        self.arrow
-    }
-    fn explain(&self) -> &'static str {
-        self.explanation
-    }
-}
-
-fn relation_type_label(kind: ueberneon_domain::KnowledgeRelationType) -> RelationKind {
-    use ueberneon_domain::KnowledgeRelationType as K;
-    match kind {
-        K::PrerequisiteOf => RelationKind {
-            name: "前置",
-            arrow: "→ 需要先学 →",
-            explanation: "左边是学右边之前需要掌握的知识。接受后会进入前置链。",
-        },
-        K::DerivedFrom => RelationKind {
-            name: "推导",
-            arrow: "← 由…推出 ←",
-            explanation: "左边由右边推导而来。",
-        },
-        K::RelatedTo => RelationKind {
-            name: "相关",
-            arrow: "↔",
-            explanation: "两者相关，但没有方向性依赖。",
-        },
-        K::PartOf => RelationKind {
-            name: "属于",
-            arrow: "⊂",
-            explanation: "左边是右边的一部分。",
-        },
-        K::SupportedBy => RelationKind {
-            name: "支持",
-            arrow: "← 支持 ←",
-            explanation: "左边得到右边支持。",
-        },
-        K::Contradicts => RelationKind {
-            name: "矛盾",
-            arrow: "✕",
-            explanation: "两者存在冲突，需要人工判断。",
-        },
-        K::AppliedIn => RelationKind {
-            name: "应用",
-            arrow: "⇒",
-            explanation: "左边应用于右边。",
-        },
-        K::RepresentedBy => RelationKind {
-            name: "表示",
-            arrow: "≡",
-            explanation: "左边可以用右边表示。",
-        },
-    }
-}
-
-/// 把库里一个会话的消息分组为「一轮一块」。
-///
 /// 分组规则：遇到 `user` 开始新的一轮；`input`（模型收到的输入）、`assistant`、
 /// `tool` 都归到当前轮。`tool` 结果按 `tool_call_id` 配回它那次调用。
 /// 一轮里的一个过程步骤：一段思考，或一次工具调用。

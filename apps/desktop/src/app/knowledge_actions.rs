@@ -1,4 +1,4 @@
-//! 提案与候选：候选知识、待确认关系、提案审批与撤销、三种 Agent 扫描入口。
+//! 知识页的动作：重载概念树、跳证据、打开阅读窗口的那一页。
 //!
 //! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
 //! 所以这里只换文件、不换数据归属。
@@ -6,48 +6,6 @@
 use super::*;
 
 impl WorkspaceView {
-    pub(in crate::app) fn reload_pending_relations(&mut self, cx: &mut Context<Self>) {
-        match self.knowledge.proposed_relations() {
-            Ok(rows) => self.pending_relations = rows,
-            Err(e) => {
-                self.pending_relations.clear();
-                self.status = format!("读取待审核关系失败: {e}");
-            }
-        }
-        cx.notify();
-    }
-
-    pub(in crate::app) fn review_relation(
-        &mut self,
-        index: usize,
-        accept: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.pending_relations.get(index) else {
-            return;
-        };
-        let id = row.id.clone();
-        let label = format!("{} → {}", row.source_title, row.target_title);
-        let result = if accept {
-            self.knowledge.accept_relation(&id)
-        } else {
-            self.knowledge.reject_relation(&id)
-        };
-        match result {
-            Ok(()) => {
-                self.status = if accept {
-                    format!("已接受「{label}」，现在可以从前置链看到它")
-                } else {
-                    format!("已拒绝「{label}」")
-                };
-            }
-            Err(e) => self.status = format!("审核失败: {e}"),
-        }
-        self.reload_pending_relations(cx);
-        cx.notify();
-    }
-
-    /// Jump to the material page backing a proposed relation.
     pub(in crate::app) fn open_evidence(
         &mut self,
         material_id: &str,

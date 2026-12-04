@@ -27,11 +27,9 @@ pub(in crate::app) fn render(
         })
         .unwrap_or_else(|| "未选择概念".to_string());
     let is_wiki = view.center == CenterPane::Wiki;
-    let pending = view.pending_relations.len();
 
-    let body: AnyElement = match view.center {
-        CenterPane::Relations => view.relations_view(cx),
-        _ => v_flex()
+    let body: AnyElement = {
+        v_flex()
             .size_full()
             .child(
                 h_flex()
@@ -108,7 +106,7 @@ pub(in crate::app) fn render(
             .when(!view.selected_evidence.is_empty(), |this| {
                 this.child(evidence_section(view, cx, &theme))
             })
-            .into_any_element(),
+            .into_any_element()
     };
 
     h_flex()
@@ -139,18 +137,6 @@ pub(in crate::app) fn render(
                             "概念页面",
                             is_wiki,
                             CenterPane::Wiki,
-                            &theme,
-                            cx,
-                        ))
-                        .child(sub_tab(
-                            "relations",
-                            if pending == 0 {
-                                "关系审核".to_string()
-                            } else {
-                                format!("关系审核 ({pending})")
-                            },
-                            view.center == CenterPane::Relations,
-                            CenterPane::Relations,
                             &theme,
                             cx,
                         ))
@@ -205,10 +191,6 @@ fn sub_tab(
         .child(label.into())
         .on_click(cx.listener(move |this, _, _, cx| {
             this.center = target;
-            match target {
-                CenterPane::Relations => this.reload_pending_relations(cx),
-                _ => {}
-            }
             cx.notify();
         }))
         .into_any_element()
