@@ -8,6 +8,22 @@ use super::*;
 impl WorkspaceView {
     pub(in crate::app) fn knowledge_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // 领域边界：某一行是不是它所在领域的第一行。第一行前面插一个领域标题，
+        // 于是平铺列表变成一棵两层树（领域 → 概念），不用另建一套数据结构。
+        let mut seen_domains: Vec<String> = Vec::new();
+        let mut first_of_domain: Vec<bool> = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let domain = row
+                .concept
+                .domain
+                .clone()
+                .unwrap_or_else(|| "未分类".into());
+            let first = !seen_domains.contains(&domain);
+            if first {
+                seen_domains.push(domain);
+            }
+            first_of_domain.push(first);
+        }
 
         v_flex()
             .size_full()
@@ -48,78 +64,92 @@ impl WorkspaceView {
                         // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
                         let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
                         let theme = theme.clone();
-                        v_flex().relative().child(
-                            h_flex()
-                                .id(("concept", ix))
-                                .w_full()
+                        let domain = concept.domain.clone().unwrap_or_else(|| "未分类".into());
+                        let header = first_of_domain[ix].then(|| {
+                            div()
                                 .px_3()
-                                .py_1()
-                                .gap_2()
-                                .justify_between()
-                                .text_sm()
-                                .cursor_pointer()
-                                .when(selected, |this| this.bg(theme.muted))
-                                .child(
-                                    v_flex()
-                                        .min_w(px(0.))
-                                        .child(div().child(concept.title.clone()))
-                                        .child(
+                                .pt_2()
+                                .pb_1()
+                                .text_size(px(10.))
+                                .font_semibold()
+                                .text_color(theme.text_muted())
+                                .child(domain.clone())
+                        });
+                        v_flex()
+                            .relative()
+                            .when_some(header, |this, header| this.child(header))
+                            .child(
+                                h_flex()
+                                    .id(("concept", ix))
+                                    .w_full()
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
+                                    .justify_between()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(selected, |this| this.bg(theme.muted))
+                                    .child(
+                                        v_flex()
+                                            .min_w(px(0.))
+                                            .child(div().child(concept.title.clone()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(match (vers, evidence) {
+                                                        (Some(v), n) => {
+                                                            format!("v{v} · 依据 {n}")
+                                                        }
+                                                        (None, n) => format!("依据 {n}"),
+                                                    }),
+                                            ),
+                                    )
+                                    .when(editing, |this| {
+                                        this.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(match (vers, evidence) {
-                                                    (Some(v), n) => {
-                                                        format!("v{v} · 依据 {n}")
-                                                    }
-                                                    (None, n) => format!("依据 {n}"),
-                                                }),
-                                        ),
-                                )
-                                .when(editing, |this| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .bg(theme.text_muted())
-                                            .text_color(theme.background)
-                                            .child("修改中"),
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .bg(theme.text_muted())
+                                                .text_color(theme.background)
+                                                .child("修改中"),
+                                        )
+                                    })
+                                    .when_some(badge, |this, (label, color)| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .px_1p5()
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(color)
+                                                .text_color(color)
+                                                .child(label),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new(("concept-menu", ix))
+                                            .small()
+                                            .label("⋯")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                // 子元素点击必须阻止冒泡，否则行的 on_click
+                                                // 会立刻把菜单关掉并跳到概念页。
+                                                cx.stop_propagation();
+                                                this.open_row_menu(ix, window, cx);
+                                            })),
                                     )
-                                })
-                                .when_some(badge, |this, (label, color)| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .rounded(px(4.))
-                                            .border_1()
-                                            .border_color(color)
-                                            .text_color(color)
-                                            .child(label),
-                                    )
-                                })
-                                .child(
-                                    Button::new(("concept-menu", ix))
-                                        .small()
-                                        .label("⋯")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            // 子元素点击必须阻止冒泡，否则行的 on_click
-                                            // 会立刻把菜单关掉并跳到概念页。
-                                            cx.stop_propagation();
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(move |this, _, window, cx| {
                                             this.open_row_menu(ix, window, cx);
-                                        })),
-                                )
-                                .on_mouse_down(
-                                    gpui::MouseButton::Right,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_row_menu(ix, window, cx);
-                                    }),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.row_menu = None;
-                                    this.open_concept(ix, window, cx);
-                                })),
-                        )
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.row_menu = None;
+                                        this.open_concept(ix, window, cx);
+                                    })),
+                            )
                     }))
                     .when(self.rows.is_empty(), |this| {
                         this.child(
@@ -472,24 +502,30 @@ impl WorkspaceView {
                     );
                 }
                 let resolver_images = images.clone();
+                // wiki 的正文要有一条"行宽上限"：一页正文横跨 1400px 时，
+                // 眼睛每行要回扫两次。680px 大约 34 个汉字，落在舒适区间里。
                 pane.child(
-                    div().flex_1().overflow_hidden().p_4().child(
-                        gpui_kit::component::text::TextView::markdown(
-                            ElementId::Name("page-markdown".into()),
-                            markdown,
-                        )
-                        .selectable(true)
-                        .scrollable(true)
-                        .image_source(move |uri: &gpui::SharedUri| {
-                            let raw = uri.to_string();
-                            if let Some(key) = raw.strip_prefix("math://")
-                                && let Ok(key) = key.parse::<u64>()
-                                && let Some(image) = resolver_images.get(&key)
-                            {
-                                return gpui::ImageSource::Image(image.clone());
-                            }
-                            gpui::ImageSource::from(uri.clone())
-                        }),
+                    div().flex_1().overflow_hidden().py_6().px_8().child(
+                        div().w_full().max_w(px(680.)).child(
+                            gpui_kit::component::text::TextView::markdown(
+                                ElementId::Name("page-markdown".into()),
+                                markdown,
+                            )
+                            .selectable(true)
+                            .scrollable(true)
+                            .image_source(
+                                move |uri: &gpui::SharedUri| {
+                                    let raw = uri.to_string();
+                                    if let Some(key) = raw.strip_prefix("math://")
+                                        && let Ok(key) = key.parse::<u64>()
+                                        && let Some(image) = resolver_images.get(&key)
+                                    {
+                                        return gpui::ImageSource::Image(image.clone());
+                                    }
+                                    gpui::ImageSource::from(uri.clone())
+                                },
+                            ),
+                        ),
                     ),
                 )
                 .into_any_element()

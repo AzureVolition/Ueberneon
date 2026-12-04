@@ -10,7 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::{CenterPane, PageMode, WorkspaceView};
+use super::super::{PageMode, WorkspaceView};
 use crate::app::shell::overlay::AnchoredMenu;
 use crate::app::theme::DesignTokens as _;
 
@@ -26,7 +26,6 @@ pub(in crate::app) fn render(
             None => r.concept.title.clone(),
         })
         .unwrap_or_else(|| "未选择概念".to_string());
-    let is_wiki = view.center == CenterPane::Wiki;
 
     let body: AnyElement = {
         v_flex()
@@ -124,31 +123,21 @@ pub(in crate::app) fn render(
                 .min_w(px(0.))
                 .h_full()
                 .child(
+                    // 面包屑：领域路径 / 概念名。wiki 的第一眼应该知道"我在树的哪个位置"。
                     h_flex()
                         .w_full()
                         .h(px(34.))
                         .flex_none()
-                        .px_2()
-                        .gap_1()
+                        .px_4()
+                        .gap_2()
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(sub_tab(
-                            "wiki",
-                            "概念页面",
-                            is_wiki,
-                            CenterPane::Wiki,
-                            &theme,
-                            cx,
-                        ))
+                        .child(breadcrumb(view, &theme))
                         .child(
                             h_flex().ml_auto().gap_1().child(
                                 Button::new("knowledge-inspector")
                                     .small()
-                                    .label(if view.knowledge_inspector {
-                                        "隐藏详情"
-                                    } else {
-                                        "详情"
-                                    })
+                                    .label("详情")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.knowledge_inspector = !this.knowledge_inspector;
                                         cx.notify();
@@ -158,45 +147,64 @@ pub(in crate::app) fn render(
                 )
                 .child(div().flex_1().min_h(px(0.)).child(body)),
         )
-        .when(view.knowledge_inspector, |this| {
+        .child(
+            // 右栏常驻：链接到这里 / 需要先学 / 依据。wiki 的一半是这些边，
+            // 藏在开关后面等于没有。
+            div()
+                .w(px(280.))
+                .h_full()
+                .flex_none()
+                .child(view.attributes_pane(cx)),
+        )
+        .into_any_element()
+}
+
+/// 面包屑：`math › algebra › Galois 群`，外加「修改中」标记。
+///
+/// 领域是概念的一个字段（多级路径），不是独立的表——所以这里按 `/` 切开就地显示，
+/// 点不动（没有"领域页"这回事），只是告诉你在树的哪儿。
+fn breadcrumb(view: &WorkspaceView, theme: &Theme) -> AnyElement {
+    let Some(row) = view.selected_row() else {
+        return div()
+            .text_xs()
+            .text_color(theme.text_muted())
+            .child("未选择概念")
+            .into_any_element();
+    };
+    let mut out = h_flex().gap_1().items_center();
+    let domain = row.concept.domain.clone().unwrap_or_default();
+    for part in domain.split('/').filter(|p| !p.is_empty()) {
+        out = out.child(
+            div()
+                .text_xs()
+                .text_color(theme.text_muted())
+                .child(part.to_string()),
+        );
+        out = out.child(div().text_xs().text_color(theme.text_muted()).child("›"));
+    }
+    out.child(
+        div()
+            .text_sm()
+            .font_semibold()
+            .child(row.concept.title.clone()),
+    )
+    .when(
+        row.concept.status == ueberneon_domain::ConceptStatus::Editing,
+        |this| {
             this.child(
                 div()
-                    .w(px(300.))
-                    .h_full()
-                    .flex_none()
-                    .child(view.attributes_pane(cx)),
+                    .text_xs()
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(theme.text_muted())
+                    .text_color(theme.background)
+                    .child("修改中"),
             )
-        })
-        .into_any_element()
+        },
+    )
+    .into_any_element()
 }
 
-fn sub_tab(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    active: bool,
-    target: CenterPane,
-    theme: &gpui_kit::component::Theme,
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded(px(4.))
-        .text_xs()
-        .cursor_pointer()
-        .when(active, |this| {
-            this.bg(theme.selection_fill()).font_semibold()
-        })
-        .child(label.into())
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.center = target;
-            cx.notify();
-        }))
-        .into_any_element()
-}
-
-/// 选中概念的依据列表：材料标题 + 页码 + 原文片段，点一条跳到材料那一页。
 fn evidence_section(
     view: &WorkspaceView,
     cx: &mut Context<WorkspaceView>,
