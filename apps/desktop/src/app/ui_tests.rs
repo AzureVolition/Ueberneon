@@ -6068,3 +6068,45 @@ fn collapsing_the_dock_keeps_its_tabs() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 回答里的引用点进来：落在**这个对话自己**的阅读器里，不弹独立窗口。
+#[test]
+fn a_citation_opens_in_the_conversation() {
+    let (mut cx, handle, dir) = ui("dock-citation");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            let rects = vec![ueberneon_material::Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 30.0,
+                height: 12.0,
+            }];
+            view.open_citation_in_chat(&session, &id, 2, Some(rects), cx);
+
+            assert!(
+                view.reader_window.is_none(),
+                "对话里的引用不该弹出独立阅读窗口"
+            );
+            let chat = view.chat_tabs.get(&session).unwrap();
+            assert_eq!(chat.reader.tabs.len(), 1, "书开在这个对话里");
+            assert!(!chat.reader_collapsed, "点引用要把阅读区展开");
+            let highlight = chat
+                .reader
+                .hit_highlight
+                .as_ref()
+                .expect("引用带来的高亮要落在这个对话上");
+            assert_eq!(highlight.page, 2);
+            assert_eq!(highlight.material_id, id);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

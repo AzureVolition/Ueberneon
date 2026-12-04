@@ -602,6 +602,8 @@ impl WorkspaceView {
         let messages = chat.messages.clone();
         let asking = chat.asking;
         let pane = chat.pane;
+        // 引用点进来要落在这个对话自己的阅读器里（不是独立窗口）。
+        let session_now = self.active_chat.clone();
 
         // 流式块：只在等回答时出现（数据在内存里，库里只有已完成的"条"）。
         let math_color = color_hex(theme.foreground);
@@ -897,20 +899,25 @@ impl WorkspaceView {
                                                 .bg(theme.muted)
                                                 .cursor_pointer()
                                                 .child(label)
-                                                .on_click(cx.listener(
+                                                .on_click(cx.listener({
+                                                    let session_now = session_now.clone();
                                                     move |this, _, window, cx| {
                                                         if let (Some(mid), Some(page)) =
                                                             (&material_id, page)
                                                         {
-                                                            this.reader.hit_highlight =
-                                                                citation_rects.as_ref().map(
-                                                                    |rects| HitHighlight {
-                                                                        material_id: mid.clone(),
-                                                                        page,
-                                                                        rects: rects.clone(),
-                                                                    },
-                                                                );
-                                                            this.open_evidence(mid, page, cx);
+                                                            // 对话里的引用：就地在这个对话的阅读器里打开，
+                                                            // 不再弹独立窗口（S7）。
+                                                            let Some(session) = session_now.clone()
+                                                            else {
+                                                                return;
+                                                            };
+                                                            this.open_citation_in_chat(
+                                                                &session,
+                                                                mid,
+                                                                page,
+                                                                citation_rects.clone(),
+                                                                cx,
+                                                            );
                                                         } else if let Some(cid) = &concept_id
                                                             && let Ok(Some(concept)) =
                                                                 this.knowledge.get_concept(cid)
@@ -928,8 +935,8 @@ impl WorkspaceView {
                                                             }
                                                             cx.notify();
                                                         }
-                                                    },
-                                                ))
+                                                    }
+                                                }))
                                         }),
                                     ))
                                 })
@@ -1046,6 +1053,31 @@ impl WorkspaceView {
                     .into_any_element()
             })
             .into_any_element()
+    }
+
+    /// 回答里的引用点进来：在**这个对话**的阅读器里就地打开，并高亮那几行。
+    ///
+    /// 与 `open_evidence` 的区别是"落在哪儿"：知识页的证据跳转仍然送去独立阅读窗口，
+    /// 对话里的引用落回它自己那本（否则问答两边来回跳两个窗口）。
+    pub(crate) fn open_citation_in_chat(
+        &mut self,
+        session: &str,
+        material_id: &str,
+        page: u32,
+        rects: Option<Vec<ueberneon_material::Rect>>,
+        cx: &mut Context<Self>,
+    ) {
+        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
+        self.with_reader(host, |view| {
+            view.reader.hit_highlight = rects.map(|rects| HitHighlight {
+                material_id: material_id.to_string(),
+                page,
+                rects,
+            });
+        });
+        self.open_in_chat_reader(session, material_id, Some(page.saturating_sub(1)), cx);
+        self.status = format!("跳转到第 {page} 页");
+        cx.notify();
     }
 
     /// 打开（或切到）这个对话阅读器里的一个材料。
