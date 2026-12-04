@@ -15,6 +15,9 @@ use super::*;
 pub(crate) struct ReaderTab {
     pub material_id: String,
     pub title: String,
+    /// 页数。**存在页签上**，于是阅读核心不依赖材料库：库没刷新、材料刚在别处
+    /// 导入、甚至行已不在列表里，翻页与跳转都还知道这本书几页。
+    pub pages: u32,
 }
 
 pub(crate) struct ReaderState {
@@ -276,6 +279,16 @@ impl ReaderState {
             .map(|tab| tab.material_id.as_str())
     }
 
+    /// 当前这本的页数（来自页签，不查库）。
+    pub(crate) fn active_pages(&self) -> u32 {
+        self.tabs.get(self.active).map(|tab| tab.pages).unwrap_or(0)
+    }
+
+    /// 当前这本的标题（来自页签，不查库）。
+    pub(crate) fn active_title(&self) -> Option<&str> {
+        self.tabs.get(self.active).map(|tab| tab.title.as_str())
+    }
+
     pub(crate) fn tab_ids(&self) -> Vec<String> {
         self.tabs
             .iter()
@@ -285,6 +298,7 @@ impl ReaderState {
 
     /// 打开（或切到）一个材料页签。返回值 = 这是不是新开的一个。
     pub(crate) fn open(&mut self, tab: ReaderTab, page: u32) -> bool {
+        debug_assert!(!tab.material_id.is_empty());
         if let Some(ix) = self
             .tabs
             .iter()
@@ -412,6 +426,7 @@ impl WorkspaceView {
         let tab = ReaderTab {
             material_id: row.material.id.clone(),
             title: row.material.title.clone(),
+            pages: row.pages,
         };
         self.current_material = Some(ix);
         self.reader.open(tab, page);

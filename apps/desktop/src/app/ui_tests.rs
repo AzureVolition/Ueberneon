@@ -6155,3 +6155,28 @@ fn the_docked_reader_finishes_loading_in_its_own_state() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 引用指向的材料已经不在材料库里：如实说一句，不留下一个空的阅读区。
+#[test]
+fn a_citation_to_a_missing_material_says_so_instead_of_going_blank() {
+    let (mut cx, handle, dir) = ui("dock-missing-citation");
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let session = view.active_chat.clone().expect("对话");
+            view.open_citation_in_chat(&session, "mat-does-not-exist", 3, None, cx);
+
+            let chat = view.chat_tabs.get(&session).unwrap();
+            assert!(
+                chat.reader.tabs.is_empty(),
+                "不该为一份不存在的材料留下空页签"
+            );
+            assert!(
+                view.status.contains("材料库"),
+                "要说清为什么打不开：{:?}",
+                view.status
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

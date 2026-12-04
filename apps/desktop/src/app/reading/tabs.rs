@@ -25,6 +25,7 @@ impl WorkspaceView {
                 ReaderTab {
                     material_id: id.clone(),
                     title: row.material.title.clone(),
+                    pages: row.pages,
                 },
                 page,
             );

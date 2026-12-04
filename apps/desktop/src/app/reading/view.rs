@@ -14,24 +14,34 @@ impl WorkspaceView {
 
         // 怎么读由一个收口点决定（`MaterialService::viewer_kind`）：
         // 这里不再自己判 `material_type`，加新类型只要注册一个 viewer。
-        let viewer = self
-            .reader
-            .active_row(&self.materials)
-            .and_then(|row| self.material.viewer_kind(&row.material.material_type));
+        //
+        // 材料库是**界面侧的只读快照**：它可能比库旧（材料刚在别处导入），
+        // 也可能整行都不在了（已被删）。这时按页签里的标题如实说，不要留一块黑屏。
+        let row = self.reader.active_row(&self.materials);
+        let viewer = row.and_then(|row| self.material.viewer_kind(&row.material.material_type));
         match viewer {
             Some(ueberneon_material::ViewerKind::Text) => return self.snapshot_view(cx),
             Some(ueberneon_material::ViewerKind::Paged) => {}
             None => {
                 // 没有能读它的实现：如实说，并给逃生口（AGENTS.md §2.2）。
-                let (title, kind) = self
-                    .reader
-                    .active_row(&self.materials)
-                    .map(|row| {
-                        (
-                            row.material.title.clone(),
-                            row.material.material_type.clone(),
-                        )
-                    })
+                let title = row
+                    .map(|row| row.material.title.clone())
+                    .or_else(|| self.reader.active_title().map(str::to_string))
+                    .unwrap_or_default();
+                if row.is_none() {
+                    return v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .child(div().text_sm().child(format!("《{title}》不在材料库里")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            "材料库列表可能是旧的（比如这份材料刚在别处导入，或这一行已被删除）。\n                             切到「材料」页刷新一次，再从对话里点引用进来。",
+                        ))
+                        .into_any_element();
+                }
+                let kind = row
+                    .map(|row| row.material.material_type.clone())
                     .unwrap_or_default();
                 return v_flex()
                     .flex_1()

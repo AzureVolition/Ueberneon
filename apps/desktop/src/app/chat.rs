@@ -1076,8 +1076,11 @@ impl WorkspaceView {
                 rects,
             });
         });
-        self.open_in_chat_reader(session, material_id, Some(page.saturating_sub(1)), cx);
-        self.status = format!("跳转到第 {page} 页");
+        let opened =
+            self.open_in_chat_reader(session, material_id, Some(page.saturating_sub(1)), cx);
+        if opened {
+            self.status = format!("跳转到第 {page} 页");
+        }
         cx.notify();
     }
 
@@ -1088,13 +1091,21 @@ impl WorkspaceView {
         material_id: &str,
         page: Option<u32>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        // 材料库是界面侧的只读快照，可能是旧的（材料刚在别处导入）。
+        // 找不到就先刷新一次；刷新后仍然没有，才如实说"不在了"。
+        if !self.materials.iter().any(|r| r.material.id == material_id) {
+            self.reload_materials(cx);
+        }
         let Some(row) = self.materials.iter().find(|r| r.material.id == material_id) else {
-            return;
+            self.status = "材料库里没有这份材料（可能已被删除）".into();
+            cx.notify();
+            return false;
         };
         let tab = crate::app::reader_state::ReaderTab {
             material_id: material_id.to_string(),
             title: row.material.title.clone(),
+            pages: row.pages,
         };
         let page = page.unwrap_or_else(|| self.saved_page(material_id));
         let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
@@ -1110,6 +1121,7 @@ impl WorkspaceView {
         );
         self.persist_ui(cx);
         cx.notify();
+        true
     }
 
     /// 上下文视图：**一条 message 一块**，全部从库里读，默认收起只露一行。

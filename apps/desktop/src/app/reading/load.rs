@@ -53,11 +53,12 @@ impl WorkspaceView {
     /// 2. 不写 `self.reader.page_index`——它是「现在看到第几页」，由虚拟列表回调独占写入。
     ///    写了就会和列表抢同一个字段，也就是这次 bug 的成因。
     pub(crate) fn jump_to_page(&mut self, page_index: u32, cx: &mut Context<Self>) {
-        let Some(pages_total) = self.reader.active_row(&self.materials).map(|row| row.pages) else {
+        let pages_total = self.reader.active_pages();
+        if self.reader.active_material_id().is_none() {
             self.status = "没有打开的材料，无法跳页".into();
             cx.notify();
             return;
-        };
+        }
         if pages_total == 0 {
             self.status = "这份材料还没有解析出页面".into();
             cx.notify();
@@ -76,13 +77,14 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn load_current_page(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.reader.active_row(&self.materials) else {
-            return;
-        };
-        let pages_total = row.pages;
+        let pages_total = self.reader.active_pages();
         if pages_total == 0 {
-            let material_id = row.material.id.clone();
-            self.sections = self.material.sections(&material_id).unwrap_or_default();
+            return;
+        }
+        if pages_total == 0 {
+            if let Some(material_id) = self.reader.active_material_id().map(str::to_string) {
+                self.sections = self.material.sections(&material_id).unwrap_or_default();
+            }
             self.reader.reader_pages.clear();
             self.reader.reader_metrics.clear();
             self.reader.pdf_error = Some("这份材料还没有解析出页面".into());
@@ -110,11 +112,10 @@ impl WorkspaceView {
         scroll_to: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.reader.active_row(&self.materials) else {
+        let Some(material_id) = self.reader.active_material_id().map(str::to_string) else {
             return;
         };
-        let material_id = row.material.id.clone();
-        let pages_total = row.pages;
+        let pages_total = self.reader.active_pages();
         if pages_total == 0 {
             return;
         }
