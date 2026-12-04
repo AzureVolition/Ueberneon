@@ -1189,7 +1189,12 @@ impl WorkspaceView {
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
         let math_label = services.math_label.clone();
-        let reader = ReaderState::new((*services.material).clone(), reading_positions, page_jump);
+        let reader = ReaderState::new(
+            reader_state::ReaderHost::Window,
+            (*services.material).clone(),
+            reading_positions,
+            page_jump,
+        );
         let mut view = Self {
             reader_installed: false,
             reader,

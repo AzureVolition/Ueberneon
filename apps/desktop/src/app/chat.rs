@@ -33,6 +33,7 @@ impl WorkspaceView {
         .detach();
         // 这个对话自己的阅读器：页码从库里那份进度起步。
         let reader = ReaderState::new(
+            crate::app::reader_state::ReaderHost::Chat(session_id.to_string()),
             (*self.material).clone(),
             self.reader.reading_positions.clone(),
             cx.new(|cx| InputState::new(window, cx)),

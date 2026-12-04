@@ -35,10 +35,13 @@ impl WorkspaceView {
     /// platform event callback and abort the app ("RefCell already borrowed").
     /// Deferring one frame removes the race and the startup jank.
     pub(in crate::app) fn defer_page_load(&self, cx: &mut Context<Self>) {
+        let host = self.reader.host.clone();
         cx.spawn(async move |this, cx| {
             // Yield so the window can finish opening first.
             cx.background_spawn(async {}).await;
-            let _ = this.update(cx, |this, cx| this.load_current_page(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.with_reader(host.clone(), |this| this.load_current_page(cx))
+            });
         })
         .detach();
     }
@@ -167,6 +170,7 @@ impl WorkspaceView {
         } else {
             None
         };
+        let host = self.reader.host.clone();
         self.reader.page_task = Some(cx.spawn(async move |this, cx| {
             // ── 阶段一（后台）：目录 + 页面尺寸 + **已经能看的页** ──
             //
@@ -282,77 +286,79 @@ impl WorkspaceView {
                 .await;
 
             // ── 先把元数据与「已经能看的页」交上去，并立刻消费跳转意图 ──
-            let Ok(source) = this.update(cx, |this, cx| {
-                // A newer range was requested while this one rendered.
-                if this.reader.page_load_gen != generation {
-                    return None;
-                }
-                let staged = staged;
-                let missing = staged
-                    .source
-                    .as_ref()
-                    .map(|source| source.missing.clone())
-                    .unwrap_or_default();
-                this.sections = staged.sections;
-                this.reader.outline = staged.outline;
-                // 折叠状态不在这里写：默认由 `outline_rows` 每次现算
-                // （当前页那一支展开），用户点过的另存为覆盖。
-                this.reader.reader_metrics = staged.metrics;
-                // 页面尺寸换了：条目尺寸缓存必须失效（键里只有页数，不含高度）。
-                this.reader.reader_item_sizes = None;
-                this.reader.reader_metrics_material = Some(material_id.clone());
-                this.reader.reader_pages = staged.ready;
-                // 上一批的待办高清档不再有意义：那些页已经不在手里了。
-                let live: std::collections::HashSet<u32> =
-                    this.reader.reader_pages.iter().map(|p| p.index).collect();
-                this.reader
-                    .reader_pending_highres
-                    .retain(|page, _| live.contains(page));
-                this.reader.reader_pages_material = Some(material_id.clone());
-                // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
-                // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
-                let anchor = this.reader.pending_zoom_anchor.take();
-                let jump_target = scroll_to;
-                this.reader.requested_page = None;
-                match (jump_target, anchor) {
-                    (Some(target), _) => {
-                        // **贴顶**要自己算偏移。`ScrollStrategy::Top` 在这个 gpui 分叉里
-                        // 只在目标不可见时滚最小距离，于是目标页落在视口底部——
-                        // 就是「跳到第 7 页，看到的是第 6 页」。
-                        let offset = reader_offset_for(
-                            &this.reader.reader_metrics,
-                            target,
-                            0.0,
-                            this.reader.reader_zoom,
-                        );
-                        this.reader
-                            .reader_scroll
-                            .base_handle()
-                            .set_offset(point(px(0.), px(-offset.as_f32())));
-                        // 跳转落地即落进度：偏移此刻还没被列表夹好，不能靠 anchor 读。
-                        this.record_progress_at(target, 0.0, cx);
+            let Ok(Some(source)) = this.update(cx, |this, cx| {
+                this.with_reader(host.clone(), |this| {
+                    // A newer range was requested while this one rendered.
+                    if this.reader.page_load_gen != generation {
+                        return None;
                     }
-                    (None, Some((page, fraction))) => {
-                        let offset = reader_offset_for(
-                            &this.reader.reader_metrics,
-                            page,
-                            fraction,
-                            this.reader.reader_zoom,
-                        );
-                        this.reader
-                            .reader_scroll
-                            .base_handle()
-                            .set_offset(point(px(0.), px(-offset.as_f32())));
+                    let staged = staged;
+                    let missing = staged
+                        .source
+                        .as_ref()
+                        .map(|source| source.missing.clone())
+                        .unwrap_or_default();
+                    this.sections = staged.sections;
+                    this.reader.outline = staged.outline;
+                    // 折叠状态不在这里写：默认由 `outline_rows` 每次现算
+                    // （当前页那一支展开），用户点过的另存为覆盖。
+                    this.reader.reader_metrics = staged.metrics;
+                    // 页面尺寸换了：条目尺寸缓存必须失效（键里只有页数，不含高度）。
+                    this.reader.reader_item_sizes = None;
+                    this.reader.reader_metrics_material = Some(material_id.clone());
+                    this.reader.reader_pages = staged.ready;
+                    // 上一批的待办高清档不再有意义：那些页已经不在手里了。
+                    let live: std::collections::HashSet<u32> =
+                        this.reader.reader_pages.iter().map(|p| p.index).collect();
+                    this.reader
+                        .reader_pending_highres
+                        .retain(|page, _| live.contains(page));
+                    this.reader.reader_pages_material = Some(material_id.clone());
+                    // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
+                    // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
+                    let anchor = this.reader.pending_zoom_anchor.take();
+                    let jump_target = scroll_to;
+                    this.reader.requested_page = None;
+                    match (jump_target, anchor) {
+                        (Some(target), _) => {
+                            // **贴顶**要自己算偏移。`ScrollStrategy::Top` 在这个 gpui 分叉里
+                            // 只在目标不可见时滚最小距离，于是目标页落在视口底部——
+                            // 就是「跳到第 7 页，看到的是第 6 页」。
+                            let offset = reader_offset_for(
+                                &this.reader.reader_metrics,
+                                target,
+                                0.0,
+                                this.reader.reader_zoom,
+                            );
+                            this.reader
+                                .reader_scroll
+                                .base_handle()
+                                .set_offset(point(px(0.), px(-offset.as_f32())));
+                            // 跳转落地即落进度：偏移此刻还没被列表夹好，不能靠 anchor 读。
+                            this.record_progress_at(target, 0.0, cx);
+                        }
+                        (None, Some((page, fraction))) => {
+                            let offset = reader_offset_for(
+                                &this.reader.reader_metrics,
+                                page,
+                                fraction,
+                                this.reader.reader_zoom,
+                            );
+                            this.reader
+                                .reader_scroll
+                                .base_handle()
+                                .set_offset(point(px(0.), px(-offset.as_f32())));
+                        }
+                        (None, None) => {}
                     }
-                    (None, None) => {}
-                }
-                if let Some(error) = staged.error {
-                    this.record_failure("页面渲染", &error);
-                    this.reader.pdf_error = Some(error);
-                }
-                cx.notify();
-                // 缺页一页一页补，还没补完时 `page_loading` 保持为真（不抢新范围）。
-                staged.source.filter(|_| !missing.is_empty())
+                    if let Some(error) = staged.error {
+                        this.record_failure("页面渲染", &error);
+                        this.reader.pdf_error = Some(error);
+                    }
+                    cx.notify();
+                    // 缺页一页一页补，还没补完时 `page_loading` 保持为真（不抢新范围）。
+                    staged.source.filter(|_| !missing.is_empty())
+                })
             }) else {
                 // 被更新的加载顶掉了：`page_loading` / `reader_loading_range` 归新加载所有，
                 // 这里一个也不能清——清了会让 `sync_visible_pages` 再发出第三个请求。
@@ -363,11 +369,13 @@ impl WorkspaceView {
             // `sync_visible_pages` 从此再也发不出加载（滚动到没缓存的页就一直是灰的）。
             let Some(source) = source else {
                 let _ = this.update(cx, |this, cx| {
-                    if this.reader.page_load_gen == generation {
-                        this.reader.page_loading = false;
-                        this.reader.reader_loading_range = None;
-                        cx.notify();
-                    }
+                    this.with_reader(host.clone(), |this| {
+                        if this.reader.page_load_gen == generation {
+                            this.reader.page_loading = false;
+                            this.reader.reader_loading_range = None;
+                            cx.notify();
+                        }
+                    })
                 });
                 return;
             };
@@ -406,43 +414,47 @@ impl WorkspaceView {
                 }
                 let last = index == *source.missing.last().unwrap();
                 let _ = this.update(cx, |this, cx| {
-                    if this.reader.page_load_gen != generation {
-                        return;
-                    }
-                    match page {
-                        Ok(staged) => {
-                            let page = staged.page;
-                            // 低清已上屏、高清还在路上：记成待办，等滚动停手 200ms 再补。
-                            match staged.high_res_pending {
-                                Some(scale) => {
-                                    this.reader.reader_pending_highres.insert(page.index, scale);
+                    this.with_reader(host.clone(), |this| {
+                        if this.reader.page_load_gen != generation {
+                            return;
+                        }
+                        match page {
+                            Ok(staged) => {
+                                let page = staged.page;
+                                // 低清已上屏、高清还在路上：记成待办，等滚动停手 200ms 再补。
+                                match staged.high_res_pending {
+                                    Some(scale) => {
+                                        this.reader
+                                            .reader_pending_highres
+                                            .insert(page.index, scale);
+                                    }
+                                    None => {
+                                        this.reader.reader_pending_highres.remove(&page.index);
+                                    }
                                 }
-                                None => {
-                                    this.reader.reader_pending_highres.remove(&page.index);
+                                // 只增删同一页，不重排整批：已经上屏的页不能被撤下去。
+                                this.reader.reader_pages.retain(|p| p.index != page.index);
+                                this.reader.reader_pages.push(page);
+                                this.reader.reader_pages.sort_by_key(|p| p.index);
+                                this.schedule_highres_swap(job.clone(), cx);
+                                cx.notify();
+                            }
+                            Err(e) => {
+                                if first_error.is_none() {
+                                    first_error = Some(e);
                                 }
                             }
-                            // 只增删同一页，不重排整批：已经上屏的页不能被撤下去。
-                            this.reader.reader_pages.retain(|p| p.index != page.index);
-                            this.reader.reader_pages.push(page);
-                            this.reader.reader_pages.sort_by_key(|p| p.index);
-                            this.schedule_highres_swap(job.clone(), cx);
+                        }
+                        if last {
+                            this.reader.page_loading = false;
+                            this.reader.reader_loading_range = None;
+                            if let Some(error) = first_error.take() {
+                                this.record_failure("页面渲染", &error);
+                                this.reader.pdf_error = Some(error);
+                            }
                             cx.notify();
                         }
-                        Err(e) => {
-                            if first_error.is_none() {
-                                first_error = Some(e);
-                            }
-                        }
-                    }
-                    if last {
-                        this.reader.page_loading = false;
-                        this.reader.reader_loading_range = None;
-                        if let Some(error) = first_error.take() {
-                            this.record_failure("页面渲染", &error);
-                            this.reader.pdf_error = Some(error);
-                        }
-                        cx.notify();
-                    }
+                    })
                 });
             }
 
@@ -506,18 +518,20 @@ impl WorkspaceView {
                     .await;
                 if let Some(layout) = layout {
                     let _ = this.update(cx, |this, cx| {
-                        if this.reader.page_load_gen != generation {
-                            return;
-                        }
-                        if let Some(page) = this
-                            .reader
-                            .reader_pages
-                            .iter_mut()
-                            .find(|page| page.index == index)
-                        {
-                            page.layout = layout;
-                            cx.notify();
-                        }
+                        this.with_reader(host.clone(), |this| {
+                            if this.reader.page_load_gen != generation {
+                                return;
+                            }
+                            if let Some(page) = this
+                                .reader
+                                .reader_pages
+                                .iter_mut()
+                                .find(|page| page.index == index)
+                            {
+                                page.layout = layout;
+                                cx.notify();
+                            }
+                        })
                     });
                 }
             }
@@ -529,11 +543,14 @@ impl WorkspaceView {
     /// 每次滚动都换掉上一个任务——任务被丢弃就等于取消，所以只有"最后一次滚动
     /// 之后 700ms"那一次会真的执行。逐帧写库既慢又没意义：滚动的中间位置没人要。
     pub(in crate::app) fn schedule_progress_write(&mut self, cx: &mut Context<Self>) {
+        let host = self.reader.host.clone();
         self.reader.progress_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(700))
                 .await;
-            let _ = this.update(cx, |this, cx| this.record_progress(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.with_reader(host.clone(), |this| this.record_progress(cx))
+            });
         }));
     }
 
@@ -554,6 +571,7 @@ impl WorkspaceView {
             return;
         }
 
+        let host = self.reader.host.clone();
         self.reader.reader_highres_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(HIGHRES_DELAY_MS))
@@ -601,21 +619,23 @@ impl WorkspaceView {
                     continue;
                 };
                 let _ = this.update(cx, |this, cx| {
-                    // 待办已被别的档位顶掉（换页/换缩放）就别再套旧的。
-                    if this.reader.reader_pending_highres.get(&page) != Some(&scale) {
-                        return;
-                    }
-                    this.reader.reader_pending_highres.remove(&page);
-                    if let Some(target) = this
-                        .reader
-                        .reader_pages
-                        .iter_mut()
-                        .find(|p| p.index == page)
-                    {
-                        target.image = image;
-                        this.touch_page_images(cx);
-                        cx.notify();
-                    }
+                    this.with_reader(host.clone(), |this| {
+                        // 待办已被别的档位顶掉（换页/换缩放）就别再套旧的。
+                        if this.reader.reader_pending_highres.get(&page) != Some(&scale) {
+                            return;
+                        }
+                        this.reader.reader_pending_highres.remove(&page);
+                        if let Some(target) = this
+                            .reader
+                            .reader_pages
+                            .iter_mut()
+                            .find(|p| p.index == page)
+                        {
+                            target.image = image;
+                            this.touch_page_images(cx);
+                            cx.notify();
+                        }
+                    })
                 });
             }
         }));

@@ -18,6 +18,9 @@ pub(crate) struct ReaderTab {
 }
 
 pub(crate) struct ReaderState {
+    /// 这份状态归谁。异步回调（渲染页、写进度、OCR）靠它找回自己的宿主：
+    /// 换进 `self.reader` 只是同步期间的临时状态，异步回调跑的时候早就换回去了。
+    pub(crate) host: ReaderHost,
     /// 页签，按显示顺序。**阅读核心自己的页签**，与窗口的文档页签无关。
     pub(crate) tabs: Vec<ReaderTab>,
     /// 当前激活的页签下标。`tabs` 为空时不使用。
@@ -151,11 +154,13 @@ pub(crate) struct ReaderState {
 impl ReaderState {
     /// `page_jump` 的构造要 `Window`，由宿主建好传进来。
     pub(crate) fn new(
+        host: ReaderHost,
         svc: ueberneon_material::MaterialService,
         reading_positions: std::collections::HashMap<String, u32>,
         page_jump: Entity<InputState>,
     ) -> Self {
         Self {
+            host,
             tabs: Vec::new(),
             active: 0,
             svc,
@@ -357,7 +362,7 @@ impl WorkspaceView {
         host: ReaderHost,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
-        let ReaderHost::Chat(session) = host else {
+        let ReaderHost::Chat(session) = host.clone() else {
             return Some(f(self));
         };
         let chat = self.chat_tabs.get_mut(&session)?;
@@ -367,6 +372,7 @@ impl WorkspaceView {
         );
         std::mem::swap(&mut self.reader, &mut chat.reader);
         self.reader_installed = true;
+        debug_assert_eq!(self.reader.host, host, "换进来的状态不是这个宿主的");
         let out = f(self);
         self.reader_installed = false;
         if let Some(chat) = self.chat_tabs.get_mut(&session) {

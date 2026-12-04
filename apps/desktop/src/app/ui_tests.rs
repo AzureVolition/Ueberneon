@@ -6110,3 +6110,48 @@ fn a_citation_opens_in_the_conversation() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 对话阅读器的异步加载必须落回**它自己**那份状态。
+///
+/// bug 形状：`with_reader` 只在同步期间把宿主状态换进 `self.reader`，异步完成时
+/// 早就换回去了——页面尺寸与位图会写进窗口那份，对话阅读器永远停在
+/// 「正在读取页面尺寸」。这个测试就是要它在对话那份里落地。
+#[test]
+fn the_docked_reader_finishes_loading_in_its_own_state() {
+    let (mut cx, handle, dir) = ui("dock-load");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let session = handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, Some(0), cx);
+            session
+        })
+        .unwrap();
+    // 加载是异步的：跑完事件队列，页面与尺寸都该到位。
+    for _ in 0..6 {
+        cx.run_until_parked();
+    }
+
+    handle
+        .update(&mut cx, |view, _window, _cx| {
+            let chat = view.chat_tabs.get(&session).expect("对话还在");
+            assert!(
+                !chat.reader.reader_metrics.is_empty(),
+                "页面尺寸要写进对话自己那份状态（否则界面永远停在「正在读取页面尺寸」）"
+            );
+            assert!(
+                !chat.reader.reader_pages.is_empty(),
+                "页面位图也要落在这个对话上"
+            );
+            assert!(!chat.reader.page_loading, "加载完要放下这个标志");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

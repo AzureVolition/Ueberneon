@@ -236,6 +236,7 @@ impl WorkspaceView {
         self.status = format!("正在识别公式（{}×{}）…", width, height);
         cx.notify();
 
+        let host = self.reader.host.clone();
         self.reader.ocr_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -253,16 +254,18 @@ impl WorkspaceView {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.reader.recognizing = false;
-                match result {
-                    Ok(latex) if !latex.trim().is_empty() => {
-                        this.status = "公式已识别，可复制 LaTeX".into();
-                        this.reader.formula_latex = Some(latex);
+                this.with_reader(host.clone(), |this| {
+                    this.reader.recognizing = false;
+                    match result {
+                        Ok(latex) if !latex.trim().is_empty() => {
+                            this.status = "公式已识别，可复制 LaTeX".into();
+                            this.reader.formula_latex = Some(latex);
+                        }
+                        Ok(_) => this.status = "模型没有返回内容".into(),
+                        Err(e) => this.status = format!("{e}"),
                     }
-                    Ok(_) => this.status = "模型没有返回内容".into(),
-                    Err(e) => this.status = format!("{e}"),
-                }
-                cx.notify();
+                    cx.notify();
+                })
             });
         }));
     }
@@ -312,6 +315,7 @@ impl WorkspaceView {
         cx.notify();
 
         let target_label = target.to_string();
+        let host = self.reader.host.clone();
         self.reader.translate_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -338,19 +342,21 @@ impl WorkspaceView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.reader.translating = false;
-                match result {
-                    Ok(text) => {
-                        this.status = format!("已翻译成{target_label}");
-                        this.reader.translation = Some(Translation {
-                            source,
-                            target: target_label,
-                            text,
-                        });
+                this.with_reader(host.clone(), |this| {
+                    this.reader.translating = false;
+                    match result {
+                        Ok(text) => {
+                            this.status = format!("已翻译成{target_label}");
+                            this.reader.translation = Some(Translation {
+                                source,
+                                target: target_label,
+                                text,
+                            });
+                        }
+                        Err(e) => this.record_failure("翻译", e.to_string()),
                     }
-                    Err(e) => this.record_failure("翻译", e.to_string()),
-                }
-                cx.notify();
+                    cx.notify();
+                })
             });
         }));
     }
