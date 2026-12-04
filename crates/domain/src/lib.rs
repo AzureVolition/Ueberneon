@@ -891,6 +891,7 @@ pub enum SessionEventType {
     Explanation,
     Exercise,
     Derivation,
+    /// 历史值：候选管线已删（ADR 0009），但旧库里有这类事件行，读回来要认得。
     CandidateCreated,
     ProposalCreated,
     EvidenceRecorded,
