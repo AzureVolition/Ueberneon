@@ -411,4 +411,64 @@ impl ReaderCapabilities {
 - [x] **S4** `ReaderCapabilities::WINDOW` / `::DOCK`；`render_reader` 按表裁剪；两处 `chrome == Reader` 收成 `in_reader_window()`
 - [x] **S5a** 页签进 `ReaderState`，`ChatState.reader` / `reader_collapsed`；`current_material`（库）与 `reader.tabs`（阅读）分家
 - [x] **S5b** `with_reader(host, f)` 唯一状态入口（宿主那份在调用期间装进 `self.reader`，返回前换回，禁止嵌套）；`chat_reader_view` 阅读时盖住整个对话区；页签条 `TabSink::Chat` 走同一条实现；`ask()` 置收起
-- [ ] S6 引用到对话
+- [x] **S6** 引用到对话（右键菜单 + 引用条 + 随请求送出块区间）
+- [x] S7 第一项：回答里的 citation chip 就地落在对话阅读器
+- [ ] **B：ReaderPane 实体**（见 §11）——用户实机仍有问题，决定先重构再继续
+
+## 11. 交接：为什么先做 B（ReaderPane 实体）
+
+### 现在的事实
+
+`with_reader(host, …)` 把宿主的阅读状态**临时换进** `self.reader`。这个机制漏了四次，
+每次都是同一个形状——**逃出同步窗口的代码会静默拿到错的那份状态**：
+
+| 漏点 | 症状 | 修法 |
+|---|---|---|
+| 虚拟列表的项（prepaint 阶段生成） | 黑屏、无字、连调试边框都没有 | 项闭包里再进一次宿主 |
+| 事件回调（渲染之后才跑） | 按钮点了没反应 | `reader_listener` 包一层 |
+| 异步完成（渲染页 / OCR / 进度 / 翻译） | 永远"正在读取页面尺寸" | spawn 时捕获 host，回调里再进一次 |
+| 右键浮层 | 右键无菜单 | 宿主在窗口根上画 `selection_menu_overlay` |
+
+每一处都是**靠用户实机撞出来的**。判据很清楚：*"忘了调用"不会报错，只会让功能悄悄失效*。
+2026-12-04 用户在最后一轮实机后仍报"还是不行"，具体卡在哪一步未定位——
+这本身就是这条缝不可用的证据：连"哪一步坏了"都要靠猜。
+
+### B 的目标形状
+
+`ReaderPane` 是一个 GPUI 实体，**持有 `ReaderState`**，两个宿主都嵌入它：
+
+```rust
+pub(crate) struct ReaderPane {
+    pub(crate) state: ReaderState,
+    shell: WeakEntity<WorkspaceView>,   // 反向通道：状态栏、存偏好、开材料
+}
+impl Render for ReaderPane { … }        // 现有的 render_reader 链
+```
+
+于是：
+- 异步任务挂在 pane 上（`cx.spawn(async move |pane, cx| …)`），完成时回到同一个 pane，
+  **没有"查找宿主"这一步**；
+- 元素 id / 滚动句柄天然唯一，prepaint 阶段的项闭包天然持有 pane；
+- 事件回调用 pane 的方法，不存在改错状态；
+- `with_reader` / `reader_installed` / `reader_listener` / `ReaderHost` 的换入语义
+  全部删除。
+
+### 三步（每步单独绿、可单独回滚）
+
+1. **B1**：新建 `apps/desktop/src/app/reader_pane.rs`，`ReaderPane` 持 `ReaderState` +
+   `impl Render`；`render_reader` / `toolbar` / `outline_panel` / `material_view` /
+   `page_element` / `reader_page_slot` / `selection_{overlay,bar,card}` /
+   `material_search_bar` / `snapshot_view` 搬成 pane 的方法（`self.reader.` → `self.state.`）。
+   反向通道先只做两条：状态栏文字、存 `ui.json`。
+2. **B2**：`reading/{load,search,selection,tabs}.rs` 的处理器搬成 pane 方法；
+   需要回父层的事（开另一份材料、查知识、引用到对话）走 `ReaderEvent` + 父层 `match`。
+3. **B3**：删 `with_reader` / `reader_installed` / `reader_listener` / `ReaderHost` 的换入语义；
+   两个宿主改成 `.child(pane.clone())`；`reader_listener` 那条源级测试一并删掉。
+
+### 不许破的东西
+
+- 能力表 `ReaderCapabilities`（WINDOW / DOCK）仍是"两处差异"的唯一声明处；
+- 页签栏仍然只有一份实现（`TabSink`）；右键菜单仍然只有一份实现；
+- 对话页签里**盖住整个对话区**、发送时自动收起、收起到只剩页签条；
+- 阅读核心不认识对话：`Excerpt` 仍是唯一出口，`Quote` 仍在 AI 层；
+- 268 个测试全绿，且**不许放宽断言**。
