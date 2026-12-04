@@ -1074,16 +1074,20 @@ impl WorkspaceView {
         rects: Option<Vec<ueberneon_material::Rect>>,
         cx: &mut Context<Self>,
     ) {
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            view.reader.hit_highlight = rects.map(|rects| HitHighlight {
-                material_id: material_id.to_string(),
-                page,
-                rects,
-            });
-        });
         let opened =
             self.open_in_chat_reader(session, material_id, Some(page.saturating_sub(1)), cx);
+        // 高亮**在打开之后**写：打开会换书并清派生缓存（含 hit_highlight），
+        // 先写就被清掉了。
+        if let Some(rects) = rects {
+            let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
+            self.with_reader(host, |view| {
+                view.reader.hit_highlight = Some(HitHighlight {
+                    material_id: material_id.to_string(),
+                    page,
+                    rects,
+                });
+            });
+        }
         if opened {
             self.status = format!("跳转到第 {page} 页");
         }
@@ -1484,10 +1488,17 @@ fn dock_numbers(view: &WorkspaceView) -> String {
     let bounds = view.reader.reader_scroll.bounds();
     let offset = view.reader.reader_scroll.offset();
     format!(
-        "tabs={} pages={} metrics={} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
+        "tabs={} pages={} metrics={} mtr={:?} h0={:?} h3089={:?} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
+        view.reader.reader_metrics_material.as_deref().map(|id| id
+            .chars()
+            .rev()
+            .take(6)
+            .collect::<String>()),
+        view.reader.reader_metrics.first().map(|m| m.1),
+        view.reader.reader_metrics.get(3089).map(|m| m.1),
         loaded,
         view.reader.page_index,
         view.reader.requested_page,

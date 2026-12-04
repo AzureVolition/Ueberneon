@@ -304,10 +304,14 @@ impl ReaderState {
             .iter()
             .position(|t| t.material_id == tab.material_id)
         {
+            if self.active_material_id() != Some(tab.material_id.as_str()) {
+                self.forget_derived();
+            }
             self.active = ix;
             self.page_index = page;
             return false;
         }
+        self.forget_derived();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.page_index = page;
@@ -315,10 +319,39 @@ impl ReaderState {
     }
 
     pub(crate) fn activate(&mut self, ix: usize, page: u32) {
-        if ix < self.tabs.len() {
-            self.active = ix;
-            self.page_index = page;
+        if ix >= self.tabs.len() {
+            return;
         }
+        if ix != self.active {
+            self.forget_derived();
+        }
+        self.active = ix;
+        self.page_index = page;
+    }
+
+    /// 换书：派生数据必须一起清。
+    ///
+    /// 页面尺寸、已渲染页、位图句柄、列表项尺寸、滚动位置描述的**都是上一本书**。
+    /// 留着它们，列表就按旧书的坐标布局、跳转却按新书的页号算——视口会停在
+    /// 一个"没有位图"的页上（画出来是深色底，看起来就是黑屏）。
+    ///
+    /// 这条以前只写在 `load_page_range` 里（比 `reader_metrics_material`），
+    /// 于是"换页签"这条路上没人清。放在这里，两个入口都覆盖到。
+    pub(crate) fn forget_derived(&mut self) {
+        self.reader_metrics.clear();
+        self.reader_metrics_material = None;
+        self.reader_item_sizes = None;
+        self.reader_pages.clear();
+        self.reader_pages_material = None;
+        self.reader_page_images.clear();
+        self.reader_pending_highres.clear();
+        self.reader_loading_range = None;
+        self.requested_page = None;
+        self.pending_zoom_anchor = None;
+        self.pdf_error = None;
+        self.selection = None;
+        self.selection_text.clear();
+        self.hit_highlight = None;
     }
 
     /// 关掉一个页签。返回 `true` = 关掉的是最后一个（宿主该收起了）。
