@@ -388,4 +388,6 @@ impl ReaderCapabilities {
 - [x] 底色定为**夜蓝**（`#0F141C`，全值见 §9.2）
 - [x] **用户确认本文档 + 选定底色（夜蓝）**
 - [x] **S1** 抽出 `ReaderState`（`apps/desktop/src/app/reader_state.rs`，49 个字段搬出 `WorkspaceView`；行为不变，253 个测试全绿，断言文字一字未改）
-- [ ] S2 页签栏收一份列表
+- [x] **S2 + S3**（合成一个 commit：互相依赖，拆开编译不过）页签栏收一份列表 `tab_strip(Vec<TabView>, active, mode, sink, scroll)`；右键菜单搬进 `reading/view.rs`，宿主报 `selection_menu_overlay`
+- [x] **S4** `ReaderCapabilities::WINDOW` / `::DOCK`；`render_reader` 按表裁剪；两处 `chrome == Reader` 收成 `in_reader_window()`
+- [ ] S5 对话内阅读器盖住对话区
