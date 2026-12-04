@@ -41,25 +41,20 @@ pub(in crate::app) fn render(
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().text_sm().font_semibold().child(title))
+                    // 只在「修改中」时挂一个标记；已保存是默认状态，不标。
                     .when_some(
-                        view.selected_row().map(|r| r.concept.status),
-                        |this, status| {
-                            let (label, color) = match status {
-                                ueberneon_domain::ConceptStatus::Editing => {
-                                    ("修改中", theme.text_muted())
-                                }
-                                ueberneon_domain::ConceptStatus::Saved => {
-                                    ("已保存", theme.foreground)
-                                }
-                            };
+                        view.selected_row()
+                            .map(|r| r.concept.status)
+                            .filter(|s| *s == ueberneon_domain::ConceptStatus::Editing),
+                        |this, _| {
                             this.child(
                                 div()
                                     .text_xs()
                                     .px_1p5()
                                     .rounded(px(4.))
-                                    .bg(color)
+                                    .bg(theme.text_muted())
                                     .text_color(theme.background)
-                                    .child(label),
+                                    .child("修改中"),
                             )
                         },
                     )

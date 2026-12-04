@@ -44,13 +44,9 @@ impl WorkspaceView {
                         let vers = row.page.as_ref().map(|p| p.version);
                         let concept = row.concept.clone();
                         let evidence = row.evidence_count;
-                        // 状态靠字不靠色：两值只差墨的深浅，不占任何色轴。
-                        let (status_label, status_color) = match concept.status {
-                            ueberneon_domain::ConceptStatus::Editing => {
-                                ("修改中", theme.text_muted())
-                            }
-                            ueberneon_domain::ConceptStatus::Saved => ("已保存", theme.foreground),
-                        };
+                        // 只标「修改中」。「已保存」是默认状态，标出来等于每行都挂一个
+                        // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
+                        let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
                         let theme = theme.clone();
                         v_flex().relative().child(
                             h_flex()
@@ -79,15 +75,17 @@ impl WorkspaceView {
                                                 }),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .px_1p5()
-                                        .rounded(px(4.))
-                                        .bg(status_color)
-                                        .text_color(theme.background)
-                                        .child(status_label),
-                                )
+                                .when(editing, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .px_1p5()
+                                            .rounded(px(4.))
+                                            .bg(theme.text_muted())
+                                            .text_color(theme.background)
+                                            .child("修改中"),
+                                    )
+                                })
                                 .when_some(badge, |this, (label, color)| {
                                     this.child(
                                         div()
