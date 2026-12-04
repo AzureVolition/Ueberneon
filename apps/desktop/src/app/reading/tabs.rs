@@ -26,6 +26,8 @@ impl WorkspaceView {
                     material_id: id.clone(),
                     title: row.material.title.clone(),
                     pages: row.pages,
+                    kind: row.material.material_type.clone(),
+                    blocks: row.blocks,
                 },
                 page,
             );

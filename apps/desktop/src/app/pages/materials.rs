@@ -102,15 +102,20 @@ pub(in crate::app) fn render_reader(
     let theme = cx.theme().clone();
     // 能力表：宿主声明要哪几项，这里只按表裁剪，不自己判断"我在哪个窗口"。
     let caps = view.reader_caps();
-    let current = view.reader.active_row(&view.materials);
-    let title = current
-        .map(|m| m.material.title.clone())
-        .unwrap_or_else(|| "未打开材料".to_string());
-    let pages = current.map(|m| m.pages).unwrap_or(0);
+    // 全靠页签上的信息：阅读核心不回头查材料库。
+    let title = view
+        .reader
+        .active_title()
+        .unwrap_or("未打开材料")
+        .to_string();
+    let pages = view.reader.active_pages();
     // 「有没有页」也由收口点决定，和正文用同一个判断。
-    let is_snapshot = current.map(|m| view.material.viewer_kind(&m.material.material_type))
-        == Some(Some(ueberneon_material::ViewerKind::Text));
-    let blocks = current.map(|m| m.blocks).unwrap_or(0);
+    let is_snapshot = view
+        .reader
+        .active_kind()
+        .and_then(|kind| view.material.viewer_kind(kind))
+        == Some(ueberneon_material::ViewerKind::Text);
+    let blocks = view.reader.active_blocks();
 
     let has_tabs = !view.reader.tabs.is_empty();
     let outline = if has_tabs && caps.outline && view.reader.reader_outline {
@@ -570,8 +575,8 @@ fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
     // 默认值不进持久化，所以改规则立刻生效，也不会和旧记录打架。
     let overrides = view
         .reader
-        .active_row(&view.materials)
-        .and_then(|m| view.reader.outline_overrides.get(&m.material.id))
+        .active_material_id()
+        .and_then(|id| view.reader.outline_overrides.get(id))
         .cloned()
         .unwrap_or_default();
     let collapsed = crate::app::collapsed_titles(

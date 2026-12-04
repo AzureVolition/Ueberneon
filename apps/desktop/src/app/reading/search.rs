@@ -210,11 +210,14 @@ impl WorkspaceView {
     /// 原件永远是权威：`materials/originals/<id>/original.html`。
     pub(in crate::app) fn snapshot_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(row) = self.reader.active_row(&self.materials) else {
+        let Some(material_id) = self.reader.active_material_id().map(str::to_string) else {
             return div().into_any_element();
         };
-        let material_id = row.material.id.clone();
-        let title = row.material.title.clone();
+        let title = self
+            .reader
+            .active_title()
+            .map(str::to_string)
+            .unwrap_or_default();
         if self.reader.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
             self.reader.snapshot_blocks = self.material.blocks(&material_id).unwrap_or_default();
             self.reader.snapshot_blocks_material = Some(material_id.clone());

@@ -91,11 +91,13 @@ fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     use gpui_kit::component::{Sizable as _, button::Button};
 
     let theme = cx.theme().clone();
-    let current = view.reader.active_row(&view.materials);
-    let pages = current.map(|m| m.pages).unwrap_or(0);
-    let is_snapshot = current.map(|m| view.material.viewer_kind(&m.material.material_type))
-        == Some(Some(ueberneon_material::ViewerKind::Text));
-    let blocks = current.map(|m| m.blocks).unwrap_or(0);
+    let pages = view.reader.active_pages();
+    let is_snapshot = view
+        .reader
+        .active_kind()
+        .and_then(|kind| view.material.viewer_kind(kind))
+        == Some(ueberneon_material::ViewerKind::Text);
+    let blocks = view.reader.active_blocks();
 
     let mut bar = h_flex()
         .w_full()

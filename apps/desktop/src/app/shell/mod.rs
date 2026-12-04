@@ -459,6 +459,18 @@ impl WorkspaceView {
                 material_id: material_id.to_string(),
                 title: title.to_string(),
                 pages,
+                kind: self
+                    .materials
+                    .iter()
+                    .find(|row| row.material.id == material_id)
+                    .map(|row| row.material.material_type.clone())
+                    .unwrap_or_default(),
+                blocks: self
+                    .materials
+                    .iter()
+                    .find(|row| row.material.id == material_id)
+                    .map(|row| row.blocks)
+                    .unwrap_or(0),
             },
             target,
         );

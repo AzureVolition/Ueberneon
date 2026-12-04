@@ -18,18 +18,22 @@ impl WorkspaceView {
         //
         // 材料库是**界面侧的只读快照**：它可能比库旧（材料刚在别处导入），
         // 也可能整行都不在了（已被删）。这时按页签里的标题如实说，不要留一块黑屏。
-        let row = self.reader.active_row(&self.materials);
-        let viewer = row.and_then(|row| self.material.viewer_kind(&row.material.material_type));
+        let active_kind = self.reader.active_kind().map(str::to_string);
+        let kind = active_kind.clone();
+        let viewer = active_kind
+            .as_deref()
+            .and_then(|kind| self.material.viewer_kind(kind));
         match viewer {
             Some(ueberneon_material::ViewerKind::Text) => return self.snapshot_view(cx),
             Some(ueberneon_material::ViewerKind::Paged) => {}
             None => {
                 // 没有能读它的实现：如实说，并给逃生口（AGENTS.md §2.2）。
-                let title = row
-                    .map(|row| row.material.title.clone())
-                    .or_else(|| self.reader.active_title().map(str::to_string))
+                let title = self
+                    .reader
+                    .active_title()
+                    .map(str::to_string)
                     .unwrap_or_default();
-                if row.is_none() {
+                if kind.is_none() {
                     return v_flex()
                         .flex_1()
                         .items_center()
@@ -41,9 +45,7 @@ impl WorkspaceView {
                         ))
                         .into_any_element();
                 }
-                let kind = row
-                    .map(|row| row.material.material_type.clone())
-                    .unwrap_or_default();
+                let kind = kind.unwrap_or_default();
                 return v_flex()
                     .flex_1()
                     .items_center()
@@ -591,11 +593,7 @@ impl WorkspaceView {
         // selection must stay the thing you see.
         let hit_rects: Vec<(f32, f32, f32, f32)> = match &self.reader.hit_highlight {
             Some(hit) if hit.page == index + 1 => {
-                let current = self
-                    .reader
-                    .active_row(&self.materials)
-                    .map(|row| row.material.id.as_str());
-                if current == Some(hit.material_id.as_str()) {
+                if self.reader.active_material_id() == Some(hit.material_id.as_str()) {
                     let scale = page.scale;
                     hit.rects
                         .iter()

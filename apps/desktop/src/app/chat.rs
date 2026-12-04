@@ -1116,6 +1116,8 @@ impl WorkspaceView {
             material_id: material_id.to_string(),
             title: row.material.title.clone(),
             pages: row.pages,
+            kind: row.material.material_type.clone(),
+            blocks: row.blocks,
         };
         let page = page.unwrap_or_else(|| self.saved_page(material_id));
         let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
