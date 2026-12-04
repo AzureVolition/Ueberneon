@@ -413,7 +413,7 @@ impl ReaderCapabilities {
 - [x] **S5b** `with_reader(host, f)` 唯一状态入口（宿主那份在调用期间装进 `self.reader`，返回前换回，禁止嵌套）；`chat_reader_view` 阅读时盖住整个对话区；页签条 `TabSink::Chat` 走同一条实现；`ask()` 置收起
 - [x] **S6** 引用到对话（右键菜单 + 引用条 + 随请求送出块区间）
 - [x] S7 第一项：回答里的 citation chip 就地落在对话阅读器
-- [ ] **B：ReaderPane 实体**（见 §11）——用户实机仍有问题，决定先重构再继续
+- [x] **B：ReaderPane 实体**（见 §11 / §11.1）——`5e32b66`，269 个测试全绿
 
 ## 11. 交接：为什么先做 B（ReaderPane 实体）
 
@@ -472,3 +472,77 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 - 对话页签里**盖住整个对话区**、发送时自动收起、收起到只剩页签条；
 - 阅读核心不认识对话：`Excerpt` 仍是唯一出口，`Quote` 仍在 AI 层；
 - 268 个测试全绿，且**不许放宽断言**。
+
+## 11.1 B 的落地记录（`5e32b66`）
+
+### 三步合成两个 commit，原因写在这里
+
+§11 的 B1/B2 **没法各自编译**：状态一旦归面板，宿主上那 20 多个处理器就没有
+`self.reader` 可读了——B1 若把处理器留在宿主，只能给它们再加一层"临时借用"
+（`GpuiBorrow`），正是这次要拆掉的东西。所以实际切法按"通道"而不是按"渲染/处理器"：
+
+| 实际步骤 | 内容 |
+|---|---|
+| `reader_pane.rs` | `ReaderPane { state, shell, material_search/hits/active_hit, library, pane_origin, workspace_root }` + `impl Render`；`render_reader` 变成一个方法 `reader_view`，正文/大纲/检索/选区/浮层/底栏全在它下面 |
+| `reading/{view,load,search,selection}.rs` | `impl WorkspaceView` → `impl ReaderPane`，`self.reader.` → `self.state.`，`reader_listener(host, cx, f)` → `cx.listener(f)`（`this` 就是面板） |
+| `reading/tabs.rs` | 页面状态操作归面板；"关掉最后一本该收起还是关窗"留在宿主 |
+| 宿主 | `chat.rs::chat_reader_view` 与 `shell/reader.rs` 都 `.child(pane)`；窗口底栏搬进面板（`caps.page_bar` 管它） |
+
+### 面板 → 宿主的通道：三条，各有各的边界
+
+一开始把"设置状态栏"也做成同步回调，`progress_falls_back_to_the_visible_page…`
+立刻用 `cannot update WorkspaceView while it is already being updated` 证明了
+这条路不通：面板的监听器里回调宿主，宿主再回头碰面板就是重入同一个借用。
+所以分成：
+
+| 形态 | 用在 | 为什么 |
+|---|---|---|
+| 返回一句话 | `jump_to_page` → `Option<&'static str>`；`run_material_search` / `jump_to_hit` → 状态文本 / `HitJump` | 面板不写状态栏；谁调（面板监听器 / 宿主 / 测试）谁放到界面上。**宿主方法调面板也安全** |
+| `ReaderEvent`（`cx.emit`，延迟到帧末） | `PersistPrefs`、`ReadingPosition`、`Quote`、`OpenMaterial` | 要让宿主回头碰面板或写偏好的事。帧末时面板的借用已放开 |
+| `WeakEntity<WorkspaceView>` | 状态栏文字、`record_failure` | 只改宿主的标量字段，不碰面板 |
+
+### 偏离 §11 的地方（都是收口，不是放宽）
+
+1. **`DOCK.page_bar`：`true` → `false`。** 对话内从来没画过那条底栏；这一格现在
+   真的管渲染，表按事实写。`Outline` / `search` 两边仍为 `true`。
+2. **`ReaderCapabilities::for_host(&ReaderHost)` 是"宿主 → 表"的唯一映射。**
+   两个常量仍是声明的唯一处；加这一层是让"哪一处忘声明"写不出来。
+3. **材料库快照进面板**：`library: id → 页数`，在 `reload_materials` 里
+   `sync_reader_library` 推给所有面板。旧判据（`active_row(&materials)` 是否命中、
+   翻页用哪份页数、空态提示）逐条等价，而阅读核心仍不持有 `Vec<MaterialRow>`。
+4. **大纲折叠覆盖按"正在读的这本"记**（`state.active_material_id()`），原来按
+   `current_material`——独立窗口里那个字段通常是空的，覆盖其实从来没存下来。
+5. **面板发起的落盘写窗口那份页签**：原来在换状态期间调 `persist_ui`，会把对话的
+   页签写进 `ui.json` 的 `reader_tabs`（阅读窗口的偏好被对话串味）。
+6. **右键浮层改由面板自己画**（面板内坐标 = 窗口坐标 − prepaint 记下的面板原点）。
+   两个可见差异：对话内不再被父容器原点整体偏移（以前会偏下偏右）；挡板只覆盖
+   面板而不是整个窗口（点页签条不再顺带关菜单）。
+7. **`page_render` 从 `ReaderState` 搬回 `WorkspaceView`**：它是概念页的渲染预览，
+   借住在阅读状态里；写而不读的 `sections` 删掉。
+
+### 测试的契约改动（不是放宽）
+
+| 测试 | 处理 |
+|---|---|
+| `reader_ui_listeners_go_through_the_host_state` | **删除**。它守的机制（`reader_listener`）已经不存在 |
+| `the_reader_state_is_owned_by_the_pane` | 新增：三件套的名字在九个源文件里都不许出现 |
+| `both_hosts_render_the_same_panel` | 新增：阅读窗口与对话内布局里都能找到面板自己的 `reader-toolbar-outline` / `reader-page-0` |
+
+其余只改取数据路径：`view.reader.x` → `view.reader_state(cx).x` /
+`view.reader_state_mut(cx).state.x`，`chat.reader.x` → `chat.reader_pane.read(cx).state.x`；
+测试驱动面板动作用 `#[cfg(test)]` 的一行转发（`begin_selection` / `jump_to_page` /
+`run_material_search` / …），实现仍只有面板上那一份。
+
+### 验证
+
+```
+cargo fmt   -p ueberneon-desktop                      # 无 diff
+cargo check -p ueberneon-desktop                      # 0 warning
+cargo test  -p ueberneon-desktop                      # 269 passed / 2 ignored
+cargo check --workspace                               # 干净
+rg 'with_reader|reader_installed|reader_listener' apps/desktop/src   # 0 命中
+```
+
+`capabilities.md` 的证据符号跟着重命名（`quote_excerpt_into_chat`，原
+`quote_selection_into_chat`），对话内那一行补上 `reader_pane.rs::ReaderPane`——
+`capabilities_evidence` 机械校验通过。
