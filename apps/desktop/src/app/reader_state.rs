@@ -147,8 +147,6 @@ pub(crate) struct ReaderState {
     /// 左侧章节大纲。**默认收起**（2026-12-04 用户：两个窗口都默认关）。
     /// 读正文是主任务，目录是用得着再展开的工具。
     pub(crate) reader_outline: bool,
-    /// 右侧材料详情 / 知识上下文。
-    pub(crate) material_panel: MaterialPanel,
     /// 页面渲染缩放。范围 1.0–2.5。
     pub(crate) reader_zoom: f32,
     /// 页码跳转输入。
@@ -216,7 +214,6 @@ impl ReaderState {
             translating: false,
             translate_task: None,
             reader_outline: false,
-            material_panel: MaterialPanel::None,
             reader_zoom: 1.5,
         }
     }

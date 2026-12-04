@@ -6,13 +6,12 @@
 
 use crate::app::reader_state::reader_listener;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::{MaterialPanel, WorkspaceView};
+use super::super::WorkspaceView;
 use crate::app::theme::DesignTokens as _;
 
 pub(in crate::app) fn render(
@@ -87,28 +86,6 @@ fn library_header(
                     view.reader.host.clone(),
                     cx,
                     |this, _, _, cx| this.open_import_dialog(cx),
-                )),
-        )
-        .child(
-            Button::new("library-toggle-context")
-                .xsmall()
-                .outline()
-                .label("知识上下文")
-                .when(view.reader.material_panel == MaterialPanel::Context, |b| {
-                    b.primary()
-                })
-                .on_click(reader_listener(
-                    view.reader.host.clone(),
-                    cx,
-                    |this, _, _, cx| {
-                        this.reader.material_panel =
-                            if this.reader.material_panel == MaterialPanel::Context {
-                                MaterialPanel::None
-                            } else {
-                                MaterialPanel::Context
-                            };
-                        cx.notify();
-                    },
                 )),
         )
         .into_any_element()

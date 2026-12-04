@@ -318,14 +318,6 @@ pub(crate) fn collapsed_titles(
     collapsed
 }
 
-/// 阅读器右侧面板：材料详情或知识上下文，二者共用一栏。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MaterialPanel {
-    None,
-    Detail,
-    Context,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PageMode {
     Read,
