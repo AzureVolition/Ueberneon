@@ -1,11 +1,12 @@
 //! 阅读窗口的外壳。
 //!
-//! 只装读材料需要的东西：材料页签、正文、大纲、材料详情、页级检索。
-//! **没有**左导航、Agent 面板、状态栏——那些留在主窗口。这一层只做布局，
+//! 只装读材料需要的东西：材料页签、正文、大纲、材料详情、页级检索，以及一条
+//! 30px 的底栏（页码 / 进度 / 缩放）。**没有**左导航与 Agent 面板——那些留在主窗口。
+//! 这一层只做布局，
 //! 正文与选区仍由 `WorkspaceView` 的阅读状态驱动（`pages::materials::render_reader`）。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, h_flex, v_flex,
 };
 use gpui_kit::*;
 
@@ -70,6 +71,7 @@ pub(crate) fn render(
         .text_color(theme.foreground)
         .child(material_tabs(view, cx))
         .child(super::super::pages::materials::render_reader(view, cx))
+        .child(status_bar(view, cx))
         // `⋯` 的菜单挂在这一层：页签栏用的是主窗口那一条，浮层也得有人画。
         // 阅读窗口没有拆窗落点，所以那句"拖到正文区域"的提示隐去。
         .child(super::tabs::tab_menu_overlay(
@@ -89,6 +91,102 @@ pub(crate) fn render(
             .child(selection_menu(view, origin, cx));
     }
     root.into_any_element()
+}
+
+/// 阅读窗口的底栏：页码、进度、缩放。
+///
+/// 这三样回答的是"我在哪、看多大"——状态，不是命令。它们原来挤在工具栏里，
+/// 和「大纲 / 详情 / 重新解析」混在一起，工具栏就变成了两种东西的杂货铺。
+///
+/// 30px，与主窗口状态栏同高同色：两个窗口的上边缘和下边缘各自对齐。
+fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    use gpui_kit::component::{Sizable as _, button::Button};
+
+    let theme = cx.theme().clone();
+    let current = view.current_material.and_then(|ix| view.materials.get(ix));
+    let pages = current.map(|m| m.pages).unwrap_or(0);
+    let is_snapshot = current.map(|m| view.material.viewer_kind(&m.material.material_type))
+        == Some(Some(ueberneon_material::ViewerKind::Text));
+    let blocks = current.map(|m| m.blocks).unwrap_or(0);
+
+    let mut bar = h_flex()
+        .w_full()
+        .h(crate::app::geometry::status_bar_height())
+        .flex_none()
+        .px_3()
+        .gap_2()
+        .bg(theme.sidebar)
+        .border_t_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground);
+
+    if is_snapshot {
+        bar = bar.child(format!("{blocks} 段"));
+    } else {
+        let progress = if pages == 0 {
+            0.0
+        } else {
+            ((view.page_index + 1) as f32 / pages as f32).clamp(0.0, 1.0)
+        };
+        bar = bar
+            .child(
+                Button::new("reader-prev")
+                    .xsmall()
+                    .outline()
+                    .label("◀")
+                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx))),
+            )
+            .child(format!(
+                "第 {}/{} 页",
+                (view.page_index + 1).min(pages),
+                pages
+            ))
+            .child(
+                Button::new("reader-next")
+                    .xsmall()
+                    .outline()
+                    .label("▶")
+                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx))),
+            )
+            // 进度：一条 2px 的线加一个点。深度不靠文字重复一遍。
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .h(px(2.))
+                    .rounded(px(2.))
+                    .bg(theme.border)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .h(px(2.))
+                            .rounded(px(2.))
+                            .bg(theme.primary)
+                            .w(gpui::relative(progress)),
+                    ),
+            )
+            .child(
+                Button::new("reader-zoom-out")
+                    .xsmall()
+                    .outline()
+                    .label("−")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(-0.25, cx))),
+            )
+            .child(format!("{:.0}%", view.reader_zoom * 100.0))
+            .child(
+                Button::new("reader-zoom-in")
+                    .xsmall()
+                    .outline()
+                    .label("+")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(0.25, cx))),
+            );
+    }
+
+    bar.into_any_element()
 }
 
 /// 菜单尺寸的保守估计（条目与内边距固定），只用于贴边夹取。

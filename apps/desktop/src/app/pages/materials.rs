@@ -6,7 +6,7 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
-    h_flex, input::Input, v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -175,20 +175,13 @@ pub(in crate::app) fn render_reader(
 fn toolbar(
     view: &WorkspaceView,
     title: &str,
-    pages: u32,
-    is_snapshot: bool,
-    blocks: i64,
+    _pages: u32,
+    _is_snapshot: bool,
+    _blocks: i64,
     theme: &gpui_kit::component::Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    let page_label = if is_snapshot {
-        format!("{blocks} 段")
-    } else if pages == 0 {
-        "0 / 0".to_string()
-    } else {
-        format!("{} / {}", view.page_index + 1, pages)
-    };
-    let mut bar = h_flex()
+    let bar = h_flex()
         .w_full()
         .min_h(px(36.))
         .flex_none()
@@ -204,54 +197,10 @@ fn toolbar(
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.text_muted())
-                .child(page_label),
         );
 
-    // 网页快照没有页、没有缩放：这些按钮在它上面全是假的，干脆不画。
-    if !is_snapshot {
-        bar = bar
-            .child(div().w(px(56.)).child(Input::new(&view.page_jump).xsmall()))
-            .child(
-                Button::new("material-prev")
-                    .xsmall()
-                    .outline()
-                    .label("◀")
-                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx))),
-            )
-            .child(
-                Button::new("material-next")
-                    .xsmall()
-                    .outline()
-                    .label("▶")
-                    .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx))),
-            )
-            .child(
-                Button::new("zoom-out")
-                    .xsmall()
-                    .outline()
-                    .label("−")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(-0.25, cx))),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{:.0}%", view.reader_zoom * 100.0)),
-            )
-            .child(
-                Button::new("zoom-in")
-                    .xsmall()
-                    .outline()
-                    .label("+")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(0.25, cx))),
-            );
-    }
-
+    // 页码与缩放搬到了窗口底部的状态栏（`shell/reader.rs`）：它们回答"我在哪、
+    // 看多大"，和后台任务一样是状态，不是命令。工具栏只留"看什么、怎么摆"。
     bar.child(
         Button::new("toggle-outline")
             .debug_selector(|| "reader-toolbar-outline".to_string())
