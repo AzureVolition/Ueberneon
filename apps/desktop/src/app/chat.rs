@@ -1526,7 +1526,7 @@ fn dock_numbers(view: &WorkspaceView) -> String {
         .map(|m| m.1 * zoom + 16.0)
         .sum();
     format!(
-        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} offset_y={:.0} bounds={:.0}x{:.0} origin=({:.0},{:.0}) rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
+        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) origin=({:.0},{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
@@ -1538,11 +1538,6 @@ fn dock_numbers(view: &WorkspaceView) -> String {
         view.reader.reader_page_images.len(),
         vis,
         total_h,
-        offset.y.as_f32(),
-        bounds.size.width.as_f32(),
-        bounds.size.height.as_f32(),
-        bounds.origin.x.as_f32(),
-        bounds.origin.y.as_f32(),
         loaded,
         view.reader.page_index,
         view.reader.requested_page,
