@@ -1014,7 +1014,7 @@ impl WorkspaceView {
         let reader = self
             .with_reader(
                 crate::app::reader_state::ReaderHost::Chat(session.clone()),
-                |view| crate::app::pages::materials::render_reader(view, cx),
+                |view| render_reader_traced(view, cx),
             )
             .unwrap_or_else(|| div().into_any_element());
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
@@ -1470,4 +1470,46 @@ fn dock_trace(args: std::fmt::Arguments<'_>) {
     if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
         eprintln!("[dock] {args}");
     }
+}
+
+/// 调试横幅用的数字：看一眼就知道卡在哪。
+fn dock_numbers(view: &WorkspaceView) -> String {
+    format!(
+        "tabs={} active={} pages={} metrics={} rows={} loading={} err={:?}",
+        view.reader.tabs.len(),
+        view.reader.active,
+        view.reader.active_pages(),
+        view.reader.reader_metrics.len(),
+        view.reader.reader_pages.len(),
+        view.reader.page_loading,
+        view.reader.pdf_error,
+    )
+}
+
+/// 渲染阅读面板；`PKOS_DEBUG_DOCK=1` 时在最上面压一条横幅，把状态数字直接画出来
+/// （终端日志用户不一定看得到，界面上的字一定看得到）。
+fn render_reader_traced(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let numbers = dock_numbers(view);
+    eprintln!("[dock] render: {numbers}");
+    let pane = crate::app::pages::materials::render_reader(view, cx);
+    if std::env::var_os("PKOS_DEBUG_DOCK").is_none() {
+        return pane;
+    }
+    let theme = cx.theme().clone();
+    v_flex()
+        .flex_1()
+        .min_h(gpui::px(0.))
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .px_2()
+                .py_1()
+                .bg(theme.warning)
+                .text_xs()
+                .text_color(theme.background)
+                .child(format!("[docker] {numbers}")),
+        )
+        .child(div().flex_1().min_h(gpui::px(0.)).child(pane))
+        .into_any_element()
 }
