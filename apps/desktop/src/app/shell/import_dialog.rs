@@ -158,7 +158,7 @@ pub(super) fn render(
         .justify_center()
         .items_start()
         .pt(px(96.))
-        .bg(gpui::rgba(0x00000066))
+        .bg(theme.scrim(0.40))
         .occlude()
         .on_click(cx.listener(|this, _, _, cx| this.close_import_dialog(cx)))
         .child(

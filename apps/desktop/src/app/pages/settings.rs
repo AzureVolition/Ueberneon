@@ -957,7 +957,7 @@ pub(in crate::app) fn editor_overlay(
         .flex()
         .justify_center()
         .items_center()
-        .bg(gpui::rgba(0x00000066))
+        .bg(theme.scrim(0.40))
         .occlude()
         .on_click(cx.listener(|this, _, _, cx| this.close_model_editor(cx)))
         .child(
@@ -1093,7 +1093,7 @@ pub(in crate::app) fn select_overlay(
         .flex()
         .justify_center()
         .items_center()
-        .bg(gpui::rgba(0x00000055))
+        .bg(theme.scrim(0.33))
         .occlude()
         .on_click(cx.listener(|this, _, _, cx| this.close_select(cx)))
         .child(card)

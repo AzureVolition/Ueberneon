@@ -174,6 +174,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
     if view.rows.is_empty() {
         recent = recent.child(muted_line(
             "还没有知识概念。可以在知识空间新建，或从材料中提取候选。",
+            &theme,
         ));
     }
 
@@ -240,7 +241,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
         && !view.importing
         && view.failures.is_empty()
     {
-        attention = attention.child(muted_line("没有需要你处理的事情。"));
+        attention = attention.child(muted_line("没有需要你处理的事情。", &theme));
     }
 
     page = page.child(
@@ -329,7 +330,10 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
         }
     }
     if view.rows.is_empty() && view.materials.is_empty() && view.plans.is_empty() {
-        opened = opened.child(muted_line("新工作区：先导入一本书，或定义一个学习目标。"));
+        opened = opened.child(muted_line(
+            "新工作区：先导入一本书，或定义一个学习目标。",
+            &theme,
+        ));
     }
     page = page.child(
         v_flex()
@@ -375,12 +379,12 @@ fn section(label: &'static str, _cx: &mut Context<WorkspaceView>) -> AnyElement 
         .into_any_element()
 }
 
-fn muted_line(text: &'static str) -> AnyElement {
+fn muted_line(text: &'static str, theme: &gpui_kit::component::Theme) -> AnyElement {
     div()
         .px_2()
         .py_2()
         .text_sm()
-        .text_color(gpui::rgb(0x74766F))
+        .text_color(theme.text_muted())
         .child(text)
         .into_any_element()
 }

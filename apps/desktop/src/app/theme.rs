@@ -107,6 +107,8 @@ pub trait DesignTokens {
     fn selection_fill(&self) -> Hsla;
     /// 学习者侧的颜色：标记、分数、证据。
     fn learner(&self) -> Hsla;
+    /// 遮罩：叠在内容之上的那一层黑。不透明度由调用处给。
+    fn scrim(&self, opacity: f32) -> Hsla;
 }
 
 impl DesignTokens for Theme {
@@ -136,6 +138,10 @@ impl DesignTokens for Theme {
 
     fn learner(&self) -> Hsla {
         hex(PALETTE.learner)
+    }
+
+    fn scrim(&self, opacity: f32) -> Hsla {
+        hex(0x000000).opacity(opacity)
     }
 }
 
