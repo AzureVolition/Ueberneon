@@ -179,7 +179,13 @@ pub(super) fn navigation(
                 .overflow_y_scroll()
                 .px_2()
                 .pb_3()
-                .children(nav_tree(view, cx)),
+                .children(nav_tree(view, cx))
+                // 材料库的分组树就在导航下面：选「材料库」时它才出现，不再是
+                // 内容区里的第二列（2026-12-04 原型：左栏 = 导航 + 分组）。
+                .when(view.page == WorkspacePage::Materials, |this| {
+                    this.child(div().h(px(1.)).bg(theme.border).my_2())
+                        .child(div().h(px(260.)).flex_none().child(view.materials_pane(cx)))
+                }),
         )
         .into_any_element()
 }

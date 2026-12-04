@@ -19,22 +19,11 @@ pub(in crate::app) fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    // 库页只看「知识上下文」：材料详情（处理状态、相关知识、目录）属于阅读窗口，
-    // 在主窗口里重复一遍就是两处要维护的同一件事。
-    let side = match library_side(view.material_panel) {
-        Some(MaterialPanel::Context) => Some(context_panel(view, cx)),
-        _ => None,
-    };
 
+    // 三栏：分组树在左（搬进外壳的导航栏），中间封面墙，右侧详情常驻。
+    // 详情不再靠开关唤出——选材料时它每分钟都要看（2026-12-04 原型）。
     h_flex()
         .size_full()
-        .child(
-            div()
-                .w(px(240.))
-                .h_full()
-                .flex_none()
-                .child(view.materials_pane(cx)),
-        )
         .child(
             v_flex()
                 .flex_1()
@@ -43,16 +32,8 @@ pub(in crate::app) fn render(
                 .child(library_header(view, &theme, cx))
                 .child(view.library_grid(cx)),
         )
-        .when_some(side, |this, panel| this.child(panel))
+        .child(detail_panel(view, cx))
         .into_any_element()
-}
-
-/// 库页右栏只显示「知识上下文」：材料详情（处理状态、相关知识）属于阅读窗口。
-///
-/// 这条是产品口径（`docs/decisions/0007-reading-window.md`）：同一个东西不要在两个
-/// 窗口里各维护一遍，否则总会有一边落后。
-pub(in crate::app) fn library_side(panel: MaterialPanel) -> Option<MaterialPanel> {
-    matches!(panel, MaterialPanel::Context).then_some(MaterialPanel::Context)
 }
 
 /// 阅读窗口右栏只显示「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
@@ -594,105 +575,10 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
     body.into_any_element()
 }
 
-fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let concept = view.selected_row().map(|r| r.concept.clone());
-    let prereqs = concept
-        .as_ref()
-        .map(|c| view.knowledge.get_prerequisites(&c.id).unwrap_or_default())
-        .unwrap_or_default();
-    let learner_state = view
-        .learner_overview
-        .as_ref()
-        .and_then(|overview| {
-            concept.as_ref().and_then(|c| {
-                overview
-                    .rows
-                    .iter()
-                    .find(|r| r.concept_id == c.id)
-                    .map(|r| r.status)
-            })
-        })
-        .unwrap_or(ueberneon_domain::LearnerStatus::Unknown);
-
-    let mut body = side_shell("知识上下文", cx);
-
-    if let Some(concept) = &concept {
-        let status = super::super::learner_status_label(learner_state);
-        body = body
-            .child(side_section("当前概念", &theme))
-            .child(
-                v_flex()
-                    .px_3()
-                    .gap_1()
-                    .child(div().text_sm().font_semibold().child(concept.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("学习状态 · {status}")),
-                    )
-                    .child(
-                        Button::new("context-open-concept")
-                            .xsmall()
-                            .outline()
-                            .label("打开知识概念 →")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.go_to(
-                                    super::super::shell::WorkspacePage::Knowledge,
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    ),
-            )
-            .child(side_section("前置知识", &theme));
-        if prereqs.is_empty() {
-            body = body.child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .text_color(theme.text_muted())
-                    .child("暂无前置知识"),
-            );
-        } else {
-            body = body.child(v_flex().px_3().gap_1().children(prereqs.iter().map(|c| {
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("· {}", c.title))
-            })));
-        }
-    } else {
-        body = body.child(
-            div()
-                .p_3()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("先在知识空间选中一个概念，这里会显示它的学习状态与前置知识。"),
-        );
-    }
-
-    body.child(side_section("本材料的 Agent 动作", &theme))
-        .child(
-            v_flex().px_3().pb_3().gap_1().child(
-                Button::new("context-relations")
-                    .xsmall()
-                    .outline()
-                    .label(format!("关系审核 ({})", view.pending_relations.len()))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_center(super::super::CenterPane::Relations, window, cx);
-                        cx.notify();
-                    })),
-            ),
-        )
-        .into_any_element()
-}
-
 fn side_shell(title: &'static str, cx: &mut Context<WorkspaceView>) -> gpui::Div {
     let theme = cx.theme().clone();
     v_flex()
-        .w(px(280.))
+        .w(px(252.))
         .h_full()
         .flex_none()
         .bg(theme.sidebar)
