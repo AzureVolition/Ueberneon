@@ -50,12 +50,11 @@ impl WorkspaceView {
     /// 2. 不写 `self.reader.page_index`——它是「现在看到第几页」，由虚拟列表回调独占写入。
     ///    写了就会和列表抢同一个字段，也就是这次 bug 的成因。
     pub(crate) fn jump_to_page(&mut self, page_index: u32, cx: &mut Context<Self>) {
-        let Some(ix) = self.current_material else {
+        let Some(pages_total) = self.reader.active_row(&self.materials).map(|row| row.pages) else {
             self.status = "没有打开的材料，无法跳页".into();
             cx.notify();
             return;
         };
-        let pages_total = self.materials.get(ix).map(|row| row.pages).unwrap_or(0);
         if pages_total == 0 {
             self.status = "这份材料还没有解析出页面".into();
             cx.notify();
@@ -74,10 +73,7 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn load_current_page(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.current_material else {
-            return;
-        };
-        let Some(row) = self.materials.get(ix) else {
+        let Some(row) = self.reader.active_row(&self.materials) else {
             return;
         };
         let pages_total = row.pages;
@@ -111,10 +107,7 @@ impl WorkspaceView {
         scroll_to: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.current_material else {
-            return;
-        };
-        let Some(row) = self.materials.get(ix) else {
+        let Some(row) = self.reader.active_row(&self.materials) else {
             return;
         };
         let material_id = row.material.id.clone();
@@ -574,8 +567,8 @@ impl WorkspaceView {
             let pending = this
                 .update(cx, |this, _cx| {
                     let current = this
-                        .current_material
-                        .and_then(|ix| this.materials.get(ix))
+                        .reader
+                        .active_row(&this.materials)
                         .map(|row| row.material.id.clone());
                     if current.as_deref() != Some(job.material_id.as_str()) {
                         return Vec::new();
@@ -636,10 +629,9 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn turn_page(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let Some(ix) = self.current_material else {
+        let Some(pages) = self.reader.active_row(&self.materials).map(|m| m.pages) else {
             return;
         };
-        let pages = self.materials.get(ix).map(|m| m.pages).unwrap_or(0);
         if pages == 0 {
             return;
         }
@@ -660,7 +652,7 @@ impl WorkspaceView {
             return;
         }
         // 缩放前记住视口顶部落在哪一页、页内多少比例，加载完成后恢复。
-        if self.current_material.is_some() && !self.reader.reader_metrics.is_empty() {
+        if self.reader.active_material_id().is_some() && !self.reader.reader_metrics.is_empty() {
             self.reader.pending_zoom_anchor = Some(self.reader_top_anchor());
         }
         self.reader.reader_zoom = next;
@@ -742,10 +734,7 @@ impl WorkspaceView {
     /// 只在值真的变了才写（翻页会频繁触发）；失败静默——进度不是关键路径，
     /// 不能因为它弹错。
     pub(in crate::app) fn record_progress(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.current_material else {
-            return;
-        };
-        if self.materials.get(ix).is_none() {
+        if self.reader.active_row(&self.materials).is_none() {
             return;
         }
         let (anchor_page, fraction) = if self.reader.reader_metrics.is_empty() {
@@ -767,10 +756,11 @@ impl WorkspaceView {
         fraction: f32,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.current_material else {
-            return;
-        };
-        let Some(id) = self.materials.get(ix).map(|m| m.material.id.clone()) else {
+        let Some(id) = self
+            .reader
+            .active_row(&self.materials)
+            .map(|m| m.material.id.clone())
+        else {
             return;
         };
         let scale = self.reader.reader_zoom;

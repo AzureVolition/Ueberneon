@@ -63,13 +63,13 @@ impl Render for TabDragPreview {
 /// 参数化到这一层，是为了让"页签从哪张列表来"由**调用方**决定：
 /// 主窗口读 `view.tabs`，对话内页签条读那个对话的 `reader.tabs`，
 /// 而画出来的东西只有一份实现。
-pub(super) struct TabView {
+pub(crate) struct TabView {
     pub title: String,
     pub pinned: bool,
 }
 
 impl TabView {
-    pub(super) fn from_doc(tab: &crate::app::DocTab) -> Self {
+    pub(crate) fn from_doc(tab: &crate::app::DocTab) -> Self {
         Self {
             title: tab.title.clone(),
             pinned: tab.kind.pinned(),
@@ -97,8 +97,16 @@ pub(super) fn workspace_tabs(
     sink: TabSink,
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
-    let tabs: Vec<TabView> = view.tabs.iter().map(TabView::from_doc).collect();
-    tab_strip(tabs, view.active_tab, mode, sink, &view.tab_scroll, cx)
+    // 列表从哪来由 sink 决定：主窗口读文档页签，阅读宿主读 `ReaderState.tabs`。
+    // 画出来的东西只有 `tab_strip` 这一份。
+    let (tabs, active) = match sink {
+        TabSink::Main => (
+            view.tabs.iter().map(TabView::from_doc).collect(),
+            view.active_tab,
+        ),
+        TabSink::Reader => (view.reader.tab_views(), view.reader.active),
+    };
+    tab_strip(tabs, active, mode, sink, &view.tab_scroll, cx)
 }
 
 /// 页签栏的**唯一**实现。列表与选中项都由调用方给。
@@ -208,9 +216,8 @@ pub(super) fn tab_menu_overlay(
                     cx.listener(move |this, _, window, cx| {
                         this.tab_menu_open = false;
                         match sink {
-                            TabSink::Main | TabSink::Reader => {
-                                this.close_other_tabs(active, window, cx)
-                            }
+                            TabSink::Main => this.close_other_tabs(active, window, cx),
+                            TabSink::Reader => this.close_other_reader_tabs(active, cx),
                         }
                     }),
                 ))
@@ -221,7 +228,8 @@ pub(super) fn tab_menu_overlay(
                     cx.listener(move |this, _, window, cx| {
                         this.tab_menu_open = false;
                         match sink {
-                            TabSink::Main | TabSink::Reader => this.close_all_tabs(window, cx),
+                            TabSink::Main => this.close_all_tabs(window, cx),
+                            TabSink::Reader => this.close_all_reader_tabs(window, cx),
                         }
                     }),
                 ))
@@ -286,7 +294,8 @@ fn tab_item(
                 .tooltip(crate::app::theme::title_tooltip(title.clone()))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| match sink {
-                    TabSink::Main | TabSink::Reader => this.activate_tab(ix, window, cx),
+                    TabSink::Main => this.activate_tab(ix, window, cx),
+                    TabSink::Reader => this.activate_reader_tab(ix, cx),
                 }))
                 .when(mode.drag, |this| {
                     this.on_drag(TabDrag(ix), move |_, _, _, cx| {
@@ -309,7 +318,8 @@ fn tab_item(
                     .hover(|style| style.bg(theme.surface_hover()))
                     .child("×")
                     .on_click(cx.listener(move |this, _, window, cx| match sink {
-                        TabSink::Main | TabSink::Reader => this.close_tab_at(ix, window, cx),
+                        TabSink::Main => this.close_tab_at(ix, window, cx),
+                        TabSink::Reader => this.close_reader_tab(ix, window, cx),
                     })),
             )
         })

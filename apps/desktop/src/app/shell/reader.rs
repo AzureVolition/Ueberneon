@@ -26,11 +26,7 @@ fn material_tabs(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
         cx,
     ));
     // 页签全关之后主窗口那条只剩 `⋯`：这个窗口要告诉用户去哪儿开材料。
-    if view
-        .tabs
-        .iter()
-        .all(|t| !matches!(t.kind, TabKind::Material { .. }))
-    {
+    if view.reader.tabs.is_empty() {
         strip = strip.child(
             div()
                 .px_3()
@@ -95,7 +91,7 @@ fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
     use gpui_kit::component::{Sizable as _, button::Button};
 
     let theme = cx.theme().clone();
-    let current = view.current_material.and_then(|ix| view.materials.get(ix));
+    let current = view.reader.active_row(&view.materials);
     let pages = current.map(|m| m.pages).unwrap_or(0);
     let is_snapshot = current.map(|m| view.material.viewer_kind(&m.material.material_type))
         == Some(Some(ueberneon_material::ViewerKind::Text));

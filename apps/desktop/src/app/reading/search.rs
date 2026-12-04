@@ -21,7 +21,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let Some(row) = self.current_material.and_then(|ix| self.materials.get(ix)) else {
+        let Some(row) = self.reader.active_row(&self.materials) else {
             self.status = "请先选择一份材料".into();
             self.hits.clear();
             cx.notify();
@@ -205,7 +205,7 @@ impl WorkspaceView {
     /// 原件永远是权威：`materials/originals/<id>/original.html`。
     pub(in crate::app) fn snapshot_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(row) = self.current_material.and_then(|ix| self.materials.get(ix)) else {
+        let Some(row) = self.reader.active_row(&self.materials) else {
             return div().into_any_element();
         };
         let material_id = row.material.id.clone();

@@ -10,7 +10,19 @@
 use super::reader;
 use super::*;
 
+/// 一个材料页签。只带**展示与定位**需要的东西，不挂在材料库上：
+/// 阅读核心不持有 `Vec<MaterialRow>`，于是对话宿主也不必先有一份材料库。
+pub(crate) struct ReaderTab {
+    pub material_id: String,
+    pub title: String,
+    pub pages: u32,
+}
+
 pub(crate) struct ReaderState {
+    /// 页签，按显示顺序。**阅读核心自己的页签**，与窗口的文档页签无关。
+    pub(crate) tabs: Vec<ReaderTab>,
+    /// 当前激活的页签下标。`tabs` 为空时不使用。
+    pub(crate) active: usize,
     /// 材料服务（`Clone`：内部是 `Arc<Store>` + 解析器），翻页、读块、读章节都走它。
     /// 暂时只有构造时赋值：S2 起由 `ReaderState` 自己翻页、读块。
     #[allow(dead_code)]
@@ -145,6 +157,8 @@ impl ReaderState {
         page_jump: Entity<InputState>,
     ) -> Self {
         Self {
+            tabs: Vec::new(),
+            active: 0,
             svc,
             reading_positions,
             page_jump,
@@ -242,6 +256,77 @@ impl ReaderCapabilities {
     };
 }
 
+impl ReaderState {
+    /// 当前这本材料在材料库里的那一行。
+    ///
+    /// 阅读核心不拥有材料库（对话宿主不需要它），所以页签只记 id，
+    /// 标题/页数在页签上，行数据由调用方给。
+    pub(crate) fn active_row<'a>(&self, materials: &'a [MaterialRow]) -> Option<&'a MaterialRow> {
+        let id = self.active_material_id()?;
+        materials.iter().find(|row| row.material.id == id)
+    }
+
+    pub(crate) fn active_material_id(&self) -> Option<&str> {
+        self.tabs
+            .get(self.active)
+            .map(|tab| tab.material_id.as_str())
+    }
+
+    pub(crate) fn tab_ids(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .map(|tab| tab.material_id.clone())
+            .collect()
+    }
+
+    /// 打开（或切到）一个材料页签。返回值 = 这是不是新开的一个。
+    pub(crate) fn open(&mut self, tab: ReaderTab, page: u32) -> bool {
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| t.material_id == tab.material_id)
+        {
+            self.active = ix;
+            self.page_index = page;
+            return false;
+        }
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.page_index = page;
+        true
+    }
+
+    pub(crate) fn activate(&mut self, ix: usize, page: u32) {
+        if ix < self.tabs.len() {
+            self.active = ix;
+            self.page_index = page;
+        }
+    }
+
+    /// 关掉一个页签。返回 `true` = 关掉的是最后一个（宿主该收起了）。
+    pub(crate) fn close(&mut self, ix: usize) -> bool {
+        if ix >= self.tabs.len() {
+            return self.tabs.is_empty();
+        }
+        self.tabs.remove(ix);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        self.tabs.is_empty()
+    }
+
+    /// 页签展示数据。页签栏只认 `TabView`，两种宿主都从这里取。
+    pub(crate) fn tab_views(&self) -> Vec<crate::app::shell::tabs::TabView> {
+        self.tabs
+            .iter()
+            .map(|tab| crate::app::shell::tabs::TabView {
+                title: tab.title.clone(),
+                pinned: false,
+            })
+            .collect()
+    }
+}
+
 impl WorkspaceView {
     /// 这个窗口是阅读宿主吗（独立阅读窗口）。
     ///
@@ -258,6 +343,49 @@ impl WorkspaceView {
         } else {
             ReaderCapabilities::DOCK
         }
+    }
+}
+
+impl WorkspaceView {
+    /// 把"当前材料"同时写进材料库选中项与阅读宿主。
+    ///
+    /// 分成两份之后，"材料库选中谁"和"阅读器在读哪本"是两个问题；但凡是
+    /// **材料文档**（标签 / 导入完成 / 证据跳转）引起的切换，两者必须一起动，
+    /// 否则会出现"选中了但阅读器里没有书"。
+    pub(crate) fn open_in_reader_state(&mut self, ix: usize, page: u32) {
+        let Some(row) = self.materials.get(ix) else {
+            return;
+        };
+        let tab = ReaderTab {
+            material_id: row.material.id.clone(),
+            title: row.material.title.clone(),
+            pages: row.pages,
+        };
+        self.current_material = Some(ix);
+        self.reader.open(tab, page);
+    }
+}
+
+#[cfg(test)]
+impl WorkspaceView {
+    /// 测试用：把材料库第 `ix` 份放进阅读宿主。
+    ///
+    /// 以前测试直接写 `view.current_material = Some(ix)`——那是"阅读器当前材料"
+    /// 与"材料库选中项"共用一个字段的年代。分成两份之后，测试要明确表达的是
+    /// "阅读宿主打开了这一份"，所以走这个助手（它顺手也设库选中项，保持旧断言可用）。
+    pub(crate) fn test_open_reader_material(&mut self, ix: usize) {
+        self.test_open_reader_material_at(ix, 0);
+    }
+
+    pub(crate) fn test_open_reader_material_at(&mut self, ix: usize, page: u32) {
+        self.open_in_reader_state(ix, page);
+    }
+
+    /// 测试用：阅读宿主关掉所有书（材料库选中项也清掉）。
+    pub(crate) fn test_close_reader(&mut self) {
+        self.reader.tabs.clear();
+        self.reader.active = 0;
+        self.current_material = None;
     }
 }
 

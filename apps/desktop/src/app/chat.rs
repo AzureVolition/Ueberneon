@@ -31,6 +31,12 @@ impl WorkspaceView {
             }
         })
         .detach();
+        // 这个对话自己的阅读器：页码从库里那份进度起步。
+        let reader = ReaderState::new(
+            (*self.material).clone(),
+            self.reader.reading_positions.clone(),
+            cx.new(|cx| InputState::new(window, cx)),
+        );
         let messages = self.chat_history(session_id);
         // 库是唯一真相：这里问一次，重启恢复的草稿才不会把自己当成真会话。
         let persisted = self
@@ -46,6 +52,8 @@ impl WorkspaceView {
                 persisted,
                 asking: false,
                 task: None,
+                reader,
+                reader_collapsed: true,
                 preset: None,
                 live: None,
                 pane: ChatPane::Conversation,

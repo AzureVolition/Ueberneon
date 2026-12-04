@@ -592,6 +592,10 @@ pub struct ChatState {
     pub preset: Option<String>,
     /// 流式句柄：`asking` 期间有值，视图靠它边跑边看、也靠它停止。
     pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
+    /// 这个对话自己的阅读器。每个对话一套页签与页码，互不覆盖。
+    pub reader: ReaderState,
+    /// 阅读区收起了吗。发送消息时自动收起，之后用户可自由开关。
+    pub reader_collapsed: bool,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,
     /// 上下文里点开了全文的那些消息 id（默认全收起）。

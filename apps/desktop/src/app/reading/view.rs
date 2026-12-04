@@ -15,23 +15,23 @@ impl WorkspaceView {
         // 怎么读由一个收口点决定（`MaterialService::viewer_kind`）：
         // 这里不再自己判 `material_type`，加新类型只要注册一个 viewer。
         let viewer = self
-            .current_material
-            .and_then(|ix| self.materials.get(ix))
+            .reader
+            .active_row(&self.materials)
             .and_then(|row| self.material.viewer_kind(&row.material.material_type));
         match viewer {
             Some(ueberneon_material::ViewerKind::Text) => return self.snapshot_view(cx),
             Some(ueberneon_material::ViewerKind::Paged) => {}
             None => {
                 // 没有能读它的实现：如实说，并给逃生口（AGENTS.md §2.2）。
-                let title = self
-                    .current_material
-                    .and_then(|ix| self.materials.get(ix))
-                    .map(|row| row.material.title.clone())
-                    .unwrap_or_default();
-                let kind = self
-                    .current_material
-                    .and_then(|ix| self.materials.get(ix))
-                    .map(|row| row.material.material_type.clone())
+                let (title, kind) = self
+                    .reader
+                    .active_row(&self.materials)
+                    .map(|row| {
+                        (
+                            row.material.title.clone(),
+                            row.material.material_type.clone(),
+                        )
+                    })
                     .unwrap_or_default();
                 return v_flex()
                     .flex_1()
@@ -71,7 +71,7 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        if self.current_material.is_none() {
+        if self.reader.active_material_id().is_none() {
             return v_flex()
                 .flex_1()
                 .items_center()
@@ -532,8 +532,8 @@ impl WorkspaceView {
         let hit_rects: Vec<(f32, f32, f32, f32)> = match &self.reader.hit_highlight {
             Some(hit) if hit.page == index + 1 => {
                 let current = self
-                    .current_material
-                    .and_then(|ix| self.materials.get(ix))
+                    .reader
+                    .active_row(&self.materials)
                     .map(|row| row.material.id.as_str());
                 if current == Some(hit.material_id.as_str()) {
                     let scale = page.scale;

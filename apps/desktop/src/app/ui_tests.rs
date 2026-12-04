@@ -57,7 +57,7 @@ fn a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages() {
                 .iter()
                 .position(|m| m.material.id == report.material.id)
                 .expect("新材料要出现在材料库里");
-            view.current_material = Some(ix);
+            view.test_open_reader_material(ix);
             assert_eq!(view.materials[ix].material.material_type, "web_snapshot");
             assert_eq!(view.materials[ix].pages, 0, "网页没有「页」");
 
@@ -196,7 +196,7 @@ fn layout_pass_does_not_reset_the_reader() {
             // 里才会把偏移夹进自己的内容范围，直推句柄会被它覆盖回去。
             let zoom = 1.5_f32;
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -270,7 +270,7 @@ fn jumping_persists_the_target_page() {
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             let target = 3u32;
             view.jump_to_page(target, cx);
             (id, target)
@@ -310,7 +310,7 @@ fn the_outline_keeps_the_section_tree_depth() {
     handle
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.load_current_page(cx);
@@ -457,7 +457,7 @@ fn low_res_shows_before_high_res() {
     handle
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.reader_zoom = 1.5;
             view.load_page_range(0, 0, false, None, cx);
         })
@@ -526,7 +526,7 @@ fn pages_ahead_are_warmed_into_the_disk_cache() {
     let (id, source) = handle
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             let id = view.materials[0].material.id.clone();
             let source = view.material.original_file(&id).unwrap().unwrap();
             // 只请求第一页：0 与 1 在这一批里渲染，2 及以后该由预热补上。
@@ -594,7 +594,7 @@ fn a_fully_cached_load_clears_the_loading_flag() {
     handle
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.load_page_range(0, 1, false, None, cx);
         })
         .unwrap();
@@ -649,7 +649,7 @@ fn toggling_the_outline_keeps_the_page() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -790,7 +790,7 @@ fn reading_position_lands_in_the_library_not_in_ui_prefs() {
     handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.reader_zoom = 1.5;
             view.jump_to_page(0, cx);
             let saved = view.material.progress(&id).unwrap();
@@ -911,7 +911,7 @@ fn clicking_blank_page_area_clears_the_selection() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -977,7 +977,7 @@ fn click_count_and_shift_choose_the_selection_grain() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -1080,7 +1080,7 @@ fn translation_does_not_push_the_page_down() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -1167,14 +1167,11 @@ fn the_reader_window_is_a_singleton_with_material_tabs_only() {
     reader
         .update(&mut cx, |view, _window, cx| {
             assert_eq!(view.chrome, ViewChrome::Reader);
-            assert_eq!(view.tabs.len(), 1, "同一份材料只开一个页签");
-            assert!(matches!(
-                view.tabs[0].kind,
-                TabKind::Material {
-                    material_id: Some(_)
-                }
-            ));
-            assert!(view.current_material.is_some(), "页签要真的落到那份材料上");
+            assert_eq!(view.reader.tabs.len(), 1, "同一份材料只开一个页签");
+            assert!(
+                view.reader.active_material_id().is_some(),
+                "页签要真的落到那份材料上"
+            );
             cx.notify();
         })
         .unwrap();
@@ -1974,7 +1971,7 @@ fn jumping_to_a_page_shows_that_page() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.reader_zoom = 1.5;
             view.reader.reader_metrics = vec![(612.0, 792.0); 4];
             view.reader.reader_metrics_material = Some(id.clone());
@@ -2049,7 +2046,7 @@ fn opening_a_material_uses_the_saved_progress_not_the_memory_copy() {
             // 库里有第 3 页；内存副本里是 0（模拟「另一个窗口写的库」）。
             view.material.set_progress(&id, 2, 1.5, 0.0).unwrap();
             view.reader.reading_positions.insert(id.clone(), 0);
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
 
             assert_eq!(view.saved_page(&id), 2, "起始页要以库为准（内存副本是 0）");
             view.open_in_reader_window(&id, None, cx);
@@ -3312,7 +3309,7 @@ fn reloading_materials_does_not_pick_one_for_you() {
         .update(&mut cx, |view, _window, cx| {
             assert!(!view.materials.is_empty(), "样本 PDF 应该导入进来了");
             // 导入自己会打开新书（另一条路径），所以先手动清掉再重载。
-            view.current_material = None;
+            view.test_close_reader();
             view.reload_materials(cx);
             assert_eq!(view.current_material, None, "重载列表不许替人选中第 0 份");
         })
@@ -3347,13 +3344,13 @@ fn a_material_page_without_an_open_material_carries_nothing() {
     cx.run_until_parked();
     handle
         .update(&mut cx, |view, window, cx| {
-            view.current_material = None;
+            view.test_close_reader();
             view.go_to(WorkspacePage::Materials, window, cx);
             view.center = CenterPane::Material;
             assert_eq!(view.chat_focus().material_id, None, "没打开材料就不带");
 
             // 自己选了一份才带。
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             assert!(view.chat_focus().material_id.is_some(), "打开了就该带上");
         })
         .unwrap();
@@ -3379,7 +3376,7 @@ fn the_chat_header_ignores_the_current_material() {
             let material = view.materials[0].material.title.clone();
 
             // 「选着」一份材料也是同一个标题，更不会冒出材料名。
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             let title = view.chat_header_title();
             assert_eq!(title, "新对话");
             assert!(
@@ -3388,9 +3385,9 @@ fn the_chat_header_ignores_the_current_material() {
             );
 
             // 换一种「当前材料」：标题不跟着变。
-            view.current_material = None;
+            view.test_close_reader();
             assert_eq!(view.chat_header_title(), "新对话");
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             assert_eq!(view.chat_header_title(), "新对话");
 
             // 问出第一句之后改成那句摘要（与页签同一份字）。
@@ -4131,7 +4128,7 @@ fn reparse_needs_an_open_material_and_refuses_a_running_parse() {
 
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.current_material = None;
+            view.test_close_reader();
             view.reparse_current_material(cx);
             assert!(
                 view.status.contains("先选一份材料"),
@@ -4140,7 +4137,6 @@ fn reparse_needs_an_open_material_and_refuses_a_running_parse() {
             );
 
             view.importing = true;
-            view.current_material = Some(0);
             view.materials.push(MaterialRow {
                 material: ueberneon_domain::Material {
                     id: "mat-x".into(),
@@ -4152,6 +4148,7 @@ fn reparse_needs_an_open_material_and_refuses_a_running_parse() {
                 pages: 1,
                 blocks: 1,
             });
+            view.test_open_reader_material(view.materials.len() - 1);
             view.reparse_current_material(cx);
             assert!(
                 view.status.contains("还在解析"),
@@ -4297,7 +4294,7 @@ fn material_search_only_returns_hits_from_the_open_material() {
 
             view.reload_materials(cx);
             let a_ix = index_of(view, "mat-a");
-            view.current_material = Some(a_ix);
+            view.test_open_reader_material(a_ix);
 
             view.material_search
                 .update(cx, |state, cx| state.set_value("特征值", window, cx));
@@ -4311,7 +4308,7 @@ fn material_search_only_returns_hits_from_the_open_material() {
             assert_eq!(view.hits[0].material_id, "mat-a");
 
             // Opening the other book finds its own block instead.
-            view.current_material = Some(index_of(view, "mat-b"));
+            view.test_open_reader_material(index_of(view, "mat-b"));
             view.run_material_search(cx);
             assert_eq!(view.hits.len(), 1);
             assert_eq!(view.hits[0].material_id, "mat-b");
@@ -4582,7 +4579,7 @@ fn a_hit_without_line_geometry_says_so_instead_of_pretending() {
                 .finish_processing_run(&run_id, ueberneon_domain::ProcessingStatus::Completed, None)
                 .unwrap();
             view.reload_materials(cx);
-            view.current_material = Some(index_of(view, &material.id));
+            view.test_open_reader_material(index_of(view, &material.id));
 
             view.material_search
                 .update(cx, |state, cx| state.set_value("特征值", window, cx));
@@ -4866,7 +4863,7 @@ fn reader_tabs_are_restored_after_restart() {
             let reader = view.reader_window.expect("阅读窗口要开起来");
             reader
                 .update(cx, |rv, _window, cx| {
-                    assert_eq!(rv.tabs.len(), 2, "两本书两个页签");
+                    assert_eq!(rv.reader.tabs.len(), 2, "两本书两个页签");
                     rv.persist_ui(cx);
                 })
                 .unwrap();
@@ -4920,7 +4917,7 @@ fn progress_falls_back_to_the_visible_page_before_pages_are_measured() {
     handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             // 无头环境里滚不出真实偏移：把可见页设成第 3 页（0-based 2），
             // 让 record_progress 走"没有布局就用可见页"这条回退。
             view.reader.page_index = 2;
@@ -4963,7 +4960,7 @@ fn a_web_snapshot_can_be_imported_from_the_ui_and_reads_as_text() {
                 Some(ueberneon_material::ViewerKind::Text),
                 "网页快照按段落读，不走 PDF 管线"
             );
-            view.current_material = Some(ix);
+            view.test_open_reader_material(ix);
             let _ = view.material_view(cx);
             assert!(
                 view.reader.pdf_error.is_none(),
@@ -5137,7 +5134,7 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
-            view.current_material = Some(0);
+            view.test_open_reader_material(0);
             view.reader.page_task = None;
             view.reader.page_loading = false;
             view.reader.reader_loading_range = None;
@@ -5710,7 +5707,7 @@ fn the_reader_tab_title_stops_at_the_width_cap() {
 
     reader
         .update(&mut cx, |view, _window, cx| {
-            view.tabs[0].title =
+            view.reader.tabs[0].title =
                 "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射".into();
             cx.notify();
         })
@@ -5876,7 +5873,7 @@ fn closing_the_last_reader_tab_closes_the_reader_window() {
 
     reader
         .update(&mut cx, |view, window, cx| {
-            view.close_tab_at(0, window, cx);
+            view.close_reader_tab(0, window, cx);
         })
         .unwrap();
     // 关掉的窗口不能再 `paint`（句柄已失效）：直接量窗口数。
@@ -5898,7 +5895,7 @@ fn closing_the_last_reader_tab_closes_the_reader_window() {
     cx.run_until_parked();
     reader
         .update(&mut cx, |view, window, cx| {
-            view.close_all_tabs(window, cx);
+            view.close_all_reader_tabs(window, cx);
         })
         .unwrap();
     cx.run_until_parked();

@@ -121,7 +121,7 @@ pub(in crate::app) fn render_reader(
     let theme = cx.theme().clone();
     // 能力表：宿主声明要哪几项，这里只按表裁剪，不自己判断"我在哪个窗口"。
     let caps = view.reader_caps();
-    let current = view.current_material.and_then(|ix| view.materials.get(ix));
+    let current = view.reader.active_row(&view.materials);
     let title = current
         .map(|m| m.material.title.clone())
         .unwrap_or_else(|| "未打开材料".to_string());
@@ -451,7 +451,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
 
 fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let Some(m) = view.current_material.and_then(|ix| view.materials.get(ix)) else {
+    let Some(m) = view.reader.active_row(&view.materials) else {
         return side_shell("材料详情", cx)
             .child(
                 div()
@@ -610,8 +610,8 @@ fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
     // 默认每次现算，再叠上用户亲手点过的条目（覆盖优先）。
     // 默认值不进持久化，所以改规则立刻生效，也不会和旧记录打架。
     let overrides = view
-        .current_material
-        .and_then(|ix| view.materials.get(ix))
+        .reader
+        .active_row(&view.materials)
         .and_then(|m| view.reader.outline_overrides.get(&m.material.id))
         .cloned()
         .unwrap_or_default();

@@ -151,6 +151,8 @@ impl WorkspaceView {
         }
         self.page = WorkspacePage::Materials;
         self.center = super::CenterPane::Material;
+        // 标签有了，阅读宿主也要真的有这本书。
+        self.open_in_reader_state(ix, self.reader.page_index);
         self.persist_ui(cx);
         cx.notify();
     }
@@ -201,7 +203,7 @@ impl WorkspaceView {
         }
         self.page = WorkspacePage::Materials;
         self.center = super::CenterPane::Material;
-        self.current_material = Some(mat_ix);
+        self.open_in_reader_state(mat_ix, page_index);
         // 不清空命中列表：证据跳转常常是从命中列表点进来的，清空会让列表
         // 在用户眼前消失。active_hit 由调用方决定。
         // 跳页统一走 jump_to_page：它不写 page_index（那是虚拟列表的字段）。
@@ -445,24 +447,25 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.tabs.iter().position(|t| {
-            matches!(&t.kind, super::TabKind::Material { material_id: Some(id) } if id == material_id)
-        }) {
-            self.activate_tab(ix, window, cx);
-            // 证据跳转要落在它指向的那一页，而不是标签记住的页。
-            if let Some(page) = page {
-                self.jump_to_page(page, cx);
-            }
-            return;
-        }
-        let mut tab = super::DocTab::new(
-            super::TabKind::Material {
-                material_id: Some(material_id.to_string()),
+        let pages = self
+            .materials
+            .iter()
+            .find(|row| row.material.id == material_id)
+            .map(|row| row.pages)
+            .unwrap_or(0);
+        let target = page.unwrap_or(0);
+        self.reader.open(
+            crate::app::reader_state::ReaderTab {
+                material_id: material_id.to_string(),
+                title: title.to_string(),
+                pages,
             },
-            title.to_string(),
+            target,
         );
-        tab.page_index = page.unwrap_or(0);
-        self.open_tab(tab, window, cx);
+        self.jump_to_page(target, cx);
+        self.persist_ui(cx);
+        cx.notify();
+        let _ = window;
     }
 
     /// 副窗口只保留一个标签。
@@ -618,7 +621,8 @@ impl WorkspaceView {
                 let mut view = WorkspaceView::new(services, window, cx);
                 view.chrome = super::ViewChrome::Reader;
                 view.is_secondary_window = true;
-                // 阅读窗口没有概览与对话：页签从空开始，只装材料。
+                // 阅读窗口没有概览与对话：文档页签从空开始，材料页签在
+                // `ReaderState.tabs` 里（阅读核心自己那份）。
                 view.tabs.clear();
                 view.active_tab = 0;
                 view
@@ -861,20 +865,27 @@ impl WorkspaceView {
                         if let Some(mat_ix) =
                             self.materials.iter().position(|m| m.material.id == id)
                         {
-                            self.current_material = Some(mat_ix);
                             let pages = self.materials[mat_ix].pages;
+                            // 材料文档 = 阅读宿主正在读的那一本。两边一起动，
+                            // 否则主窗口的材料标签会"选中了但阅读器里没有书"。
+                            self.open_in_reader_state(
+                                mat_ix,
+                                page_index.min(pages.saturating_sub(1)),
+                            );
                             self.hits.clear();
                             self.active_hit = None;
                             // 恢复「上次看到第几页」也走单入口，否则切回来会落在旧页。
                             self.jump_to_page(page_index.min(pages.saturating_sub(1)), cx);
                         } else {
                             self.current_material = None;
+                            self.reader.tabs.clear();
                             self.reader.reader_pages.clear();
                             self.status = "这个标签指向的材料已不存在".into();
                         }
                     }
                     None => {
                         self.current_material = None;
+                        self.reader.tabs.clear();
                         self.reader.reader_pages.clear();
                     }
                 }

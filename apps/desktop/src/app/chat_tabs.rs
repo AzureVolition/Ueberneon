@@ -31,7 +31,7 @@ impl WorkspaceView {
     pub(crate) fn chat_focus(&self) -> Focus {
         let on_material = self.center == CenterPane::Material;
         let material = on_material
-            .then(|| self.current_material.and_then(|ix| self.materials.get(ix)))
+            .then(|| self.reader.active_row(&self.materials))
             .flatten();
         Focus {
             material_id: material.map(|m| m.material.id.clone()),
