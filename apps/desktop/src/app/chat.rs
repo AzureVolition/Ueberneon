@@ -1526,7 +1526,7 @@ fn dock_numbers(view: &WorkspaceView) -> String {
         .map(|m| m.1 * zoom + 16.0)
         .sum();
     format!(
-        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
+        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} offset_y={:.0} bounds={:.0}x{:.0} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
@@ -1538,6 +1538,9 @@ fn dock_numbers(view: &WorkspaceView) -> String {
         view.reader.reader_page_images.len(),
         vis,
         total_h,
+        offset.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
         loaded,
         view.reader.page_index,
         view.reader.requested_page,
@@ -1551,32 +1554,17 @@ fn dock_numbers(view: &WorkspaceView) -> String {
     )
 }
 
-/// 渲染阅读面板；`PKOS_DEBUG_DOCK=1` 时在最上面压一条横幅，把状态数字直接画出来
-/// （终端日志用户不一定看得到，界面上的字一定看得到）。
+/// 渲染阅读面板。`PKOS_DEBUG_DOCK=1` 时把宿主状态打到 stderr（状态变了才打，
+/// 免得刷屏）。终端里能直接复制，比屏幕上的横幅好用。
 fn render_reader_traced(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let numbers = dock_numbers(view);
-    eprintln!("[dock] render: {numbers}");
-    let pane = crate::app::pages::materials::render_reader(view, cx);
-    if std::env::var_os("PKOS_DEBUG_DOCK").is_none() {
-        // 阅读面板自己是列方向、靠 flex_1 长高；这里再套一层列容器没有意义，
-        // 直接返回即可（多套一层 row 容器会把高度压成内容高度）。
-        return pane;
+    if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
+        let numbers = dock_numbers(view);
+        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() != Some(numbers.as_str()) {
+            eprintln!("[dock] render: {numbers}");
+            *last = Some(numbers);
+        }
     }
-    let theme = cx.theme().clone();
-    v_flex()
-        .flex_1()
-        .min_h(gpui::px(0.))
-        .w_full()
-        .child(
-            div()
-                .w_full()
-                .px_2()
-                .py_1()
-                .bg(theme.warning)
-                .text_xs()
-                .text_color(theme.background)
-                .child(format!("[docker] {numbers}")),
-        )
-        .child(v_flex().flex_1().min_h(gpui::px(0.)).child(pane))
-        .into_any_element()
+    crate::app::pages::materials::render_reader(view, cx)
 }
