@@ -637,7 +637,7 @@ impl Store {
     // ── working notes ─────────────────────────────────────────────────────
     //
     // Free-form study notes. Not structured knowledge: the user writes, the
-    // Agent can later help turn notes into candidates or proposals.
+    // Agent 以后可以帮笔记长成概念。
 
     pub fn add_working_note(
         &self,

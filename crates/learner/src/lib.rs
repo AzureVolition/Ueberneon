@@ -1,9 +1,8 @@
 //! Learner Wiki service — the "user" half of the dual-Wiki system.
 //!
-//! The Agent never updates `LearnerState` directly: it submits an assessment
-//! proposal that the user approves before the state changes. What lives here is
-//! the *record* layer used by the application (and, after approval, by the
-//! proposal applier).
+//! The Agent never updates `LearnerState` directly. What lives here is the
+//! *record* layer: the application writes scores and evidence, and the Agent
+//! reads them.
 //!
 //! Synchronous by design — see `ueberneon_storage::store`.
 

@@ -1,4 +1,4 @@
-//! Line-level diff for proposals.
+//! Line-level diff（概念正文的版本对比）。
 //!
 //! The user approves what the Agent proposes, so "what changes" has to be
 //! visible. A whole-body preview answers "what does the page become", not "what

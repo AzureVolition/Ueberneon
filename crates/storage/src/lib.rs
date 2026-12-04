@@ -89,6 +89,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0017_drop_candidate_tables",
         include_str!("../../../migrations/0017_drop_candidate_tables.sql"),
     ),
+    (
+        "0018_drop_proposals",
+        include_str!("../../../migrations/0018_drop_proposals.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -165,7 +169,6 @@ mod tests {
             "document_blocks",
             "analysis_jobs",
             "analysis_profiles",
-            "change_proposals",
             "audit_logs",
         ] {
             assert!(

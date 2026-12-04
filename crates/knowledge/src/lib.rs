@@ -1,8 +1,8 @@
 //! Knowledge Wiki service — the "world" half of the dual-Wiki system.
 //!
-//! These are business service interfaces, NOT Agent-facing tools. The Agent
-//! must go through the proposal interface; direct mutation here is reserved for
-//! the application layer (a user editing their own knowledge base).
+//! These are business service interfaces, NOT Agent-facing tools. Direct
+//! mutation here belongs to the application layer (a user, or a user working
+//! with the Agent in a conversation, editing their own knowledge base).
 //!
 //! **Synchronous by design** — see `ueberneon_storage::store` for the rationale.
 

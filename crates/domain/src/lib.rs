@@ -337,59 +337,6 @@ pub struct LearningEvidence {
     pub created_at: Timestamp,
 }
 
-// ── Change Proposal (collaboration mode) ───────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalStatus {
-    Pending,
-    Approved,
-    Rejected,
-    Applied,
-    /// The page changed after the proposal was generated.
-    Conflict,
-    /// Applied and then undone: the page is back to the pre-apply body, as a
-    /// *new* version. Reverted is a terminal state — history is not rewritten.
-    Reverted,
-}
-
-impl ProposalStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ProposalStatus::Pending => "pending",
-            ProposalStatus::Approved => "approved",
-            ProposalStatus::Rejected => "rejected",
-            ProposalStatus::Applied => "applied",
-            ProposalStatus::Conflict => "conflict",
-            ProposalStatus::Reverted => "reverted",
-        }
-    }
-
-    pub fn from_str_lossy(s: &str) -> Self {
-        match s {
-            "approved" => ProposalStatus::Approved,
-            "rejected" => ProposalStatus::Rejected,
-            "applied" => ProposalStatus::Applied,
-            "conflict" => ProposalStatus::Conflict,
-            "reverted" => ProposalStatus::Reverted,
-            _ => ProposalStatus::Pending,
-        }
-    }
-}
-
-/// A proposed change to the curated Wiki. Unlike candidates, proposals require
-/// explicit approval before they are applied.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ChangeProposal {
-    pub id: Id,
-    pub proposal_type: String,
-    pub status: ProposalStatus,
-    pub payload: serde_json::Value,
-    pub base_version: Option<i64>,
-    pub created_at: Timestamp,
-    pub reviewed_at: Option<Timestamp>,
-}
-
 // ── Gap analysis ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -857,7 +804,7 @@ impl PlanKnowledgeStatus {
 }
 
 /// A free-form note captured during study. Not structured knowledge — the
-/// Agent can later help turn it into candidates or proposals.
+/// Agent 以后可以帮它长成一条概念。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkingNote {
     pub id: Id,
@@ -893,6 +840,7 @@ pub enum SessionEventType {
     Derivation,
     /// 历史值：候选管线已删（ADR 0009），但旧库里有这类事件行，读回来要认得。
     CandidateCreated,
+    /// 历史值：提案体系已删（2026-12-04），旧库里的事件行读回来要认得。
     ProposalCreated,
     EvidenceRecorded,
 }
