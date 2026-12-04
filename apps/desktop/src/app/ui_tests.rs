@@ -4121,47 +4121,6 @@ fn importing_is_guarded_and_completes_into_the_material_list() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 「重新解析」的两个前置条件：得先选材料，不许和导入同时跑。
-#[test]
-fn reparse_needs_an_open_material_and_refuses_a_running_parse() {
-    let (mut cx, handle, dir) = ui("reparse");
-
-    handle
-        .update(&mut cx, |view, _window, cx| {
-            view.test_close_reader();
-            view.reparse_current_material(cx);
-            assert!(
-                view.status.contains("先选一份材料"),
-                "没选材料就说清楚，别静默什么都不做：{:?}",
-                view.status
-            );
-
-            view.importing = true;
-            view.materials.push(MaterialRow {
-                material: ueberneon_domain::Material {
-                    id: "mat-x".into(),
-                    title: "某本书".into(),
-                    material_type: "pdf".into(),
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                },
-                pages: 1,
-                blocks: 1,
-            });
-            view.test_open_reader_material(view.materials.len() - 1);
-            view.reparse_current_material(cx);
-            assert!(
-                view.status.contains("还在解析"),
-                "同一时间只许跑一次解析：{:?}",
-                view.status
-            );
-            view.importing = false;
-        })
-        .unwrap();
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// Regression for "search in book A, click a hit from book B, land on page N
 /// of book A": the jump must follow the hit's material, not the open one.
 #[test]

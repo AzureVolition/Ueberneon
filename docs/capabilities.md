@@ -70,7 +70,7 @@
 |---|---|---|---|---|
 | PDF 导入保留原件并抽出段落 | 半通 | | `crates/material/src/lib.rs::PdfParser`；`crates/material/src/lib.rs::page_text_and_lines`；`import_stores_original_and_extracts_page_blocks`；`every_non_blank_char_in_the_text_belongs_to_a_line` | |
 | 行几何带字符区间（正文＝取文流、行＝坐标，两种顺序靠区间翻译） | 半通 | | `crates/material/src/lib.rs::LineBox`；`crates/material/src/lib.rs::map_span_to_lines`；`crates/pdf/src/lib.rs::PageChar`；`a_page_whose_stream_order_differs_from_its_visual_order_still_maps`；`a_footer_drawn_first_is_still_mapped_to_its_own_line`；`every_non_blank_char_in_the_text_belongs_to_a_line` | |
-| 重新解析（从原件重跑派生层；OCR 页保留；老层补回区间） | 半通 | | `crates/material/src/lib.rs::MaterialService`；`apps/desktop/src/app/mod.rs::reparse_current_material`；`reparse_fills_the_line_ranges_back_in`；`reparse_keeps_ocr_text`；`reparse_needs_an_open_material_and_refuses_a_running_parse` | |
+| 重新解析（从原件重跑派生层；OCR 页保留；老层补回区间） | 不存在 | 服务层仍能重跑（`MaterialService::reparse_with_progress`），但**界面没有入口**：2026-12-04 用户决定「两个窗口都不需要这个按钮」，阅读窗口与对话内阅读器的「重新解析」都已删除 | `crates/material/src/lib.rs::MaterialService`；`reparse_fills_the_line_ranges_back_in`；`reparse_keeps_ocr_text` | |
 | 章节树与段落归属 | 半通 | | `outline_becomes_a_section_tree_and_blocks_are_assigned`；`pdf_outline_produces_nested_sections` | |
 | 扫描件部分解析与按需 OCR | 半通 | | `scanned_pdf_imports_as_partial_and_says_ocr_is_needed`；`ocr_backfill_makes_a_scanned_page_searchable_and_citable`；`ocr_backfill_never_overwrites_a_text_layer` | |
 | 页级检索与跳转（命中列表 / 目录条目） | 可用 | | `apps/desktop/src/app/reading/load.rs::jump_to_page`；`apps/desktop/src/app/reading/geometry.rs::page_for_offset`；`page_offset_roundtrip` | 2026-11-13 我点：命中列表一条 / 目录一条 → 页码停住、页面到位；连点下一页三下前进三页 |

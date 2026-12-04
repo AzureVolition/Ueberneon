@@ -188,7 +188,6 @@ fn toolbar(
     theme: &gpui_kit::component::Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    let caps = view.reader_caps();
     let bar = h_flex()
         .w_full()
         .min_h(px(36.))
@@ -243,19 +242,6 @@ fn toolbar(
                 cx.notify();
             })),
     )
-    // 老派生层没有行字符区间，引用只能跳页：给一条从原件重跑的出路。
-    //
-    // 只在独立窗口给：那是"维护这份材料"的动作，不属于"边读边问"的地方
-    // （`ReaderCapabilities::reparse`）。
-    .when(caps.reparse, |this| {
-        this.child(
-            Button::new("material-reparse")
-                .debug_selector(|| "reader-toolbar-reparse".to_string())
-                .xsmall()
-                .label("重新解析")
-                .on_click(cx.listener(|this, _, _, cx| this.reparse_current_material(cx))),
-        )
-    })
     .into_any_element()
 }
 

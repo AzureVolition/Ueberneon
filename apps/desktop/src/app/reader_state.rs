@@ -144,7 +144,8 @@ pub(crate) struct ReaderState {
     pub(crate) translating: bool,
     pub(crate) translate_task: Option<gpui::Task<()>>,
     // ── Reader ──
-    /// 左侧章节大纲。
+    /// 左侧章节大纲。**默认收起**（2026-12-04 用户：两个窗口都默认关）。
+    /// 读正文是主任务，目录是用得着再展开的工具。
     pub(crate) reader_outline: bool,
     /// 右侧材料详情 / 知识上下文。
     pub(crate) material_panel: MaterialPanel,
@@ -214,7 +215,7 @@ impl ReaderState {
             translation: None,
             translating: false,
             translate_task: None,
-            reader_outline: true,
+            reader_outline: false,
             material_panel: MaterialPanel::None,
             reader_zoom: 1.5,
         }
@@ -240,8 +241,6 @@ pub(crate) struct ReaderCapabilities {
     pub quote: bool,
     /// 页码 / 进度 / 缩放那条底栏。
     pub page_bar: bool,
-    /// 「重新解析」这类维护动作：只在独立窗口给，对话里不给。
-    pub reparse: bool,
 }
 
 impl ReaderCapabilities {
@@ -253,7 +252,6 @@ impl ReaderCapabilities {
         annotate: true,
         quote: false,
         page_bar: true,
-        reparse: true,
     };
     /// 对话内：边读边问，宽度让给对话，所以没有详情与标注。
     pub(crate) const DOCK: Self = Self {
@@ -263,7 +261,6 @@ impl ReaderCapabilities {
         annotate: false,
         quote: true,
         page_bar: true,
-        reparse: false,
     };
 }
 
@@ -524,10 +521,6 @@ mod tests {
     fn the_dock_has_no_detail_and_no_annotation() {
         assert!(!ReaderCapabilities::DOCK.detail);
         assert!(!ReaderCapabilities::DOCK.annotate);
-        assert!(
-            !ReaderCapabilities::DOCK.reparse,
-            "「重新解析」是维护材料的动作，不属于对话里的阅读器"
-        );
     }
 
     /// 大纲与页级检索两处都要：读一本书就要能翻目录、能搜。
