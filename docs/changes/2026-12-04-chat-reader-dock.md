@@ -413,7 +413,7 @@ impl ReaderCapabilities {
 - [x] **S5b** `with_reader(host, f)` 唯一状态入口（宿主那份在调用期间装进 `self.reader`，返回前换回，禁止嵌套）；`chat_reader_view` 阅读时盖住整个对话区；页签条 `TabSink::Chat` 走同一条实现；`ask()` 置收起
 - [x] **S6** 引用到对话（右键菜单 + 引用条 + 随请求送出块区间）
 - [x] S7 第一项：回答里的 citation chip 就地落在对话阅读器
-- [x] **B：ReaderPane 实体**（见 §11 / §11.1）——`5e32b66`，269 个测试全绿
+- [x] **B：ReaderPane 实体**（见 §11 / §11.1）——`5e32b66` + `01dade9`，270 个测试全绿
 
 ## 11. 交接：为什么先做 B（ReaderPane 实体）
 
@@ -473,7 +473,7 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 - 阅读核心不认识对话：`Excerpt` 仍是唯一出口，`Quote` 仍在 AI 层；
 - 268 个测试全绿，且**不许放宽断言**。
 
-## 11.1 B 的落地记录（`5e32b66`）
+## 11.1 B 的落地记录（`5e32b66` + `01dade9`）
 
 ### 三步合成两个 commit，原因写在这里
 
@@ -498,8 +498,13 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 | 形态 | 用在 | 为什么 |
 |---|---|---|
 | 返回一句话 | `jump_to_page` → `Option<&'static str>`；`run_material_search` / `jump_to_hit` → 状态文本 / `HitJump` | 面板不写状态栏；谁调（面板监听器 / 宿主 / 测试）谁放到界面上。**宿主方法调面板也安全** |
-| `ReaderEvent`（`cx.emit`，延迟到帧末） | `PersistPrefs`、`ReadingPosition`、`Quote`、`OpenMaterial` | 要让宿主回头碰面板或写偏好的事。帧末时面板的借用已放开 |
-| `WeakEntity<WorkspaceView>` | 状态栏文字、`record_failure` | 只改宿主的标量字段，不碰面板 |
+| `ReaderEvent`（`cx.emit`，延迟到帧末） | `PersistPrefs`、`ReadingPosition`、`Quote`、`Translate`、`Lookup`、`OpenMaterial` | 要让宿主回头碰面板或写偏好的事。帧末时面板的借用已放开 |
+| `WeakEntity<WorkspaceView>` | **只有**状态栏文字与 `record_failure` | 这两件只改宿主的标量/列表，不碰面板 |
+
+`Translate` / `Lookup` 是补上的第一版遗漏：它们最初被写成同步 `self.shell(...)`，
+而宿主落地时既要写面板的 `translating` / `translation`——从面板监听器进来就是重入。
+边界现在一句话说得清，且有守卫 `the_pane_talks_to_its_host_through_events_only`
+（`reading/*.rs` 里不许出现 `self.shell(`；`reader_pane.rs` 里只允许两处）。
 
 ### 偏离 §11 的地方（都是收口，不是放宽）
 
@@ -526,6 +531,7 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 |---|---|
 | `reader_ui_listeners_go_through_the_host_state` | **删除**。它守的机制（`reader_listener`）已经不存在 |
 | `the_reader_state_is_owned_by_the_pane` | 新增：三件套的名字在九个源文件里都不许出现 |
+| `the_pane_talks_to_its_host_through_events_only` | 新增：`self.shell(` 只许出现在状态栏与失败记录里 |
 | `both_hosts_render_the_same_panel` | 新增：阅读窗口与对话内布局里都能找到面板自己的 `reader-toolbar-outline` / `reader-page-0` |
 
 其余只改取数据路径：`view.reader.x` → `view.reader_state(cx).x` /
@@ -538,7 +544,7 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 ```
 cargo fmt   -p ueberneon-desktop                      # 无 diff
 cargo check -p ueberneon-desktop                      # 0 warning
-cargo test  -p ueberneon-desktop                      # 269 passed / 2 ignored
+cargo test  -p ueberneon-desktop                      # 270 passed / 2 ignored
 cargo check --workspace                               # 干净
 rg 'with_reader|reader_installed|reader_listener' apps/desktop/src   # 0 命中
 ```
