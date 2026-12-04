@@ -1474,13 +1474,27 @@ fn dock_trace(args: std::fmt::Arguments<'_>) {
 
 /// 调试横幅用的数字：看一眼就知道卡在哪。
 fn dock_numbers(view: &WorkspaceView) -> String {
+    let loaded: Vec<u32> = view
+        .reader
+        .reader_pages
+        .iter()
+        .map(|page| page.index)
+        .collect();
+    let bounds = view.reader.reader_scroll.bounds();
+    let offset = view.reader.reader_scroll.offset();
     format!(
-        "tabs={} active={} pages={} metrics={} rows={} loading={} err={:?}",
+        "tabs={} pages={} metrics={} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
-        view.reader.active,
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
-        view.reader.reader_pages.len(),
+        loaded,
+        view.reader.page_index,
+        view.reader.requested_page,
+        offset.x.as_f32(),
+        offset.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+        view.reader.reader_zoom,
         view.reader.page_loading,
         view.reader.pdf_error,
     )
