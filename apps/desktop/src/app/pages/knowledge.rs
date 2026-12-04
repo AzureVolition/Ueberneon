@@ -147,14 +147,19 @@ pub(in crate::app) fn render(
                 )
                 .child(div().flex_1().min_h(px(0.)).child(body)),
         )
-        .child(
-            // 右栏常驻：链接到这里 / 需要先学 / 依据。wiki 的一半是这些边，
-            // 藏在开关后面等于没有。
-            div()
-                .w(px(280.))
-                .h_full()
-                .flex_none()
-                .child(view.attributes_pane(cx)),
+        .when(
+            view.viewport_width >= 1100.0 || view.knowledge_inspector,
+            |this| {
+                this.child(
+                    // 右栏默认常驻：链接到这里 / 需要先学 / 依据。wiki 的一半是这些边，
+                    // 藏在开关后面等于没有。窄窗口（< 1100px）自动收起，顶栏的「详情」还能叫回来。
+                    div()
+                        .w(px(280.))
+                        .h_full()
+                        .flex_none()
+                        .child(view.attributes_pane(cx)),
+                )
+            },
         )
         .into_any_element()
 }

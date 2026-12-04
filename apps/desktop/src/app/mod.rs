@@ -1144,6 +1144,8 @@ pub struct WorkspaceView {
     focus_mode: bool,
     /// 知识空间右侧的属性检查器默认收起，把宽度留给正文。
     knowledge_inspector: bool,
+    /// 最近一帧的窗口宽度。页内布局靠它决定要不要收起右栏（知识页用）。
+    viewport_width: f32,
     /// Global search in the app bar. Enter hands the query to the concept search.
     global_search: Entity<InputState>,
     /// 最近的后台失败，最新在前。只在本会话内累积。
@@ -1463,6 +1465,7 @@ impl WorkspaceView {
             nav_visible: ui_prefs.nav_visible,
             focus_mode: false,
             knowledge_inspector: false,
+            viewport_width: 1280.0,
             global_search,
             failures: Vec::new(),
             nav_width: ui_prefs.nav_width,

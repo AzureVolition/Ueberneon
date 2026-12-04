@@ -513,6 +513,8 @@ impl WorkspaceView {
                             )
                             .selectable(true)
                             .scrollable(true)
+                            // 正文切衬线：这里和阅读纸是同一类地方——读文章，不是看表单。
+                            .font_family(crate::app::theme::READING_FONT)
                             .image_source(
                                 move |uri: &gpui::SharedUri| {
                                     let raw = uri.to_string();

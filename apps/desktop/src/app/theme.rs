@@ -278,6 +278,12 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     c
 }
 
+/// 阅读正文用的衬线字体。
+///
+/// UI 一律无衬线，**读书的地方用衬线**：知识页正文与阅读纸是"读文章"，
+/// 不是填表单。中文优先宋体，缺字体时退回系统衬线。
+pub(crate) const READING_FONT: &str = "Songti SC";
+
 /// 应用主题。先换模式，再写颜色——`Theme::change` 会把颜色覆盖回默认值。
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
