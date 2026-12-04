@@ -41,7 +41,6 @@ impl NavItem {
     /// 条目名：有 focus 的时候不能用页面名（三个条目会都叫「知识空间」）。
     fn label(&self) -> &'static str {
         match self.focus {
-            Some(CenterPane::Candidates) => "候选知识",
             Some(CenterPane::Relations) => "关系审核",
             _ => self.page.label(),
         }
@@ -338,11 +337,6 @@ fn nav_tree(
                 },
                 NavItem {
                     page: WorkspacePage::Knowledge,
-                    icon: "⌕",
-                    focus: Some(CenterPane::Candidates),
-                },
-                NavItem {
-                    page: WorkspacePage::Knowledge,
                     icon: "⇄",
                     focus: Some(CenterPane::Relations),
                 },
@@ -406,11 +400,6 @@ fn nav_tree(
                     if !view.pending_relations.is_empty() =>
                 {
                     Some(view.pending_relations.len())
-                }
-                (WorkspacePage::Knowledge, Some(CenterPane::Candidates))
-                    if view.candidate_count > 0 =>
-                {
-                    Some(view.candidate_count)
                 }
                 _ => None,
             };
@@ -502,30 +491,25 @@ mod tests {
         }
     }
 
-    /// 三个条目共用知识页，选中态必须靠子页区分。
+    /// 两个条目共用知识页，选中态必须靠子页区分。
     #[test]
-    fn the_three_knowledge_items_are_distinguishable() {
+    fn the_two_knowledge_items_are_distinguishable() {
         let concept = item(WorkspacePage::Knowledge, Some(CenterPane::Wiki));
-        let candidates = item(WorkspacePage::Knowledge, Some(CenterPane::Candidates));
         let relations = item(WorkspacePage::Knowledge, Some(CenterPane::Relations));
 
         assert!(concept.on(WorkspacePage::Knowledge, CenterPane::Wiki));
-        assert!(!concept.on(WorkspacePage::Knowledge, CenterPane::Candidates));
-
-        assert!(candidates.on(WorkspacePage::Knowledge, CenterPane::Candidates));
-        assert!(!candidates.on(WorkspacePage::Knowledge, CenterPane::Wiki));
+        assert!(!concept.on(WorkspacePage::Knowledge, CenterPane::Relations));
 
         assert!(relations.on(WorkspacePage::Knowledge, CenterPane::Relations));
-        assert!(!relations.on(WorkspacePage::Knowledge, CenterPane::Candidates));
+        assert!(!relations.on(WorkspacePage::Knowledge, CenterPane::Wiki));
 
         // 名字与元素 id 也不能撞：撞了 GPUI 的 ElementId 会复用同一个节点状态。
         assert_eq!(concept.label(), "知识空间");
-        assert_eq!(candidates.label(), "候选知识");
         assert_eq!(relations.label(), "关系审核");
-        let ids = [concept.id(), candidates.id(), relations.id()];
+        let ids = [concept.id(), relations.id()];
         assert_eq!(
             ids.iter().collect::<std::collections::HashSet<_>>().len(),
-            3,
+            2,
             "元素 id 必须互不相同：{ids:?}"
         );
     }

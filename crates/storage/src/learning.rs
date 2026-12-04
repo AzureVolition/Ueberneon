@@ -582,53 +582,9 @@ impl Store {
         let now = ts(now());
         self.conn().execute(
             "INSERT INTO plan_knowledge
-                (id,plan_id,concept_id,candidate_id,role,priority,status,created_at,updated_at)
-             VALUES (?1,?2,?3,NULL,?4,?5,'not_started',?6,?6)",
+                (id,plan_id,concept_id,role,priority,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,'not_started',?6,?6)",
             params![id, plan_id, concept_id, role.as_str(), priority, now],
-        )?;
-        Ok(id)
-    }
-
-    /// Link a knowledge candidate to a plan (before it is promoted to a concept).
-    pub fn add_plan_candidate(
-        &self,
-        plan_id: &str,
-        candidate_id: &str,
-        role: PlanKnowledgeRole,
-        priority: i64,
-    ) -> Result<String> {
-        if self.get_plan(plan_id)?.is_none() {
-            return Err(anyhow!("计划不存在: {plan_id}"));
-        }
-        let exists: Option<String> = self
-            .conn()
-            .query_row(
-                "SELECT id FROM knowledge_candidates WHERE id = ?1",
-                params![candidate_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(anyhow!("候选知识不存在: {candidate_id}"));
-        }
-        let existing: Option<String> = self
-            .conn()
-            .query_row(
-                "SELECT id FROM plan_knowledge WHERE plan_id=?1 AND candidate_id=?2 AND role=?3",
-                params![plan_id, candidate_id, role.as_str()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(id) = existing {
-            return Ok(id);
-        }
-        let id = Store::next_id("pknow");
-        let now = ts(now());
-        self.conn().execute(
-            "INSERT INTO plan_knowledge
-                (id,plan_id,concept_id,candidate_id,role,priority,status,created_at,updated_at)
-             VALUES (?1,?2,NULL,?3,?4,?5,'not_started',?6,?6)",
-            params![id, plan_id, candidate_id, role.as_str(), priority, now],
         )?;
         Ok(id)
     }
@@ -638,11 +594,10 @@ impl Store {
     pub fn plan_knowledge(&self, plan_id: &str) -> Result<Vec<PlanKnowledgeRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT pk.id, pk.concept_id, pk.candidate_id, pk.role, pk.priority, pk.status,
-                    COALESCE(c.title, kc.title, '')
+            "SELECT pk.id, pk.concept_id, pk.role, pk.priority, pk.status,
+                    COALESCE(c.title, '')
              FROM plan_knowledge pk
              LEFT JOIN concepts c ON c.id = pk.concept_id
-             LEFT JOIN knowledge_candidates kc ON kc.id = pk.candidate_id
              WHERE pk.plan_id = ?1
              ORDER BY pk.priority DESC, pk.role, pk.created_at",
         )?;
@@ -651,11 +606,10 @@ impl Store {
                 Ok(PlanKnowledgeRow {
                     id: row.get(0)?,
                     concept_id: row.get(1)?,
-                    candidate_id: row.get(2)?,
-                    role: PlanKnowledgeRole::from_str_lossy(&row.get::<_, String>(3)?),
-                    priority: row.get(4)?,
-                    status: PlanKnowledgeStatus::from_str_lossy(&row.get::<_, String>(5)?),
-                    title: row.get(6)?,
+                    role: PlanKnowledgeRole::from_str_lossy(&row.get::<_, String>(2)?),
+                    priority: row.get(3)?,
+                    status: PlanKnowledgeStatus::from_str_lossy(&row.get::<_, String>(4)?),
+                    title: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -892,7 +846,6 @@ impl Store {
 pub struct PlanKnowledgeRow {
     pub id: Id,
     pub concept_id: Option<Id>,
-    pub candidate_id: Option<Id>,
     pub role: PlanKnowledgeRole,
     pub priority: i64,
     pub status: PlanKnowledgeStatus,
@@ -1251,17 +1204,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_knowledge_rejects_unknown_concepts_and_candidates() {
+    fn plan_knowledge_rejects_unknown_concepts() {
         let s = store();
         let plan = s
             .create_plan("p", None, &goal("t"), PlanStatus::Draft)
             .unwrap();
         assert!(
             s.add_plan_concept(&plan.id, "nope", PlanKnowledgeRole::Target, 0)
-                .is_err()
-        );
-        assert!(
-            s.add_plan_candidate(&plan.id, "nope", PlanKnowledgeRole::Target, 0)
                 .is_err()
         );
     }

@@ -23,10 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, SourceKind};
-use ueberneon_agent::deep::{self, DeepOptions};
-use ueberneon_agent::deepen::{self, DeepenOptions};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
-use ueberneon_agent::scan::{self, ScanOptions};
 use ueberneon_agent_loop::model::{StreamSegment, ToolCallStatus};
 use ueberneon_domain::{Concept, LearnerStatus, ProposalStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
@@ -74,7 +71,6 @@ impl CenterPane {
     pub fn id(self) -> &'static str {
         match self {
             Self::Wiki => "wiki",
-            Self::Candidates => "candidates",
             Self::Relations => "relations",
             Self::Material => "material",
             Self::Chat => "chat",
@@ -89,7 +85,6 @@ impl CenterPane {
 pub enum CenterPane {
     Wiki,
     Material,
-    Candidates,
     Relations,
     Chat,
     Learner,
@@ -1052,7 +1047,6 @@ pub struct WorkspaceView {
     /// Agent change proposals awaiting review.
     proposals: Vec<ueberneon_storage::store::ProposalRow>,
     /// True while a Level 3 run is in flight.
-    deepening: bool,
     /// Body of the proposal currently expanded for inspection.
     open_proposal: Option<String>,
     /// 提案中心的证据栏是否展开（默认收起，把宽度留给 diff）。
@@ -1130,7 +1124,6 @@ pub struct WorkspaceView {
     sections: Vec<ueberneon_material::DocumentSection>,
 
     /// Proxy for the Agent scan over the current material.
-    candidates: Vec<ueberneon_storage::store::CandidateRow>,
     /// Relations the Agent proposed and the user has not judged yet.
     pending_relations: Vec<ueberneon_storage::store::ProposedRelationRow>,
 
@@ -1147,8 +1140,6 @@ pub struct WorkspaceView {
     chat_menu_at: gpui::Point<gpui::Pixels>,
     /// 已上膛的「删除对话」：存会话 id，再点一次才真删。
     chat_delete_armed: Option<String>,
-    /// 全库待处理候选数（导航徽标用）。`candidates` 是按材料读的，不能当徽标。
-    candidate_count: usize,
     /// 打开的对话，按会话 id 索引；页签用 `TabKind::Chat { session_id }` 指过来。
     chat_tabs: std::collections::BTreeMap<String, ChatState>,
     /// 当前激活的会话 id（= 激活页签那个）。
@@ -1159,7 +1150,6 @@ pub struct WorkspaceView {
     evidence_kind: ueberneon_domain::EvidenceType,
     evidence_input: Entity<InputState>,
     /// True while a scan request is in flight.
-    scanning: bool,
     /// Keeps the background task alive for Level 1 scan / Level 2 deepen.
     ///
     /// **One slot per feature, never shared.** Dropping a `gpui::Task` cancels
@@ -1167,15 +1157,12 @@ pub struct WorkspaceView {
     /// the first one — and the cancelled future never runs its completion
     /// callback, which is the only place the `*ing` flag is cleared. The result
     /// was a permanently stuck "分析中" state that required a restart.
-    scan_task: Option<gpui::Task<()>>,
     /// Plan generation (Level 4).
     plan_task: Option<gpui::Task<()>>,
     /// Legal-source material search inside a plan.
     plan_search_task: Option<gpui::Task<()>>,
     /// Download-and-import of a plan material.
     plan_download_task: Option<gpui::Task<()>>,
-    /// Level 3 deep curation of one concept.
-    curate_task: Option<gpui::Task<()>>,
     /// True while a material import (hash + parse + rows) is in flight.
     importing: bool,
     import_task: Option<gpui::Task<()>>,
@@ -1471,7 +1458,6 @@ impl WorkspaceView {
             recognizing: false,
             ocr_task: None,
             proposals: Vec::new(),
-            deepening: false,
             open_proposal: None,
             proposal_sub: ProposalSub::default(),
             proposal_steps: std::collections::HashSet::new(),
@@ -1512,7 +1498,6 @@ impl WorkspaceView {
             active_hit: None,
             hit_highlight: None,
             sections: Vec::new(),
-            candidates: Vec::new(),
             pending_relations: Vec::new(),
             chat_sessions: Vec::new(),
             chat_process_open: std::collections::HashSet::new(),
@@ -1520,18 +1505,14 @@ impl WorkspaceView {
             chat_menu: None,
             chat_menu_at: gpui::Point::default(),
             chat_delete_armed: None,
-            candidate_count: 0,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
             learner_overview: None,
             evidence_kind: ueberneon_domain::EvidenceType::SelfAssessment,
             evidence_input,
-            scanning: false,
-            scan_task: None,
             plan_task: None,
             plan_search_task: None,
             plan_download_task: None,
-            curate_task: None,
             importing: false,
             import_task: None,
             import_progress_task: None,
@@ -1752,7 +1733,6 @@ impl WorkspaceView {
         view.reload_materials(cx);
         view.reload_material_folders(cx);
         view.reload_pending_relations(cx);
-        view.reload_candidate_count();
         view.reload_chat_sessions();
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
@@ -2334,24 +2314,6 @@ fn relation_type_label(kind: ueberneon_domain::KnowledgeRelationType) -> Relatio
             arrow: "≡",
             explanation: "左边可以用右边表示。",
         },
-    }
-}
-
-/// Badge label + colour for a candidate status. `accepted` is the only state
-/// that means "this is now curated knowledge".
-fn candidate_badge(
-    status: ueberneon_domain::CandidateStatus,
-    cx: &mut Context<WorkspaceView>,
-) -> (&'static str, gpui::Hsla) {
-    use ueberneon_domain::CandidateStatus as S;
-    let theme = cx.theme();
-    match status {
-        S::Extracted => ("已抽取", theme.blue),
-        S::Matched => ("命中已有", theme.green),
-        S::Proposed => ("提议", theme.blue),
-        S::Uncertain => ("待确认", theme.yellow),
-        S::Accepted => ("已沉淀", theme.green),
-        S::Rejected => ("已拒绝", theme.muted_foreground),
     }
 }
 

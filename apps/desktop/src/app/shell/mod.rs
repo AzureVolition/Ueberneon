@@ -184,41 +184,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 后台扫描切到候选/关系审核，同样不依赖 `Window`。
-    pub(crate) fn attach_knowledge_sub(
-        &mut self,
-        center: super::CenterPane,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_active_tab(cx);
-        let existing = self
-            .tabs
-            .iter()
-            .position(|t| matches!(t.kind, super::TabKind::Knowledge { .. }));
-        match existing {
-            Some(pos) => {
-                self.active_tab = pos;
-                self.tabs[pos].sub = center;
-            }
-            None => {
-                let mut tab =
-                    super::DocTab::new(super::TabKind::Knowledge { concept_id: None }, "知识空间");
-                tab.sub = center;
-                self.tabs.push(tab);
-                self.active_tab = self.tabs.len() - 1;
-            }
-        }
-        self.page = WorkspacePage::Knowledge;
-        self.center = center;
-        if center == super::CenterPane::Candidates {
-            self.reload_candidates(cx);
-        } else {
-            self.reload_pending_relations(cx);
-        }
-        self.persist_ui(cx);
-        cx.notify();
-    }
-
     /// 打开材料并定位到指定页。证据引用必须跳到它指向的页，而不是标签记住的页。
     /// 打开材料并定位到指定页。
     ///
@@ -362,7 +327,6 @@ impl WorkspaceView {
             };
             if tab.kind.page() == WorkspacePage::Knowledge {
                 tab.sub = match p.sub.as_deref() {
-                    Some("candidates") => super::CenterPane::Candidates,
                     Some("relations") => super::CenterPane::Relations,
                     _ => super::CenterPane::Wiki,
                 };
@@ -874,9 +838,7 @@ impl WorkspaceView {
         match &tab.kind {
             super::TabKind::Knowledge { .. } => {
                 tab.sub = match center {
-                    super::CenterPane::Wiki
-                    | super::CenterPane::Candidates
-                    | super::CenterPane::Relations => center,
+                    super::CenterPane::Wiki | super::CenterPane::Relations => center,
                     _ => super::CenterPane::Wiki,
                 };
                 if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) {
@@ -927,7 +889,7 @@ impl WorkspaceView {
             super::TabKind::Settings => self.refresh_model_form(window, cx),
             super::TabKind::Knowledge { concept_id } => {
                 self.center = match sub {
-                    super::CenterPane::Candidates | super::CenterPane::Relations => sub,
+                    super::CenterPane::Relations => sub,
                     _ => super::CenterPane::Wiki,
                 };
                 if let Some(id) = concept_id {
@@ -1013,18 +975,14 @@ impl WorkspaceView {
     ) {
         match center {
             super::CenterPane::Wiki => self.go_to(WorkspacePage::Knowledge, window, cx),
-            super::CenterPane::Candidates | super::CenterPane::Relations => {
+            super::CenterPane::Relations => {
                 let on_knowledge = matches!(
                     self.tabs.get(self.active_tab).map(|t| &t.kind),
                     Some(super::TabKind::Knowledge { .. })
                 );
                 if on_knowledge {
                     self.center = center;
-                    if center == super::CenterPane::Candidates {
-                        self.reload_candidates(cx);
-                    } else {
-                        self.reload_pending_relations(cx);
-                    }
+                    self.reload_pending_relations(cx);
                     let active = self.active_tab;
                     if let Some(tab) = self.tabs.get_mut(active) {
                         tab.sub = center;
@@ -1039,11 +997,7 @@ impl WorkspaceView {
                         cx,
                     );
                     self.center = center;
-                    if center == super::CenterPane::Candidates {
-                        self.reload_candidates(cx);
-                    } else {
-                        self.reload_pending_relations(cx);
-                    }
+                    self.reload_pending_relations(cx);
                     let active = self.active_tab;
                     if let Some(tab) = self.tabs.get_mut(active) {
                         tab.sub = center;

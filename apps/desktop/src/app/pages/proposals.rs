@@ -400,16 +400,6 @@ fn head(
                 .child(format!("{} 条待审 · 应用后才会写入 Wiki", pending)),
         )
         .child(
-            Button::new("deep-curate")
-                .small()
-                .label(if view.deepening {
-                    "整理中…"
-                } else {
-                    "深度整理当前概念"
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.deep_curate(cx))),
-        )
-        .child(
             Button::new("proposal-context-toggle")
                 .small()
                 .label(if view.proposal_context {

@@ -29,10 +29,8 @@ pub(super) fn app_bar(
 
     let jobs = [
         (view.importing, "导入中"),
-        (view.scanning, "分析中"),
         (view.planning, "规划中"),
         (view.chat_busy(), "思考中"),
-        (view.deepening, "整理中"),
     ];
     let running: Vec<&str> = jobs
         .iter()

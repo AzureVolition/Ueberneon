@@ -3432,34 +3432,6 @@ fn the_chat_header_ignores_the_current_material() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 候选页头部只报数量，不许冒出一份材料名。
-///
-/// bug 形状：老代码 `format!("{} · {} 个候选（{} 待处理）", material_name, …)`，
-/// 于是在候选页也会看到「园林设计 · 0 个候选」。
-#[test]
-fn the_candidates_header_counts_candidates_not_materials() {
-    let (mut cx, handle, dir) = ui("candidates-header");
-    let pdf = PathBuf::from(SAMPLE_PDF);
-    handle
-        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
-        .unwrap();
-    cx.run_until_parked();
-    handle
-        .update(&mut cx, |view, _window, _cx| {
-            assert!(!view.materials.is_empty(), "样本 PDF 应该导入进来了");
-            let material = view.materials[0].material.title.clone();
-            view.current_material = Some(0);
-            let header = view.candidates_header();
-            assert_eq!(header, "0 个候选（0 待处理）");
-            assert!(
-                !header.contains(&material),
-                "候选页头部不该声称材料: {header}"
-            );
-        })
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 状态栏的「当前：…」只承认你正在看的那个东西。
 ///
 /// bug 形状：启动时 `current_material` 被设成 `Some(0)`，而老逻辑不看你
@@ -4180,13 +4152,15 @@ fn opening_the_row_menu_selects_that_row_and_reloads_the_editor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A1 的状态闸门：新概念是暂定；没有依据转正式被拒绝；补一条依据后能转。
+/// 新概念是「修改中」；点保存就变「已保存」——**不看依据**。
+///
+/// 依据从闸门降成属性（`docs/decisions/0009`）：没有依据的概念也能定稿，
+/// 人是作者。这条测试盯住"没有依据也能保存"这件事本身，别再把它加回去。
 #[test]
-fn concept_starts_provisional_and_promotes_only_with_evidence() {
+fn a_concept_is_saved_without_evidence() {
     use ueberneon_domain::ConceptStatus;
-    use ueberneon_storage::store::MaterialVersionInput;
 
-    let (mut cx, handle, dir) = ui("concept-gate");
+    let (mut cx, handle, dir) = ui("concept-save");
 
     handle
         .update(&mut cx, |view, window, cx| {
@@ -4200,63 +4174,17 @@ fn concept_starts_provisional_and_promotes_only_with_evidence() {
     handle
         .update(&mut cx, |view, window, cx| {
             assert_eq!(view.rows[0].concept.status, ConceptStatus::Editing);
-            assert_eq!(view.rows[0].evidence_count, 0);
-
-            // 无依据 → 拒绝，状态不变
-            view.selected = Some(0);
-            view.promote_concept_at(0, cx);
-            assert_eq!(
-                view.rows[0].concept.status,
-                ConceptStatus::Editing,
-                "没有依据不能转正式"
-            );
-            assert!(view.status.contains("不能转正式"), "{}", view.status);
-
-            // 补一条依据：造一份材料 + 一个段落块，挂到概念上
-            let store = view.material.store();
-            let (_material, version) = store
-                .create_material(
-                    "mat",
-                    "线性代数",
-                    "pdf",
-                    MaterialVersionInput {
-                        original_path: "materials/originals/mat/original.pdf",
-                        file_name: "x.pdf",
-                        mime_type: Some("application/pdf"),
-                        file_size: 1,
-                        sha256: "x",
-                    },
-                )
-                .unwrap();
-            let run = store
-                .start_processing_run(&version.id, "test", Some("1"))
-                .unwrap();
-            let block = store
-                .add_block(
-                    &run,
-                    "paragraph",
-                    Some("线性映射保持加法"),
-                    r#"{"type":"pdf","page":42}"#,
-                    0,
-                )
-                .unwrap();
-            let concept_id = view.rows[0].concept.id.clone();
-            view.knowledge
-                .add_concept_evidence(&concept_id, &block.id)
-                .unwrap();
-            view.reload(window, cx);
+            assert_eq!(view.rows[0].evidence_count, 0, "一处依据都没有");
 
             view.selected = Some(0);
-            view.load_into_editor(0, window, cx);
-            assert_eq!(view.rows[0].evidence_count, 1);
-            assert_eq!(view.selected_evidence.len(), 1, "详情页要能列出依据");
-
             view.promote_concept_at(0, cx);
+
             assert_eq!(
                 view.rows[0].concept.status,
                 ConceptStatus::Saved,
-                "有依据后可以转正式"
+                "没有依据也能保存"
             );
+            assert!(view.status.contains("已保存"), "{}", view.status);
         })
         .unwrap();
 

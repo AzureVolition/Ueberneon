@@ -122,9 +122,6 @@ fn library_header(
                     } else {
                         MaterialPanel::Context
                     };
-                    if this.material_panel == MaterialPanel::Context {
-                        this.reload_candidates(cx);
-                    }
                     cx.notify();
                 })),
         )
@@ -594,40 +591,7 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 )),
         );
 
-    body.child(side_section("相关知识", &theme))
-        .child(
-            v_flex()
-                .px_3()
-                .pb_3()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} 个候选概念", view.candidates.len())),
-                )
-                .children(view.candidates.iter().take(8).map(|c| {
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(div().text_color(theme.muted_foreground).child("·"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(c.candidate.title.clone()),
-                        )
-                }))
-                .when(view.candidates.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.text_muted())
-                            .child("还没有候选。让 Agent 扫描这份材料。"),
-                    )
-                }),
-        )
-        .into_any_element()
+    body.into_any_element()
 }
 
 fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -711,46 +675,16 @@ fn context_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
 
     body.child(side_section("本材料的 Agent 动作", &theme))
         .child(
-            v_flex()
-                .px_3()
-                .pb_3()
-                .gap_1()
-                .child(
-                    Button::new("context-scan")
-                        .xsmall()
-                        .outline()
-                        .label(if view.scanning {
-                            "扫描中…"
-                        } else {
-                            "扫描全书找候选"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
-                )
-                .child(
-                    Button::new("context-relations")
-                        .xsmall()
-                        .outline()
-                        .label(format!("关系审核 ({})", view.pending_relations.len()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_center(super::super::CenterPane::Relations, window, cx);
-                            cx.notify();
-                        })),
-                )
-                .when(view.candidates.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(theme.text_muted())
-                            .child("还没有候选知识。扫描只生成候选，不写正式 Wiki。"),
-                    )
-                })
-                .children(view.candidates.iter().take(6).map(|c| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("· {}", c.candidate.title))
-                })),
+            v_flex().px_3().pb_3().gap_1().child(
+                Button::new("context-relations")
+                    .xsmall()
+                    .outline()
+                    .label(format!("关系审核 ({})", view.pending_relations.len()))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_center(super::super::CenterPane::Relations, window, cx);
+                        cx.notify();
+                    })),
+            ),
         )
         .into_any_element()
 }

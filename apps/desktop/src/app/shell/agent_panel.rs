@@ -15,7 +15,7 @@ use crate::app::theme::DesignTokens as _;
 
 pub(super) fn agent_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let busy = view.chat_busy() || view.scanning || view.planning || view.deepening;
+    let busy = view.chat_busy() || view.planning;
     let status = if busy { "工作中" } else { "就绪" };
 
     let content = match view.agent_tab {
@@ -219,47 +219,22 @@ fn analysis(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "{pages} 页 · {} 个候选概念 · {} 条待确认关系",
-                            view.candidates.len(),
+                            "{pages} 页 · {} 条待确认关系",
                             view.pending_relations.len()
                         )),
                 ),
         )
         .child(
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .child(
-                    Button::new("agent-scan")
-                        .small()
-                        .outline()
-                        .label(if view.scanning {
-                            "扫描中…"
-                        } else {
-                            "扫描全书"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
-                )
-                .child(
-                    Button::new("agent-candidates")
-                        .small()
-                        .outline()
-                        .label("候选知识")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_center(super::super::CenterPane::Candidates, window, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("agent-relations")
-                        .small()
-                        .outline()
-                        .label("关系审核")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_center(super::super::CenterPane::Relations, window, cx);
-                            cx.notify();
-                        })),
-                ),
+            h_flex().gap_1().flex_wrap().child(
+                Button::new("agent-relations")
+                    .small()
+                    .outline()
+                    .label("关系审核")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_center(super::super::CenterPane::Relations, window, cx);
+                        cx.notify();
+                    })),
+            ),
         )
         .when(view.current_material.is_none(), |this| {
             this.child(
@@ -343,8 +318,6 @@ fn activity(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement
     let theme = cx.theme().clone();
     let jobs = [
         ("材料导入", view.importing),
-        ("知识扫描", view.scanning),
-        ("按章深化", view.deepening),
         ("计划生成", view.planning),
         ("对话请求", view.chat_busy()),
     ];

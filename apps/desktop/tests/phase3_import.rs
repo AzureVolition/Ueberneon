@@ -44,18 +44,17 @@ fn import_is_a_level_one_operation() {
     );
 
     // No curated knowledge was created — this is the core contract.
-    let (concepts, pages, candidates, relations) = store.with_conn(|conn| {
+    let (concepts, pages, relations) = store.with_conn(|conn| {
         let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         (
             one("SELECT COUNT(*) FROM concepts"),
             one("SELECT COUNT(*) FROM wiki_pages"),
-            one("SELECT COUNT(*) FROM knowledge_candidates"),
             one("SELECT COUNT(*) FROM knowledge_relations"),
         )
     });
     assert_eq!(
-        (concepts, pages, candidates, relations),
-        (0, 0, 0, 0),
+        (concepts, pages, relations),
+        (0, 0, 0),
         "import must not build the wiki"
     );
 
@@ -117,68 +116,6 @@ fn search_hits_are_navigable() {
     // The chapter tree is exposed even when the PDF has no outline.
     let sections = service.sections(&report.material.id).unwrap();
     assert!(sections.len() <= report.section_count as usize);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Phase 4 contract: the scan machinery never touches curated knowledge on its
-/// own. Without an LLM we can still verify the pieces that do not need network:
-/// planning units and applying results produce candidates + evidence only.
-#[test]
-fn scan_applies_candidates_without_curating_knowledge() {
-    use ueberneon_agent::scan::{ExtractedConcept, apply_extracted, plan_scan_units};
-
-    let dir = temp_ws();
-    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
-    let store = Arc::new(Store::open(ws).unwrap());
-    let service = MaterialService::new(store.clone());
-
-    let report = service
-        .import(std::path::Path::new(FIXTURE))
-        .expect("import");
-    let run_id = store
-        .latest_processing_run(&report.material.id)
-        .unwrap()
-        .unwrap();
-
-    // Units come from the parsed pages.
-    let units = plan_scan_units(&store, &report.material.id, 6000).unwrap();
-    assert!(!units.is_empty(), "there must be text to scan");
-
-    // Simulate an extraction result, exactly as the LLM step would produce it.
-    let blocks = store.block_ids_by_page(&report.material.id).unwrap();
-    let page = *blocks.keys().min().unwrap();
-    let concepts = vec![ExtractedConcept {
-        title: "PDF 测试概念".into(),
-        description: Some("来自材料".into()),
-        candidate_type: None,
-        confidence: Some(0.9),
-        page: Some(page),
-    }];
-    let outcome = apply_extracted(
-        &store,
-        &report.material.id,
-        &run_id,
-        &blocks,
-        &concepts,
-        0.5,
-    )
-    .unwrap();
-    assert_eq!(outcome.created, 1);
-
-    // Candidates exist and carry evidence...
-    let candidates = store.list_candidates(&report.material.id).unwrap();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].evidence_count, 1);
-    // ...but no curated knowledge was created by the scan.
-    let (concepts_n, pages_n) = store.with_conn(|conn| {
-        let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        (
-            one("SELECT COUNT(*) FROM concepts"),
-            one("SELECT COUNT(*) FROM wiki_pages"),
-        )
-    });
-    assert_eq!((concepts_n, pages_n), (0, 0), "scan must not curate");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -401,136 +338,6 @@ fn learner_dashboard_answers_the_four_questions() {
     assert_eq!(history[0].ability, Some(Ability::Derive));
     assert_eq!(history[0].score, Some(0.8));
     assert!(history[0].confidence.is_some(), "evidence has a weight");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Level 3 acceptance: deep curation files a proposal, never writes the Wiki,
-/// and the derivations it saves are `unverified`.
-#[test]
-fn level3_curation_produces_a_reviewable_proposal() {
-    use ueberneon_agent::deep::{
-        ConceptDeepening, DerivationDraft, DerivationStep, Evidence, parse_deepening,
-    };
-    use ueberneon_domain::ConceptStatus;
-    use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
-
-    let dir = temp_ws();
-    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
-    let store = Arc::new(Store::open(ws).unwrap());
-    let knowledge = SqliteKnowledgeService::new(store.clone());
-
-    // A curated concept with a page, at version 1.
-    let concept = knowledge
-        .create_concept("特征值", None, Some("math/linalg"))
-        .unwrap();
-    let page = knowledge
-        .create_page_for_concept(&concept.id, "特征值")
-        .unwrap();
-    knowledge
-        .save_page_content(&page.id, "# 特征值\n\n（待整理）\n")
-        .unwrap();
-    let page = knowledge.pages_for_concept(&concept.id).unwrap()[0].clone();
-    assert_eq!(page.version, 2);
-
-    // Simulate the Agent's parsed output (network is not part of this contract).
-    let raw = r#"{
-      "definition": "若 Av = λv（v≠0），则 λ 是特征值",
-      "intuition": "某个方向上的伸缩倍数",
-      "properties": ["特征值与基的选择无关"],
-      "derivations": [{
-        "premises": ["Av = λv"],
-        "steps": [
-          {"statement": "Av - λv = 0", "rule": "移项"},
-          {"statement": "det(A-λI)=0", "rule": "存在非零解"}
-        ],
-        "conclusion": "λ 满足特征方程"
-      }],
-      "misconceptions": ["特征值一定是实数"],
-      "open_questions": ["复特征值的几何解释"],
-      "conflicts": ["教材甲与教材乙定义不同"]
-    }"#;
-    let deepening: ConceptDeepening = parse_deepening(raw).unwrap();
-    let evidence = vec![Evidence {
-        material_id: "m1".into(),
-        material_title: "线性代数".into(),
-        page: 125,
-        section: "第 7 章".into(),
-        text: "…".into(),
-    }];
-    let body = deepening.to_markdown("特征值", &evidence);
-
-    // The proposal carries the body, the derivations, and the base version.
-    let payload = serde_json::json!({
-        "body": body,
-        "derivations": deepening.derivations.iter().map(|d: &DerivationDraft| {
-            serde_json::json!({
-                "premises": d.premises,
-                "steps": d.steps.iter().map(|s: &DerivationStep| serde_json::json!({
-                    "statement": s.statement, "rule": s.rule
-                })).collect::<Vec<_>>(),
-                "conclusion": d.conclusion,
-            })
-        }).collect::<Vec<_>>(),
-        "open_questions": deepening.open_questions,
-    });
-    let proposal_id = store
-        .create_proposal(
-            "deepen_concept",
-            Some(&page.id),
-            &payload,
-            Some(page.version),
-            "Level 3",
-        )
-        .unwrap();
-
-    // Nothing is written yet.
-    assert!(
-        knowledge
-            .get_page_content(&page.id)
-            .unwrap()
-            .contains("待整理"),
-        "proposal must not touch the page before approval"
-    );
-    assert_eq!(
-        knowledge.pages_for_concept(&concept.id).unwrap()[0].version,
-        2
-    );
-
-    // Approve.
-    let report = store.apply_proposal(&proposal_id).unwrap();
-    assert_eq!(report.new_version, 3);
-    assert_eq!(report.derivations_saved, 1);
-
-    let body_now = knowledge.get_page_content(&page.id).unwrap();
-    assert!(body_now.contains("## Definition"));
-    assert!(
-        body_now.contains("特征方程"),
-        "derivation must be in the page"
-    );
-    assert!(
-        body_now.contains("尚未验证"),
-        "page must mark it unverified"
-    );
-    assert!(
-        body_now.contains("《线性代数》第 125 页"),
-        "sources recorded"
-    );
-    assert!(body_now.contains("## 待确认"), "open questions preserved");
-
-    // Derivation rows start unverified — a draft is not a proof.
-    let derivations = store.derivations(&concept.id).unwrap();
-    assert_eq!(derivations.len(), 1);
-    assert_eq!(
-        derivations[0]
-            .get("verification_status")
-            .and_then(|v| v.as_str()),
-        Some("unverified")
-    );
-
-    // Re-applying is refused; the page is not silently rewritten twice.
-    assert!(store.apply_proposal(&proposal_id).is_err());
-    let _ = ConceptStatus::Saved;
 
     let _ = std::fs::remove_dir_all(&dir);
 }

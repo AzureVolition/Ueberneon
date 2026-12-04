@@ -41,18 +41,18 @@ fn import_stores_original_and_extracts_page_blocks() {
         original.display()
     );
 
-    // Level 1 only: no concepts, no wiki pages were created.
-    let (concepts, pages, candidates): (i64, i64, i64) = store.with_conn(|conn| {
+    // 导入只做原文 / 章节 / 索引：概念与 Wiki 页面一个都不建。
+    // （候选表已经删掉——`docs/decisions/0009-knowledge-grows-in-conversation.md`。）
+    let (concepts, pages): (i64, i64) = store.with_conn(|conn| {
         let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         (
             one("SELECT COUNT(*) FROM concepts"),
             one("SELECT COUNT(*) FROM wiki_pages"),
-            one("SELECT COUNT(*) FROM knowledge_candidates"),
         )
     });
     assert_eq!(
-        (concepts, pages, candidates),
-        (0, 0, 0),
+        (concepts, pages),
+        (0, 0),
         "import must not create curated knowledge"
     );
 

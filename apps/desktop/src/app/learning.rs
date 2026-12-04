@@ -541,36 +541,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Turn a candidate in the plan's knowledge scope into a formal concept via
-    /// a proposal. The Agent proposes; the user approves in the 提案 tab.
-    pub(in crate::app) fn promote_plan_candidate(&mut self, pk_id: String, cx: &mut Context<Self>) {
-        let Some(ix) = self.open_plan else { return };
-        let Some(plan_id) = self.plans.get(ix).map(|r| r.plan.id.clone()) else {
-            return;
-        };
-        let Some(candidate_id) = self
-            .plan_knowledge
-            .iter()
-            .find(|r| r.id == pk_id)
-            .and_then(|r| r.candidate_id.clone())
-        else {
-            return;
-        };
-        match self.material.store().propose_concept_from_candidate(
-            &candidate_id,
-            Some(&plan_id),
-            "从学习计划知识范围晋升为正式概念",
-        ) {
-            Ok(_) => {
-                self.status = "已生成晋升提案，去「提案」页签审核".into();
-                self.reload_plan_detail(ix, cx);
-                self.reload_proposals(cx);
-            }
-            Err(e) => self.status = format!("生成提案失败: {e}"),
-        }
-        cx.notify();
-    }
-
     /// Create a new note, or update the note being edited.
     pub(in crate::app) fn save_working_note(
         &mut self,

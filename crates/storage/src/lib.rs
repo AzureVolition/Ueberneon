@@ -85,6 +85,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0016_material_progress",
         include_str!("../../../migrations/0016_material_progress.sql"),
     ),
+    (
+        "0017_drop_candidate_tables",
+        include_str!("../../../migrations/0017_drop_candidate_tables.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -159,9 +163,6 @@ mod tests {
             "processing_runs",
             "document_sections",
             "document_blocks",
-            "knowledge_candidates",
-            "candidate_relations",
-            "candidate_evidence",
             "analysis_jobs",
             "analysis_profiles",
             "change_proposals",
@@ -170,6 +171,19 @@ mod tests {
             assert!(
                 tables.iter().any(|t| t == expected),
                 "missing table: {expected}"
+            );
+        }
+
+        // 候选三表在 0017 里被删掉（`docs/decisions/0009`）。新库上不该再有它们，
+        // 备份表是取证用的快照，不是活的表。
+        for gone in [
+            "knowledge_candidates",
+            "candidate_relations",
+            "candidate_evidence",
+        ] {
+            assert!(
+                !tables.iter().any(|t| t == gone),
+                "{gone} 不该再存在（候选管线已删）"
             );
         }
     }

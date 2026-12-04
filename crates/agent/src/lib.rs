@@ -9,13 +9,10 @@
 //! crate; workflow orchestration joins the two.
 
 pub mod chat;
-pub mod deep;
-pub mod deepen;
 pub mod json;
 pub mod materials;
 pub mod plan;
 pub mod prompt;
-pub mod scan;
 pub mod tools;
 use std::sync::Arc;
 
@@ -85,96 +82,4 @@ pub trait ProposalService: Send + Sync {
     fn create_proposal(&self, proposal: NewProposal) -> anyhow::Result<ChangeProposal>;
     fn approve_proposal(&self, proposal_id: &str) -> anyhow::Result<()>;
     fn reject_proposal(&self, proposal_id: &str) -> anyhow::Result<()>;
-}
-
-// ── Curation policy ────────────────────────────────────────────────────────
-
-/// How much human intervention an Agent action needs. The policy exists so the
-/// Agent does not constantly interrupt the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterventionLevel {
-    /// Pure material organization / high-confidence extraction.
-    None,
-    /// Save as candidate; review only when actually used.
-    Deferred,
-    /// Major ambiguity, conflict, or a change to the curated Wiki.
-    Immediate,
-}
-
-/// Signals the curation policy looks at. Kept explicit so the decision is
-/// inspectable instead of hidden inside a prompt.
-#[derive(Debug, Clone, Copy)]
-pub struct CurationSignal {
-    /// 0.0..=1.0 estimate from the extraction step.
-    pub confidence: f64,
-    /// Does this touch the curated Wiki (promotion, edit, relation change)?
-    pub writes_curated: bool,
-    /// Does this change the prerequisite structure of existing knowledge?
-    pub alters_prerequisite_structure: bool,
-    /// How many times the user has actually opened/used this knowledge.
-    pub usage_count: u32,
-}
-
-/// The one place that decides whether the Agent may act silently.
-pub fn decide(signal: CurationSignal) -> InterventionLevel {
-    if signal.alters_prerequisite_structure || signal.writes_curated {
-        return InterventionLevel::Immediate;
-    }
-    if signal.confidence < 0.6 {
-        return InterventionLevel::Immediate;
-    }
-    if signal.confidence < 0.85 || signal.usage_count >= 3 {
-        // Low confidence is deferred (keep as candidate), and frequently used
-        // knowledge is *suggested* for curation rather than auto-promoted.
-        return InterventionLevel::Deferred;
-    }
-    InterventionLevel::None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sig(confidence: f64, writes_curated: bool, alters: bool, usage: u32) -> CurationSignal {
-        CurationSignal {
-            confidence,
-            writes_curated,
-            alters_prerequisite_structure: alters,
-            usage_count: usage,
-        }
-    }
-
-    #[test]
-    fn high_confidence_extraction_is_silent() {
-        assert_eq!(decide(sig(0.95, false, false, 0)), InterventionLevel::None);
-    }
-
-    #[test]
-    fn anything_touching_curated_wiki_needs_immediate_review() {
-        assert_eq!(
-            decide(sig(0.99, true, false, 0)),
-            InterventionLevel::Immediate
-        );
-        assert_eq!(
-            decide(sig(0.99, false, true, 0)),
-            InterventionLevel::Immediate
-        );
-    }
-
-    #[test]
-    fn low_confidence_and_usage_are_deferred_or_immediate() {
-        assert_eq!(
-            decide(sig(0.70, false, false, 0)),
-            InterventionLevel::Deferred
-        );
-        assert_eq!(
-            decide(sig(0.40, false, false, 0)),
-            InterventionLevel::Immediate
-        );
-        // Frequently used knowledge gets suggested for curation, not silently promoted.
-        assert_eq!(
-            decide(sig(0.90, false, false, 5)),
-            InterventionLevel::Deferred
-        );
-    }
 }

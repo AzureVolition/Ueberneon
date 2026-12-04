@@ -806,18 +806,13 @@ impl TaskLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LlmAction {
     Ask,
-    Scan,
-    Deepen,
     Plan,
-    DeepCurate,
 }
 
 pub fn level_for(action: LlmAction) -> TaskLevel {
     match action {
         LlmAction::Ask => TaskLevel::Fast,
-        LlmAction::Scan | LlmAction::Deepen | LlmAction::Plan | LlmAction::DeepCurate => {
-            TaskLevel::Advanced
-        }
+        LlmAction::Plan => TaskLevel::Advanced,
     }
 }
 
@@ -2010,14 +2005,8 @@ mod tests {
     #[test]
     fn level_for_action_maps_each_workflow() {
         assert_eq!(level_for(LlmAction::Ask), TaskLevel::Fast);
-        for action in [
-            LlmAction::Scan,
-            LlmAction::Deepen,
-            LlmAction::Plan,
-            LlmAction::DeepCurate,
-        ] {
-            assert_eq!(level_for(action), TaskLevel::Advanced);
-        }
+        // 扫描 / 深化 / 深度整理随抽取管线一起删了（ADR 0009），只剩「规划」走强模型。
+        assert_eq!(level_for(LlmAction::Plan), TaskLevel::Advanced);
     }
 
     #[test]

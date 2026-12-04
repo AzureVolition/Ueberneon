@@ -31,7 +31,7 @@ pub struct TabPref {
     pub kind: String,
     pub id: Option<String>,
     pub page: Option<u32>,
-    /// 知识标签正在看哪个子页（wiki / candidates / relations）。
+    /// 知识标签正在看哪个子页（wiki / relations）。
     pub sub: Option<String>,
 }
 

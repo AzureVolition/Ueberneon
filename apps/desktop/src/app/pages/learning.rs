@@ -888,7 +888,6 @@ fn knowledge_panel(
             };
             let pk_id = row.id.clone();
             let remove_id = row.id.clone();
-            let promote_id = row.id.clone();
 
             v_flex()
                 .px_3()
@@ -942,17 +941,7 @@ fn knowledge_panel(
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_plan_knowledge(remove_id.clone(), cx);
                                 })),
-                        )
-                        .when(row.candidate_id.is_some(), |this| {
-                            this.child(
-                                Button::new(format!("plan-pknow-promote-{promote_id}"))
-                                    .xsmall()
-                                    .label("晋升为概念")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.promote_plan_candidate(promote_id.clone(), cx);
-                                    })),
-                            )
-                        }),
+                        ),
                 )
         }))
         .child(

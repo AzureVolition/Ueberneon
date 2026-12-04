@@ -17,10 +17,9 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
-    Ability, AbilityScore, CandidateStatus, CandidateType, Concept, ConceptStatus, EvidenceType,
-    Id, KnowledgeCandidate, KnowledgeRelation, KnowledgeRelationType, LearnerState, LearnerStatus,
-    LearningEvidence, MaterialFolder, MaterialProgress, ProposalStatus, RelationStatus, Timestamp,
-    WikiPage,
+    Ability, AbilityScore, Concept, ConceptStatus, EvidenceType, Id, KnowledgeRelation,
+    KnowledgeRelationType, LearnerState, LearnerStatus, LearningEvidence, MaterialFolder,
+    MaterialProgress, ProposalStatus, RelationStatus, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -360,16 +359,6 @@ impl Store {
             "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
              VALUES (?1, ?2, ?3)",
             params![concept_id, block_id, ts(now())],
-        )?;
-        Ok(())
-    }
-
-    /// 把某候选的依据复制到概念上（晋升时用）。重复调用是幂等的。
-    pub fn copy_candidate_evidence(&self, candidate_id: &str, concept_id: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
-             SELECT ?1, block_id, ?2 FROM candidate_evidence WHERE candidate_id = ?3",
-            params![concept_id, ts(now()), candidate_id],
         )?;
         Ok(())
     }
@@ -3765,17 +3754,7 @@ mod search_tests {
     }
 }
 
-// ── Analysis jobs & knowledge candidates (Progressive Ingestion) ───────────
-
-/// A stored candidate together with what the UI needs to judge it:
-/// how many text blocks back it, and the first page it appears on.
-#[derive(Debug, Clone)]
-pub struct CandidateRow {
-    pub candidate: KnowledgeCandidate,
-    pub evidence_count: i64,
-    pub first_page: Option<u32>,
-    pub section_title: Option<String>,
-}
+// ── Analysis jobs ──────────────────────────────────────────────────────────
 
 /// Result of applying extracted concepts, so the caller can report it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -3787,8 +3766,7 @@ pub struct ApplyOutcome {
 }
 
 impl Store {
-    /// Latest parse run of a material — candidates hang off the run that
-    /// produced the blocks they cite.
+    /// Latest parse run of a material — 块与段落都挂在产出它们的 run 上。
     pub fn latest_processing_run(&self, material_id: &str) -> Result<Option<String>> {
         let conn = self.conn();
         let id = conn
@@ -3879,256 +3857,6 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
-
-    // ── knowledge_candidates ───────────────────────────────────────────────
-
-    /// Insert or update one candidate, keyed by `(material_id, title)`.
-    ///
-    /// Re-scanning a book must not duplicate candidates, and must not reset a
-    /// candidate the user already accepted or rejected — that would silently
-    /// undo their decisions.
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_candidate(
-        &self,
-        material_id: &str,
-        processing_run_id: &str,
-        candidate_type: &str,
-        title: &str,
-        description: Option<&str>,
-        confidence: Option<f64>,
-        matched_concept_id: Option<&str>,
-    ) -> Result<(KnowledgeCandidate, bool)> {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(anyhow!("candidate title must not be empty"));
-        }
-        let existing: Option<(String, String)> = {
-            let conn = self.conn();
-            conn.query_row(
-                "SELECT id,status FROM knowledge_candidates
-                 WHERE material_id = ?1 AND title = ?2 COLLATE NOCASE",
-                params![material_id, title],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-        };
-
-        if let Some((id, status)) = existing {
-            // `proposed` belongs here too: a pending `create_concept` proposal is
-            // an open decision. Re-scanning the material used to reset such a
-            // candidate to `extracted`, so the review UI lost track of a
-            // promotion the user was in the middle of approving.
-            let settled = matches!(status.as_str(), "accepted" | "rejected" | "proposed");
-            let conn = self.conn();
-            if settled {
-                // Only refresh the description/confidence, leave the decision.
-                conn.execute(
-                    "UPDATE knowledge_candidates
-                     SET description = COALESCE(?2, description), confidence = ?3, updated_at = ?4
-                     WHERE id = ?1",
-                    params![id, description, confidence, ts(now())],
-                )?;
-            } else {
-                let new_status = if matched_concept_id.is_some() {
-                    "matched"
-                } else {
-                    "extracted"
-                };
-                conn.execute(
-                    "UPDATE knowledge_candidates
-                     SET description = COALESCE(?2, description), confidence = ?3,
-                         status = ?5, matched_concept_id = COALESCE(?6, matched_concept_id),
-                         updated_at = ?4
-                     WHERE id = ?1",
-                    params![
-                        id,
-                        description,
-                        confidence,
-                        ts(now()),
-                        new_status,
-                        matched_concept_id
-                    ],
-                )?;
-            }
-            drop(conn);
-            let candidate = self
-                .get_candidate(&id)?
-                .ok_or_else(|| anyhow!("candidate vanished: {id}"))?;
-            return Ok((candidate, false));
-        }
-
-        let candidate = KnowledgeCandidate {
-            id: new_id("cand"),
-            material_id: material_id.to_string(),
-            candidate_type: CandidateType::from_str_lossy(candidate_type),
-            title: title.to_string(),
-            description: description.map(|s| s.to_string()),
-            confidence,
-            status: if matched_concept_id.is_some() {
-                CandidateStatus::Matched
-            } else {
-                CandidateStatus::Extracted
-            },
-            matched_concept_id: matched_concept_id.map(|s| s.to_string()),
-            created_at: now(),
-            updated_at: now(),
-        };
-        self.conn().execute(
-            "INSERT INTO knowledge_candidates
-                (id,material_id,processing_run_id,candidate_type,title,description,
-                 confidence,status,matched_concept_id,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                candidate.id,
-                candidate.material_id,
-                processing_run_id,
-                candidate.candidate_type.as_str(),
-                candidate.title,
-                candidate.description,
-                candidate.confidence,
-                candidate.status.as_str(),
-                candidate.matched_concept_id,
-                ts(candidate.created_at),
-                ts(candidate.updated_at),
-            ],
-        )?;
-        Ok((candidate, true))
-    }
-
-    pub fn get_candidate(&self, id: &str) -> Result<Option<KnowledgeCandidate>> {
-        let conn = self.conn();
-        let c = conn
-            .query_row(
-                "SELECT id,material_id,candidate_type,title,description,confidence,status,
-                        matched_concept_id,created_at,updated_at
-                 FROM knowledge_candidates WHERE id = ?1",
-                params![id],
-                row_to_candidate,
-            )
-            .optional()?;
-        Ok(c)
-    }
-
-    pub fn set_candidate_status(
-        &self,
-        id: &str,
-        status: CandidateStatus,
-        matched_concept_id: Option<&str>,
-    ) -> Result<()> {
-        self.conn().execute(
-            "UPDATE knowledge_candidates
-             SET status = ?2, matched_concept_id = COALESCE(?3, matched_concept_id), updated_at = ?4
-             WHERE id = ?1",
-            params![id, status.as_str(), matched_concept_id, ts(now())],
-        )?;
-        Ok(())
-    }
-
-    /// 全库「还没处理」的候选知识条数（`status = 'extracted'`）。
-    ///
-    /// 导航徽标要用一个**全局**数字：`list_candidates` 是按材料的，拿它当徽标
-    /// 会只数当前这份书里的候选。这是一条 COUNT，走 `idx_candidates_material`
-    /// 的 status 列；数据量在这个产品里始终是几千行级别。
-    pub fn candidate_count(&self) -> Result<i64> {
-        let conn = self.conn();
-        let count = conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_candidates WHERE status = 'extracted'",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(count)
-    }
-
-    /// Candidates of a material, open ones first, best-confidence first.
-    pub fn list_candidates(&self, material_id: &str) -> Result<Vec<CandidateRow>> {
-        let rows = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT c.id,c.material_id,c.candidate_type,c.title,c.description,c.confidence,
-                        c.status,c.matched_concept_id,c.created_at,c.updated_at,
-                        (SELECT COUNT(*) FROM candidate_evidence e WHERE e.candidate_id = c.id),
-                        (SELECT MIN(CAST(json_extract(b.locator_json,'$.page') AS INTEGER))
-                           FROM candidate_evidence e JOIN document_blocks b ON b.id = e.block_id
-                          WHERE e.candidate_id = c.id),
-                        (SELECT s.title
-                           FROM candidate_evidence e
-                           JOIN document_blocks b ON b.id = e.block_id
-                           LEFT JOIN document_sections s ON s.id = b.section_id
-                          WHERE e.candidate_id = c.id LIMIT 1)
-                 FROM knowledge_candidates c
-                 WHERE c.material_id = ?1
-                 ORDER BY (c.status IN ('accepted','rejected')) ASC,
-                          c.confidence DESC, c.title COLLATE NOCASE",
-            )?;
-            stmt.query_map(params![material_id], |row| {
-                Ok((
-                    row_to_candidate(row)?,
-                    row.get::<_, i64>(10)?,
-                    row.get::<_, Option<i64>>(11)?.map(|p| p.max(0) as u32),
-                    row.get::<_, Option<String>>(12)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        Ok(rows
-            .into_iter()
-            .map(
-                |(candidate, evidence_count, first_page, section_title)| CandidateRow {
-                    candidate,
-                    evidence_count,
-                    first_page,
-                    section_title,
-                },
-            )
-            .collect())
-    }
-
-    /// Link a candidate to the block it was extracted from (idempotent).
-    pub fn add_candidate_evidence(
-        &self,
-        candidate_id: &str,
-        block_id: &str,
-        evidence_type: &str,
-    ) -> Result<bool> {
-        let changed = self.conn().execute(
-            "INSERT OR IGNORE INTO candidate_evidence (id,candidate_id,block_id,evidence_type,created_at)
-             VALUES (?1,?2,?3,?4,?5)",
-            params![new_id("cev"), candidate_id, block_id, evidence_type, ts(now())],
-        )?;
-        Ok(changed > 0)
-    }
-
-    /// Pages backing a candidate, for "show me where this came from".
-    pub fn candidate_evidence_pages(&self, candidate_id: &str) -> Result<Vec<u32>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT CAST(json_extract(b.locator_json,'$.page') AS INTEGER)
-             FROM candidate_evidence e
-             JOIN document_blocks b ON b.id = e.block_id
-             WHERE e.candidate_id = ?1 AND json_extract(b.locator_json,'$.page') IS NOT NULL
-             ORDER BY 1",
-        )?;
-        let rows = stmt
-            .query_map(params![candidate_id], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().map(|p| p.max(0) as u32).collect())
-    }
-}
-
-fn row_to_candidate(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeCandidate> {
-    Ok(KnowledgeCandidate {
-        id: row.get(0)?,
-        material_id: row.get(1)?,
-        candidate_type: CandidateType::from_str_lossy(&row.get::<_, String>(2)?),
-        title: row.get(3)?,
-        description: row.get(4)?,
-        confidence: row.get(5)?,
-        status: CandidateStatus::from_str_lossy(&row.get::<_, String>(6)?),
-        matched_concept_id: row.get(7)?,
-        created_at: parse_ts(&row.get::<_, String>(8)?),
-        updated_at: parse_ts(&row.get::<_, String>(9)?),
-    })
 }
 
 #[cfg(test)]
@@ -4194,20 +3922,6 @@ mod concurrency_tests {
     }
 }
 
-// ── Chapter-scoped reading (Level 2) ───────────────────────────────────────
-
-/// A candidate-to-candidate relation, as discovered inside one chapter.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CandidateRelationRow {
-    pub id: Id,
-    pub source_candidate_id: Id,
-    pub target_candidate_id: Id,
-    pub source_title: String,
-    pub target_title: String,
-    pub relation_type: String,
-    pub confidence: Option<f64>,
-}
-
 impl Store {
     /// Blocks belonging to one chapter, in reading order.
     pub fn blocks_in_section(&self, section_id: &str) -> Result<Vec<MaterialBlock>> {
@@ -4250,86 +3964,6 @@ impl Store {
                         start_page: row.get::<_, Option<i64>>(5)?.map(|p| p.max(0) as u32),
                     })
                 },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    /// Insert a candidate→candidate relation (idempotent on the triple).
-    pub fn add_candidate_relation(
-        &self,
-        source_candidate_id: &str,
-        target_candidate_id: &str,
-        relation_type: &str,
-        confidence: Option<f64>,
-    ) -> Result<bool> {
-        if source_candidate_id == target_candidate_id {
-            return Ok(false);
-        }
-        let changed = self.conn().execute(
-            "INSERT INTO candidate_relations
-                (id,source_candidate_id,target_candidate_id,relation_type,confidence,created_at)
-             SELECT ?1,?2,?3,?4,?5,?6
-             WHERE NOT EXISTS (
-                SELECT 1 FROM candidate_relations
-                 WHERE source_candidate_id = ?2 AND target_candidate_id = ?3
-                   AND relation_type = ?4
-             )",
-            params![
-                new_id("crel"),
-                source_candidate_id,
-                target_candidate_id,
-                relation_type,
-                confidence,
-                ts(now())
-            ],
-        )?;
-        Ok(changed > 0)
-    }
-
-    /// Candidate relations touching any candidate of this material.
-    pub fn candidate_relations(&self, material_id: &str) -> Result<Vec<CandidateRelationRow>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT r.id,r.source_candidate_id,r.target_candidate_id,
-                    s.title,t.title,r.relation_type,r.confidence
-             FROM candidate_relations r
-             JOIN knowledge_candidates s ON s.id = r.source_candidate_id
-             JOIN knowledge_candidates t ON t.id = r.target_candidate_id
-             WHERE s.material_id = ?1
-             ORDER BY r.confidence DESC, s.title",
-        )?;
-        let rows = stmt
-            .query_map(params![material_id], |row| {
-                Ok(CandidateRelationRow {
-                    id: row.get(0)?,
-                    source_candidate_id: row.get(1)?,
-                    target_candidate_id: row.get(2)?,
-                    source_title: row.get(3)?,
-                    target_title: row.get(4)?,
-                    relation_type: row.get(5)?,
-                    confidence: row.get(6)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Find a candidate of this material by title (case-insensitive).
-    pub fn find_candidate_by_title(
-        &self,
-        material_id: &str,
-        title: &str,
-    ) -> Result<Option<KnowledgeCandidate>> {
-        let conn = self.conn();
-        let row = conn
-            .query_row(
-                "SELECT id,material_id,candidate_type,title,description,confidence,status,
-                        matched_concept_id,created_at,updated_at
-                 FROM knowledge_candidates
-                 WHERE material_id = ?1 AND title = ?2 COLLATE NOCASE",
-                params![material_id, title.trim()],
-                row_to_candidate,
             )
             .optional()?;
         Ok(row)
@@ -5318,40 +4952,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Propose promoting a candidate into a formal concept + wiki page.
-    ///
-    /// The Agent may propose, never write: the concept is only created when the
-    /// user applies the proposal. The candidate is marked `proposed` so it is
-    /// clearly "in review" and not silently re-extracted.
-    pub fn propose_concept_from_candidate(
-        &self,
-        candidate_id: &str,
-        plan_id: Option<&str>,
-        reason: &str,
-    ) -> Result<Id> {
-        let candidate = self
-            .get_candidate(candidate_id)?
-            .ok_or_else(|| anyhow!("候选知识不存在: {candidate_id}"))?;
-        if candidate.status == CandidateStatus::Accepted {
-            return Err(anyhow!("该候选已经晋升为概念"));
-        }
-        let body = candidate.description.clone().unwrap_or_default();
-        let body = if body.trim().is_empty() {
-            format!("# {}\n", candidate.title)
-        } else {
-            format!("# {}\n\n{}", candidate.title, body)
-        };
-        let payload = serde_json::json!({
-            "candidate_id": candidate_id,
-            "plan_id": plan_id,
-            "title": candidate.title,
-            "body": body,
-        });
-        let id = self.create_proposal("create_concept", None, &payload, None, reason)?;
-        self.set_candidate_status(candidate_id, CandidateStatus::Proposed, None)?;
-        Ok(id)
-    }
-
     pub fn proposals(&self, only_pending: bool) -> Result<Vec<ProposalRow>> {
         let conn = self.conn();
         let sql = if only_pending {
@@ -5615,17 +5215,16 @@ impl Store {
     /// transaction cannot cover both. The order that keeps the invariant safe:
     ///
     /// 1. **Write the Markdown body first** (atomic temp+rename). If anything
-    ///    later fails, the leftover is an orphan *file* without a page row —
-    ///    harmless and invisible, since the system reads pages from SQLite.
-    /// 2. **Run every SQLite write in one transaction** — concept, page row,
-    ///    page↔concept link, candidate status, plan re-point, proposal status,
-    ///    audit — so the database is never left half-written.
-    /// 3. On transaction failure, remove the file we just wrote (compensation).
+    ///    later fails, the leftover is an orphan *file* without a page row —    /// 把「创建概念」提案落成概念 + Wiki 页面。
     ///
-    /// The opposite order (DB first, file second) is the one to avoid: a
-    /// committed page row with no body file breaks "Markdown is the authority".
+    /// 提案里的 `title` / `body` 是唯一权威：它不再来自候选—候选这条管线已经删掉
+    /// （`docs/decisions/0009-knowledge-grows-in-conversation.md`）。重名就复用已有概念，
+    /// 只补页面。
+    ///
+    /// 顺序是**先文件后数据库**：Markdown 是正文的权威。数据库事务失败时把刚写的文件
+    /// 删掉（补偿），否则会留下一个没有行的孤儿页面。
     pub fn apply_create_concept_proposal(&self, id: &str) -> Result<CreateConceptReport> {
-        // ── Read phase: no writes. ──
+        // ── 读：不写任何东西。 ──
         let proposal = self
             .get_proposal(id)?
             .ok_or_else(|| anyhow!("提案不存在: {id}"))?;
@@ -5635,23 +5234,21 @@ impl Store {
         if proposal.status != ProposalStatus::Pending {
             return Err(anyhow!("提案已处理: {}", proposal.status.as_str()));
         }
-        let candidate_id = proposal
-            .payload
-            .get("candidate_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("提案缺少 candidate_id"))?
-            .to_string();
-        let plan_id = proposal
-            .payload
-            .get("plan_id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         let title = proposal
             .payload
             .get("title")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("提案缺少 title"))?
+            .trim()
             .to_string();
+        if title.is_empty() {
+            return Err(anyhow!("提案的 title 是空的"));
+        }
+        let description = proposal
+            .payload
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         let body = proposal
             .payload
             .get("body")
@@ -5659,25 +5256,17 @@ impl Store {
             .unwrap_or("")
             .to_string();
 
-        let candidate = self
-            .get_candidate(&candidate_id)?
-            .ok_or_else(|| anyhow!("候选知识不存在: {candidate_id}"))?;
-
-        // Concept: reuse an already-matched one, else a new id (the page file's
-        // frontmatter needs the id before the transaction).
-        let (concept_id, concept_is_new) = match &candidate.matched_concept_id {
-            Some(cid) => {
-                self.get_concept(cid)?
-                    .ok_or_else(|| anyhow!("已匹配的概念不存在: {cid}"))?;
-                (cid.clone(), false)
-            }
+        // 概念：同名就复用，否则新建一个「修改中」的。
+        let existing = self.find_concept_by_title(&title)?;
+        let (concept_id, concept_is_new) = match existing {
+            Some(c) => (c.id, false),
             None => (new_id("concept"), true),
         };
 
-        // Page: reuse the concept's existing page, else write a fresh body file.
+        // 页面：概念已经有页面就复用，否则写一份新正文。
         let existing_page = self.pages_for_concept(&concept_id)?.into_iter().next();
-        let (page_id, page_is_new, new_file) = match &existing_page {
-            Some(page) => (page.id.clone(), false, None),
+        let (page_id, page_is_new, new_file) = match existing_page {
+            Some(page) => (page.id, false, None),
             None => {
                 let page_id = new_id("page");
                 let rel_path = PathBuf::from("pages").join(format!("{page_id}.md"));
@@ -5693,7 +5282,7 @@ impl Store {
             }
         };
 
-        // ── Write phase: one SQLite transaction for every DB write. ──
+        // ── 写：一个事务装下所有数据库改动。 ──
         let tx_outcome = (|| -> Result<CreateConceptReport> {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
@@ -5705,21 +5294,12 @@ impl Store {
                     params![
                         concept_id,
                         title,
-                        candidate.description,
+                        description,
                         t,
                         ConceptStatus::Editing.as_str()
                     ],
                 )?;
             }
-            // 晋升的语义只到"把候选的依据搬过来"，不替人做「转正式」。
-            // 注意：这条 SQL 与 `copy_candidate_evidence` 是同一条语句——那边不能在这里
-            // 复用，因为它要 `&self.conn()`，而本处已在事务里（重入会 panic，见 AGENTS §2.7）。
-            // 改一处必须改两处。
-            tx.execute(
-                "INSERT OR IGNORE INTO concept_evidence (concept_id, block_id, created_at)
-                 SELECT ?1, block_id, ?2 FROM candidate_evidence WHERE candidate_id = ?3",
-                params![concept_id, t, candidate_id],
-            )?;
             if page_is_new {
                 tx.execute(
                     "INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at)
@@ -5738,25 +5318,11 @@ impl Store {
                 params![page_id, concept_id],
             )?;
             tx.execute(
-                "UPDATE knowledge_candidates SET status='accepted', matched_concept_id=?2, updated_at=?3
-                 WHERE id=?1",
-                params![candidate_id, concept_id, t],
-            )?;
-            if let Some(plan_id) = &plan_id {
-                tx.execute(
-                    "UPDATE plan_knowledge SET concept_id=?2, candidate_id=NULL, updated_at=?3
-                     WHERE plan_id=?1 AND candidate_id=?4",
-                    params![plan_id, concept_id, t, candidate_id],
-                )?;
-            }
-            tx.execute(
                 "UPDATE change_proposals SET status='applied', reviewed_at=?2
                  WHERE id=?1 AND status='pending'",
                 params![id, t],
             )?;
-            // Same guard as `apply_proposal`: the read-phase status check is not
-            // atomic, so the update itself must be conditional. Losing here
-            // rolls back the concept/page inserts above.
+            // 与 `apply_proposal` 同一条守卫：读阶段的检查不是原子的，改本身必须是。
             if tx.changes() == 0 {
                 return Err(anyhow!("提案已被其它进程处理: {id}"));
             }
@@ -5772,7 +5338,7 @@ impl Store {
             })
         })();
 
-        // ── Compensation: remove the file we wrote if the DB rejected us. ──
+        // ── 补偿：数据库拒绝了就把刚写的文件删掉。 ──
         match tx_outcome {
             Ok(report) => Ok(report),
             Err(e) => {
@@ -5917,59 +5483,6 @@ mod proposal_tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
-    }
-
-    /// 全局待处理候选数：只数 `extracted`（还没人的决定的）。
-    ///
-    /// 一旦被「沉淀到 Wiki」（→ proposed）或拒绝（→ rejected），它就不再是待办，
-    /// 所以徽标不该把它算进去。
-    #[test]
-    fn candidate_count_only_counts_undecided_ones() {
-        let s = store();
-        let material_id = Store::next_id("material");
-        let (material, version) = s
-            .create_material(
-                &material_id,
-                "线性代数",
-                "pdf",
-                MaterialVersionInput {
-                    original_path: "materials/originals/m/original.pdf",
-                    file_name: "x.pdf",
-                    mime_type: Some("application/pdf"),
-                    file_size: 1,
-                    sha256: "cc1",
-                },
-            )
-            .unwrap();
-        let run = s.start_processing_run(&version.id, "test", None).unwrap();
-        assert_eq!(s.candidate_count().unwrap(), 0);
-
-        let (kept, _) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "向量空间",
-                None,
-                Some(0.9),
-                None,
-            )
-            .unwrap();
-        s.upsert_candidate(
-            &material.id,
-            &run,
-            "concept",
-            "线性映射",
-            None,
-            Some(0.9),
-            None,
-        )
-        .unwrap();
-        assert_eq!(s.candidate_count().unwrap(), 2, "两条都还没人管");
-
-        s.set_candidate_status(&kept.id, CandidateStatus::Rejected, None)
-            .unwrap();
-        assert_eq!(s.candidate_count().unwrap(), 1, "拒掉的不算待办");
     }
 
     fn page_with_concept(store: &Store) -> (String, String) {
@@ -6407,72 +5920,6 @@ mod proposal_tests {
         );
     }
 
-    /// Re-scanning a material must not undo a decision the user is in the
-    /// middle of making.
-    ///
-    /// `propose_concept_from_candidate` marks the candidate `proposed` while the
-    /// approval sits in the queue. A second scan used to flip it back to
-    /// `extracted`, which made the pending promotion look lost.
-    #[test]
-    fn rescanning_keeps_a_candidate_that_is_under_review() {
-        let s = store();
-        let (material, version) = s
-            .create_material(
-                "mat",
-                "线性代数",
-                "pdf",
-                MaterialVersionInput {
-                    original_path: "materials/originals/mat/original.pdf",
-                    file_name: "x.pdf",
-                    mime_type: Some("application/pdf"),
-                    file_size: 1,
-                    sha256: "x",
-                },
-            )
-            .unwrap();
-        let run = s.start_processing_run(&version.id, "test", None).unwrap();
-        let (candidate, _) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "线性映射",
-                Some("向量空间之间的线性函数"),
-                Some(0.9),
-                None,
-            )
-            .unwrap();
-
-        s.propose_concept_from_candidate(&candidate.id, None, "值得沉淀")
-            .unwrap();
-        assert_eq!(
-            s.get_candidate(&candidate.id).unwrap().unwrap().status,
-            CandidateStatus::Proposed
-        );
-
-        // The second scan sees the same title again.
-        let (again, created) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "线性映射",
-                Some("更精确的描述"),
-                Some(0.95),
-                None,
-            )
-            .unwrap();
-        assert!(!created, "the candidate must be updated, not duplicated");
-        assert_eq!(again.id, candidate.id);
-        assert_eq!(
-            again.status,
-            CandidateStatus::Proposed,
-            "a pending promotion must survive a re-scan"
-        );
-        // Refreshing the description is still allowed.
-        assert_eq!(again.description.as_deref(), Some("更精确的描述"));
-    }
-
     /// 造一份材料 + 一个段落块，返回 block_id（依据必须挂到真实块上）。
     fn block_for_evidence(s: &Store) -> String {
         let (_material, version) = s
@@ -6501,17 +5948,6 @@ mod proposal_tests {
         )
         .unwrap()
         .id
-    }
-
-    #[test]
-    fn new_concepts_start_provisional() {
-        let s = store();
-        let c = s.create_concept("线性映射", None, None).unwrap();
-        assert_eq!(
-            c.status,
-            ueberneon_domain::ConceptStatus::Editing,
-            "没有依据的新概念只能是暂定"
-        );
     }
 
     #[test]
@@ -6565,230 +6001,6 @@ mod proposal_tests {
         let s = store();
         let c = s.create_concept("线性映射", None, None).unwrap();
         assert_eq!(c.status, ueberneon_domain::ConceptStatus::Editing);
-    }
-
-    #[test]
-    fn promoting_a_candidate_copies_evidence_and_stays_provisional() {
-        let s = store();
-        let (material, version) = s
-            .create_material(
-                "mat",
-                "线性代数",
-                "pdf",
-                MaterialVersionInput {
-                    original_path: "materials/originals/mat/original.pdf",
-                    file_name: "x.pdf",
-                    mime_type: Some("application/pdf"),
-                    file_size: 1,
-                    sha256: "x",
-                },
-            )
-            .unwrap();
-        let run = s
-            .start_processing_run(&version.id, "test", Some("1"))
-            .unwrap();
-        let block = s
-            .add_block(
-                &run,
-                "paragraph",
-                Some("线性映射保持加法"),
-                r#"{"type":"pdf","page":42}"#,
-                0,
-            )
-            .unwrap();
-        let (candidate, _) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "线性映射",
-                Some("向量空间之间的线性函数"),
-                Some(0.9),
-                None,
-            )
-            .unwrap();
-        s.add_candidate_evidence(&candidate.id, &block.id, "quote")
-            .unwrap();
-
-        let prop = s
-            .propose_concept_from_candidate(&candidate.id, None, "晋升")
-            .unwrap();
-        let report = s.apply_create_concept_proposal(&prop).unwrap();
-
-        let concept = s.get_concept(&report.concept_id).unwrap().unwrap();
-        assert_eq!(
-            concept.status,
-            ueberneon_domain::ConceptStatus::Editing,
-            "晋升只复制依据，不替人做「转正式」"
-        );
-        let ev = s.concept_evidence(&concept.id).unwrap();
-        assert_eq!(ev.len(), 1, "候选的依据必须跟着概念一起过来");
-        assert_eq!(ev[0].block_id, block.id);
-        assert_eq!(ev[0].material_title, "线性代数");
-        assert_eq!(ev[0].page, Some(42));
-    }
-
-    #[test]
-    fn create_concept_proposal_promotes_a_candidate_into_the_wiki() {
-        let s = store();
-        // A material with one candidate, as the scan flow would leave it.
-        let (material, version) = s
-            .create_material(
-                "mat",
-                "线性代数",
-                "pdf",
-                MaterialVersionInput {
-                    original_path: "materials/originals/mat/original.pdf",
-                    file_name: "x.pdf",
-                    mime_type: Some("application/pdf"),
-                    file_size: 1,
-                    sha256: "x",
-                },
-            )
-            .unwrap();
-        let run = s.start_processing_run(&version.id, "test", None).unwrap();
-        let (candidate, _) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "线性映射",
-                Some("向量空间之间的线性函数"),
-                Some(0.9),
-                None,
-            )
-            .unwrap();
-
-        // A plan references the candidate.
-        let goal = ueberneon_domain::LearningGoal {
-            topic: "线性代数".into(),
-            description: None,
-            outcomes: Vec::new(),
-            constraints: ueberneon_domain::GoalConstraints::default(),
-        };
-        let plan = s
-            .create_plan(
-                "线性代数系统学习",
-                None,
-                &goal,
-                ueberneon_domain::PlanStatus::Active,
-            )
-            .unwrap();
-        s.add_plan_candidate(
-            &plan.id,
-            &candidate.id,
-            ueberneon_domain::PlanKnowledgeRole::Target,
-            0,
-        )
-        .unwrap();
-
-        // Propose → apply.
-        let prop = s
-            .propose_concept_from_candidate(&candidate.id, Some(&plan.id), "晋升为正式概念")
-            .unwrap();
-        let report = s.apply_create_concept_proposal(&prop).unwrap();
-
-        let concept = s.get_concept(&report.concept_id).unwrap().unwrap();
-        assert_eq!(concept.title, "线性映射");
-        let page = s.get_page(&report.page_id).unwrap().unwrap();
-        assert!(s.page_body(&page).unwrap().contains("线性映射"));
-
-        let candidate_after = s.get_candidate(&candidate.id).unwrap().unwrap();
-        assert_eq!(
-            candidate_after.status,
-            ueberneon_domain::CandidateStatus::Accepted
-        );
-        assert_eq!(
-            candidate_after.matched_concept_id.as_deref(),
-            Some(concept.id.as_str())
-        );
-
-        // The plan now references the concept, not the candidate.
-        let rows = s.plan_knowledge(&plan.id).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].concept_id.as_deref(), Some(concept.id.as_str()));
-        assert_eq!(rows[0].candidate_id, None);
-
-        // Applying twice is refused.
-        assert!(s.apply_create_concept_proposal(&prop).is_err());
-    }
-
-    /// A candidate already matched to an existing concept must not spawn a
-    /// duplicate page — the existing page is reused.
-    #[test]
-    fn create_concept_proposal_reuses_an_existing_page() {
-        let s = store();
-        let (material, version) = s
-            .create_material(
-                "mat",
-                "线性代数",
-                "pdf",
-                MaterialVersionInput {
-                    original_path: "materials/originals/mat/original.pdf",
-                    file_name: "x.pdf",
-                    mime_type: Some("application/pdf"),
-                    file_size: 1,
-                    sha256: "x",
-                },
-            )
-            .unwrap();
-        let run = s.start_processing_run(&version.id, "test", None).unwrap();
-
-        // Concept + page already exist.
-        let concept = s.create_concept("线性映射", None, None).unwrap();
-        let page = s
-            .create_page("线性映射", "# 线性映射\n", "knowledge")
-            .unwrap();
-        s.link_page_concept(&page.id, &concept.id, "describes")
-            .unwrap();
-
-        // A candidate the scan matched to that concept.
-        let (candidate, _) = s
-            .upsert_candidate(
-                &material.id,
-                &run,
-                "concept",
-                "线性映射",
-                Some("向量空间之间的线性函数"),
-                Some(0.9),
-                Some(&concept.id),
-            )
-            .unwrap();
-
-        let goal = ueberneon_domain::LearningGoal {
-            topic: "线性代数".into(),
-            description: None,
-            outcomes: Vec::new(),
-            constraints: ueberneon_domain::GoalConstraints::default(),
-        };
-        let plan = s
-            .create_plan("p", None, &goal, ueberneon_domain::PlanStatus::Active)
-            .unwrap();
-        s.add_plan_candidate(
-            &plan.id,
-            &candidate.id,
-            ueberneon_domain::PlanKnowledgeRole::Target,
-            0,
-        )
-        .unwrap();
-
-        let prop = s
-            .propose_concept_from_candidate(&candidate.id, Some(&plan.id), "r")
-            .unwrap();
-        let report = s.apply_create_concept_proposal(&prop).unwrap();
-
-        // Same concept, no duplicate page.
-        assert_eq!(report.concept_id, concept.id);
-        assert_eq!(s.pages_for_concept(&concept.id).unwrap().len(), 1);
-
-        // Candidate accepted + plan re-pointed to the concept.
-        let candidate_after = s.get_candidate(&candidate.id).unwrap().unwrap();
-        assert_eq!(
-            candidate_after.status,
-            ueberneon_domain::CandidateStatus::Accepted
-        );
-        let rows = s.plan_knowledge(&plan.id).unwrap();
-        assert_eq!(rows[0].concept_id.as_deref(), Some(concept.id.as_str()));
     }
 }
 

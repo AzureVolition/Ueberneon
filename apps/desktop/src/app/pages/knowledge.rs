@@ -30,7 +30,6 @@ pub(in crate::app) fn render(
     let pending = view.pending_relations.len();
 
     let body: AnyElement = match view.center {
-        CenterPane::Candidates => view.candidates_view(cx),
         CenterPane::Relations => view.relations_view(cx),
         _ => v_flex()
             .size_full()
@@ -149,14 +148,6 @@ pub(in crate::app) fn render(
                             cx,
                         ))
                         .child(sub_tab(
-                            "candidates",
-                            "候选知识",
-                            view.center == CenterPane::Candidates,
-                            CenterPane::Candidates,
-                            &theme,
-                            cx,
-                        ))
-                        .child(sub_tab(
                             "relations",
                             if pending == 0 {
                                 "关系审核".to_string()
@@ -220,7 +211,6 @@ fn sub_tab(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.center = target;
             match target {
-                CenterPane::Candidates => this.reload_candidates(cx),
                 CenterPane::Relations => this.reload_pending_relations(cx),
                 _ => {}
             }

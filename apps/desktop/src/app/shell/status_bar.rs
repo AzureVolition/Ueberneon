@@ -14,10 +14,8 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
 
     let jobs: Vec<&str> = [
         (view.importing, "导入"),
-        (view.scanning, "分析"),
         (view.planning, "规划"),
         (view.chat_busy(), "思考"),
-        (view.deepening, "整理"),
     ]
     .iter()
     .filter(|(on, _)| *on)
