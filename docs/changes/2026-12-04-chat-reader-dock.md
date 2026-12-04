@@ -200,7 +200,7 @@ scripts/dev-desktop.sh
 | D4 | `⊕` 后的选择器 = 小列表（本对话已开的在上，其余按最近阅读），不做整页选择器 |
 | D5 | 新写 ADR `0010-reader-in-conversation.md`；0007 加一行"第 2 条已由 0010 部分修正"；不 `git mv` |
 | D6 | 对话内：大纲**要**、搜索**要**、详情**不要**；标注将来只给独立窗口 |
-| D7 | 底色换成夜空（**三选一未定**：夜蓝 `#0F141C` / 夜靛 `#111320` / 墨青 `#101413`，见原型） |
+| D7 | 底色换成夜空：**夜蓝**（`canvas #0F141C`，全值见 §9.2） |
 
 ### 9.1 能力表（取代散落的宿主判断）
 
@@ -226,6 +226,38 @@ impl ReaderCapabilities {
 - `annotate: true` 这次不实现任何东西——留格子是为了让"将来只在独立窗口"这句话在代码里有落点。
 - 测试守两件事：DOCK 的 `detail`/`annotate` 必为 `false`；`quote` 只在 DOCK 上为 `true`。
 
+### 9.2 夜蓝底色的全值（S10 落地用）
+
+只改底色与灰阶，语义色（`starlight` / `learner` / `success` / `warning` / `danger`）不动：
+
+| 令牌 | 旧值 | 新值 |
+|---|---|---|
+| `canvas` | `#0A0E12` | `#0F141C` |
+| `sky` | `#070A11` | `#090C12` |
+| `surface` | `#111822` | `#151B25` |
+| `surface_secondary` | `#0E141C` | `#11161E` |
+| `surface_hover` | `#1A2230` | `#1F2734` |
+| `raised` | `#19212C` | `#1D2531` |
+| `paper` | `#15181D` | `#12171E` |
+| `border` | `#232C38` | `#2A3543` |
+| `border_strong` | `#33404E` | `#3A4757` |
+| `text_primary` | `#E7EBF0` | `#E9EDF4` |
+| `text_secondary` | `#A1AAB8` | `#A6B1C0` |
+| `text_muted` | `#7E8897` | `#7F8B9B` |
+| `selection_fill` | `#3C4654` | `#3C4654`（不变） |
+
+实算对比度（S10 提交前重算一次，与本表对齐）：
+
+| 配对 | 旧 | 新 |
+|---|---|---|
+| `text_primary / canvas` | 16.2 | **15.7** |
+| `text_secondary / canvas` | 8.3 | **8.5** |
+| `text_muted / canvas` | 5.4 | **5.3** |
+| `starlight / canvas` | 8.6 | **8.2** |
+| `text_primary / paper` | 14.9 | **15.3** |
+
+下限：`text_muted / canvas` ≥ 4.5，`text_primary / canvas` ≥ 12。新值两项都过。
+
 ## 10. 进度
 
 - [x] 需求澄清（Q1–Q6 + 二轮 6 条全部答复）
@@ -233,5 +265,6 @@ impl ReaderCapabilities {
 - [x] 原型 v2（宿主切换 + 四套底色对照 + 大纲 / 搜索 / 无详情）
 - [x] 原型 v3（阅读盖住整个对话区；收起时大纲一起消失）
 - [x] 现状核对（§3，17 条全部 `rg` 核过）
+- [x] 底色定为**夜蓝**（`#0F141C`，全值见 §9.2）
 - [ ] **用户确认本文档 + 选定底色**
 - [ ] S1 起开始实现
