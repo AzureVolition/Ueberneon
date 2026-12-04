@@ -14,46 +14,13 @@ use gpui_kit::*;
 use super::super::shell::WorkspacePage;
 use super::super::{ModelEditor, ModelTab, PageMode, SelectTarget, WorkspaceView};
 use crate::app::model;
-use crate::app::theme::{self, DesignTokens as _};
+use crate::app::theme::DesignTokens as _;
 
 pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
     let t = theme.clone();
-    let dark = theme.is_dark();
 
     let appearance = vec![
-        row(
-            "主题",
-            if dark { "深色" } else { "浅色" },
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new("theme-light")
-                        .small()
-                        .label("浅色")
-                        .when(!dark, |b| b.outline())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            theme::apply(cx, false);
-                            this.status = "已切换到浅色主题".into();
-                            this.persist_ui(cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("theme-dark")
-                        .small()
-                        .label("深色")
-                        .when(dark, |b| b.outline())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            theme::apply(cx, true);
-                            this.status = "已切换到深色主题".into();
-                            this.persist_ui(cx);
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-            &t,
-        ),
         row(
             "左侧导航",
             if view.nav_visible { "显示" } else { "隐藏" },

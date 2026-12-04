@@ -2114,7 +2114,6 @@ impl WorkspaceView {
         // 副窗口只更新布局/主题，不覆盖主窗口的标签列表。
         if self.is_secondary_window {
             let mut p = prefs::load(&self.workspace_root);
-            p.dark = cx.theme().mode.is_dark();
             p.nav_visible = self.nav_visible;
             p.agent_visible = self.agent_visible;
             p.plan_context = self.plan_context;
@@ -2132,7 +2131,6 @@ impl WorkspaceView {
             return;
         }
         let prefs = prefs::UiPrefs {
-            dark: cx.theme().mode.is_dark(),
             nav_visible: self.nav_visible,
             agent_visible: self.agent_visible,
             plan_context: self.plan_context,

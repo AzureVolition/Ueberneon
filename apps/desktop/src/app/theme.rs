@@ -6,17 +6,20 @@
 //! surface-hover、text-muted）通过 [`DesignTokens`] 暴露，避免各页面自己
 //! 再定义一套颜色。
 //!
-//! 切换深浅色必须分两步：`Theme::change` 会先加载该模式的注册主题，把颜色
-//! 覆盖回默认值；颜色只能在第二步写。见 [`apply`]。
+//! **只有一个主题。** 浅色在 2026-12-04 被删掉：这个应用是深色环境里的阅读器，
+//! 两套调色板只会让"这个色该取哪一份"变成每次都要回答的问题。
+//!
+//! 装主题必须分两步：`Theme::change` 会先加载注册主题、把颜色覆盖回默认值，
+//! 颜色只能在第二步写。见 [`apply`]。
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeColor, ThemeMode};
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
 use gpui_kit::*;
 
 fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-/// 规范 §3.2 的调色板。
+/// 调色板。只有一份（深色），没有第二套。
 struct Palette {
     background: u32,
     surface: u32,
@@ -35,25 +38,7 @@ struct Palette {
     info: u32,
 }
 
-const LIGHT: Palette = Palette {
-    background: 0xF7F7F5,
-    surface: 0xFFFFFF,
-    surface_secondary: 0xF1F1EE,
-    surface_hover: 0xEBECE8,
-    border: 0xE4E5E0,
-    text_primary: 0x252722,
-    text_secondary: 0x74766F,
-    text_muted: 0xA0A198,
-    accent: 0x526B61,
-    accent_hover: 0x40584E,
-    accent_soft: 0xEAF0EC,
-    success: 0x54816B,
-    warning: 0xB58A4D,
-    danger: 0xB65D57,
-    info: 0x6686A0,
-};
-
-const DARK: Palette = Palette {
+const PALETTE: Palette = Palette {
     background: 0x20231F,
     surface: 0x292D28,
     surface_secondary: 0x30352F,
@@ -71,8 +56,8 @@ const DARK: Palette = Palette {
     info: 0x8AA9C4,
 };
 
-fn palette(dark: bool) -> &'static Palette {
-    if dark { &DARK } else { &LIGHT }
+fn palette() -> &'static Palette {
+    &PALETTE
 }
 
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 已经覆盖了大部分；
@@ -90,29 +75,29 @@ pub trait DesignTokens {
 
 impl DesignTokens for Theme {
     fn surface_secondary(&self) -> Hsla {
-        hex(palette(self.is_dark()).surface_secondary)
+        hex(PALETTE.surface_secondary)
     }
 
     fn surface_hover(&self) -> Hsla {
-        hex(palette(self.is_dark()).surface_hover)
+        hex(PALETTE.surface_hover)
     }
 
     fn text_muted(&self) -> Hsla {
-        hex(palette(self.is_dark()).text_muted)
+        hex(PALETTE.text_muted)
     }
 
     fn accent_soft(&self) -> Hsla {
-        hex(palette(self.is_dark()).accent_soft)
+        hex(PALETTE.accent_soft)
     }
 }
 
 /// 把调色板投影到组件主题上。
-fn color_theme(dark: bool, base: ThemeColor) -> ThemeColor {
-    let p = palette(dark);
+fn color_theme(base: ThemeColor) -> ThemeColor {
+    let p = palette();
     let mut c = base;
 
     let accent = hex(p.accent);
-    let accent_fg = hex(if dark { p.background } else { 0xFFFFFF });
+    let accent_fg = hex(p.background);
     let success = hex(p.success);
     let warning = hex(p.warning);
     let danger = hex(p.danger);
@@ -232,37 +217,16 @@ fn color_theme(dark: bool, base: ThemeColor) -> ThemeColor {
     c
 }
 
-/// 应用主题。深浅色切换走两步：先换模式，再写颜色。
-pub fn apply(cx: &mut App, dark: bool) {
-    let mode = if dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-    Theme::change(mode, None, cx);
-    let base = if dark {
-        (*ThemeColor::dark()).clone()
-    } else {
-        ThemeColor::default()
-    };
+/// 应用主题。先换模式，再写颜色——`Theme::change` 会把颜色覆盖回默认值。
+pub fn apply(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    let base = (*ThemeColor::dark()).clone();
     Theme::update(cx, |theme| {
-        theme.colors = color_theme(dark, base);
+        theme.colors = color_theme(base);
         theme.radius = px(6.);
         theme.radius_lg = px(8.);
         theme.shadow = false;
     });
-}
-
-/// 当前主题是否为深色。
-pub fn is_dark(cx: &App) -> bool {
-    cx.theme().mode.is_dark()
-}
-
-/// 在深浅色之间切换，返回切换后的状态。
-pub fn toggle(cx: &mut App) -> bool {
-    let dark = !is_dark(cx);
-    apply(cx, dark);
-    dark
 }
 
 #[cfg(test)]
@@ -274,50 +238,33 @@ mod tests {
 
     #[test]
     fn palettes_match_the_specified_tokens() {
-        assert_eq!(LIGHT.background, 0xF7F7F5);
-        assert_eq!(LIGHT.surface, 0xFFFFFF);
-        assert_eq!(LIGHT.border, 0xE4E5E0);
-        assert_eq!(LIGHT.text_primary, 0x252722);
-        assert_eq!(LIGHT.accent, 0x526B61);
-        assert_eq!(DARK.background, 0x20231F);
-        assert_eq!(DARK.accent, 0x91AD9E);
+        assert_eq!(PALETTE.background, 0x20231F);
+        assert_eq!(PALETTE.accent, 0x91AD9E);
     }
 
     #[test]
     fn every_token_is_projected_onto_the_component_theme() {
-        let light = color_theme(false, ThemeColor::default());
-        assert_eq!(light.background, hex(LIGHT.background));
-        assert_eq!(light.foreground, hex(LIGHT.text_primary));
-        assert_eq!(light.border, hex(LIGHT.border));
-        assert_eq!(light.sidebar, hex(LIGHT.surface));
-        assert_eq!(light.list_hover, hex(LIGHT.surface_hover));
-        assert_eq!(light.muted_foreground, hex(LIGHT.text_secondary));
-
-        let dark = color_theme(true, (*ThemeColor::dark()).clone());
-        assert_eq!(dark.background, hex(DARK.background));
-        assert_eq!(dark.foreground, hex(DARK.text_primary));
-        assert_eq!(dark.accent, hex(DARK.accent));
+        let c = color_theme((*ThemeColor::dark()).clone());
+        assert_eq!(c.background, hex(PALETTE.background));
+        assert_eq!(c.foreground, hex(PALETTE.text_primary));
+        assert_eq!(c.border, hex(PALETTE.border));
+        assert_eq!(c.sidebar, hex(PALETTE.surface));
+        assert_eq!(c.list_hover, hex(PALETTE.surface_hover));
+        assert_eq!(c.muted_foreground, hex(PALETTE.text_secondary));
+        assert_eq!(c.accent, hex(PALETTE.accent));
     }
 
     /// 选区高亮必须半透明。
     ///
     /// 它直接盖在 PDF 位图上（`app/reading/view.rs` 的 `paint_quad`），
     /// 一旦回到不透明色块，选中的字就被完全盖住——这是用户报过的“挡字”。
-    /// 两个主题都要钉，因为深浅色用的不是同一份调色板。
     #[test]
     fn selection_highlight_stays_translucent() {
-        for dark in [false, true] {
-            let base = if dark {
-                (*ThemeColor::dark()).clone()
-            } else {
-                ThemeColor::default()
-            };
-            let alpha = color_theme(dark, base).selection.a;
-            assert!(
-                alpha > 0.1 && alpha < 0.6,
-                "dark={dark}: 选区 alpha={alpha}，半透明才能看清被选中的字"
-            );
-        }
+        let alpha = color_theme((*ThemeColor::dark()).clone()).selection.a;
+        assert!(
+            alpha > 0.1 && alpha < 0.6,
+            "选区 alpha={alpha}，半透明才能看清被选中的字"
+        );
     }
 }
 

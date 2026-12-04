@@ -62,8 +62,7 @@ fn main() {
                 KeyBinding::new("cmd-shift-f", app::ToggleFocusAction, None),
                 KeyBinding::new("ctrl-shift-f", app::ToggleFocusAction, None),
             ]);
-            let prefs = app::prefs::load(&services.workspace_root);
-            app::theme::apply(cx, prefs.dark);
+            app::theme::apply(cx);
             let services = services;
             gpui_kit::open_window(
                 WindowOptions {

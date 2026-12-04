@@ -38,8 +38,6 @@ pub struct TabPref {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
-    /// 深色主题。
-    pub dark: bool,
     /// 左侧导航是否显示。
     pub nav_visible: bool,
     /// 右侧 Agent 面板是否显示。
@@ -71,7 +69,6 @@ pub struct UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
-            dark: false,
             nav_visible: true,
             agent_visible: true,
             plan_context: false,
@@ -162,7 +159,6 @@ mod tests {
         let dir = temp_root("roundtrip");
         let root = dir.to_str().unwrap();
         let prefs = UiPrefs {
-            dark: true,
             nav_visible: false,
             agent_visible: false,
             plan_context: true,
@@ -196,9 +192,11 @@ mod tests {
         assert_eq!(load(root), UiPrefs::default());
 
         // 缺字段按默认值补齐，而不是整份丢弃。
-        std::fs::write(path(root), r#"{"dark":true}"#).unwrap();
+        // `dark` 是已删除的旧字段：旧文件里还写着它，必须能照常读进来—
+        // `#[serde(default)]` 没有 `deny_unknown_fields`，未知字段自动忽略。
+        std::fs::write(path(root), r#"{"dark":true,"agent_visible":false}"#).unwrap();
         let prefs = load(root);
-        assert!(prefs.dark);
+        assert!(!prefs.agent_visible);
         assert!(prefs.nav_visible);
         assert_eq!(prefs.reading, ReadingMode::Read);
         assert_eq!(prefs.nav_width, 232.0);

@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use super::{WorkspacePage, WorkspaceView};
-use crate::app::theme::{self, DesignTokens as _};
+use crate::app::theme::DesignTokens as _;
 
 /// 小号图标按钮。`Button` 的图标字体依赖资源，这里用字符按钮保证离线可用。
 pub(super) fn shell_icon_button(id: impl Into<ElementId>, label: &'static str) -> Button {
@@ -109,20 +109,6 @@ pub(super) fn app_bar(
                 .ml_auto()
                 .gap_1()
                 .flex_none()
-                .child(
-                    shell_icon_button("toggle-theme", if theme.is_dark() { "☀" } else { "◐" })
-                        .tooltip("切换浅色 / 深色")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let dark = theme::toggle(cx);
-                            this.status = if dark {
-                                "已切换到深色主题".into()
-                            } else {
-                                "已切换到浅色主题".into()
-                            };
-                            this.persist_ui(cx);
-                            cx.notify();
-                        })),
-                )
                 .child(
                     shell_icon_button("toggle-nav", if view.nav_visible { "◧" } else { "▢" })
                         .tooltip(if view.nav_visible {

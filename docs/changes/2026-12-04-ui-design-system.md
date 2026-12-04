@@ -83,8 +83,8 @@ ADR `docs/decisions/0007-reading-window.md` 把两个窗口在结构上分开了
 | # | 步骤 | 文件 | 提交信息 |
 |---|---|---|---|
 | 1 | 写本文件 | 本文 | `docs(desktop): 界面设计系统规格` |
-| 2 | 删浅色:去 `LIGHT`、去 `palette(dark)`、`apply(cx)` 单参数 | `theme.rs` | `refactor(desktop): 删掉浅色主题` |
-| 3 | 连带删:设置页开关、偏好字段、启动与保存两处 | `settings.rs` `prefs.rs` `main.rs` `mod.rs` | `refactor(desktop): 主题不再可切换` |
+| 2 | 删浅色:去 `LIGHT`、去 `palette(dark)`、`apply(cx)` 单参数、去 `is_dark` / `toggle` | `theme.rs` | `refactor(desktop): 删掉浅色主题` |
+| 3 | 连带删:设置页开关、顶栏按钮、命令面板 `ToggleTheme`、偏好字段、启动与保存两处 | `settings.rs` `app_bar.rs` `command_palette.rs` `prefs.rs` `main.rs` `mod.rs` | **与步骤 2 合并**：`theme::toggle` 一删就同时打断设置页、顶栏、命令面板三处，分两步必有一歩编译不过 |
 | 4 | 调色板换血:`accent` 拆成 `starlight` / `selection_fill` / `learner` | `theme.rs` | `refactor(desktop): 调色板按语义拆分` |
 | 5 | 投影跟着改:`list_active` 用 `selection_fill`,`progress_bar` / `switch` / `button_primary` 用 `starlight` | `theme.rs` | `refactor(desktop): 选中与数据分通道` |
 | 6 | 几何:新 `geometry.rs` + 三档圆角(`radius` 7 / `radius_lg` 9 / `radius_window` 14) | `theme.rs` `geometry.rs` | `feat(desktop): 几何契约` |

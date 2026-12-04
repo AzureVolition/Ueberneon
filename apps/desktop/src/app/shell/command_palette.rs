@@ -12,12 +12,11 @@ use gpui_kit::*;
 
 use super::{WorkspacePage, WorkspaceView};
 use crate::app::CenterPane;
-use crate::app::theme::{self, DesignTokens as _};
+use crate::app::theme::DesignTokens as _;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaletteCmd {
     Page(WorkspacePage),
-    ToggleTheme,
     ToggleAgent,
     ToggleFocus,
     NewConcept,
@@ -34,7 +33,6 @@ impl PaletteCmd {
     fn label(self) -> String {
         match self {
             Self::Page(page) => format!("打开 {}", page.label()),
-            Self::ToggleTheme => "切换浅色 / 深色主题".into(),
             Self::ToggleAgent => "显示 / 隐藏 Agent 面板".into(),
             Self::ToggleFocus => "切换专注模式".into(),
             Self::NewConcept => "新建知识概念".into(),
@@ -55,7 +53,7 @@ impl PaletteCmd {
             Self::Page(WorkspacePage::Chat) => "对话",
             Self::Page(WorkspacePage::Proposals) => "系统",
             Self::Page(WorkspacePage::Settings) => "系统",
-            Self::ToggleTheme | Self::ToggleAgent | Self::ToggleFocus => "界面",
+            Self::ToggleAgent | Self::ToggleFocus => "界面",
             Self::NewConcept => "知识",
             Self::ImportMaterial => "资源",
             Self::NewChat => "对话",
@@ -73,7 +71,6 @@ impl PaletteCmd {
             Self::Page(WorkspacePage::Chat) => "chat 对话 问答",
             Self::Page(WorkspacePage::Proposals) => "proposals 提案 审核 变更",
             Self::Page(WorkspacePage::Settings) => "settings 设置 偏好 主题",
-            Self::ToggleTheme => "theme dark light 主题 深色 浅色",
             Self::ToggleAgent => "agent panel 面板 收起",
             Self::ToggleFocus => "focus 专注 阅读",
             Self::NewConcept => "new concept 新建 概念",
@@ -85,7 +82,7 @@ impl PaletteCmd {
     }
 }
 
-const COMMANDS: [PaletteCmd; 15] = [
+const COMMANDS: [PaletteCmd; 14] = [
     PaletteCmd::Page(WorkspacePage::Overview),
     PaletteCmd::Page(WorkspacePage::Knowledge),
     PaletteCmd::Page(WorkspacePage::Learner),
@@ -96,7 +93,6 @@ const COMMANDS: [PaletteCmd; 15] = [
     PaletteCmd::Relations,
     PaletteCmd::Page(WorkspacePage::Proposals),
     PaletteCmd::Page(WorkspacePage::Settings),
-    PaletteCmd::ToggleTheme,
     PaletteCmd::ToggleAgent,
     PaletteCmd::ToggleFocus,
     PaletteCmd::NewConcept,
@@ -298,15 +294,6 @@ impl WorkspaceView {
             PaletteCmd::NewChat => self.new_chat_tab(window, cx),
             PaletteCmd::Candidates => self.show_center(CenterPane::Candidates, window, cx),
             PaletteCmd::Relations => self.show_center(CenterPane::Relations, window, cx),
-            PaletteCmd::ToggleTheme => {
-                let dark = theme::toggle(cx);
-                self.status = if dark {
-                    "已切换到深色主题".into()
-                } else {
-                    "已切换到浅色主题".into()
-                };
-                self.persist_ui(cx);
-            }
             PaletteCmd::ToggleAgent => {
                 self.set_agent_visible(!self.agent_visible, cx);
             }
