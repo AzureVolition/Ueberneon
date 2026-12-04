@@ -575,6 +575,11 @@ impl WorkspaceView {
     pub(in crate::app) fn chat_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // 阅读时**盖住整个对话区**（含标题行）：消息列表与标题一起让位。
+        dock_trace(format_args!(
+            "chat_view: active_chat={:?} collapsed={:?}",
+            self.active_chat,
+            self.chat().map(|chat| chat.reader_collapsed)
+        ));
         if self.chat().is_some_and(|chat| !chat.reader_collapsed) {
             return self.chat_reader_view(cx);
         }
@@ -1457,5 +1462,12 @@ impl WorkspaceView {
                     .bg(theme.background)
                     .child(item)
             }))
+    }
+}
+
+/// 临时诊断：`PKOS_DEBUG_DOCK=1` 时把阅读宿主的状态打到 stderr。
+fn dock_trace(args: std::fmt::Arguments<'_>) {
+    if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
+        eprintln!("[dock] {args}");
     }
 }

@@ -6180,3 +6180,43 @@ fn a_citation_to_a_missing_material_says_so_instead_of_going_blank() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 对话内阅读器要真的画出东西：页签条上的「收起」按钮必须能在布局里找到。
+///
+/// bug 形状：`with_reader` 找不到对话（宿主不存在）时返回 `None`，阅读区变成
+/// 一个空 div——屏幕上是一块黑底，一个字都没有，状态栏也没有话说。
+#[test]
+fn the_docked_reader_actually_renders() {
+    let (mut cx, handle, dir) = ui("dock-render");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, Some(0), cx);
+            // 切到对话页签，让主栏真的渲染对话（阅读分支）
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("有对话页签");
+            view.activate_tab(pos, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-dock-collapse").is_some(),
+        "页签条没画出来 —— 阅读区多半是个空 div（with_reader 返回了 None）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
