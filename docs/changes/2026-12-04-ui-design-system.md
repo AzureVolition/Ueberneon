@@ -90,7 +90,10 @@ ADR `docs/decisions/0007-reading-window.md` 把两个窗口在结构上分开了
 | 6 | 几何:新 `geometry.rs` + 三档圆角(`radius` 7 / `radius_lg` 9 / `radius_window` 14) | `theme.rs` `geometry.rs` | `feat(desktop): 几何契约` |
 | 7 | 五处裸色改令牌 | 上述 4 个文件 | `fix(desktop): 五处裸色改回令牌` |
 | 8 | 测试:两条契约断言同步、`star_radius` / `star_opacity`、圆角常量 | `theme.rs` | `test(desktop): 设计系统契约测试` |
-| 9 | 文档:`docs/capabilities.md` 新增一行;`AGENTS.md` 补"颜色只在 theme.rs" | 文档 | `docs: 设计系统落地` |
+| 9 | 文档:`docs/capabilities.md` 新增一行 | 文档 | `docs: 设计系统落地` |
+
+> `AGENTS.md` 里“让用户读文档时：直接给路径”那条已经单独提交（`docs(process)`），
+> 它是流程规则,不属于本次设计系统。
 
 ## 5. 设计规格(用户已逐条确认)
 
