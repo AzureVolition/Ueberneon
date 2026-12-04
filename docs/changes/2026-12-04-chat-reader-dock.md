@@ -223,6 +223,25 @@ self.apply(effects, cx);        // 副作用只有这一个落点
 | `load_current_page` `touch_page_images` `reader_top_anchor` | 副作用层 |
 | `reader_tab_ids` `selection_bar` `material_view` `material_search_bar` | 删掉 / 换成 `state.tab_ids()` + `render_reader` |
 
+### S5b 为什么不做"改签名"那条路
+
+`render_reader` 及其 20 多个方法都是 `impl WorkspaceView`，直接读 `self.reader.*`
+（约 200 处）。逐个改成 `render_reader(&mut ReaderState, &env, cx)` 是理想形态，
+但那是一次跨 5 个文件、200 多处字段访问的重构，风险远大于收益。
+
+现在改成**一个入口**：
+
+```rust
+view.with_reader(ReaderHost::Chat(session), |view| render_reader(view, cx))
+```
+
+窗口宿主不搬家（就是它自己），对话宿主调用期间把那份状态换进 `self.reader`，
+返回前换回。约束写进代码：不许嵌套（`debug_assert`）。
+
+代价：这条缝叫"换进来"。好处：600 行渲染与事件处理器一行没动，
+两个宿主从第一天起就是同一份实现。要改成真正的 `&mut ReaderState` 签名，
+那是独立的一刀，不影响行为。
+
 ### S1 不做什么
 
 - **不造 `ReaderPane` Entity**：状态跟 `ChatState` 同生共死，独立 Entity 只多一层句柄。
@@ -390,4 +409,6 @@ impl ReaderCapabilities {
 - [x] **S1** 抽出 `ReaderState`（`apps/desktop/src/app/reader_state.rs`，49 个字段搬出 `WorkspaceView`；行为不变，253 个测试全绿，断言文字一字未改）
 - [x] **S2 + S3**（合成一个 commit：互相依赖，拆开编译不过）页签栏收一份列表 `tab_strip(Vec<TabView>, active, mode, sink, scroll)`；右键菜单搬进 `reading/view.rs`，宿主报 `selection_menu_overlay`
 - [x] **S4** `ReaderCapabilities::WINDOW` / `::DOCK`；`render_reader` 按表裁剪；两处 `chrome == Reader` 收成 `in_reader_window()`
-- [ ] S5 对话内阅读器盖住对话区
+- [x] **S5a** 页签进 `ReaderState`，`ChatState.reader` / `reader_collapsed`；`current_material`（库）与 `reader.tabs`（阅读）分家
+- [x] **S5b** `with_reader(host, f)` 唯一状态入口（宿主那份在调用期间装进 `self.reader`，返回前换回，禁止嵌套）；`chat_reader_view` 阅读时盖住整个对话区；页签条 `TabSink::Chat` 走同一条实现；`ask()` 置收起
+- [ ] S6 引用到对话

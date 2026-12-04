@@ -835,6 +835,8 @@ pub struct WorkspaceView {
     /// 这一窗口的阅读状态。对话宿主不用它（每个对话 `ChatState` 自带一份），
     /// 独立阅读窗口与主窗口的外壳读写它。
     reader: ReaderState,
+    /// `with_reader` 正在把某个对话的状态装进 `reader`。只用于断言不许嵌套。
+    reader_installed: bool,
     knowledge: Arc<dyn KnowledgeService>,
     learner: Arc<dyn LearnerService>,
     material: Arc<MaterialService>,
@@ -1189,6 +1191,7 @@ impl WorkspaceView {
         let math_label = services.math_label.clone();
         let reader = ReaderState::new((*services.material).clone(), reading_positions, page_jump);
         let mut view = Self {
+            reader_installed: false,
             reader,
             knowledge: services.knowledge,
             learner: services.learner,

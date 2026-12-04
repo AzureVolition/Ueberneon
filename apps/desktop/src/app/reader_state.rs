@@ -15,7 +15,6 @@ use super::*;
 pub(crate) struct ReaderTab {
     pub material_id: String,
     pub title: String,
-    pub pages: u32,
 }
 
 pub(crate) struct ReaderState {
@@ -327,7 +326,55 @@ impl ReaderState {
     }
 }
 
+/// 阅读状态归谁。
+///
+/// 独立窗口一份（`WorkspaceView.reader`），每个对话各一份
+/// （`ChatState.reader`）。所有读写阅读状态的地方都必须说清是哪一个——
+/// 不说清就会回到"两本不同的书抢同一个 page_index"。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ReaderHost {
+    /// 独立阅读窗口（也就是当前窗口自己的 `reader`）。
+    ///
+    /// 现在只出现在 `with_reader` 的分支里（窗口宿主不需要搬家），所以没有构造点。
+    #[allow(dead_code)]
+    Window,
+    /// 某个对话的阅读器。
+    Chat(String),
+}
+
 impl WorkspaceView {
+    /// 在这个宿主的阅读状态下跑一段代码。
+    ///
+    /// 阅读的渲染与事件处理器有 600 多行，全都直接读 `self.reader.*`。
+    /// 与其给它们逐个改签名（20 多个方法、200 多处字段访问，改一次错一次），
+    /// 不如让"当前是哪个宿主"在**一个地方**生效：调用期间把宿主那份状态装进
+    /// `self.reader`，返回前换回。窗口宿主就是它自己，什么都不用搬。
+    ///
+    /// 约束：**不许嵌套**（同一个视图同时读两份状态没有意义），所以带断言。
+    /// 宿主不存在（对话已经关掉）时返回 `None`，调用方当作"没有阅读器"。
+    pub(crate) fn with_reader<R>(
+        &mut self,
+        host: ReaderHost,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        let ReaderHost::Chat(session) = host else {
+            return Some(f(self));
+        };
+        let chat = self.chat_tabs.get_mut(&session)?;
+        debug_assert!(
+            !self.reader_installed,
+            "with_reader 不能嵌套：同一时刻只有一个宿主的状态在 self.reader 里"
+        );
+        std::mem::swap(&mut self.reader, &mut chat.reader);
+        self.reader_installed = true;
+        let out = f(self);
+        self.reader_installed = false;
+        if let Some(chat) = self.chat_tabs.get_mut(&session) {
+            std::mem::swap(&mut self.reader, &mut chat.reader);
+        }
+        Some(out)
+    }
+
     /// 这个窗口是阅读宿主吗（独立阅读窗口）。
     ///
     /// 与能力表分开：能力表回答"要哪几项"，这个回答"我在哪种壳里"。
@@ -359,7 +406,6 @@ impl WorkspaceView {
         let tab = ReaderTab {
             material_id: row.material.id.clone(),
             title: row.material.title.clone(),
-            pages: row.pages,
         };
         self.current_material = Some(ix);
         self.reader.open(tab, page);

@@ -8,8 +8,8 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
+use super::super::WorkspaceView;
 use super::super::theme::DesignTokens as _;
-use super::super::{TabKind, WorkspaceView};
 
 /// 这个窗口的页签栏：**就是主窗口那一条**（`tabs::workspace_tabs`）。
 ///

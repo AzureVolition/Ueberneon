@@ -447,18 +447,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pages = self
-            .materials
-            .iter()
-            .find(|row| row.material.id == material_id)
-            .map(|row| row.pages)
-            .unwrap_or(0);
         let target = page.unwrap_or(0);
         self.reader.open(
             crate::app::reader_state::ReaderTab {
                 material_id: material_id.to_string(),
                 title: title.to_string(),
-                pages,
             },
             target,
         );

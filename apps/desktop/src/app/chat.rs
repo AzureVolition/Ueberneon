@@ -384,6 +384,8 @@ impl WorkspaceView {
 
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
+            // 发送时收起阅读区：消息和回答回到满高。
+            chat.reader_collapsed = true;
             chat.preset = None;
             // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
             chat.messages.push(RenderedTurn {
@@ -569,8 +571,12 @@ impl WorkspaceView {
     }
 
     /// Conversation view. Answers show citation chips that jump to the source.    /// Conversation view. Answers show citation chips that jump to the source.
-    pub(in crate::app) fn chat_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn chat_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        // 阅读时**盖住整个对话区**（含标题行）：消息列表与标题一起让位。
+        if self.chat().is_some_and(|chat| !chat.reader_collapsed) {
+            return self.chat_reader_view(cx);
+        }
         // 没有激活对话时给一句「点左边新建」，而不是 panic 或空白。
         let Some(chat) = self.chat() else {
             return v_flex()
@@ -981,6 +987,96 @@ impl WorkspaceView {
                 this.child(self.chat_context_view(&theme, cx))
             })
             .into_any_element()
+    }
+
+    /// 对话内阅读器：阅读区盖住整个对话区，页签条与输入框留在下面。
+    ///
+    /// 阅读区与消息列表**互斥地占同一块面积**（不是分栏、不是浮层），
+    /// 收起时整块消失（含大纲），消息列表回满高。
+    fn chat_reader_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(session) = self.active_chat.clone() else {
+            return div().into_any_element();
+        };
+        let reader = self
+            .with_reader(
+                crate::app::reader_state::ReaderHost::Chat(session.clone()),
+                |view| crate::app::pages::materials::render_reader(view, cx),
+            )
+            .unwrap_or_else(|| div().into_any_element());
+        let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
+        v_flex()
+            .size_full()
+            .child(reader)
+            .child(strip)
+            .child(self.chat_composer(&theme, cx))
+            .into_any_element()
+    }
+
+    /// 输入条。阅读与对话两个视图共用同一条（不是两份）。
+    fn chat_composer(
+        &self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(chat) = self.chat() else {
+            return div().into_any_element();
+        };
+        let input = chat.input.clone();
+        let asking = chat.asking;
+        h_flex()
+            .p_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().flex_1().child(Input::new(&input).small()))
+            .child(if asking {
+                // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
+                Button::new("chat-stop")
+                    .small()
+                    .outline()
+                    .label("停止")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
+                    .into_any_element()
+            } else {
+                Button::new("send")
+                    .small()
+                    .label("发送")
+                    .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// 打开（或切到）这个对话阅读器里的一个材料。
+    pub(crate) fn open_in_chat_reader(
+        &mut self,
+        session: &str,
+        material_id: &str,
+        page: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.materials.iter().find(|r| r.material.id == material_id) else {
+            return;
+        };
+        let tab = crate::app::reader_state::ReaderTab {
+            material_id: material_id.to_string(),
+            title: row.material.title.clone(),
+        };
+        let page = page.unwrap_or_else(|| self.saved_page(material_id));
+        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
+        self.with_reader(host, |view| {
+            view.reader.open(tab, page);
+        });
+        if let Some(chat) = self.chat_tabs.get_mut(session) {
+            chat.reader_collapsed = false;
+        }
+        self.with_reader(
+            crate::app::reader_state::ReaderHost::Chat(session.to_string()),
+            |view| view.jump_to_page(page, cx),
+        );
+        self.persist_ui(cx);
+        cx.notify();
     }
 
     /// 上下文视图：**一条 message 一块**，全部从库里读，默认收起只露一行。

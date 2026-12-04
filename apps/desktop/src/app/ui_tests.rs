@@ -5950,3 +5950,121 @@ fn clicking_the_concept_item_lands_on_the_concept_sub_page() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── 对话内阅读器（S5）──────────────────────────────────────────────────
+
+/// 对话里打开材料：进的是**这个对话**的阅读器，不是独立窗口。
+#[test]
+fn a_material_opens_in_the_conversation_not_in_a_window() {
+    let (mut cx, handle, dir) = ui("dock-open");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let session = view.active_chat.clone().expect("启动就有一个对话");
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+
+            let chat = view.chat_tabs.get(&session).unwrap();
+            assert_eq!(chat.reader.tabs.len(), 1, "书开在这个对话里");
+            assert_eq!(
+                chat.reader.active_material_id(),
+                Some(id.as_str()),
+                "激活的是刚打开的那本"
+            );
+            assert!(!chat.reader_collapsed, "打开就该展开");
+            assert!(
+                view.reader_window.is_none(),
+                "对话里打开不该弹出独立阅读窗口"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 每个对话一套：A 开的书不出现在 B 的页签里。
+#[test]
+fn each_conversation_keeps_its_own_reader_tabs() {
+    let (mut cx, handle, dir) = ui("dock-per-chat");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let id = view.materials[0].material.id.clone();
+
+            let first = view.active_chat.clone().expect("启动就有一个对话");
+            view.open_in_chat_reader(&first, &id, Some(2), cx);
+
+            // 两个对话用两个明确的 id：`new_chat_tab` 会复用"开着的空对话"，
+            // 这里要的是两份真正独立的会话状态。
+            view.open_chat_session("session-second", window, cx);
+            let second = view.active_chat.clone().expect("第二个对话");
+            assert_ne!(first, second);
+            assert!(
+                view.chat_tabs.get(&second).unwrap().reader.tabs.is_empty(),
+                "新对话不继承别人的页签"
+            );
+
+            view.open_in_chat_reader(&second, &id, Some(5), cx);
+            let a = &view.chat_tabs.get(&first).unwrap().reader;
+            let b = &view.chat_tabs.get(&second).unwrap().reader;
+            assert_eq!(a.tabs.len(), 1);
+            assert_eq!(b.tabs.len(), 1);
+            assert_eq!(b.page_index, 5, "B 落在自己那一页");
+            assert_ne!(a.page_index, 5, "A 的页码不该被 B 改掉");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 收起后页签还在（收起不是关闭），再展开还是那本。
+#[test]
+fn collapsing_the_dock_keeps_its_tabs() {
+    let (mut cx, handle, dir) = ui("dock-collapse");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+
+            // 发送时的动作：收起。
+            view.chat_mut().unwrap().reader_collapsed = true;
+            assert_eq!(
+                view.chat_tabs.get(&session).unwrap().reader.tabs.len(),
+                1,
+                "收起不等于关页签"
+            );
+
+            // 点页签再展开：还是那一本。
+            view.activate_chat_reader_tab(&session, 0, cx);
+            view.chat_tabs.get_mut(&session).unwrap().reader_collapsed = false;
+            assert_eq!(
+                view.chat_tabs
+                    .get(&session)
+                    .unwrap()
+                    .reader
+                    .active_material_id(),
+                Some(id.as_str())
+            );
+            let _ = window;
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

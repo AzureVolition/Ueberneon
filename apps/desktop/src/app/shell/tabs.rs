@@ -39,6 +39,12 @@ impl TabStripMode {
         drag: false,
         height: crate::app::geometry::APP_BAR,
     };
+    /// 对话内页签条：贴在输入框上沿，比顶栏矮一档。
+    pub(super) const DOCK: Self = Self {
+        tear_off: false,
+        drag: false,
+        height: 30.,
+    };
 }
 
 struct TabDragPreview(String);
@@ -81,10 +87,12 @@ impl TabView {
 ///
 /// 现在两个变体读的是同一张 `view.tabs`（主窗口与阅读窗口各自持有自己的那份），
 /// 差别只在语义；对话内页签条接进来时加一个 `ChatDock`，仍然走这一个 `match`。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum TabSink {
     Main,
     Reader,
+    /// 对话内页签条：动作落到那个对话的 `ReaderState` 上。
+    Chat(String),
 }
 
 /// 页签栏。两个窗口共用**同一条**（渲染传进来的那份列表与右端的 `⋯`）。
@@ -99,12 +107,17 @@ pub(super) fn workspace_tabs(
 ) -> impl IntoElement {
     // 列表从哪来由 sink 决定：主窗口读文档页签，阅读宿主读 `ReaderState.tabs`。
     // 画出来的东西只有 `tab_strip` 这一份。
-    let (tabs, active) = match sink {
+    let (tabs, active) = match &sink {
         TabSink::Main => (
             view.tabs.iter().map(TabView::from_doc).collect(),
             view.active_tab,
         ),
         TabSink::Reader => (view.reader.tab_views(), view.reader.active),
+        TabSink::Chat(session) => view
+            .chat_tabs
+            .get(session.as_str())
+            .map(|chat| (chat.reader.tab_views(), chat.reader.active))
+            .unwrap_or_default(),
     };
     tab_strip(tabs, active, mode, sink, &view.tab_scroll, cx)
 }
@@ -149,7 +162,7 @@ fn tab_strip(
                         tab.pinned,
                         ix == active,
                         mode,
-                        sink,
+                        sink.clone(),
                         cx,
                     )
                 })),
@@ -213,11 +226,17 @@ pub(super) fn tab_menu_overlay(
                     "close-others",
                     "关闭其他",
                     theme.surface_hover(),
-                    cx.listener(move |this, _, window, cx| {
-                        this.tab_menu_open = false;
-                        match sink {
-                            TabSink::Main => this.close_other_tabs(active, window, cx),
-                            TabSink::Reader => this.close_other_reader_tabs(active, cx),
+                    cx.listener({
+                        let sink = sink.clone();
+                        move |this, _, window, cx| {
+                            this.tab_menu_open = false;
+                            match &sink {
+                                TabSink::Main => this.close_other_tabs(active, window, cx),
+                                TabSink::Reader => this.close_other_reader_tabs(active, cx),
+                                TabSink::Chat(session) => {
+                                    this.close_other_chat_reader_tabs(session, active, cx)
+                                }
+                            }
                         }
                     }),
                 ))
@@ -225,11 +244,17 @@ pub(super) fn tab_menu_overlay(
                     "close-all",
                     "关闭全部",
                     theme.surface_hover(),
-                    cx.listener(move |this, _, window, cx| {
-                        this.tab_menu_open = false;
-                        match sink {
-                            TabSink::Main => this.close_all_tabs(window, cx),
-                            TabSink::Reader => this.close_all_reader_tabs(window, cx),
+                    cx.listener({
+                        let sink = sink.clone();
+                        move |this, _, window, cx| {
+                            this.tab_menu_open = false;
+                            match &sink {
+                                TabSink::Main => this.close_all_tabs(window, cx),
+                                TabSink::Reader => this.close_all_reader_tabs(window, cx),
+                                TabSink::Chat(session) => {
+                                    this.close_all_chat_reader_tabs(session, cx)
+                                }
+                            }
                         }
                     }),
                 ))
@@ -293,9 +318,13 @@ fn tab_item(
                 .debug_selector(move || format!("workspace-tab-label-{ix}"))
                 .tooltip(crate::app::theme::title_tooltip(title.clone()))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| match sink {
-                    TabSink::Main => this.activate_tab(ix, window, cx),
-                    TabSink::Reader => this.activate_reader_tab(ix, cx),
+                .on_click(cx.listener({
+                    let sink = sink.clone();
+                    move |this, _, window, cx| match &sink {
+                        TabSink::Main => this.activate_tab(ix, window, cx),
+                        TabSink::Reader => this.activate_reader_tab(ix, cx),
+                        TabSink::Chat(session) => this.activate_chat_reader_tab(session, ix, cx),
+                    }
                 }))
                 .when(mode.drag, |this| {
                     this.on_drag(TabDrag(ix), move |_, _, _, cx| {
@@ -317,9 +346,13 @@ fn tab_item(
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover()))
                     .child("×")
-                    .on_click(cx.listener(move |this, _, window, cx| match sink {
-                        TabSink::Main => this.close_tab_at(ix, window, cx),
-                        TabSink::Reader => this.close_reader_tab(ix, window, cx),
+                    .on_click(cx.listener({
+                        let sink = sink.clone();
+                        move |this, _, window, cx| match &sink {
+                            TabSink::Main => this.close_tab_at(ix, window, cx),
+                            TabSink::Reader => this.close_reader_tab(ix, window, cx),
+                            TabSink::Chat(session) => this.close_chat_reader_tab(session, ix, cx),
+                        }
                     })),
             )
         })
@@ -345,4 +378,90 @@ fn menu_action(
         .child(label)
         .on_click(on_click)
         .into_any_element()
+}
+
+/// 对话内页签条：页签 + 右端「收起」。
+///
+/// 与两个窗口共用 `tab_strip`；这里只是把"列表从哪来"和"收起按钮"接上。
+pub(crate) fn chat_dock_tabs(
+    view: &WorkspaceView,
+    session: &str,
+    cx: &mut Context<WorkspaceView>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let strip = tab_strip(
+        view.chat_tabs
+            .get(session)
+            .map(|chat| chat.reader.tab_views())
+            .unwrap_or_default(),
+        view.chat_tabs
+            .get(session)
+            .map(|chat| chat.reader.active)
+            .unwrap_or(0),
+        TabStripMode::DOCK,
+        TabSink::Chat(session.to_string()),
+        &view.tab_scroll,
+        cx,
+    );
+    let session_owned = session.to_string();
+    h_flex()
+        .w_full()
+        .flex_none()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().flex_1().min_w_0().child(strip))
+        .child(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .px_1()
+                .gap_1()
+                // 打开材料：先只认材料库里选中的那一份（完整选择器是 S7 的事）。
+                .child(
+                    div()
+                        .id("chat-dock-open")
+                        .debug_selector(|| "chat-dock-open".to_string())
+                        .px_2()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child("+")
+                        .on_click(cx.listener({
+                            let session = session.to_string();
+                            move |this, _, _, cx| {
+                                let Some(ix) = this.current_material else {
+                                    this.status = "先在材料库里选一份材料".into();
+                                    cx.notify();
+                                    return;
+                                };
+                                let Some(id) =
+                                    this.materials.get(ix).map(|row| row.material.id.clone())
+                                else {
+                                    return;
+                                };
+                                this.open_in_chat_reader(&session, &id, None, cx);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("chat-dock-collapse")
+                        .debug_selector(|| "chat-dock-collapse".to_string())
+                        .px_2()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child("▾")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
+                                chat.reader_collapsed = true;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
 }
