@@ -133,3 +133,4 @@
 | 策展三级：何时必须人工介入 | 半通 | | `crates/agent/src/lib.rs::decide`；`anything_touching_curated_wiki_needs_immediate_review` | |
 | Agent 只写候选与提案，不写正式知识 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/agent/src/lib.rs::NewProposal` | |
 | 元数据与知识都在本机 SQLite，断网可用 | 半通 | | `crates/storage/src/sqlite.rs`；`migrations_apply_on_fresh_db` | |
+| 界面颜色与几何只有一个来源（令牌层） | 半通 | | `apps/desktop/src/app/theme.rs::DesignTokens`；`apps/desktop/src/app/geometry.rs`；`palettes_match_the_specified_tokens`；`every_token_is_projected_onto_the_component_theme`；`no_white_in_the_palette`；`prefs_default_nav_width_follows_the_contract` | |

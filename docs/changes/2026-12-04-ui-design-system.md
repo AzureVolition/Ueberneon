@@ -234,3 +234,53 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-design-system && scripts/
 仍待确认:
 
 - 无。§6 里两条"若过重/若不够"是落地时的调整余地,不需要事先拍板。
+
+## 9. 进度与偏差(实现后回写)
+
+### 9.1 commit 列表
+
+| commit | 内容 |
+|---|---|
+| `bfb247d` | 本文件(计划) |
+| `d214816` | `AGENTS.md`:让用户读文档时直接给路径 |
+| `94524dc` | `refactor(desktop): 删掉浅色主题` —— 计划步骤 2+3 合并 |
+| `0dd852c` | `refactor(desktop): 调色板按语义拆开` —— 步骤 4+5 |
+| `3aeaf00` | `feat(desktop): 几何契约收进一处` —— 步骤 6 |
+| `898e96a` | `fix(desktop): 五处裸色改回令牌` —— 步骤 7 |
+
+### 9.2 偏离计划的九处
+
+1. **步骤 2 与 3 合成一个 commit。** `theme::toggle` 一删，设置页、顶栏、命令面板三处同时编译不过。
+   分开必有一歩 HEAD 不可编译；「HEAD 必须可编译」优先于「一步一个 commit」。
+2. **计划漏了两个主题入口。** 除设置页外，顶栏还有一个切换按钮（`shell/app_bar.rs:112-125`）、
+   命令面板还有 `PaletteCmd::ToggleTheme`（四处引用）。已一并删除 —— 计划里只写了"设置页"。
+3. **`reading_text` 令牌没落地。** PDF 正文是位图，字不在控件里，这个令牌零消费者；
+   先有消费者再有令牌，不留死代码。
+4. **第三档圆角（窗口 14）没落地。** GPUI 的窗口边框由系统绘制，组件主题也只有
+   `radius` / `radius_lg` 两个字段。落地的是 7 / 9 两档。
+5. **`star_radius` / `star_opacity` 没落地。** 星图与星层还没开始画，判定函数零消费者。
+   留给星图那张票一起做。
+6. **新增 `scrim(opacity)` 令牌**（计划外）。三处遮罩要"同一个黑、不同的不透明度"，
+   颜色归令牌、不透明度留在调用处。
+7. **侧栏宽度 232 → 206 只改默认值。** 老用户 `ui.json` 里存着 232，仍按 232 走 ——
+   宽度是用户拖出来的偏好，不替他改。
+8. **顶栏 46 → 44、状态栏 28 → 30** —— 计划里写了契约值，落地时才动到这两个数。
+9. **琥珀（`learner`）只落地两处**：能力分数按钮、学习证据类型按钮。
+   其余学习者相关位置仍是中性色，见 9.3。
+
+### 9.3 已知缺口（写在这里，不写进 `AGENTS.md`）
+
+- 学习者侧的颜色只覆盖两个按钮；五项能力的展示、学习证据列表仍是中性色。
+- 星图、星层、章节星点全部没做（本票非目标）。
+- 「待审」状态从界面移除这件事**没做**：星图不存在，所以无从移除；
+  现有的「关系审核」页与审批流程原样保留（`AGENTS.md` §2.1 / §2.6 未动）。
+
+### 9.4 验证结果
+
+- `cargo check -p ueberneon-desktop`：通过，零 warning。
+- `cargo test -p ueberneon-desktop`：266 passed / 0 failed / 2 ignored（单测），
+  集成测试 16 passed（`capabilities_evidence`、`docs_hygiene`、`phase1_acceptance`、
+  `phase3_import`、`verify_flow` 等）。
+- `rg 'gpui::rgb\(|gpui::rgba\(' apps/desktop/src -g '!theme.rs'`：零命中。
+- `rg 'LIGHT|is_dark\(|theme-light' apps/desktop/src`：零命中。
+- **视觉验收未做**：那只能由用户跑一次并写进 `docs/capabilities.md` 的「亲手验证」。
