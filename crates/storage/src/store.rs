@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
     Ability, AbilityScore, Concept, ConceptStatus, EvidenceType, Id, KnowledgeRelation,
     KnowledgeRelationType, LearnerState, LearnerStatus, LearningEvidence, MaterialFolder,
-    MaterialProgress, RelationStatus, Timestamp, WikiPage,
+    MaterialProgress, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -486,25 +486,19 @@ impl Store {
         target_id: &str,
         relation_type: KnowledgeRelationType,
     ) -> Result<KnowledgeRelation> {
-        self.add_relation_full(
-            source_id,
-            target_id,
-            relation_type,
-            None,
-            RelationStatus::Accepted,
-            &[],
-        )
+        self.add_relation_full(source_id, target_id, relation_type, None, &[])
     }
 
-    /// Add a relation. `status` decides whether it is part of the curated
-    /// graph: only `Accepted` relations are traversed by prerequisite queries.
+    /// Add a relation that is part of the graph from the moment it exists.
+    ///
+    /// 关系没有状态了（2026-12-04）：没有审核队列，也就没有"待审"。旧库里那列
+    /// 还在，由数据库默认值 `accepted` 兜底，代码不再读写它。
     pub fn add_relation_full(
         &self,
         source_id: &str,
         target_id: &str,
         relation_type: KnowledgeRelationType,
         confidence: Option<f64>,
-        status: RelationStatus,
         evidence_ids: &[String],
     ) -> Result<KnowledgeRelation> {
         if source_id == target_id {
@@ -522,7 +516,6 @@ impl Store {
             relation_type,
             confidence,
             evidence_ids: evidence_ids.to_vec(),
-            status,
             created_at: now(),
         };
 
@@ -531,15 +524,14 @@ impl Store {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
                 "INSERT INTO knowledge_relations
-                    (id,source_id,target_id,relation_type,confidence,status,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    (id,source_id,target_id,relation_type,confidence,created_at)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
                     rel.id,
                     rel.source_id,
                     rel.target_id,
                     rel.relation_type.as_str(),
                     rel.confidence,
-                    rel.status.as_str(),
                     ts(rel.created_at),
                 ],
             )?;
@@ -554,49 +546,6 @@ impl Store {
             tx.commit()?;
         }
         Ok(rel)
-    }
-
-    /// Accept / reject a proposed relation. Accepting is what makes it traversable.
-    pub fn set_relation_status(&self, relation_id: &str, status: RelationStatus) -> Result<()> {
-        self.conn().execute(
-            "UPDATE knowledge_relations SET status = ?2 WHERE id = ?1",
-            params![relation_id, status.as_str()],
-        )?;
-        Ok(())
-    }
-
-    /// Relations still awaiting review, newest first.
-    pub fn proposed_relations(&self) -> Result<Vec<KnowledgeRelation>> {
-        // The guard must be gone before the evidence lookups below, or the
-        // second `self.conn()` re-locks and deadlocks.
-        let rows = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT id,source_id,target_id,relation_type,confidence,status,created_at
-                 FROM knowledge_relations WHERE status = 'proposed'
-                 ORDER BY created_at DESC",
-            )?;
-            stmt.query_map([], |row| {
-                Ok(KnowledgeRelation {
-                    id: row.get(0)?,
-                    source_id: row.get(1)?,
-                    target_id: row.get(2)?,
-                    relation_type: KnowledgeRelationType::from_str_lossy(&row.get::<_, String>(3)?),
-                    confidence: row.get(4)?,
-                    evidence_ids: Vec::new(),
-                    status: RelationStatus::from_str_lossy(&row.get::<_, String>(5)?),
-                    created_at: parse_ts(&row.get::<_, String>(6)?),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for mut rel in rows {
-            rel.evidence_ids = self.relation_evidence(&rel.id)?;
-            out.push(rel);
-        }
-        Ok(out)
     }
 
     pub fn relation_evidence(&self, relation_id: &str) -> Result<Vec<String>> {
@@ -2783,11 +2732,12 @@ mod prd_alignment_tests {
         );
     }
 
-    /// The whole point of relation status: a proposed relation must not leak
-    /// into prerequisite traversal, or the Agent's guesses would silently
-    /// rewrite the user's learning path.
+    /// 关系建立即进入图谱：没有"待审"这一步了。
+    ///
+    /// 以前这条测试盯的是"proposed 不进前置链"。审核队列删掉之后，
+    /// 关系只有一种状态，这条测试改成盯住"建了就能遍历"。
     #[test]
-    fn only_accepted_relations_are_traversed() {
+    fn a_relation_is_in_the_graph_as_soon_as_it_exists() {
         let s = store();
         let a = s.create_concept("向量空间", None, None).unwrap();
         let b = s.create_concept("线性映射", None, None).unwrap();
@@ -2795,30 +2745,9 @@ mod prd_alignment_tests {
 
         s.add_relation(&a.id, &b.id, KnowledgeRelationType::PrerequisiteOf)
             .unwrap();
-        let proposed = s
-            .add_relation_full(
-                &b.id,
-                &c.id,
-                KnowledgeRelationType::PrerequisiteOf,
-                Some(0.52),
-                RelationStatus::Proposed,
-                &[],
-            )
+        s.add_relation(&b.id, &c.id, KnowledgeRelationType::PrerequisiteOf)
             .unwrap();
 
-        // Proposed relation is invisible to prerequisite queries.
-        assert_eq!(s.direct_prerequisites(&c.id).unwrap().len(), 0);
-        let chain = s.transitive_prerequisites(&c.id, 5).unwrap();
-        assert!(chain.is_empty(), "proposed edges must not be traversed");
-
-        // But it is visible as something awaiting review.
-        let pending = s.proposed_relations().unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].id, proposed.id);
-
-        // Accepting it makes it part of the graph.
-        s.set_relation_status(&proposed.id, RelationStatus::Accepted)
-            .unwrap();
         assert_eq!(s.direct_prerequisites(&c.id).unwrap().len(), 1);
         let chain = s.transitive_prerequisites(&c.id, 5).unwrap();
         let titles: Vec<&str> = chain.iter().map(|(x, _)| x.title.as_str()).collect();
@@ -2938,7 +2867,6 @@ mod prd_alignment_tests {
                 &b.id,
                 KnowledgeRelationType::DerivedFrom,
                 Some(0.9),
-                RelationStatus::Accepted,
                 std::slice::from_ref(&block.id),
             )
             .unwrap();
@@ -2956,7 +2884,6 @@ mod prd_alignment_tests {
             &b.id,
             KnowledgeRelationType::PrerequisiteOf,
             Some(0.9),
-            RelationStatus::Accepted,
             &rel.evidence_ids,
         )
         .unwrap();
@@ -3960,62 +3887,7 @@ impl Store {
     }
 }
 
-// ── Reviewing proposed relations ───────────────────────────────────────────
-
-/// A proposed relation, resolved for review: concept titles instead of ids, and
-/// the原文 pages that justify it.
-#[derive(Debug, Clone)]
-pub struct ProposedRelationRow {
-    pub id: Id,
-    pub source_id: Id,
-    pub source_title: String,
-    pub target_id: Id,
-    pub target_title: String,
-    pub relation_type: KnowledgeRelationType,
-    pub confidence: Option<f64>,
-    pub created_at: Timestamp,
-    /// `(material_id, page)` pairs, so the reviewer can jump to the source.
-    pub evidence: Vec<(Id, u32)>,
-}
-
 impl Store {
-    /// Proposed relations with titles and evidence pages, newest first.
-    pub fn list_proposed_relations(&self) -> Result<Vec<ProposedRelationRow>> {
-        let rows = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT r.id,r.source_id,s.title,r.target_id,t.title,r.relation_type,
-                        r.confidence,r.created_at
-                 FROM knowledge_relations r
-                 JOIN concepts s ON s.id = r.source_id
-                 JOIN concepts t ON t.id = r.target_id
-                 WHERE r.status = 'proposed'
-                 ORDER BY r.created_at DESC",
-            )?;
-            stmt.query_map([], |row| {
-                Ok(ProposedRelationRow {
-                    id: row.get(0)?,
-                    source_id: row.get(1)?,
-                    source_title: row.get(2)?,
-                    target_id: row.get(3)?,
-                    target_title: row.get(4)?,
-                    relation_type: KnowledgeRelationType::from_str_lossy(&row.get::<_, String>(5)?),
-                    confidence: row.get(6)?,
-                    created_at: parse_ts(&row.get::<_, String>(7)?),
-                    evidence: Vec::new(),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for mut relation in rows {
-            relation.evidence = self.relation_evidence_pages(&relation.id)?;
-            out.push(relation);
-        }
-        Ok(out)
-    }
-
     /// `(material_id, page)` for each evidence block of a relation.
     pub fn relation_evidence_pages(&self, relation_id: &str) -> Result<Vec<(Id, u32)>> {
         let conn = self.conn();
@@ -4038,15 +3910,6 @@ impl Store {
             .into_iter()
             .map(|(m, p)| (m, p.max(0) as u32))
             .collect())
-    }
-
-    pub fn proposed_relation_total(&self) -> Result<i64> {
-        let count = self.conn().query_row(
-            "SELECT COUNT(*) FROM knowledge_relations WHERE status = 'proposed'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(count)
     }
 }
 

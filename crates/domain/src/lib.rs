@@ -119,36 +119,6 @@ impl KnowledgeRelationType {
     }
 }
 
-/// Whether a relation is part of the curated graph.
-///
-/// **Only `Accepted` relations are traversed** by prerequisite queries and the
-/// knowledge graph. A `Proposed` relation is Agent output awaiting review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelationStatus {
-    Proposed,
-    Accepted,
-    Rejected,
-}
-
-impl RelationStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RelationStatus::Proposed => "proposed",
-            RelationStatus::Accepted => "accepted",
-            RelationStatus::Rejected => "rejected",
-        }
-    }
-
-    pub fn from_str_lossy(s: &str) -> Self {
-        match s {
-            "proposed" => RelationStatus::Proposed,
-            "rejected" => RelationStatus::Rejected,
-            _ => RelationStatus::Accepted,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KnowledgeRelation {
     pub id: Id,
@@ -159,7 +129,6 @@ pub struct KnowledgeRelation {
     /// Documentation blocks that justify this relation. An important relation
     /// must be traceable to text, not just to an Agent's opinion.
     pub evidence_ids: Vec<Id>,
-    pub status: RelationStatus,
     pub created_at: Timestamp,
 }
 
