@@ -575,11 +575,6 @@ impl WorkspaceView {
     pub(in crate::app) fn chat_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // 阅读时**盖住整个对话区**（含标题行）：消息列表与标题一起让位。
-        dock_trace(format_args!(
-            "chat_view: active_chat={:?} collapsed={:?}",
-            self.active_chat,
-            self.chat().map(|chat| chat.reader_collapsed)
-        ));
         if self.chat().is_some_and(|chat| !chat.reader_collapsed) {
             return self.chat_reader_view(cx);
         }
@@ -1014,7 +1009,7 @@ impl WorkspaceView {
         let reader = self
             .with_reader(
                 crate::app::reader_state::ReaderHost::Chat(session.clone()),
-                |view| render_reader_traced(view, cx),
+                |view| crate::app::pages::materials::render_reader(view, cx),
             )
             .unwrap_or_else(|| div().into_any_element());
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
@@ -1470,102 +1465,4 @@ impl WorkspaceView {
                     .child(item)
             }))
     }
-}
-
-/// 临时诊断：`PKOS_DEBUG_DOCK=1` 时把阅读宿主的状态打到 stderr。
-fn dock_trace(args: std::fmt::Arguments<'_>) {
-    if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
-        eprintln!("[dock] {args}");
-    }
-}
-
-/// 调试横幅用的数字：看一眼就知道卡在哪。
-fn dock_numbers(view: &WorkspaceView) -> String {
-    // 每页：(页号, 显示宽, 显示高, 光栅宽, 光栅高, 抽样非零字节数)
-    let loaded: Vec<(u32, i32, i32, u32, u32, usize)> = view
-        .reader
-        .reader_pages
-        .iter()
-        .map(|page| {
-            let raster = page.raster();
-            // 抽样数非零字节：全 0 = 透明黑（等于没画）。
-            let nz = raster
-                .bgra
-                .iter()
-                .step_by(997)
-                .filter(|byte| **byte != 0)
-                .count();
-            (
-                page.index,
-                page.width.round() as i32,
-                page.height.round() as i32,
-                raster.width,
-                raster.height,
-                nz,
-            )
-        })
-        .collect();
-    let bounds = view.reader.reader_scroll.bounds();
-    let offset = view.reader.reader_scroll.offset();
-    // 与 material_view 同一口径算一遍可视区间，看列表是否被喂了空区间。
-    let zoom = view.reader.reader_zoom;
-    let viewport_h = bounds.size.height.as_f32();
-    let vis = if viewport_h > 0.0 {
-        let (first, last) = crate::app::reading::geometry::visible_pages(
-            &view.reader.reader_metrics,
-            (-offset.y).max(gpui::px(0.)).as_f32(),
-            viewport_h,
-            zoom,
-        );
-        format!("{first}..{last}")
-    } else {
-        "-".to_string()
-    };
-    let total_h: f32 = view
-        .reader
-        .reader_metrics
-        .iter()
-        .map(|m| m.1 * zoom + 16.0)
-        .sum();
-    format!(
-        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) origin=({:.0},{:.0}) zoom={:.2} loading={} err={:?}",
-        view.reader.tabs.len(),
-        view.reader.active_pages(),
-        view.reader.reader_metrics.len(),
-        view.reader.reader_metrics_material.as_deref().map(|id| id
-            .chars()
-            .rev()
-            .take(6)
-            .collect::<String>()),
-        view.reader.reader_page_images.len(),
-        vis,
-        total_h,
-        loaded,
-        view.reader.page_index,
-        view.reader.requested_page,
-        offset.x.as_f32(),
-        offset.y.as_f32(),
-        bounds.size.width.as_f32(),
-        bounds.size.height.as_f32(),
-        bounds.origin.x.as_f32(),
-        bounds.origin.y.as_f32(),
-        view.reader.reader_zoom,
-        view.reader.page_loading,
-        view.reader.pdf_error,
-    )
-}
-
-/// 渲染阅读面板。`PKOS_DEBUG_DOCK=1` 时把宿主状态打到 stderr（状态变了才打，
-/// 免得刷屏）。终端里能直接复制，比屏幕上的横幅好用。
-fn render_reader_traced(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
-        let numbers = dock_numbers(view);
-        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_deref() != Some(numbers.as_str()) {
-            eprintln!("[dock] render: {numbers}");
-            *last = Some(numbers);
-        }
-    }
-    crate::app::pages::materials::render_reader(view, cx)
 }

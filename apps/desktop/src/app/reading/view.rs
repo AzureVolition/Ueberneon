@@ -401,18 +401,12 @@ impl WorkspaceView {
                 .bg(theme.muted)
                 .into_any_element()
         };
-        let mut slot = v_flex()
+        v_flex()
             .w_full()
             .h(px(page_h + READER_PAGE_GAP))
             .flex_none()
             .items_center()
-            .justify_start();
-        // 临时诊断：`PKOS_DEBUG_DOCK=1` 时给槽位描一圈红边。
-        // 有边无内容 = 位图没上屏；连边都没有 = 槽位根本没画。
-        if std::env::var_os("PKOS_DEBUG_DOCK").is_some() {
-            slot = slot.border_1().border_color(gpui::red());
-        }
-        slot
+            .justify_start()
             // 拖动与抬手挂在**这一项的槽**上，不是页覆盖层上：槽的高度是
             // “页 + 页间距”，于是页与页之间那 16px 空隙也有事件——挂在页上的话
             // 指针走到空隙里就收不到事件，跨页拖选会在页边界断一次。
