@@ -41,6 +41,7 @@ actions!(ueberneon, [ToggleCommandPalette, ToggleFocusAction]);
 
 pub mod agent_loop;
 pub mod chat;
+pub mod chat_quotes;
 pub mod chat_tabs;
 pub(in crate::app) mod geometry;
 pub mod knowledge;
@@ -586,6 +587,8 @@ pub struct ChatState {
     pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
     /// 这个对话自己的阅读器。每个对话一套页签与页码，互不覆盖。
     pub reader: ReaderState,
+    /// 输入框上方那几枚引用（发送时就随请求送出去，发完清空）。
+    pub quotes: Vec<chat_quotes::Quote>,
     /// 阅读区收起了吗。发送消息时自动收起，之后用户可自由开关。
     pub reader_collapsed: bool,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。

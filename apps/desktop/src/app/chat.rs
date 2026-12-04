@@ -54,6 +54,7 @@ impl WorkspaceView {
                 asking: false,
                 task: None,
                 reader,
+                quotes: Vec::new(),
                 reader_collapsed: true,
                 preset: None,
                 live: None,
@@ -383,10 +384,16 @@ impl WorkspaceView {
 
         let focus = self.chat_focus();
 
+        let quotes_for_run = self
+            .chat()
+            .map(|chat| chat.quotes.clone())
+            .unwrap_or_default();
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             // 发送时收起阅读区：消息和回答回到满高。
             chat.reader_collapsed = true;
+            // 引用随这一条请求送出去，发完就清（它已经进了 context 条目）。
+            chat.quotes.clear();
             chat.preset = None;
             // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
             chat.messages.push(RenderedTurn {
@@ -442,6 +449,7 @@ impl WorkspaceView {
                         search_token,
                         work_dir,
                         live: Some(live_for_run),
+                        quotes: quotes_for_run,
                     };
                     let reply = runtime.block_on(agent_loop::ask(
                         config,
@@ -1033,27 +1041,74 @@ impl WorkspaceView {
         };
         let input = chat.input.clone();
         let asking = chat.asking;
-        h_flex()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(div().flex_1().child(Input::new(&input).small()))
-            .child(if asking {
-                // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
-                Button::new("chat-stop")
-                    .small()
-                    .outline()
-                    .label("停止")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
-                    .into_any_element()
-            } else {
-                Button::new("send")
-                    .small()
-                    .label("发送")
-                    .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
-                    .into_any_element()
+        let quotes = chat.quotes.clone();
+        v_flex()
+            .w_full()
+            .when(!quotes.is_empty(), |this| {
+                this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
+                    quotes.into_iter().enumerate().map(|(ix, quote)| {
+                        let label = format!(
+                            "「{}」{} P{}",
+                            truncate(&quote.text, 18),
+                            truncate(&quote.title, 10),
+                            quote.page
+                        );
+                        div()
+                            .id(("chat-quote", ix))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(label)
+                            .child(
+                                div()
+                                    .id(("chat-quote-remove", ix))
+                                    .px_1()
+                                    .cursor_pointer()
+                                    .text_color(theme.muted_foreground)
+                                    .child("×")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(chat) = this.chat_mut() {
+                                            if ix < chat.quotes.len() {
+                                                chat.quotes.remove(ix);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+                ))
             })
+            .child(
+                h_flex()
+                    .p_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().child(Input::new(&input).small()))
+                    .child(if asking {
+                        // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
+                        Button::new("chat-stop")
+                            .small()
+                            .outline()
+                            .label("停止")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
+                            .into_any_element()
+                    } else {
+                        Button::new("send")
+                            .small()
+                            .label("发送")
+                            .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
+                            .into_any_element()
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1086,6 +1141,59 @@ impl WorkspaceView {
         if opened {
             self.status = format!("跳转到第 {page} 页");
         }
+        cx.notify();
+    }
+
+    /// 把阅读器里的选区变成一枚引用，放在这个对话的输入框上方。
+    ///
+    /// **调用者必须已经在本宿主的阅读状态下**（`reader_listener` 或 `with_reader`
+    /// 里）——它直接读 `self.reader`，不再自己换状态（换了就是嵌套）。
+    ///
+    /// 位置靠 `blocks_in_page` 反查：选区文本来自页面的取文流，块的正文也是同一份，
+    /// 所以直接找子串就能拿到块 id 与块内字符区间（给模型定位用）。
+    pub(crate) fn quote_selection_into_chat(&mut self, cx: &mut Context<Self>) {
+        let crate::app::reader_state::ReaderHost::Chat(session) = self.reader.host.clone() else {
+            // 独立窗口没有对话可进：以后要支持就发事件给父层。
+            self.status = "引用到对话只在对话内阅读器里可用".into();
+            cx.notify();
+            return;
+        };
+        let Some(excerpt) = self.reader.selection_excerpt() else {
+            self.status = "先选中一段原文，再引用".into();
+            cx.notify();
+            return;
+        };
+        let Some(material_id) = self.reader.active_material_id().map(str::to_string) else {
+            return;
+        };
+        let title = self.reader.active_title().unwrap_or("材料").to_string();
+        let blocks = self
+            .reader
+            .svc
+            .store_arc()
+            .blocks_in_page(&material_id, excerpt.page)
+            .unwrap_or_default();
+        let (block_id, range) =
+            match crate::app::chat_quotes::locate_in_blocks(&blocks, &excerpt.text) {
+                Some((id, start, end)) => (Some(id), Some((start, end))),
+                None => (None, None),
+            };
+        let quote = crate::app::chat_quotes::Quote {
+            material_id,
+            title,
+            page: excerpt.page,
+            text: excerpt.text,
+            block_id,
+            range,
+            rects: excerpt.rects,
+        };
+        if let Some(chat) = self.chat_tabs.get_mut(&session) {
+            chat.quotes.push(quote);
+            // 引用完就收起阅读区：接下来要在输入框里接着问。
+            chat.reader_collapsed = true;
+        }
+        self.status = "已引用到对话".into();
+        self.persist_ui(cx);
         cx.notify();
     }
 

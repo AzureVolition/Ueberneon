@@ -779,6 +779,7 @@ pub(in crate::app) fn selection_menu(
                 "这一行没有文字".to_string()
             }),
     );
+    let caps = view.reader_caps();
     for (id, label, enabled) in [
         ("menu-copy", "复制", has_text),
         ("menu-formula", "识别公式", has_text),
@@ -804,6 +805,21 @@ pub(in crate::app) fn selection_menu(
                         }
                     },
                 )),
+        );
+    }
+    if caps.quote {
+        let host = view.reader.host.clone();
+        panel = panel.child(
+            Button::new("menu-quote")
+                .debug_selector(|| "reader-menu-quote".to_string())
+                .xsmall()
+                .outline()
+                .label("引用到对话")
+                .disabled(!has_text)
+                .on_click(reader_listener(host, cx, |this, _, _, cx| {
+                    this.close_selection_menu(cx);
+                    this.quote_selection_into_chat(cx);
+                })),
         );
     }
     panel.into_any_element()

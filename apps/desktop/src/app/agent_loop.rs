@@ -115,6 +115,11 @@ pub struct RunInput {
     pub work_dir: PathBuf,
     /// 流式句柄的落点：跑起来之后填进去，视图据此实时渲染与停止。
     pub live: Option<Arc<std::sync::Mutex<Option<LiveHandles>>>>,
+    /// 用户在阅读器里引用的原文（输入框上方那几枚卡片）。
+    ///
+    /// 它们是**用户指定的上下文**，不是检索候选：排在检索来源前面，
+    /// 并带着块 id 与字符区间，模型可以据此再按页读原文核对。
+    pub quotes: Vec<crate::app::chat_quotes::Quote>,
 }
 
 /// 跑完一轮对话，返回最后那段回答与它引用的本地来源。
@@ -145,13 +150,22 @@ pub async fn ask_with_provider(
     }
 
     // 1. 本地上下文：和老路径（`chat::ask`）用同一份拼装逻辑，不另写一套。
-    let sources = chat::build_context(
+    let mut sources = chat::build_context(
         &store,
         knowledge.as_ref(),
         &input.question,
         &input.focus,
         &input.options,
     )?;
+    // 引用排在候选之前：它们是人挑的，优先级高于检索猜的。
+    if !input.quotes.is_empty() {
+        let mut quoted = crate::app::chat_quotes::quotes_as_sources(&input.quotes, 0);
+        quoted.extend(sources);
+        for (ix, source) in quoted.iter_mut().enumerate() {
+            source.index = ix + 1;
+        }
+        sources = quoted;
+    }
     // 历史从库里读（messages 是唯一真相），不让界面再传一份内存副本。
     // 必须在写入本次提问之前读，否则这句提问会在历史里出现两次。
     let history: Vec<HistoryTurn> = store
@@ -468,6 +482,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: Some(slot.clone()),
+                    quotes: Vec::new(),
                 },
             ))
             .expect("应当跑通");
@@ -511,6 +526,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: None,
+                    quotes: Vec::new(),
                 },
             ))
             .expect("应当跑通");
@@ -578,6 +594,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: None,
+                    quotes: Vec::new(),
                 },
             ))
             .expect("老循环应当跑通");
@@ -691,6 +708,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: None,
+                    quotes: Vec::new(),
                 },
             ))
             .expect("没有轮数上限，9 次工具往返也应当跑完");
@@ -732,6 +750,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir.clone(),
                     live: None,
+                    quotes: Vec::new(),
                 },
             ))
             .expect_err("没有正文就是失败")
@@ -776,6 +795,7 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: None,
+                    quotes: Vec::new(),
                 },
             ))
             .expect_err("空问题必须拒绝");

@@ -10,6 +10,18 @@
 use super::reader;
 use super::*;
 
+/// 阅读核心交给外部的**唯一**事实：选中了哪些字、在第几页、行框在哪。
+///
+/// 它不认识"引用"、不认识"对话"——把这段变成引用是 AI 层的事
+/// （`apps/desktop/src/app/chat_quotes.rs`）。
+pub(crate) struct Excerpt {
+    pub text: String,
+    /// 1 起。
+    pub page: u32,
+    /// 页面 pt 的行框（原点左上），与 `MaterialSpan.rects` 同一单位。
+    pub rects: Vec<ueberneon_material::Rect>,
+}
+
 /// 一个材料页签。只带**展示与定位**需要的东西，不挂在材料库上：
 /// 阅读核心不持有 `Vec<MaterialRow>`，于是对话宿主也不必先有一份材料库。
 pub(crate) struct ReaderTab {
@@ -281,6 +293,33 @@ impl ReaderState {
     /// 当前这本的页数（来自页签，不查库）。
     pub(crate) fn active_pages(&self) -> u32 {
         self.tabs.get(self.active).map(|tab| tab.pages).unwrap_or(0)
+    }
+
+    /// 选区 → 纯事实。没有选区、或所在页没加载时返回 `None`。
+    pub(crate) fn selection_excerpt(&self) -> Option<Excerpt> {
+        let text = self.selection_text.trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let selection = self.selection.as_ref()?;
+        let page = self
+            .reader_pages
+            .iter()
+            .find(|page| page.index == self.page_index)?;
+        let rects = crate::reader::selection_rects(page, selection)
+            .into_iter()
+            .map(|(x, y, width, height)| ueberneon_material::Rect {
+                x,
+                y,
+                width,
+                height,
+            })
+            .collect();
+        Some(Excerpt {
+            text,
+            page: self.page_index + 1,
+            rects,
+        })
     }
 
     /// 宿主标签，用于派生元素 id。
