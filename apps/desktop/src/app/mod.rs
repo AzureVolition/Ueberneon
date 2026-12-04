@@ -50,6 +50,8 @@ pub mod library;
 pub mod model;
 pub mod pages;
 pub mod prefs;
+mod reader_state;
+pub(crate) use reader_state::ReaderState;
 pub mod reading;
 pub mod services;
 pub mod settings;
@@ -424,7 +426,7 @@ fn markdown_with_formulas(
 /// Formulas are replaced by image references, because that is the only way to
 /// get typeset math into a `TextView`: its plugin API works on mdast nodes and
 /// `$…$` is not one, while images it already renders.
-struct PageRender {
+pub(crate) struct PageRender {
     /// The body this was produced from. Compared to skip re-rendering.
     body: String,
     /// Markdown with `![](math://<id>)` in place of each formula it could typeset.
@@ -477,7 +479,7 @@ fn chat_markdown_element(
 /// The importer stores line geometry per block (see
 /// `ueberneon_material::LineBox`), so a hit resolves to the lines that actually
 /// contain the query instead of the reader re-finding them on rendered glyphs.
-struct HitHighlight {
+pub(crate) struct HitHighlight {
     material_id: String,
     /// 1-based page the rects belong to.
     page: u32,
@@ -826,6 +828,9 @@ pub struct Services {
 }
 
 pub struct WorkspaceView {
+    /// 这一窗口的阅读状态。对话宿主不用它（每个对话 `ChatState` 自带一份），
+    /// 独立阅读窗口与主窗口的外壳读写它。
+    reader: ReaderState,
     knowledge: Arc<dyn KnowledgeService>,
     learner: Arc<dyn LearnerService>,
     material: Arc<MaterialService>,
@@ -861,112 +866,12 @@ pub struct WorkspaceView {
     cover_jobs: std::collections::HashSet<String>,
     /// 生成失败过的材料：不每帧重试，重开库才会再试一次。
     cover_failed: std::collections::HashSet<String>,
-    /// 现在看到第几页（0 起）。**只由虚拟列表回调写入**：它表示「实际可见的范围」，
-    /// 不表示「想去哪一页」。跳转不写这个字段，走 `jump_to_page`。
-    page_index: u32,
-    pdf_error: Option<String>,
-    /// True while the page window is being rendered off the UI thread.
-    page_loading: bool,
-    /// Monotonic counter used to discard results of superseded page loads.
-    page_load_gen: u64,
-    page_task: Option<gpui::Task<()>>,
-
-    /// Pages currently loaded in the reader (previous / current / next).
-    reader_pages: Vec<reader::RenderedPage>,
-    /// 这组页面属于哪份材料。翻到另一份材料时不能复用页码相同的旧页。
-    reader_pages_material: Option<String>,
-    /// 网页快照的段落（材料页阅读用）：属于哪份材料、按原文顺序。
-    /// 缓存是因为渲染每帧都会跑到；换材料时才重查一次。
-    snapshot_blocks: Vec<ueberneon_domain::MaterialBlock>,
-    snapshot_blocks_material: Option<String>,
-    /// 快照里被点中的那一段（高亮它，用来在长页面上找位置）。
-    snapshot_focus: Option<String>,
-    /// 当前材料的目录（章节或 PDF 书签）。
-    outline: Vec<OutlineEntry>,
-    /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
-    /// 用户**亲手点过**的折叠选择：标题 → 是否折叠。默认值不存这里（默认每次现算）。
-    outline_overrides: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
-    /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
-    reader_metrics: Vec<(f32, f32)>,
-    reader_metrics_material: Option<String>,
-    /// 正在加载的范围，避免滚动事件重复提交同一个请求。
-    reader_loading_range: Option<(u32, u32)>,
-    /// 缩放前记录的「顶部页 + 页内比例」，加载完成后据此恢复视口。
-    pending_zoom_anchor: Option<(u32, f32)>,
-    /// 上一次**请求**跳到的页（0 起）。它有两个用途，且只有两个：
-    /// 1. `turn_page` 以它为基准，否则连击时每一击都从旧可见页算起，只前进一页；
-    /// 2. 飞行期抑制把旧页落盘（标签页码 / 阅读位置）。
-    ///
-    /// **完成分支不得读它**——跳转完成时用的是闭包捕获的 `scroll_to`。读了就又回到
-    /// 「页码瞬跳又回退」那个形状。
-    requested_page: Option<u32>,
-    /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
-    reader_scroll: gpui_kit::component::VirtualListScrollHandle,
-    /// 大纲那份滚动句柄。自己持有一份，才能读 `bounds` / `max_offset` 判断「到底能不能滚」。
-    outline_scroll: gpui_kit::component::VirtualListScrollHandle,
-    /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
-    reader_width_pending: bool,
-    /// 用过的页位图句柄（page → Arc<Image>），按页号保留最近一批。
-    ///
-    /// GPUI 的资产缓存只进不出：`Image::from_bytes` 的内容哈希是 key，解压后的
-    /// `Arc<RenderImage>` 一旦进去就再没人挪走。所以要自己攥着句柄、主动还。
-    reader_page_images: std::collections::HashMap<u32, std::sync::Arc<gpui_kit::RenderImage>>,
-    /// 列表项尺寸（每页一条）。**每帧重建它是白做的**：5405 页那本书是 40KB 分配 +
-    /// 40KB 深比较 × 60fps。只在 (总页数, 阅读区宽度, 缩放) 变化时重算。
-    reader_item_sizes: Option<(
-        (usize, u32, u32),
-        std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
-    )>,
-    /// 每份材料上次读到的页，跨重启保留。
-    reading_positions: std::collections::HashMap<String, u32>,
-    /// 上次写库的进度，用来避免同值重复写。
-    progress_last: std::collections::HashMap<String, (u32, f32, f32)>,
-    /// 同一份材料的 PDF 只打开一次。
-    pdf_cache: reader::PdfCache,
-    /// 已解码页面位图的小缓存，减少 PNG 反复解码。
-    /// Live selection, spanning any of the loaded pages.
-    selection: Option<Selection>,
     /// 「从网址导入」的输入框。
     web_url: Entity<InputState>,
     /// 每个「过程」块自己的滚动句柄（键是块的 body key）。
     ///
     /// `chat_view(&self)` 是不可变的，要在渲染里拿到/新建句柄只能靠内部可变性。
     process_scroll: std::cell::RefCell<std::collections::HashMap<String, gpui::ScrollHandle>>,
-    /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
-    progress_task: Option<gpui::Task<()>>,
-    /// 停手后补高清的定时器（200ms）。与 `progress_task`（700ms）并列，互不顶掉。
-    reader_highres_task: Option<gpui::Task<()>>,
-    /// 已经低清上屏、还欠一个高清档的页 → 高清档的渲染比例。
-    reader_pending_highres: std::collections::HashMap<u32, f32>,
-    /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
-    selection_menu: Option<gpui::Point<gpui::Pixels>>,
-    /// 唤出菜单以来累计滚了多少像素。累计到 `MENU_SCROLL_CLOSE_PX` 才收菜单——
-    /// 触摸板两指轻点右键会带出几像素的抖动，按"一滚就收"会把菜单刚画出来
-    /// 就自己关掉。累加事件 delta 而不是读 `reader_scroll.offset()`：那个偏移
-    /// 在虚拟列表下是内容坐标，实测能读到 -431151 这种值。
-    selection_menu_scroll: f32,
-    /// 唤出菜单的时刻。刚开出来的 150ms 内不响应"关掉"——有些输入法/触摸板
-    /// 会在右键的同一串事件里补一个左键按下，那个事件会打到挡板上。
-    selection_menu_opened_at: Option<std::time::Instant>,
-    /// Drag anchor, set on mouse-down.
-    sel_anchor: Option<Pos>,
-    /// 锚点所在层：拖动 / Shift 扩展只在同一层里发生（跨层冻结）。
-    sel_layer: Option<ueberneon_pdf::layout::Layer>,
-    /// 鼠标移动要不要扩展选区。多击（选句）之后不放扩展——与浏览器一致，
-    /// 要扩展就 Shift+点。拖动与 Shift 都会把它置真。
-    sel_dragging: bool,
-    /// Layout bounds of each loaded page, captured during prepaint so mouse
-    /// handlers can convert window coordinates into page-local ones.
-    page_bounds:
-        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>>,
-    /// Text of the current selection, cached for the toolbar and the Agent.
-    selection_text: String,
-
-    /// LaTeX recognized from the current selection, if the user asked for it.
-    formula_latex: Option<String>,
-    /// True while an OCR request is in flight.
-    recognizing: bool,
-    ocr_task: Option<gpui::Task<()>>,
 
     /// Optional algebraic verifier. Absent when SymPy is not installed — the app
     /// keeps working, derivations simply stay unverified.
@@ -976,9 +881,6 @@ pub struct WorkspaceView {
     /// Optional LaTeX renderer for the page reader.
     math: Arc<std::sync::Mutex<Box<dyn MathRenderer>>>,
     math_label: String,
-    /// The current page prepared for rendering: cached because it costs a
-    /// subprocess round-trip per formula.
-    page_render: Option<PageRender>,
 
     // ── Learning Space ──
     plans: Vec<PlanRow>,
@@ -1027,8 +929,6 @@ pub struct WorkspaceView {
     hits: Vec<ueberneon_material::BlockHit>,
     /// Index of the hit we jumped to, highlighted in the result list.
     active_hit: Option<usize>,
-    /// Line bands of that hit on its page, painted under the selection.
-    hit_highlight: Option<HitHighlight>,
     /// 1-based pages of the current material's chapters, for the chapter list.
     sections: Vec<ueberneon_material::DocumentSection>,
 
@@ -1129,10 +1029,6 @@ pub struct WorkspaceView {
     llm_models_dropped: usize,
     llm_models_error: Option<String>,
     models_task: Option<gpui::Task<()>>,
-    /// 阅读器选区翻译：结果（原文 / 译文 / 目标语言）、在途标记与任务句柄。
-    translation: Option<Translation>,
-    translating: bool,
-    translate_task: Option<gpui::Task<()>>,
 
     // ── Shell ──
     /// Top-level workspace shown in the main column.
@@ -1171,15 +1067,6 @@ pub struct WorkspaceView {
     chrome: ViewChrome,
     /// 主窗口记着那个阅读窗口的句柄：单例复用，关掉了再新开。
     reader_window: Option<gpui::WindowHandle<WorkspaceView>>,
-    // ── Reader ──
-    /// 左侧章节大纲。
-    reader_outline: bool,
-    /// 右侧材料详情 / 知识上下文。
-    material_panel: MaterialPanel,
-    /// 页面渲染缩放。范围 1.0–2.5。
-    reader_zoom: f32,
-    /// 页码跳转输入。
-    page_jump: Entity<InputState>,
 
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
@@ -1296,7 +1183,9 @@ impl WorkspaceView {
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
         let math_label = services.math_label.clone();
+        let reader = ReaderState::new((*services.material).clone(), reading_positions, page_jump);
         let mut view = Self {
+            reader,
             knowledge: services.knowledge,
             learner: services.learner,
             material: services.material,
@@ -1319,53 +1208,11 @@ impl WorkspaceView {
             covers: std::collections::HashMap::new(),
             cover_jobs: std::collections::HashSet::new(),
             cover_failed: std::collections::HashSet::new(),
-            page_index: 0,
-            pdf_error: None,
-            page_loading: false,
-            page_load_gen: 0,
-            page_task: None,
-            reader_pages: Vec::new(),
-            reader_pages_material: None,
-            snapshot_blocks: Vec::new(),
-            snapshot_blocks_material: None,
-            snapshot_focus: None,
-            outline: Vec::new(),
-            // 大纲折叠**不跨会话保存**：重开就是「当前页那一支展开、其余折叠」。
-            outline_overrides: std::collections::HashMap::new(),
-            reader_metrics: Vec::new(),
-            reader_metrics_material: None,
-            reader_loading_range: None,
-            pending_zoom_anchor: None,
-            requested_page: None,
-            reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
-            outline_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
-            reader_width_pending: false,
-            reader_page_images: std::collections::HashMap::new(),
-            reader_item_sizes: None,
-            reading_positions,
-            progress_last: std::collections::HashMap::new(),
-            pdf_cache: reader::PdfCache::default(),
-            selection: None,
             process_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
-            progress_task: None,
-            reader_highres_task: None,
-            reader_pending_highres: std::collections::HashMap::new(),
-            selection_menu: None,
-            selection_menu_scroll: 0.0,
-            selection_menu_opened_at: None,
-            sel_anchor: None,
-            sel_layer: None,
-            sel_dragging: false,
-            page_bounds: Default::default(),
-            selection_text: String::new(),
-            formula_latex: None,
-            recognizing: false,
-            ocr_task: None,
             verifier: verifier_handle,
             verifier_label,
             math: math_handle,
             math_label,
-            page_render: None,
             plans: Vec::new(),
             open_plan: None,
             plan_stages: Vec::new(),
@@ -1395,7 +1242,6 @@ impl WorkspaceView {
             material_search,
             hits: Vec::new(),
             active_hit: None,
-            hit_highlight: None,
             sections: Vec::new(),
             chat_sessions: Vec::new(),
             chat_process_open: std::collections::HashSet::new(),
@@ -1424,9 +1270,6 @@ impl WorkspaceView {
             llm_base_url,
             llm_model,
             llm_api_key,
-            translation: None,
-            translating: false,
-            translate_task: None,
             llm_tab: ModelTab::Providers,
             web_provider,
             web_path: None,
@@ -1480,10 +1323,6 @@ impl WorkspaceView {
             is_secondary_window: false,
             chrome: ViewChrome::Full,
             reader_window: None,
-            reader_outline: true,
-            material_panel: MaterialPanel::None,
-            reader_zoom: 1.5,
-            page_jump,
             status: String::new(),
             dirty: false,
         };
@@ -1517,7 +1356,8 @@ impl WorkspaceView {
         view.palette_query.update(cx, |s, cx| {
             s.set_placeholder("输入命令或关键词…", window, cx)
         });
-        view.page_jump
+        view.reader
+            .page_jump
             .update(cx, |s, cx| s.set_placeholder("页码", window, cx));
 
         // 命令面板：输入即过滤，回车执行第一项。
@@ -1539,15 +1379,16 @@ impl WorkspaceView {
 
         // 页码跳转：只接受有效页，越界夹到最后一页。
         cx.subscribe_in(
-            &view.page_jump,
+            &view.reader.page_jump,
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    let raw = this.page_jump.read(cx).value().to_string();
+                    let raw = this.reader.page_jump.read(cx).value().to_string();
                     match raw.trim().parse::<u32>() {
                         Ok(page) if page > 0 => {
                             this.jump_to_page(page - 1, cx);
-                            this.page_jump
+                            this.reader
+                                .page_jump
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                         }
                         _ => {
@@ -1592,7 +1433,7 @@ impl WorkspaceView {
                 if matches!(event, InputEvent::Change) {
                     this.dirty = true;
                     // The preview (and its formulas) must follow the text.
-                    this.page_render = None;
+                    this.reader.page_render = None;
                     cx.notify();
                 }
             },
@@ -1638,7 +1479,7 @@ impl WorkspaceView {
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
-        if view.current_material.is_some() && !view.page_loading {
+        if view.current_material.is_some() && !view.reader.page_loading {
             // 恢复标签时已经发过一次加载（jump_to_page），这里再发一次会用同范围的
             // 新 generation 顶掉它，让「重启回到上次页」静默失效。
             view.defer_page_load(cx);
@@ -1743,7 +1584,7 @@ impl WorkspaceView {
                         // 块被整批重写过：命中列表与当前页文本都作废，重取。
                         this.hits.clear();
                         this.active_hit = None;
-                        let page = this.page_index;
+                        let page = this.reader.page_index;
                         this.jump_to_page(page, cx);
                     }
                     Err(e) => this.record_failure("材料重新解析", e.to_string()),

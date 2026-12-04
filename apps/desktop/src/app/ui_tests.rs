@@ -63,17 +63,17 @@ fn a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages() {
 
             let _ = view.snapshot_view(cx);
             assert!(
-                view.pdf_error.is_none(),
+                view.reader.pdf_error.is_none(),
                 "网页快照不该被当成 PDF 渲染：{:?}",
-                view.pdf_error
+                view.reader.pdf_error
             );
             assert!(
-                view.snapshot_blocks.len() >= 2,
+                view.reader.snapshot_blocks.len() >= 2,
                 "标题与段落都要在：{:?}",
-                view.snapshot_blocks.len()
+                view.reader.snapshot_blocks.len()
             );
             let text: String = view
-                .snapshot_blocks
+                .reader.snapshot_blocks
                 .iter()
                 .filter_map(|b| b.content.clone())
                 .collect::<Vec<_>>()
@@ -196,18 +196,19 @@ fn layout_pass_does_not_reset_the_reader() {
             let zoom = 1.5_f32;
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = zoom;
-            view.reader_metrics = vec![(612.0, 792.0); 4];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id.clone());
-            view.reader_pages = (1..=3).map(fake_page).collect();
-            view.page_index = 2;
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = zoom;
+            view.reader.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id.clone());
+            view.reader.reader_pages = (1..=3).map(fake_page).collect();
+            view.reader.page_index = 2;
             // 贴顶到第 3 页：每页 792*1.5 + 16 间距，两页的累计高度。
-            let offset = 2.0 * (792.0 * view.reader_zoom + 16.0);
-            view.reader_scroll
+            let offset = 2.0 * (792.0 * view.reader.reader_zoom + 16.0);
+            view.reader
+                .reader_scroll
                 .base_handle()
                 .set_offset(gpui::point(px(0.), px(-offset)));
             id
@@ -222,22 +223,25 @@ fn layout_pass_does_not_reset_the_reader() {
 
     handle
         .update(&mut cx, |view, _window, _cx| {
-            let loaded: Vec<u32> = view.reader_pages.iter().map(|p| p.index).collect();
+            let loaded: Vec<u32> = view.reader.reader_pages.iter().map(|p| p.index).collect();
             let mut problems = Vec::new();
-            if view.reader_pages_material.as_deref() != Some(material_id.as_str()) {
+            if view.reader.reader_pages_material.as_deref() != Some(material_id.as_str()) {
                 problems.push("材料没换，加载范围却被重设了".to_string());
             }
             if loaded != vec![1, 2, 3] {
                 problems.push(format!("已加载的页被换掉了：{loaded:?}"));
             }
-            if view.page_index != 2 {
-                problems.push(format!("页码被改写：{}", view.page_index));
+            if view.reader.page_index != 2 {
+                problems.push(format!("页码被改写：{}", view.reader.page_index));
             }
-            if view.reader_loading_range == Some((0, 1)) {
+            if view.reader.reader_loading_range == Some((0, 1)) {
                 problems.push("布局 pass 请求了第 1-2 页".to_string());
             }
-            if view.reader_metrics.len() != 4 {
-                problems.push(format!("页面尺寸被清了：{}", view.reader_metrics.len()));
+            if view.reader.reader_metrics.len() != 4 {
+                problems.push(format!(
+                    "页面尺寸被清了：{}",
+                    view.reader.reader_metrics.len()
+                ));
             }
             assert!(
                 problems.is_empty(),
@@ -306,8 +310,8 @@ fn the_outline_keeps_the_section_tree_depth() {
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
             view.load_current_page(cx);
         })
         .unwrap();
@@ -317,14 +321,15 @@ fn the_outline_keeps_the_section_tree_depth() {
     handle
         .update(&mut cx, |view, _window, _cx| {
             assert!(
-                view.outline.len() >= 3,
+                view.reader.outline.len() >= 3,
                 "样张有 4 条书签，大纲不该是空的：{:?}",
-                view.outline.len()
+                view.reader.outline.len()
             );
             assert!(
-                view.outline.iter().any(|entry| entry.level > 0),
+                view.reader.outline.iter().any(|entry| entry.level > 0),
                 "子章节的 level 必须大于 0（否则大纲不成树）：{:?}",
-                view.outline
+                view.reader
+                    .outline
                     .iter()
                     .map(|e| (e.title.clone(), e.level))
                     .collect::<Vec<_>>()
@@ -452,7 +457,7 @@ fn low_res_shows_before_high_res() {
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
             view.current_material = Some(0);
-            view.reader_zoom = 1.5;
+            view.reader.reader_zoom = 1.5;
             view.load_page_range(0, 0, false, None, cx);
         })
         .unwrap();
@@ -463,7 +468,7 @@ fn low_res_shows_before_high_res() {
     let first = handle
         .update(&mut cx, |view, _window, _cx| {
             let page = view
-                .reader_pages
+                .reader.reader_pages
                 .iter()
                 .find(|p| p.index == 0)
                 .expect("第一页要上屏");
@@ -486,7 +491,7 @@ fn low_res_shows_before_high_res() {
     let after = handle
         .update(&mut cx, |view, _window, _cx| {
             let page = view
-                .reader_pages
+                .reader.reader_pages
                 .iter()
                 .find(|p| p.index == 0)
                 .expect("换档不能把页撤下去");
@@ -597,12 +602,12 @@ fn a_fully_cached_load_clears_the_loading_flag() {
     handle
         .update(&mut cx, |view, _window, cx| {
             assert!(
-                !view.page_loading,
+                !view.reader.page_loading,
                 "预热那一批都没收尾的话，后面测的就不是全命中"
             );
             // 再请求同一个范围：此时两页都在磁盘缓存里，阶段一应当是零缺页。
             view.load_page_range(0, 1, false, None, cx);
-            assert!(view.page_loading, "请求发出后标志应当为真");
+            assert!(view.reader.page_loading, "请求发出后标志应当为真");
         })
         .unwrap();
     for _ in 0..8 {
@@ -611,11 +616,11 @@ fn a_fully_cached_load_clears_the_loading_flag() {
     handle
         .update(&mut cx, |view, _window, _cx| {
             assert!(
-                !view.page_loading,
+                !view.reader.page_loading,
                 "全命中缓存的那一批没有收尾：page_loading 卡在 true，之后再也加载不了新页"
             );
             assert!(
-                view.reader_loading_range.is_none(),
+                view.reader.reader_loading_range.is_none(),
                 "同上：reader_loading_range 也该清掉"
             );
         })
@@ -642,18 +647,19 @@ fn toggling_the_outline_keeps_the_page() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = 1.5;
-            view.reader_metrics = vec![(612.0, 792.0); 4];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id.clone());
-            view.reader_pages = (1..=3).map(fake_page).collect();
-            view.page_index = 2;
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = 1.5;
+            view.reader.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id.clone());
+            view.reader.reader_pages = (1..=3).map(fake_page).collect();
+            view.reader.page_index = 2;
             // 贴顶到第 3 页：每页 792*1.5 + 16 间距，两页的累计高度。
-            let offset = 2.0 * (792.0 * view.reader_zoom + 16.0);
-            view.reader_scroll
+            let offset = 2.0 * (792.0 * view.reader.reader_zoom + 16.0);
+            view.reader
+                .reader_scroll
                 .base_handle()
                 .set_offset(gpui::point(px(0.), px(-offset)));
         })
@@ -666,20 +672,23 @@ fn toggling_the_outline_keeps_the_page() {
     for round in 0..3 {
         handle
             .update(&mut cx, |view, _window, cx| {
-                view.reader_outline = round % 2 == 0;
+                view.reader.reader_outline = round % 2 == 0;
                 cx.notify();
             })
             .unwrap();
         paint(handle, &mut cx);
         handle
             .update(&mut cx, |view, _window, _cx| {
-                let loaded: Vec<u32> = view.reader_pages.iter().map(|p| p.index).collect();
+                let loaded: Vec<u32> = view.reader.reader_pages.iter().map(|p| p.index).collect();
                 assert_eq!(
                     loaded,
                     vec![1, 2, 3],
                     "第 {round} 次开/关大纲把已加载的页换掉了"
                 );
-                assert_eq!(view.page_index, 2, "第 {round} 次开/关大纲把页码改了");
+                assert_eq!(
+                    view.reader.page_index, 2,
+                    "第 {round} 次开/关大纲把页码改了"
+                );
             })
             .unwrap();
     }
@@ -779,7 +788,7 @@ fn reading_position_lands_in_the_library_not_in_ui_prefs() {
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.current_material = Some(0);
-            view.reader_zoom = 1.5;
+            view.reader.reader_zoom = 1.5;
             view.jump_to_page(0, cx);
             let saved = view.material.progress(&id).unwrap();
             assert_eq!(
@@ -852,7 +861,7 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
                 }
             }
             let layout = ueberneon_pdf::layout::page_layout(&chars, 100.0, 300.0);
-            view.reader_pages = vec![crate::reader::RenderedPage {
+            view.reader.reader_pages = vec![crate::reader::RenderedPage {
                 index: 0,
                 image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1 位图"),
                 scale: 1.0,
@@ -860,22 +869,22 @@ fn right_click_selects_the_line_under_the_pointer_and_opens_the_menu() {
                 height: 300.0,
                 layout: std::sync::Arc::new(layout),
             }];
-            view.selection = None;
-            view.selection_text.clear();
+            view.reader.selection = None;
+            view.reader.selection_text.clear();
 
             // 点在第二行的中间字符上：整行选中，不是单个字。
             view.open_selection_menu(0, 15.0, 27.0, gpui::point(px(10.), px(26.)), cx);
-            assert!(view.selection_menu.is_some(), "右键要唤出操作栏");
-            assert_eq!(view.selection_text.trim(), "def", "选中要扩到整行");
+            assert!(view.reader.selection_menu.is_some(), "右键要唤出操作栏");
+            assert_eq!(view.reader.selection_text.trim(), "def", "选中要扩到整行");
 
             // 已经有选区时不再重选：右键是"对这段做什么"，不是"换一段"。
-            view.selection_text = "abc".into();
-            view.selection = None;
+            view.reader.selection_text = "abc".into();
+            view.reader.selection = None;
             view.open_selection_menu(0, 15.0, 27.0, gpui::point(px(10.), px(26.)), cx);
-            assert_eq!(view.selection_text, "abc", "已有选区时不覆盖");
+            assert_eq!(view.reader.selection_text, "abc", "已有选区时不覆盖");
 
             view.close_selection_menu(cx);
-            assert!(view.selection_menu.is_none(), "点空白要收起");
+            assert!(view.reader.selection_menu.is_none(), "点空白要收起");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -900,13 +909,13 @@ fn clicking_blank_page_area_clears_the_selection() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = 1.0;
-            view.reader_metrics = vec![(612.0, 792.0)];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id);
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = 1.0;
+            view.reader.reader_metrics = vec![(612.0, 792.0)];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id);
             // 一行文字：y 10..20、x 10..58。
             let mut chars = Vec::new();
             for (col, ch) in "hello".chars().enumerate() {
@@ -920,7 +929,7 @@ fn clicking_blank_page_area_clears_the_selection() {
                     font_size: 10.0,
                 });
             }
-            view.reader_pages = vec![crate::reader::RenderedPage {
+            view.reader.reader_pages = vec![crate::reader::RenderedPage {
                 index: 0,
                 image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
                 scale: 1.0,
@@ -930,17 +939,17 @@ fn clicking_blank_page_area_clears_the_selection() {
                     &chars, 612.0, 300.0,
                 )),
             }];
-            view.page_index = 1;
+            view.reader.page_index = 1;
 
             // 先点在文字上：有选区。
             view.begin_selection(0, 20.0, 15.0, false, 1, cx);
-            assert!(view.selection.is_some(), "先要有选区");
-            assert_eq!(view.selection_text, "hello");
+            assert!(view.reader.selection.is_some(), "先要有选区");
+            assert_eq!(view.reader.selection_text, "hello");
 
             // 再点文字下方很远的地方（y=250）：命中不到 → 清掉。
             view.begin_selection(0, 20.0, 250.0, false, 1, cx);
-            assert!(view.selection.is_none(), "点空白要清选区");
-            assert!(view.selection_text.is_empty(), "文字也要清");
+            assert!(view.reader.selection.is_none(), "点空白要清选区");
+            assert!(view.reader.selection_text.is_empty(), "文字也要清");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -966,13 +975,13 @@ fn click_count_and_shift_choose_the_selection_grain() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = 1.0;
-            view.reader_metrics = vec![(612.0, 792.0)];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id);
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = 1.0;
+            view.reader.reader_metrics = vec![(612.0, 792.0)];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id);
 
             // "First one. Second two." 一行，行高 10pt。
             let text = "First one. Second two.";
@@ -990,7 +999,7 @@ fn click_count_and_shift_choose_the_selection_grain() {
                 });
                 x += w;
             }
-            view.reader_pages = vec![crate::reader::RenderedPage {
+            view.reader.reader_pages = vec![crate::reader::RenderedPage {
                 index: 0,
                 image: crate::reader::render_image_from_bgra(1, 1, vec![255; 4]).expect("1×1"),
                 scale: 1.0,
@@ -1000,33 +1009,42 @@ fn click_count_and_shift_choose_the_selection_grain() {
                     &chars, 612.0, 300.0,
                 )),
             }];
-            view.page_index = 1;
+            view.reader.page_index = 1;
 
             // 单击：一个词。
             view.begin_selection(0, 12.0, 15.0, false, 1, cx);
-            assert_eq!(view.selection_text, "First", "单击选一个词");
+            assert_eq!(view.reader.selection_text, "First", "单击选一个词");
 
             // 双击：整句（句末点跟着，第二句不进来）。
             view.begin_selection(0, 12.0, 15.0, false, 2, cx);
-            assert_eq!(view.selection_text, "First one.", "双击选一句");
-            assert!(view.sel_anchor.is_some(), "双击后要留锚点给 Shift 扩展");
+            assert_eq!(view.reader.selection_text, "First one.", "双击选一句");
+            assert!(
+                view.reader.sel_anchor.is_some(),
+                "双击后要留锚点给 Shift 扩展"
+            );
 
             // 双击之后拖鼠标不该改选区（浏览器同理）。
             view.extend_selection(0, 60.0, 15.0, cx);
-            assert_eq!(view.selection_text, "First one.", "多击后不被拖动改掉");
+            assert_eq!(
+                view.reader.selection_text, "First one.",
+                "多击后不被拖动改掉"
+            );
 
             // 走一遍真实流程：单击 → 抬起 → Shift+点。
             // `finish_selection`（抬起）以前会把锚点一起清掉，Shift+点没有起点可用。
             view.begin_selection(0, 12.0, 15.0, false, 1, cx);
             view.finish_selection(cx);
-            assert!(view.sel_anchor.is_some(), "抬手之后锚点要留着给 Shift");
+            assert!(
+                view.reader.sel_anchor.is_some(),
+                "抬手之后锚点要留着给 Shift"
+            );
 
             // Shift+点第二句：从锚点扩展到那里。
             view.begin_selection(0, 90.0, 15.0, true, 1, cx);
             assert_eq!(
-                view.selection_text, "First one. Second",
+                view.reader.selection_text, "First one. Second",
                 "Shift+点从锚点扩展，实得 {:?}",
-                view.selection_text
+                view.reader.selection_text
             );
         })
         .unwrap();
@@ -1060,16 +1078,16 @@ fn translation_does_not_push_the_page_down() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = 1.0;
-            view.reader_metrics = vec![(612.0, 792.0)];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id);
-            view.reader_pages = vec![fake_page(0)];
-            view.page_index = 1;
-            view.selection_text = "一段被翻译的正文".into();
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = 1.0;
+            view.reader.reader_metrics = vec![(612.0, 792.0)];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id);
+            view.reader.reader_pages = vec![fake_page(0)];
+            view.reader.page_index = 1;
+            view.reader.selection_text = "一段被翻译的正文".into();
         })
         .unwrap();
     // 第一帧量视口，第二帧才有真实布局。
@@ -1080,7 +1098,7 @@ fn translation_does_not_push_the_page_down() {
 
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.translation = Some(Translation {
+            view.reader.translation = Some(Translation {
                 source: "一段被翻译的正文".into(),
                 target: "English".into(),
                 // 故意长到需要换行：条子长得越多，布局位移越明显。
@@ -1860,9 +1878,9 @@ fn translation_without_a_translation_model_reports_it() {
     handle
         .update(&mut cx, |view, _, cx| {
             view.llm_path = Some(path.clone());
-            view.selection_text = "Hello world".into();
+            view.reader.selection_text = "Hello world".into();
             view.translate_selection(cx);
-            assert!(!view.translating, "没配置就不该发请求");
+            assert!(!view.reader.translating, "没配置就不该发请求");
             assert!(
                 view.status.contains("翻译模型"),
                 "状态栏要说清原因：{}",
@@ -1924,11 +1942,11 @@ fn palette_commands_are_real_actions() {
 
             // 页码/缩放输入不应越界。
             view.set_reader_zoom(0.25, cx);
-            assert!((view.reader_zoom - 1.75).abs() < 0.001);
+            assert!((view.reader.reader_zoom - 1.75).abs() < 0.001);
             for _ in 0..8 {
                 view.set_reader_zoom(0.25, cx);
             }
-            assert!((view.reader_zoom - 2.5).abs() < 0.001);
+            assert!((view.reader.reader_zoom - 2.5).abs() < 0.001);
         })
         .unwrap();
 
@@ -1954,11 +1972,11 @@ fn jumping_to_a_page_shows_that_page() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.reader_zoom = 1.5;
-            view.reader_metrics = vec![(612.0, 792.0); 4];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id);
-            view.reader_pages = (0..4).map(fake_page).collect();
+            view.reader.reader_zoom = 1.5;
+            view.reader.reader_metrics = vec![(612.0, 792.0); 4];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id);
+            view.reader.reader_pages = (0..4).map(fake_page).collect();
             // 目标 0 起 2 = 第 3 页（样张 4 页，够跳）。
             view.jump_to_page(2, cx);
         })
@@ -1970,7 +1988,7 @@ fn jumping_to_a_page_shows_that_page() {
     handle
         .update(&mut cx, |view, _window, _cx| {
             assert_eq!(
-                view.page_index, 2,
+                view.reader.page_index, 2,
                 "跳到第 3 页就该显示第 3 页（0 起 2），不能退回上一页"
             );
         })
@@ -1996,10 +2014,10 @@ fn the_library_refreshes_progress_from_the_database() {
             let id = view.materials[0].material.id.clone();
             // 库里写成第 3 页，内存快照故意留成 0（模拟另一个窗口写的库）。
             view.material.set_progress(&id, 2, 1.5, 0.0).unwrap();
-            view.reading_positions.insert(id.clone(), 0);
+            view.reader.reading_positions.insert(id.clone(), 0);
             view.reload_materials(cx);
             assert_eq!(
-                view.reading_positions.get(&id).copied(),
+                view.reader.reading_positions.get(&id).copied(),
                 Some(2),
                 "reload 必须从库刷新快照，否则库页会显示旧页"
             );
@@ -2027,7 +2045,7 @@ fn opening_a_material_uses_the_saved_progress_not_the_memory_copy() {
             let id = view.materials[0].material.id.clone();
             // 库里有第 3 页；内存副本里是 0（模拟「另一个窗口写的库」）。
             view.material.set_progress(&id, 2, 1.5, 0.0).unwrap();
-            view.reading_positions.insert(id.clone(), 0);
+            view.reader.reading_positions.insert(id.clone(), 0);
             view.current_material = Some(0);
 
             assert_eq!(view.saved_page(&id), 2, "起始页要以库为准（内存副本是 0）");
@@ -2037,7 +2055,7 @@ fn opening_a_material_uses_the_saved_progress_not_the_memory_copy() {
             reader
                 .update(cx, |reader, _window, _cx| {
                     assert_eq!(
-                        reader.requested_page,
+                        reader.reader.requested_page,
                         Some(2),
                         "打开时应当请求跳到库里的第 3 页，而不是内存副本的 0"
                     );
@@ -3769,7 +3787,7 @@ fn document_tabs_keep_their_own_draft() {
 /// 完成跳转时**不许回读可见页**。
 ///
 /// 这条是源码级守卫，不是行为断言：上面那个「视口应停在目标页」的断言在无头环境里
-/// 对 bug 形状不敏感（把完成分支改回读 `this.page_index`，它依然通过，已实测）。
+/// 对 bug 形状不敏感（把完成分支改回读 `this.reader.page_index`，它依然通过，已实测）。
 /// 所以直接把「异步闭包里回读可见页」当作禁止写法查一遍，它能抓住这次 bug 的原始形状。
 #[test]
 fn jump_scroll_never_rereads_the_visible_page() {
@@ -4035,7 +4053,7 @@ fn material_tab_keeps_its_page_across_documents() {
             view.activate_tab(mat_tab, window, cx);
             // 恢复走 jump_to_page：加载范围必须覆盖目标页。
             assert_eq!(
-                view.reader_loading_range,
+                view.reader.reader_loading_range,
                 Some((target.saturating_sub(1), target))
             );
             // 视口停在目标页。单页 fixture 下这条较弱，真正的守卫是
@@ -4092,7 +4110,7 @@ fn importing_is_guarded_and_completes_into_the_material_list() {
                 CenterPane::Material,
                 "a fresh import should open the reader"
             );
-            assert!(view.page_index == 0);
+            assert!(view.reader.page_index == 0);
             assert!(
                 view.materials[0].pages > 0,
                 "parsed pages should be reported to the UI"
@@ -4219,10 +4237,11 @@ fn jumping_to_a_hit_switches_to_the_materials_book() {
                     // 加载是异步的：这里查的是"请求了什么"，不是"渲染完了什么"。
                     // 完成后 `reader_loading_range` 会被清空，所以必须在同一帧里断言。
                     assert!(
-                        rv.reader_loading_range
+                        rv.reader
+                            .reader_loading_range
                             .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
                         "跳转必须请求包含第 7 页（索引 6）的区间，实际 {:?}",
-                        rv.reader_loading_range
+                        rv.reader.reader_loading_range
                     );
                 })
                 .unwrap();
@@ -4471,7 +4490,7 @@ fn a_search_hit_highlights_the_lines_it_came_from() {
 
             view.jump_to_hit(0, cx);
             let highlight = view
-                .hit_highlight
+                .reader.hit_highlight
                 .as_ref()
                 .expect("a hit on a material with line geometry is highlighted");
             assert_eq!(highlight.page, 1);
@@ -4568,7 +4587,7 @@ fn a_hit_without_line_geometry_says_so_instead_of_pretending() {
 
             view.jump_to_hit(0, cx);
             assert!(
-                view.hit_highlight.is_none(),
+                view.reader.hit_highlight.is_none(),
                 "no geometry, no bands — do not invent them"
             );
             assert!(
@@ -4602,11 +4621,15 @@ fn formulas_become_images_and_failures_keep_their_source() {
             view.math = Arc::new(std::sync::Mutex::new(
                 Box::new(ueberneon_math::NoopMath) as Box<dyn MathRenderer>
             ));
-            view.page_render = None;
+            view.reader.page_render = None;
             view.set_page_mode(PageMode::Read, cx);
             view.ensure_page_render(cx);
 
-            let render = view.page_render.as_ref().expect("preview is prepared");
+            let render = view
+                .reader
+                .page_render
+                .as_ref()
+                .expect("preview is prepared");
             assert_eq!(render.formulas, 3, "the scan must find all three");
             assert_eq!(render.rendered, 0);
             assert!(render.images.is_empty());
@@ -4636,10 +4659,14 @@ fn formulas_become_images_and_failures_keep_their_source() {
             view.math = Arc::new(std::sync::Mutex::new(
                 Box::new(renderer) as Box<dyn MathRenderer>
             ));
-            view.page_render = None;
+            view.reader.page_render = None;
             view.ensure_page_render(cx);
 
-            let render = view.page_render.as_ref().expect("preview is prepared");
+            let render = view
+                .reader
+                .page_render
+                .as_ref()
+                .expect("preview is prepared");
             assert_eq!(render.formulas, 3);
             assert_eq!(
                 render.rendered, 2,
@@ -4892,8 +4919,8 @@ fn progress_falls_back_to_the_visible_page_before_pages_are_measured() {
             view.current_material = Some(0);
             // 无头环境里滚不出真实偏移：把可见页设成第 3 页（0-based 2），
             // 让 record_progress 走"没有布局就用可见页"这条回退。
-            view.page_index = 2;
-            view.reader_metrics.clear();
+            view.reader.page_index = 2;
+            view.reader.reader_metrics.clear();
             view.record_progress(cx);
             let saved = view.material.progress(&id).unwrap();
             assert_eq!(saved.map(|p| p.page_index), Some(2), "滚动到的页码要落库");
@@ -4935,9 +4962,9 @@ fn a_web_snapshot_can_be_imported_from_the_ui_and_reads_as_text() {
             view.current_material = Some(ix);
             let _ = view.material_view(cx);
             assert!(
-                view.pdf_error.is_none(),
+                view.reader.pdf_error.is_none(),
                 "不该被当成 PDF 渲染：{:?}",
-                view.pdf_error
+                view.reader.pdf_error
             );
         })
         .unwrap();
@@ -5003,39 +5030,42 @@ fn a_drag_into_the_footer_keeps_the_selection_where_it_was() {
     let (mut cx, handle, dir) = ui("drag-layer-freeze");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![layered_reader_page(
+            view.reader.reader_pages = vec![layered_reader_page(
                 0,
                 &["alpha one", "beta two", "gamma three"],
                 "page 9",
             )];
-            view.page_index = 1;
-            view.sel_layer = None;
-            view.sel_anchor = None;
+            view.reader.page_index = 1;
+            view.reader.sel_layer = None;
+            view.reader.sel_anchor = None;
 
             // 第 1 行（y=40..50）
             view.begin_selection(0, 42.0, 45.0, false, 1, cx);
-            assert_eq!(view.selection_text, "alpha");
+            assert_eq!(view.reader.selection_text, "alpha");
             assert_eq!(
-                view.sel_layer,
+                view.reader.sel_layer,
                 Some(ueberneon_pdf::layout::Layer::Body),
                 "锚点在正文层"
             );
 
             // 拖到页脚（小字层，y=300..308）：这一次移动被丢弃。
             view.extend_selection(0, 42.0, 304.0, cx);
-            assert_eq!(view.selection_text, "alpha", "跨层要冻结，不是改成页脚");
+            assert_eq!(
+                view.reader.selection_text, "alpha",
+                "跨层要冻结，不是改成页脚"
+            );
 
             // 拖到第 3 行：层又匹配，选区接着长。
             view.extend_selection(0, 42.0, 69.0, cx);
             assert!(
-                view.selection_text.contains("gamma"),
+                view.reader.selection_text.contains("gamma"),
                 "回到正文层要能继续扩展，实得 {:?}",
-                view.selection_text
+                view.reader.selection_text
             );
             assert!(
-                !view.selection_text.contains("page 9"),
+                !view.reader.selection_text.contains("page 9"),
                 "页脚始终不该进来，实得 {:?}",
-                view.selection_text
+                view.reader.selection_text
             );
         })
         .unwrap();
@@ -5048,29 +5078,33 @@ fn a_shift_click_in_another_layer_keeps_the_selection() {
     let (mut cx, handle, dir) = ui("shift-layer-freeze");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![layered_reader_page(0, &["alpha one", "beta two"], "page 9")];
-            view.page_index = 1;
-            view.sel_layer = None;
-            view.sel_anchor = None;
+            view.reader.reader_pages =
+                vec![layered_reader_page(0, &["alpha one", "beta two"], "page 9")];
+            view.reader.page_index = 1;
+            view.reader.sel_layer = None;
+            view.reader.sel_anchor = None;
 
             view.begin_selection(0, 42.0, 45.0, false, 1, cx);
             view.finish_selection(cx);
-            assert_eq!(view.selection_text, "alpha");
+            assert_eq!(view.reader.selection_text, "alpha");
 
             view.begin_selection(0, 42.0, 304.0, true, 1, cx);
             assert_eq!(
-                view.selection_text, "alpha",
+                view.reader.selection_text, "alpha",
                 "Shift+点落到小字层时不该改选区，实得 {:?}",
-                view.selection_text
+                view.reader.selection_text
             );
 
             // 点了页脚本身（不带 Shift）：锚点换到小字层，选区就是页脚。
             view.begin_selection(0, 42.0, 304.0, false, 1, cx);
-            assert_eq!(view.selection_text, "page", "页脚自己可以选（单击一个词）");
-            view.begin_selection(0, 42.0, 304.0, false, 2, cx);
-            assert_eq!(view.selection_text, "page 9", "双击就是这一整句");
             assert_eq!(
-                view.sel_layer,
+                view.reader.selection_text, "page",
+                "页脚自己可以选（单击一个词）"
+            );
+            view.begin_selection(0, 42.0, 304.0, false, 2, cx);
+            assert_eq!(view.reader.selection_text, "page 9", "双击就是这一整句");
+            assert_eq!(
+                view.reader.sel_layer,
                 Some(ueberneon_pdf::layout::Layer::Small),
                 "锚点换到小字层"
             );
@@ -5100,14 +5134,14 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
             let id = view.materials[0].material.id.clone();
             view.chrome = ViewChrome::Reader;
             view.current_material = Some(0);
-            view.page_task = None;
-            view.page_loading = false;
-            view.reader_loading_range = None;
-            view.reader_zoom = 1.0;
-            view.reader_metrics = vec![(200.0, 400.0), (200.0, 400.0)];
-            view.reader_metrics_material = Some(id.clone());
-            view.reader_pages_material = Some(id);
-            view.reader_pages = vec![
+            view.reader.page_task = None;
+            view.reader.page_loading = false;
+            view.reader.reader_loading_range = None;
+            view.reader.reader_zoom = 1.0;
+            view.reader.reader_metrics = vec![(200.0, 400.0), (200.0, 400.0)];
+            view.reader.reader_metrics_material = Some(id.clone());
+            view.reader.reader_pages_material = Some(id);
+            view.reader.reader_pages = vec![
                 layered_reader_page(0, &["alpha one", "beta two"], "page 9"),
                 // 第 2 页带一行**书眉**（页眉页脚层）：它在阅读顺序上正好夹在
                 // “本页正文末 → 下一页正文首”之间，是被跨页拖选吞掉的头号嫌疑。
@@ -5118,11 +5152,11 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
                     Some("running head"),
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
-            view.selection = None;
-            view.selection_text.clear();
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
+            view.reader.selection = None;
+            view.reader.selection_text.clear();
         })
         .unwrap();
     // 第一帧量视口，第二帧才有页面界框。
@@ -5152,7 +5186,7 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
 
     handle
         .update(&mut cx, |view, _window, cx| {
-            let text = &view.selection_text;
+            let text = &view.reader.selection_text;
             assert!(text.contains("alpha"), "第 1 页正文该进来：{text:?}");
             assert!(
                 text.contains("beta"),
@@ -5161,7 +5195,7 @@ fn dragging_from_one_page_into_the_next_selects_across_pages() {
             assert!(text.contains("gamma"), "第 2 页正文该进来：{text:?}");
             assert!(!text.contains("page 9"), "页脚不进选区：{text:?}");
             assert!(!text.contains("running head"), "书眉也不进选区：{text:?}");
-            assert!(!view.sel_dragging, "抬手之后不该还在拖动状态");
+            assert!(!view.reader.sel_dragging, "抬手之后不该还在拖动状态");
             cx.notify();
         })
         .unwrap();
@@ -5177,19 +5211,19 @@ fn a_drag_beyond_one_page_stops_at_the_neighbour() {
     let (mut cx, handle, dir) = ui("drag-one-page-cap");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 layered_reader_page(0, &["alpha one", "beta two"], "page 9"),
                 layered_reader_page(1, &["gamma three", "delta four"], "page 8"),
                 layered_reader_page(2, &["epsilon five", "zeta six"], "page 7"),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 向下拖过两页：停在第 2 页（页 1）的最后一个正文行。
             view.begin_selection(0, 42.0, 45.0, false, 1, cx);
             view.extend_selection(2, 42.0, 45.0, cx);
-            let down = view.selection_text.clone();
+            let down = view.reader.selection_text.clone();
             assert!(down.contains("delta"), "该接到第 2 页最后一行：{down:?}");
             assert!(!down.contains("epsilon"), "不该跨到第 3 页：{down:?}");
             assert!(!down.contains("page 7"), "页脚当然也不进：{down:?}");
@@ -5197,7 +5231,7 @@ fn a_drag_beyond_one_page_stops_at_the_neighbour() {
             // 向上拖过两页：停在第 2 页（页 1）的第一个正文行。
             view.begin_selection(2, 42.0, 45.0, false, 1, cx);
             view.extend_selection(0, 42.0, 45.0, cx);
-            let up = view.selection_text.clone();
+            let up = view.reader.selection_text.clone();
             assert!(up.contains("gamma"), "该从第 2 页第一行起：{up:?}");
             assert!(!up.contains("alpha"), "不该跨到第 1 页：{up:?}");
         })
@@ -5254,17 +5288,17 @@ fn a_double_click_at_the_page_bottom_reaches_the_next_page() {
     let (mut cx, handle, dir) = ui("sentence-cross-page");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(0, &[(true, &["this sentence is cut"])]),
                 prose_page(1, &[(false, &["off here. next one."])]),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 双击第 1 页那行任意一个词：整行只有一个没说完的句子。
             view.begin_selection(0, 45.0, 45.0, false, 2, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert!(
                 text.contains("this sentence is cut"),
                 "前半句要在：{text:?}"
@@ -5272,7 +5306,7 @@ fn a_double_click_at_the_page_bottom_reaches_the_next_page() {
             assert!(text.contains("off here."), "后半句要接上：{text:?}");
             assert!(!text.contains("next one"), "第二句不该进来：{text:?}");
             assert_eq!(
-                view.selection.as_ref().map(|s| s.end.page),
+                view.reader.selection.as_ref().map(|s| s.end.page),
                 Some(1),
                 "选区要跨到第 2 页：{text:?}"
             );
@@ -5294,7 +5328,7 @@ fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
     let (mut cx, handle, dir) = ui("paragraph-cross-page");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5313,14 +5347,14 @@ fn a_triple_click_on_a_continued_paragraph_starts_on_the_previous_page() {
                     ],
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             view.begin_selection(1, 42.0, 45.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.start.page),
+                view.reader.selection.as_ref().map(|s| s.start.page),
                 Some(0),
                 "段首该补到第 1 页：{text:?}"
             );
@@ -5348,7 +5382,7 @@ fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
     let (mut cx, handle, dir) = ui("paragraph-cross-page-forward");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5365,15 +5399,15 @@ fn a_triple_click_at_the_page_bottom_reaches_the_next_page() {
                     ],
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 点第 1 页第 3 行 = 第二段的第一行（y = 40 + 12*2 + 12 = 76..86）。
             view.begin_selection(0, 42.0, 81.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.end.page),
+                view.reader.selection.as_ref().map(|s| s.end.page),
                 Some(1),
                 "段尾该接到第 2 页：{text:?}"
             );
@@ -5440,7 +5474,7 @@ fn a_triple_click_on_a_page_without_paragraph_gaps_reaches_the_previous_page() {
     let (mut cx, handle, dir) = ui("paragraph-no-gap-backwards");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5457,15 +5491,15 @@ fn a_triple_click_on_a_page_without_paragraph_gaps_reaches_the_previous_page() {
                     )],
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 点第 2 页第 2 行（y = 40 + 12 + 5 = 57）。
             view.begin_selection(1, 42.0, 57.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.start.page),
+                view.reader.selection.as_ref().map(|s| s.start.page),
                 Some(0),
                 "没有段距证据也要往前补段首：{text:?}"
             );
@@ -5485,7 +5519,7 @@ fn a_triple_click_at_the_page_bottom_reaches_a_page_without_paragraph_gaps() {
     let (mut cx, handle, dir) = ui("paragraph-no-gap-forwards");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5495,15 +5529,15 @@ fn a_triple_click_at_the_page_bottom_reaches_a_page_without_paragraph_gaps() {
                 ),
                 prose_page(1, &[(false, &["carried three.", "carried four and more"])]),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 点第 2 段第一行（y = 40 + 12*2 + 12 = 76..86 → 81）。
             view.begin_selection(0, 42.0, 81.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.end.page),
+                view.reader.selection.as_ref().map(|s| s.end.page),
                 Some(1),
                 "续页没有段距证据也要接上：{text:?}"
             );
@@ -5523,7 +5557,7 @@ fn a_section_heading_is_not_glued_to_the_previous_page() {
     let (mut cx, handle, dir) = ui("paragraph-heading-guard");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 // 上一页那段写到页底、断在句子中间（没有句读）→ 单看它像是要接。
                 prose_page(
                     0,
@@ -5538,15 +5572,15 @@ fn a_section_heading_is_not_glued_to_the_previous_page() {
                     &["body line here.", "another body line."],
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 点标题（y = 40..58 → 48）。
             view.begin_selection(1, 45.0, 48.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.start.page),
+                view.reader.selection.as_ref().map(|s| s.start.page),
                 Some(1),
                 "标题不该接到上一页：{text:?}"
             );
@@ -5570,7 +5604,7 @@ fn a_paragraph_that_ends_at_the_page_bottom_does_not_leak() {
     let (mut cx, handle, dir) = ui("paragraph-end-guard");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5586,15 +5620,15 @@ fn a_paragraph_that_ends_at_the_page_bottom_does_not_leak() {
                     &[(false, &["a brand new paragraph.", "with a second line."])],
                 ),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             // 点页底那段的开头（y = 40 + 12*2 + 12 = 76..86 → 81）。
             view.begin_selection(0, 42.0, 81.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.end.page),
+                view.reader.selection.as_ref().map(|s| s.end.page),
                 Some(0),
                 "段末有句末标点就不该接到下一页：{text:?}"
             );
@@ -5617,7 +5651,7 @@ fn a_colon_at_the_page_bottom_still_continues() {
     let (mut cx, handle, dir) = ui("paragraph-colon-continues");
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.reader_pages = vec![
+            view.reader.reader_pages = vec![
                 prose_page(
                     0,
                     &[
@@ -5628,14 +5662,14 @@ fn a_colon_at_the_page_bottom_still_continues() {
                 ),
                 prose_page(1, &[(false, &["first step here.", "second step here."])]),
             ];
-            view.page_index = 1;
-            view.sel_anchor = None;
-            view.sel_layer = None;
+            view.reader.page_index = 1;
+            view.reader.sel_anchor = None;
+            view.reader.sel_layer = None;
 
             view.begin_selection(0, 42.0, 81.0, false, 3, cx);
-            let text = view.selection_text.clone();
+            let text = view.reader.selection_text.clone();
             assert_eq!(
-                view.selection.as_ref().map(|s| s.end.page),
+                view.reader.selection.as_ref().map(|s| s.end.page),
                 Some(1),
                 "冒号断行要接着下一页：{text:?}"
             );

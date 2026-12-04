@@ -15,7 +15,7 @@ impl WorkspaceView {
         let query = self.material_search.read(cx).value().to_string();
         self.active_hit = None;
         // A new query makes the old bands meaningless.
-        self.hit_highlight = None;
+        self.reader.hit_highlight = None;
         if query.trim().is_empty() {
             self.hits.clear();
             cx.notify();
@@ -113,7 +113,7 @@ impl WorkspaceView {
                 Some("该材料没有行级位置信息（重新扫描后可高亮命中）"),
             ),
         };
-        self.hit_highlight = highlight;
+        self.reader.hit_highlight = highlight;
         self.open_evidence(&material_id, page, cx);
         self.status = match note {
             Some(note) => format!("跳转到第 {page} 页 · {chapter} · {note}"),
@@ -210,13 +210,13 @@ impl WorkspaceView {
         };
         let material_id = row.material.id.clone();
         let title = row.material.title.clone();
-        if self.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
-            self.snapshot_blocks = self.material.blocks(&material_id).unwrap_or_default();
-            self.snapshot_blocks_material = Some(material_id.clone());
+        if self.reader.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
+            self.reader.snapshot_blocks = self.material.blocks(&material_id).unwrap_or_default();
+            self.reader.snapshot_blocks_material = Some(material_id.clone());
         }
 
         let mut list = v_flex().w_full().px_4().py_3().gap_1();
-        if self.snapshot_blocks.is_empty() {
+        if self.reader.snapshot_blocks.is_empty() {
             list = list.child(
                 div()
                     .text_xs()
@@ -224,14 +224,14 @@ impl WorkspaceView {
                     .child("这份快照没有解析到正文：页面可能需要登录，或由脚本渲染。"),
             );
         }
-        for block in &self.snapshot_blocks {
+        for block in &self.reader.snapshot_blocks {
             let text = block.content.clone().unwrap_or_default();
             if text.is_empty() {
                 continue;
             }
             let is_heading = block.block_type == "heading";
             let block_id = block.id.clone();
-            let focused = self.snapshot_focus.as_deref() == Some(block.id.as_str());
+            let focused = self.reader.snapshot_focus.as_deref() == Some(block.id.as_str());
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("snapshot-block-{block_id}")))
@@ -243,7 +243,7 @@ impl WorkspaceView {
                     .items_start()
                     .when(focused, |this| this.bg(theme.selection_fill()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.snapshot_focus = Some(block_id.clone());
+                        this.reader.snapshot_focus = Some(block_id.clone());
                         cx.notify();
                     }))
                     .child(

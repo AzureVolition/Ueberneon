@@ -94,15 +94,16 @@ fn library_header(
                 .xsmall()
                 .outline()
                 .label("知识上下文")
-                .when(view.material_panel == MaterialPanel::Context, |b| {
+                .when(view.reader.material_panel == MaterialPanel::Context, |b| {
                     b.primary()
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.material_panel = if this.material_panel == MaterialPanel::Context {
-                        MaterialPanel::None
-                    } else {
-                        MaterialPanel::Context
-                    };
+                    this.reader.material_panel =
+                        if this.reader.material_panel == MaterialPanel::Context {
+                            MaterialPanel::None
+                        } else {
+                            MaterialPanel::Context
+                        };
                     cx.notify();
                 })),
         )
@@ -128,13 +129,13 @@ pub(in crate::app) fn render_reader(
         == Some(Some(ueberneon_material::ViewerKind::Text));
     let blocks = current.map(|m| m.blocks).unwrap_or(0);
 
-    let outline = if view.reader_outline {
+    let outline = if view.reader.reader_outline {
         Some(outline_panel(view, cx))
     } else {
         None
     };
     // 阅读窗口只看「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
-    let side = match reader_side(view.material_panel) {
+    let side = match reader_side(view.reader.material_panel) {
         Some(MaterialPanel::Detail) => Some(detail_panel(view, cx)),
         _ => None,
     };
@@ -206,13 +207,13 @@ fn toolbar(
             .debug_selector(|| "reader-toolbar-outline".to_string())
             .xsmall()
             .outline()
-            .label(if view.reader_outline {
+            .label(if view.reader.reader_outline {
                 "隐藏大纲"
             } else {
                 "大纲"
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.reader_outline = !this.reader_outline;
+                this.reader.reader_outline = !this.reader.reader_outline;
                 cx.notify();
             })),
     )
@@ -222,11 +223,12 @@ fn toolbar(
             .xsmall()
             .outline()
             .label("详情")
-            .when(view.material_panel == MaterialPanel::Detail, |b| {
+            .when(view.reader.material_panel == MaterialPanel::Detail, |b| {
                 b.primary()
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.material_panel = if this.material_panel == MaterialPanel::Detail {
+                this.reader.material_panel = if this.reader.material_panel == MaterialPanel::Detail
+                {
                     MaterialPanel::None
                 } else {
                     MaterialPanel::Detail
@@ -258,9 +260,9 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         if N.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
-            let bounds = view.outline_scroll.bounds();
-            let max = view.outline_scroll.max_offset();
-            let off = view.outline_scroll.offset();
+            let bounds = view.reader.outline_scroll.bounds();
+            let max = view.reader.outline_scroll.max_offset();
+            let off = view.reader.outline_scroll.offset();
             eprintln!(
                 "[outline] bounds={}x{} offset={:?} max_offset={:?}",
                 bounds.size.width.as_f32(),
@@ -270,7 +272,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
             );
         }
     }
-    let current_page = view.page_index + 1;
+    let current_page = view.reader.page_index + 1;
     // 行数据一帧只算一次；虚拟列表只建视口里的那几行。
     let rows: std::rc::Rc<Vec<OutlineRow>> = std::rc::Rc::new(outline_rows(view));
     let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
@@ -382,6 +384,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                                         // 记成「用户显式选择」：true = 折叠，false = 展开。
                                                                         // 默认值不写进来，否则改一次默认规则就得手动清 ui.json。
                                                                         let overrides = this
+                                                                            .reader
                                                                             .outline_overrides
                                                                             .entry(id)
                                                                             .or_default();
@@ -431,7 +434,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                     .collect::<Vec<_>>()
                             },
                         )
-                        .track_scroll(&view.outline_scroll)
+                        .track_scroll(&view.reader.outline_scroll)
                         .w_full()
                         .h_full(),
                     )
@@ -503,8 +506,8 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 ))
                 .child(status_line(
                     "章节结构",
-                    !view.outline.is_empty(),
-                    if view.outline.is_empty() {
+                    !view.reader.outline.is_empty(),
+                    if view.reader.outline.is_empty() {
                         "无目录"
                     } else {
                         "已解析"
@@ -603,17 +606,17 @@ fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
     let overrides = view
         .current_material
         .and_then(|ix| view.materials.get(ix))
-        .and_then(|m| view.outline_overrides.get(&m.material.id))
+        .and_then(|m| view.reader.outline_overrides.get(&m.material.id))
         .cloned()
         .unwrap_or_default();
     let collapsed = crate::app::collapsed_titles(
-        &view.outline,
-        Some(view.page_index.saturating_add(1)),
+        &view.reader.outline,
+        Some(view.reader.page_index.saturating_add(1)),
         &overrides,
     );
     let mut rows = Vec::new();
     let mut skip_level: Option<u32> = None;
-    for (ix, entry) in view.outline.iter().enumerate() {
+    for (ix, entry) in view.reader.outline.iter().enumerate() {
         if let Some(level) = skip_level {
             if entry.level > level {
                 continue;
@@ -621,6 +624,7 @@ fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
             skip_level = None;
         }
         let has_children = view
+            .reader
             .outline
             .get(ix + 1)
             .is_some_and(|next| next.level > entry.level);

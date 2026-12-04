@@ -137,7 +137,7 @@ impl WorkspaceView {
             |t| matches!(&t.kind, super::TabKind::Material { material_id: Some(m) } if *m == id),
         ) {
             self.active_tab = pos;
-            self.tabs[pos].page_index = self.page_index;
+            self.tabs[pos].page_index = self.reader.page_index;
         } else {
             let mut tab = super::DocTab::new(
                 super::TabKind::Material {
@@ -145,7 +145,7 @@ impl WorkspaceView {
                 },
                 title,
             );
-            tab.page_index = self.page_index;
+            tab.page_index = self.reader.page_index;
             self.tabs.push(tab);
             self.active_tab = self.tabs.len() - 1;
         }
@@ -558,7 +558,7 @@ impl WorkspaceView {
             .ok()
             .flatten()
             .map(|progress| progress.page_index)
-            .or_else(|| self.reading_positions.get(material_id).copied())
+            .or_else(|| self.reader.reading_positions.get(material_id).copied())
             .unwrap_or(0)
     }
 
@@ -776,7 +776,7 @@ impl WorkspaceView {
 
     /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
     pub(crate) fn sync_active_tab(&mut self, cx: &Context<Self>) {
-        let page_index = self.page_index;
+        let page_index = self.reader.page_index;
         let dirty = self.dirty;
         let draft = dirty.then(|| self.editor.read(cx).value().to_string());
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
@@ -787,8 +787,8 @@ impl WorkspaceView {
         } = &tab.kind
         {
             // 与标签页码同一条规则：跳转在飞时不把旧页写进阅读位置。
-            if self.requested_page.is_none() {
-                self.reading_positions.insert(id.clone(), page_index);
+            if self.reader.requested_page.is_none() {
+                self.reader.reading_positions.insert(id.clone(), page_index);
             }
         }
         match &tab.kind {
@@ -806,7 +806,7 @@ impl WorkspaceView {
                 // 落下去就成了「跳转成功但标签记住的是旧页」。用 requested_page 而不是
                 // page_loading 更精确——普通滚动触发的补齐加载同样会置 page_loading，
                 // 那种情况本来就该照常落盘。
-                if self.requested_page.is_none() {
+                if self.reader.requested_page.is_none() {
                     tab.page_index = page_index;
                 }
             }
@@ -845,7 +845,7 @@ impl WorkspaceView {
                             if let Some(text) = draft {
                                 self.editor
                                     .update(cx, |state, cx| state.set_value(&text, window, cx));
-                                self.page_render = None;
+                                self.reader.page_render = None;
                                 self.dirty = true;
                             }
                         }
@@ -869,13 +869,13 @@ impl WorkspaceView {
                             self.jump_to_page(page_index.min(pages.saturating_sub(1)), cx);
                         } else {
                             self.current_material = None;
-                            self.reader_pages.clear();
+                            self.reader.reader_pages.clear();
                             self.status = "这个标签指向的材料已不存在".into();
                         }
                     }
                     None => {
                         self.current_material = None;
-                        self.reader_pages.clear();
+                        self.reader.reader_pages.clear();
                     }
                 }
             }

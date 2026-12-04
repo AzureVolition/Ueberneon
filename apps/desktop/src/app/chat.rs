@@ -888,7 +888,7 @@ impl WorkspaceView {
                                                         if let (Some(mid), Some(page)) =
                                                             (&material_id, page)
                                                         {
-                                                            this.hit_highlight =
+                                                            this.reader.hit_highlight =
                                                                 citation_rects.as_ref().map(
                                                                     |rects| HitHighlight {
                                                                         material_id: mid.clone(),

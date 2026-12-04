@@ -53,7 +53,7 @@ impl WorkspaceView {
             }
         }
 
-        if let Some(err) = &self.pdf_error {
+        if let Some(err) = &self.reader.pdf_error {
             return v_flex()
                 .flex_1()
                 .items_center()
@@ -83,15 +83,15 @@ impl WorkspaceView {
                 .into_any_element();
         }
 
-        let zoom = self.reader_zoom;
-        let total = self.reader_metrics.len();
+        let zoom = self.reader.reader_zoom;
+        let total = self.reader.reader_metrics.len();
         if total == 0 {
             return v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
                 .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    if self.page_loading {
+                    if self.reader.page_loading {
                         "正在读取页面尺寸…"
                     } else {
                         "这份材料还没有可显示的页面。"
@@ -102,13 +102,13 @@ impl WorkspaceView {
 
         // 阅读区宽度要等第一帧布局完成才知道；先用一个合理回退值，
         // 量到真实宽度后重绘一次。VirtualList 的 item 宽度必须提前给定。
-        let measured = self.reader_scroll.bounds().size.width;
+        let measured = self.reader.reader_scroll.bounds().size.width;
         // 量到真实宽度就把「还没量到」的标志清掉：窗口改小再改大、或面板折叠再展开时，
         // 中间会有帧量到 0，标志位一旦永久置真就再也不会补一次重绘了。
         if measured > px(10.) {
-            self.reader_width_pending = false;
-        } else if !self.reader_width_pending {
-            self.reader_width_pending = true;
+            self.reader.reader_width_pending = false;
+        } else if !self.reader.reader_width_pending {
+            self.reader.reader_width_pending = true;
             cx.spawn(async move |this, cx| {
                 cx.background_spawn(async {}).await;
                 let _ = this.update(cx, |_this, cx| {
@@ -129,11 +129,15 @@ impl WorkspaceView {
         // 拿那个当可视范围就会把页码写成 1、把 reader_pages 换成第 1–2 页，正在看的页成灰块。
         //
         // 视口高度为 0（还没布局）时什么都不判：没有布局就没有可视范围。
-        let viewport_h = self.reader_scroll.bounds().size.height;
+        let viewport_h = self.reader.reader_scroll.bounds().size.height;
         if viewport_h > px(0.) {
-            let offset = (-self.reader_scroll.offset().y).max(px(0.)).as_f32();
-            let (first, last) =
-                visible_pages(&self.reader_metrics, offset, viewport_h.as_f32(), zoom);
+            let offset = (-self.reader.reader_scroll.offset().y).max(px(0.)).as_f32();
+            let (first, last) = visible_pages(
+                &self.reader.reader_metrics,
+                offset,
+                viewport_h.as_f32(),
+                zoom,
+            );
             self.sync_visible_pages(first, last, cx);
         }
 
@@ -143,7 +147,7 @@ impl WorkspaceView {
         // 只在 (页数, 阅读区宽度, 缩放) 变了才重算——这三样决定全部条目。
         let sizes_key = (total, width.as_f32().to_bits(), zoom.to_bits());
         let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> =
-            match &self.reader_item_sizes {
+            match &self.reader.reader_item_sizes {
                 Some((key, sizes)) if *key == sizes_key => sizes.clone(),
                 _ => {
                     let sizes = std::rc::Rc::new(
@@ -151,12 +155,13 @@ impl WorkspaceView {
                             .map(|index| {
                                 gpui_kit::size(
                                     width,
-                                    px(self.reader_metrics[index].1 * zoom + READER_PAGE_GAP),
+                                    px(self.reader.reader_metrics[index].1 * zoom
+                                        + READER_PAGE_GAP),
                                 )
                             })
                             .collect::<Vec<_>>(),
                     );
-                    self.reader_item_sizes = Some((sizes_key, sizes.clone()));
+                    self.reader.reader_item_sizes = Some((sizes_key, sizes.clone()));
                     sizes
                 }
             };
@@ -173,7 +178,7 @@ impl WorkspaceView {
                     .collect::<Vec<_>>()
             },
         )
-        .track_scroll(&self.reader_scroll)
+        .track_scroll(&self.reader.reader_scroll)
         .w_full()
         .h_full();
 
@@ -205,14 +210,15 @@ impl WorkspaceView {
     ///
     /// 没有选区、也没有结果时不渲染任何东西——阅读时正文上不该常年浮动一条横栏。
     pub(in crate::app) fn selection_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.selection_text.chars().count();
+        let count = self.reader.selection_text.chars().count();
         // 扫描页没有文字层：选中和引用都会失效，必须说清楚原因与现状。
         let scanned_page = self
+            .reader
             .reader_pages
             .iter()
-            .find(|p| p.index == self.page_index)
+            .find(|p| p.index == self.reader.page_index)
             .is_some_and(|p| !crate::reader::page_has_text(p));
-        let has_card = self.translation.is_some() || self.formula_latex.is_some();
+        let has_card = self.reader.translation.is_some() || self.reader.formula_latex.is_some();
         if count == 0 && !has_card && !scanned_page {
             return div().into_any_element();
         }
@@ -243,8 +249,8 @@ impl WorkspaceView {
     /// 正文一动也不动（旧世界是 `position: fixed` 的翻译卡片）。
     fn selection_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let latex = self.formula_latex.clone();
-        let translation = self.translation.clone();
+        let latex = self.reader.formula_latex.clone();
+        let translation = self.reader.translation.clone();
         if latex.is_none() && translation.is_none() {
             return div().into_any_element();
         }
@@ -300,7 +306,8 @@ impl WorkspaceView {
                             .label("复制")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    this.translation
+                                    this.reader
+                                        .translation
                                         .as_ref()
                                         .map(|t| t.text.clone())
                                         .unwrap_or_default(),
@@ -315,7 +322,7 @@ impl WorkspaceView {
                             .outline()
                             .label("关闭")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.translation = None;
+                                this.reader.translation = None;
                                 cx.notify();
                             })),
                     ),
@@ -340,12 +347,17 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let zoom = self.reader_zoom;
-        let Some((w_pt, h_pt)) = self.reader_metrics.get(index).copied() else {
+        let zoom = self.reader.reader_zoom;
+        let Some((w_pt, h_pt)) = self.reader.reader_metrics.get(index).copied() else {
             return div().into_any_element();
         };
         let page_h = h_pt * zoom;
-        let child = if let Some(page) = self.reader_pages.iter().find(|p| p.index == index as u32) {
+        let child = if let Some(page) = self
+            .reader
+            .reader_pages
+            .iter()
+            .find(|p| p.index == index as u32)
+        {
             self.page_element(page, cx)
         } else {
             div()
@@ -371,14 +383,16 @@ impl WorkspaceView {
             // （`gpui-pre` `window.rs:1169` `hit_test`），指针在列表内部时容器根本
             // 不算 hovered —— 实测那里收不到任何 move。
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if !this.sel_dragging || event.pressed_button != Some(gpui::MouseButton::Left) {
+                if !this.reader.sel_dragging
+                    || event.pressed_button != Some(gpui::MouseButton::Left)
+                {
                     return;
                 }
                 // 槽比页高（含页间距）：空隙里取最近的那一页，y 夹进页框。
                 let Some((page, x, y)) = page_at(
-                    &this.page_bounds,
-                    &this.reader_metrics,
-                    this.reader_zoom,
+                    &this.reader.page_bounds,
+                    &this.reader.reader_metrics,
+                    this.reader.reader_zoom,
                     event.position,
                 ) else {
                     return;
@@ -397,12 +411,13 @@ impl WorkspaceView {
     /// 选区常驻条（浮层里的那一行）：选了多少、能做什么。
     pub(in crate::app) fn selection_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let count = self.selection_text.chars().count();
+        let count = self.reader.selection_text.chars().count();
         // 扫描页没有文字层：选中和引用都会失效，必须说清楚原因与现状。
         let scanned_page = self
+            .reader
             .reader_pages
             .iter()
-            .find(|p| p.index == self.page_index)
+            .find(|p| p.index == self.reader.page_index)
             .is_some_and(|p| !crate::reader::page_has_text(p));
 
         h_flex()
@@ -424,7 +439,10 @@ impl WorkspaceView {
                     .child(if count == 0 {
                         "拖动可跨页选择文字".to_string()
                     } else {
-                        format!("已选 {count} 字：{}", truncate(&self.selection_text, 60))
+                        format!(
+                            "已选 {count} 字：{}",
+                            truncate(&self.reader.selection_text, 60)
+                        )
                     }),
             )
             .when(scanned_page, |this| {
@@ -442,25 +460,28 @@ impl WorkspaceView {
                             .label("复制")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
                     )
-                    .when(reader::looks_like_formula(&self.selection_text), |this| {
-                        this.child(
-                            Button::new("formula-ocr")
-                                .small()
-                                .label(if self.recognizing {
-                                    "识别中…"
-                                } else {
-                                    "识别公式"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.recognize_formula(cx);
-                                })),
-                        )
-                    })
+                    .when(
+                        reader::looks_like_formula(&self.reader.selection_text),
+                        |this| {
+                            this.child(
+                                Button::new("formula-ocr")
+                                    .small()
+                                    .label(if self.reader.recognizing {
+                                        "识别中…"
+                                    } else {
+                                        "识别公式"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.recognize_formula(cx);
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         Button::new("translate-selection")
                             .small()
                             .outline()
-                            .label(if self.translating {
+                            .label(if self.reader.translating {
                                 "翻译中…"
                             } else {
                                 "翻译"
@@ -498,7 +519,7 @@ impl WorkspaceView {
         let image = page.image_source();
 
         // Selection geometry for this page, computed once per render.
-        let rects: Vec<(f32, f32, f32, f32)> = match &self.selection {
+        let rects: Vec<(f32, f32, f32, f32)> = match &self.reader.selection {
             Some(selection) => reader::selection_rects(page, selection),
             None => Vec::new(),
         };
@@ -506,7 +527,7 @@ impl WorkspaceView {
 
         // Search-hit bands sit *under* the selection: while dragging, the
         // selection must stay the thing you see.
-        let hit_rects: Vec<(f32, f32, f32, f32)> = match &self.hit_highlight {
+        let hit_rects: Vec<(f32, f32, f32, f32)> = match &self.reader.hit_highlight {
             Some(hit) if hit.page == index + 1 => {
                 let current = self
                     .current_material
@@ -535,8 +556,8 @@ impl WorkspaceView {
 
         // Capture the element's layout bounds during prepaint so mouse handlers
         // can turn window coordinates into page-local ones.
-        let bounds_for_layout = self.page_bounds.clone();
-        let bounds_for_paint = self.page_bounds.clone();
+        let bounds_for_layout = self.reader.page_bounds.clone();
+        let bounds_for_paint = self.reader.page_bounds.clone();
         let canvas = canvas(
             move |bounds, _, _| {
                 bounds_for_layout.borrow_mut().insert(index, bounds);
@@ -593,7 +614,7 @@ impl WorkspaceView {
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                     let (x, y) =
-                                        page_local(&this.page_bounds, index, event.position);
+                                        page_local(&this.reader.page_bounds, index, event.position);
                                     // 单击 = 最小单位（拉丁词 / 中文字），双击 = 句，
                                     // 三击 = 整段，Shift+点 = 从锚点扩展。
                                     // 粒度与层都在 `begin_selection` 里定。
@@ -613,7 +634,7 @@ impl WorkspaceView {
                                 gpui::MouseButton::Right,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                     let (x, y) =
-                                        page_local(&this.page_bounds, index, event.position);
+                                        page_local(&this.reader.page_bounds, index, event.position);
                                     this.open_selection_menu(index, x, y, event.position, cx);
                                 }),
                             )

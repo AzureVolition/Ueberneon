@@ -12,12 +12,12 @@ fn page_delta(from: u32, to: u32) -> i64 {
 
 impl WorkspaceView {
     pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.selection = None;
-        self.sel_anchor = None;
-        self.sel_layer = None;
-        self.sel_dragging = false;
-        self.selection_text.clear();
-        self.formula_latex = None;
+        self.reader.selection = None;
+        self.reader.sel_anchor = None;
+        self.reader.sel_layer = None;
+        self.reader.sel_dragging = false;
+        self.reader.selection_text.clear();
+        self.reader.formula_latex = None;
         cx.notify();
     }
 
@@ -38,7 +38,7 @@ impl WorkspaceView {
         click_count: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+        let Some(rendered) = self.reader.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
@@ -52,12 +52,12 @@ impl WorkspaceView {
         // Shift：从已有锚点延伸到点击处（粒度仍是最小单位）。
         // 与拖动同一道判据：目标行不在锚点那一层就**不动**（冻结），也不换成新选区。
         if shift {
-            match (self.sel_anchor, self.sel_layer) {
+            match (self.reader.sel_anchor, self.reader.sel_layer) {
                 (Some(anchor), Some(active)) if active == layer => {
                     let (unit_start, unit_end) = reader::unit_span(rendered, hit);
                     let candidate = if hit >= anchor { unit_end } else { unit_start };
-                    self.selection = Some(Selection::new(anchor, candidate, layer));
-                    self.sel_dragging = true;
+                    self.reader.selection = Some(Selection::new(anchor, candidate, layer));
+                    self.reader.sel_dragging = true;
                     self.update_selection_text();
                     cx.notify();
                     return;
@@ -74,26 +74,26 @@ impl WorkspaceView {
         // 要扩展就用 Shift。
         if click_count >= 2 {
             let paragraph = if click_count >= 3 {
-                reader::paragraph_span(&self.reader_pages, hit, layer)
+                reader::paragraph_span(&self.reader.reader_pages, hit, layer)
             } else {
                 None
             };
-            let selection =
-                paragraph.unwrap_or_else(|| reader::sentence_span(&self.reader_pages, hit, layer));
-            self.sel_anchor = Some(selection.start);
-            self.sel_layer = Some(layer);
-            self.selection = Some(selection);
-            self.sel_dragging = false;
+            let selection = paragraph
+                .unwrap_or_else(|| reader::sentence_span(&self.reader.reader_pages, hit, layer));
+            self.reader.sel_anchor = Some(selection.start);
+            self.reader.sel_layer = Some(layer);
+            self.reader.selection = Some(selection);
+            self.reader.sel_dragging = false;
             self.update_selection_text();
             cx.notify();
             return;
         }
 
         let (start, end) = reader::unit_span(rendered, hit);
-        self.sel_anchor = Some(start);
-        self.sel_layer = Some(layer);
-        self.selection = Some(Selection { start, end, layer });
-        self.sel_dragging = true;
+        self.reader.sel_anchor = Some(start);
+        self.reader.sel_layer = Some(layer);
+        self.reader.selection = Some(Selection { start, end, layer });
+        self.reader.sel_dragging = true;
         self.update_selection_text();
         cx.notify();
     }
@@ -111,16 +111,16 @@ impl WorkspaceView {
         y: f32,
         cx: &mut Context<Self>,
     ) {
-        if !self.sel_dragging {
+        if !self.reader.sel_dragging {
             return;
         }
-        let Some(anchor) = self.sel_anchor else {
+        let Some(anchor) = self.reader.sel_anchor else {
             return;
         };
-        let Some(layer) = self.sel_layer else {
+        let Some(layer) = self.reader.sel_layer else {
             return;
         };
-        let Some(rendered) = self.reader_pages.iter().find(|p| p.index == page) else {
+        let Some(rendered) = self.reader.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
@@ -135,12 +135,14 @@ impl WorkspaceView {
         // 而不是悄悄选过两页——停在哪儿要让用户看得见。
         let candidate = match page_delta(anchor.page, candidate.page) {
             d if d > 1 => self
+                .reader
                 .reader_pages
                 .iter()
                 .find(|p| p.index == anchor.page + 1)
                 // 向下拖：夹到下一页**末尾**。
                 .and_then(|p| reader::layer_edge(p, layer, reader::LayerEdge::Last)),
             d if d < -1 => self
+                .reader
                 .reader_pages
                 .iter()
                 .find(|p| p.index + 1 == anchor.page)
@@ -151,7 +153,7 @@ impl WorkspaceView {
         let Some(candidate) = candidate else {
             return;
         };
-        self.selection = Some(Selection::new(anchor, candidate, layer));
+        self.reader.selection = Some(Selection::new(anchor, candidate, layer));
         self.update_selection_text();
         cx.notify();
     }
@@ -159,29 +161,31 @@ impl WorkspaceView {
     pub(in crate::app) fn finish_selection(&mut self, cx: &mut Context<Self>) {
         // **锚点要留着**：它是 Shift+点的起点。以前这里连锚点一起清了，
         // 于是"单击一个词 → Shift+点另一个词"没有锚点可用，只能重新选一个词。
-        self.sel_dragging = false;
-        if self.selection_text.is_empty() {
-            self.selection = None;
+        self.reader.sel_dragging = false;
+        if self.reader.selection_text.is_empty() {
+            self.reader.selection = None;
         }
         cx.notify();
     }
 
     pub(in crate::app) fn update_selection_text(&mut self) {
-        self.selection_text = match self.selection {
-            Some(selection) => reader::selected_text(&selection, &self.reader_pages),
+        self.reader.selection_text = match self.reader.selection {
+            Some(selection) => reader::selected_text(&selection, &self.reader.reader_pages),
             None => String::new(),
         };
     }
 
     /// Copy the current selection to the system clipboard.
     pub(in crate::app) fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if self.selection_text.is_empty() {
+        if self.reader.selection_text.is_empty() {
             self.status = "先拖选一段文字".into();
             cx.notify();
             return;
         }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.selection_text.clone()));
-        self.status = format!("已复制 {} 字", self.selection_text.chars().count());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            self.reader.selection_text.clone(),
+        ));
+        self.status = format!("已复制 {} 字", self.reader.selection_text.chars().count());
         cx.notify();
     }
 
@@ -190,10 +194,10 @@ impl WorkspaceView {
     /// Blocking ONNX inference runs on GPUI's background executor; the UI stays
     /// responsive and the result lands in `formula_latex`.
     pub(in crate::app) fn recognize_formula(&mut self, cx: &mut Context<Self>) {
-        if self.recognizing {
+        if self.reader.recognizing {
             return;
         }
-        let Some(selection) = self.selection else {
+        let Some(selection) = self.reader.selection else {
             self.status = "先拖选公式".into();
             cx.notify();
             return;
@@ -201,6 +205,7 @@ impl WorkspaceView {
 
         // OCR the page that holds the selection's start.
         let Some(page) = self
+            .reader
             .reader_pages
             .iter()
             .find(|p| p.index == selection.start.page)
@@ -226,12 +231,12 @@ impl WorkspaceView {
             return;
         }
 
-        self.recognizing = true;
-        self.formula_latex = None;
+        self.reader.recognizing = true;
+        self.reader.formula_latex = None;
         self.status = format!("正在识别公式（{}×{}）…", width, height);
         cx.notify();
 
-        self.ocr_task = Some(cx.spawn(async move |this, cx| {
+        self.reader.ocr_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let backend = ueberneon_ocr::backend_arc()
@@ -248,11 +253,11 @@ impl WorkspaceView {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.recognizing = false;
+                this.reader.recognizing = false;
                 match result {
                     Ok(latex) if !latex.trim().is_empty() => {
                         this.status = "公式已识别，可复制 LaTeX".into();
-                        this.formula_latex = Some(latex);
+                        this.reader.formula_latex = Some(latex);
                     }
                     Ok(_) => this.status = "模型没有返回内容".into(),
                     Err(e) => this.status = format!("{e}"),
@@ -266,7 +271,7 @@ impl WorkspaceView {
     ///
     /// 结果就地显示在选区条下方（不做覆盖层）：用户刚选完就在看结果，少一次关闭动作。
     pub(in crate::app) fn translate_selection(&mut self, cx: &mut Context<Self>) {
-        let source = self.selection_text.trim().to_string();
+        let source = self.reader.selection_text.trim().to_string();
         if source.is_empty() {
             self.status = "先拖选一段文字".into();
             cx.notify();
@@ -301,13 +306,13 @@ impl WorkspaceView {
             "把下面这段内容翻译成{target}。保持公式、术语与编号不变，只输出译文，不要解释。\n\n{source}"
         );
 
-        self.translating = true;
-        self.translation = None;
+        self.reader.translating = true;
+        self.reader.translation = None;
         self.status = format!("正在翻译（{target}）…");
         cx.notify();
 
         let target_label = target.to_string();
-        self.translate_task = Some(cx.spawn(async move |this, cx| {
+        self.reader.translate_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     run_with_llm(config, |provider| async move {
@@ -333,11 +338,11 @@ impl WorkspaceView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.translating = false;
+                this.reader.translating = false;
                 match result {
                     Ok(text) => {
                         this.status = format!("已翻译成{target_label}");
-                        this.translation = Some(Translation {
+                        this.reader.translation = Some(Translation {
                             source,
                             target: target_label,
                             text,
@@ -357,6 +362,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let query: String = self
+            .reader
             .selection_text
             .lines()
             .next()
@@ -404,12 +410,12 @@ impl WorkspaceView {
         at: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.selection_text.trim().is_empty() {
+        if self.reader.selection_text.trim().is_empty() {
             self.select_line_at(page_index, x, y, cx);
         }
-        self.selection_menu = Some(at);
-        self.selection_menu_scroll = 0.0;
-        self.selection_menu_opened_at = Some(std::time::Instant::now());
+        self.reader.selection_menu = Some(at);
+        self.reader.selection_menu_scroll = 0.0;
+        self.reader.selection_menu_opened_at = Some(std::time::Instant::now());
         if menu_trace_enabled() {
             eprintln!(
                 "[menu] open at ({:.0}, {:.0})",
@@ -421,12 +427,12 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
-        if self.selection_menu.take().is_some() {
+        if self.reader.selection_menu.take().is_some() {
             if menu_trace_enabled() {
                 eprintln!("[menu] close: explicit");
             }
-            self.selection_menu_scroll = 0.0;
-            self.selection_menu_opened_at = None;
+            self.reader.selection_menu_scroll = 0.0;
+            self.reader.selection_menu_opened_at = None;
             cx.notify();
         }
     }
@@ -439,7 +445,7 @@ impl WorkspaceView {
             }
             return;
         }
-        if menu_trace_enabled() && self.selection_menu.is_some() {
+        if menu_trace_enabled() && self.reader.selection_menu.is_some() {
             eprintln!("[menu] close: backdrop click");
         }
         self.close_selection_menu(cx);
@@ -458,15 +464,15 @@ impl WorkspaceView {
         event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.selection_menu.is_none() {
+        if self.reader.selection_menu.is_none() {
             return;
         }
-        self.selection_menu_scroll += scroll_amount(event);
-        let close = scroll_worth_closing(self.selection_menu_scroll, self.menu_is_fresh());
+        self.reader.selection_menu_scroll += scroll_amount(event);
+        let close = scroll_worth_closing(self.reader.selection_menu_scroll, self.menu_is_fresh());
         if menu_trace_enabled() {
             eprintln!(
                 "[menu] scroll accumulated={:.1} close={close} phase={:?}",
-                self.selection_menu_scroll, event.touch_phase
+                self.reader.selection_menu_scroll, event.touch_phase
             );
         }
         if close {
@@ -475,7 +481,8 @@ impl WorkspaceView {
     }
 
     fn menu_is_fresh(&self) -> bool {
-        self.selection_menu_opened_at
+        self.reader
+            .selection_menu_opened_at
             .is_some_and(|at| at.elapsed() < Self::MENU_GRACE)
     }
 }
@@ -509,14 +516,19 @@ impl WorkspaceView {
         y: f32,
         _cx: &mut Context<Self>,
     ) {
-        let Some(page) = self.reader_pages.iter().find(|p| p.index == page_index) else {
+        let Some(page) = self
+            .reader
+            .reader_pages
+            .iter()
+            .find(|p| p.index == page_index)
+        else {
             return;
         };
         let Some(hit) = crate::reader::hit_test(page, x, y) else {
             return;
         };
         let words = crate::reader::line_word_count(page, hit);
-        self.selection = Some(Selection {
+        self.reader.selection = Some(Selection {
             start: Pos {
                 word: 0,
                 ch: 0,

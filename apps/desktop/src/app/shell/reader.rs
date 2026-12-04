@@ -61,7 +61,7 @@ pub(crate) fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let menu_at = view.selection_menu;
+    let menu_at = view.reader.selection_menu;
     // 外壳的底色跟主窗口一致（画布），纸张交给内容区自己铺——
     // 否则页签条（外壳）会浮在一块纸色的底上，两个窗口的边框对不上。
     let mut root = v_flex()
@@ -127,7 +127,7 @@ fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
         let progress = if pages == 0 {
             0.0
         } else {
-            ((view.page_index + 1) as f32 / pages as f32).clamp(0.0, 1.0)
+            ((view.reader.page_index + 1) as f32 / pages as f32).clamp(0.0, 1.0)
         };
         bar = bar
             .child(
@@ -139,7 +139,7 @@ fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
             )
             .child(format!(
                 "第 {}/{} 页",
-                (view.page_index + 1).min(pages),
+                (view.reader.page_index + 1).min(pages),
                 pages
             ))
             .child(
@@ -176,7 +176,7 @@ fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEleme
                     .label("−")
                     .on_click(cx.listener(|this, _, _, cx| this.set_reader_zoom(-0.25, cx))),
             )
-            .child(format!("{:.0}%", view.reader_zoom * 100.0))
+            .child(format!("{:.0}%", view.reader.reader_zoom * 100.0))
             .child(
                 Button::new("reader-zoom-in")
                     .xsmall()
@@ -225,7 +225,7 @@ fn selection_menu(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let has_text = !view.selection_text.trim().is_empty();
+    let has_text = !view.reader.selection_text.trim().is_empty();
     let mut panel = v_flex()
         .absolute()
         .left(at.x)
@@ -249,7 +249,7 @@ fn selection_menu(
             .px_2()
             .text_color(theme.muted_foreground)
             .child(if has_text {
-                format!("已选 {} 字", view.selection_text.chars().count())
+                format!("已选 {} 字", view.reader.selection_text.chars().count())
             } else {
                 "这一行没有文字".to_string()
             }),

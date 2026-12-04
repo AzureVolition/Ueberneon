@@ -24,7 +24,7 @@ impl WorkspaceView {
                 },
                 row.material.title.clone(),
             );
-            tab.page_index = self.reading_positions.get(id).copied().unwrap_or(0);
+            tab.page_index = self.reader.reading_positions.get(id).copied().unwrap_or(0);
             if !self.tabs.iter().any(|t| t.kind == tab.kind) {
                 self.tabs.push(tab);
             }

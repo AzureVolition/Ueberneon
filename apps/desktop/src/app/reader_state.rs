@@ -1,0 +1,201 @@
+//! 一份正在读的书：页签、页码、选区、几何与渲染缓存。
+//!
+//! 这一层是**阅读核心**，不认识对话，也不认识材料库（页签自带标题与页数）。
+//! 两个宿主各持一份：独立阅读窗口一份，每个对话各一份
+//! （`docs/changes/2026-12-04-chat-reader-dock.md` §4.1）。
+//!
+//! 这里的字段原样从 `WorkspaceView` 搬过来（S1 是纯搬家，行为不变）；
+//! 谁拥有 `ReaderState`，谁就有一套独立的阅读。
+
+use super::reader;
+use super::*;
+
+pub(crate) struct ReaderState {
+    /// 材料服务（`Clone`：内部是 `Arc<Store>` + 解析器），翻页、读块、读章节都走它。
+    /// 暂时只有构造时赋值：S2 起由 `ReaderState` 自己翻页、读块。
+    #[allow(dead_code)]
+    pub(crate) svc: ueberneon_material::MaterialService,
+    /// 现在看到第几页（0 起）。**只由虚拟列表回调写入**：它表示「实际可见的范围」，
+    /// 不表示「想去哪一页」。跳转不写这个字段，走 `jump_to_page`。
+    pub(crate) page_index: u32,
+    pub(crate) pdf_error: Option<String>,
+    /// True while the page window is being rendered off the UI thread.
+    pub(crate) page_loading: bool,
+    /// Monotonic counter used to discard results of superseded page loads.
+    pub(crate) page_load_gen: u64,
+    pub(crate) page_task: Option<gpui::Task<()>>,
+
+    /// Pages currently loaded in the reader (previous / current / next).
+    pub(crate) reader_pages: Vec<reader::RenderedPage>,
+    /// 这组页面属于哪份材料。翻到另一份材料时不能复用页码相同的旧页。
+    pub(crate) reader_pages_material: Option<String>,
+    /// 网页快照的段落（材料页阅读用）：属于哪份材料、按原文顺序。
+    /// 缓存是因为渲染每帧都会跑到；换材料时才重查一次。
+    pub(crate) snapshot_blocks: Vec<ueberneon_domain::MaterialBlock>,
+    pub(crate) snapshot_blocks_material: Option<String>,
+    /// 快照里被点中的那一段（高亮它，用来在长页面上找位置）。
+    pub(crate) snapshot_focus: Option<String>,
+    /// 当前材料的目录（章节或 PDF 书签）。
+    pub(crate) outline: Vec<OutlineEntry>,
+    /// 每份材料的大纲折叠节点（按标题记），随偏好持久化。
+    /// 用户**亲手点过**的折叠选择：标题 → 是否折叠。默认值不存这里（默认每次现算）。
+    pub(crate) outline_overrides:
+        std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
+    /// 全书页面尺寸（点）。连续滚动用它在未加载页上占位。
+    pub(crate) reader_metrics: Vec<(f32, f32)>,
+    pub(crate) reader_metrics_material: Option<String>,
+    /// 正在加载的范围，避免滚动事件重复提交同一个请求。
+    pub(crate) reader_loading_range: Option<(u32, u32)>,
+    /// 缩放前记录的「顶部页 + 页内比例」，加载完成后据此恢复视口。
+    pub(crate) pending_zoom_anchor: Option<(u32, f32)>,
+    /// 上一次**请求**跳到的页（0 起）。它有两个用途，且只有两个：
+    /// 1. `turn_page` 以它为基准，否则连击时每一击都从旧可见页算起，只前进一页；
+    /// 2. 飞行期抑制把旧页落盘（标签页码 / 阅读位置）。
+    ///
+    /// **完成分支不得读它**——跳转完成时用的是闭包捕获的 `scroll_to`。读了就又回到
+    /// 「页码瞬跳又回退」那个形状。
+    pub(crate) requested_page: Option<u32>,
+    /// 阅读器滚动句柄：加载完成后把当前页对齐到窗口中间，而不是从上一页顶部开始。
+    pub(crate) reader_scroll: gpui_kit::component::VirtualListScrollHandle,
+    /// 大纲那份滚动句柄。自己持有一份，才能读 `bounds` / `max_offset` 判断「到底能不能滚」。
+    pub(crate) outline_scroll: gpui_kit::component::VirtualListScrollHandle,
+    /// 首帧还不知道阅读区宽度；用它避免重复调度测量后的重绘。
+    pub(crate) reader_width_pending: bool,
+    /// 用过的页位图句柄（page → Arc<Image>），按页号保留最近一批。
+    ///
+    /// GPUI 的资产缓存只进不出：`Image::from_bytes` 的内容哈希是 key，解压后的
+    /// `Arc<RenderImage>` 一旦进去就再没人挪走。所以要自己攥着句柄、主动还。
+    pub(crate) reader_page_images:
+        std::collections::HashMap<u32, std::sync::Arc<gpui_kit::RenderImage>>,
+    /// 列表项尺寸（每页一条）。**每帧重建它是白做的**：5405 页那本书是 40KB 分配 +
+    /// 40KB 深比较 × 60fps。只在 (总页数, 阅读区宽度, 缩放) 变化时重算。
+    pub(crate) reader_item_sizes: Option<(
+        (usize, u32, u32),
+        std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    )>,
+    /// 每份材料上次读到的页，跨重启保留。
+    pub(crate) reading_positions: std::collections::HashMap<String, u32>,
+    /// 上次写库的进度，用来避免同值重复写。
+    pub(crate) progress_last: std::collections::HashMap<String, (u32, f32, f32)>,
+    /// 同一份材料的 PDF 只打开一次。
+    pub(crate) pdf_cache: reader::PdfCache,
+    /// 已解码页面位图的小缓存，减少 PNG 反复解码。
+    /// Live selection, spanning any of the loaded pages.
+    pub(crate) selection: Option<Selection>,
+    /// 滚动停止后落进度的防抖任务：每来一次滚动就换掉旧的（旧任务被丢弃即取消）。
+    pub(crate) progress_task: Option<gpui::Task<()>>,
+    /// 停手后补高清的定时器（200ms）。与 `progress_task`（700ms）并列，互不顶掉。
+    pub(crate) reader_highres_task: Option<gpui::Task<()>>,
+    /// 已经低清上屏、还欠一个高清档的页 → 高清档的渲染比例。
+    pub(crate) reader_pending_highres: std::collections::HashMap<u32, f32>,
+    /// 右键唤出的选区操作栏：窗口坐标（`None` = 收着）。
+    pub(crate) selection_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// 唤出菜单以来累计滚了多少像素。累计到 `MENU_SCROLL_CLOSE_PX` 才收菜单——
+    /// 触摸板两指轻点右键会带出几像素的抖动，按"一滚就收"会把菜单刚画出来
+    /// 就自己关掉。累加事件 delta 而不是读 `reader_scroll.offset()`：那个偏移
+    /// 在虚拟列表下是内容坐标，实测能读到 -431151 这种值。
+    pub(crate) selection_menu_scroll: f32,
+    /// 唤出菜单的时刻。刚开出来的 150ms 内不响应"关掉"——有些输入法/触摸板
+    /// 会在右键的同一串事件里补一个左键按下，那个事件会打到挡板上。
+    pub(crate) selection_menu_opened_at: Option<std::time::Instant>,
+    /// Drag anchor, set on mouse-down.
+    pub(crate) sel_anchor: Option<Pos>,
+    /// 锚点所在层：拖动 / Shift 扩展只在同一层里发生（跨层冻结）。
+    pub(crate) sel_layer: Option<ueberneon_pdf::layout::Layer>,
+    /// 鼠标移动要不要扩展选区。多击（选句）之后不放扩展——与浏览器一致，
+    /// 要扩展就 Shift+点。拖动与 Shift 都会把它置真。
+    pub(crate) sel_dragging: bool,
+    /// Layout bounds of each loaded page, captured during prepaint so mouse
+    /// handlers can convert window coordinates into page-local ones.
+    pub(crate) page_bounds:
+        std::rc::Rc<std::cell::RefCell<std::collections::HashMap<u32, gpui::Bounds<gpui::Pixels>>>>,
+    /// Text of the current selection, cached for the toolbar and the Agent.
+    pub(crate) selection_text: String,
+
+    /// LaTeX recognized from the current selection, if the user asked for it.
+    pub(crate) formula_latex: Option<String>,
+    /// True while an OCR request is in flight.
+    pub(crate) recognizing: bool,
+    pub(crate) ocr_task: Option<gpui::Task<()>>,
+    /// The current page prepared for rendering: cached because it costs a
+    /// subprocess round-trip per formula.
+    pub(crate) page_render: Option<PageRender>,
+    /// Line bands of that hit on its page, painted under the selection.
+    pub(crate) hit_highlight: Option<HitHighlight>,
+    /// 阅读器选区翻译：结果（原文 / 译文 / 目标语言）、在途标记与任务句柄。
+    pub(crate) translation: Option<Translation>,
+    pub(crate) translating: bool,
+    pub(crate) translate_task: Option<gpui::Task<()>>,
+    // ── Reader ──
+    /// 左侧章节大纲。
+    pub(crate) reader_outline: bool,
+    /// 右侧材料详情 / 知识上下文。
+    pub(crate) material_panel: MaterialPanel,
+    /// 页面渲染缩放。范围 1.0–2.5。
+    pub(crate) reader_zoom: f32,
+    /// 页码跳转输入。
+    pub(crate) page_jump: Entity<InputState>,
+}
+
+impl ReaderState {
+    /// `page_jump` 的构造要 `Window`，由宿主建好传进来。
+    pub(crate) fn new(
+        svc: ueberneon_material::MaterialService,
+        reading_positions: std::collections::HashMap<String, u32>,
+        page_jump: Entity<InputState>,
+    ) -> Self {
+        Self {
+            svc,
+            reading_positions,
+            page_jump,
+            page_index: 0,
+            pdf_error: None,
+            page_loading: false,
+            page_load_gen: 0,
+            page_task: None,
+            reader_pages: Vec::new(),
+            reader_pages_material: None,
+            snapshot_blocks: Vec::new(),
+            snapshot_blocks_material: None,
+            snapshot_focus: None,
+            outline: Vec::new(),
+            // 大纲折叠**不跨会话保存**：重开就是「当前页那一支展开、其余折叠」。
+            outline_overrides: std::collections::HashMap::new(),
+            reader_metrics: Vec::new(),
+            reader_metrics_material: None,
+            reader_loading_range: None,
+            pending_zoom_anchor: None,
+            requested_page: None,
+            reader_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            outline_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            reader_width_pending: false,
+            reader_page_images: std::collections::HashMap::new(),
+            reader_item_sizes: None,
+            progress_last: std::collections::HashMap::new(),
+            pdf_cache: reader::PdfCache::default(),
+            selection: None,
+            progress_task: None,
+            reader_highres_task: None,
+            reader_pending_highres: std::collections::HashMap::new(),
+            selection_menu: None,
+            selection_menu_scroll: 0.0,
+            selection_menu_opened_at: None,
+            sel_anchor: None,
+            sel_layer: None,
+            sel_dragging: false,
+            page_bounds: Default::default(),
+            selection_text: String::new(),
+            formula_latex: None,
+            recognizing: false,
+            ocr_task: None,
+            page_render: None,
+            hit_highlight: None,
+            translation: None,
+            translating: false,
+            translate_task: None,
+            reader_outline: true,
+            material_panel: MaterialPanel::None,
+            reader_zoom: 1.5,
+        }
+    }
+}

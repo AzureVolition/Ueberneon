@@ -36,7 +36,7 @@ impl WorkspaceView {
         Focus {
             material_id: material.map(|m| m.material.id.clone()),
             material_title: material.map(|m| m.material.title.clone()),
-            page: on_material.then(|| self.page_index + 1),
+            page: on_material.then(|| self.reader.page_index + 1),
             // A real selection, when there is one, beats "the whole page".
             selection: self
                 .chat()

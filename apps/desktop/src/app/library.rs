@@ -33,7 +33,7 @@ impl WorkspaceView {
         // 阅读窗口写进库的进度，主窗口那份永远看不见（「从库页打开退回旧页」就是这么来的）。
         // 现在它只是一份**只读快照**，刷新时机固定在 `reload_materials`。
         if let Ok(progress) = self.material.all_progress() {
-            self.reading_positions = progress
+            self.reader.reading_positions = progress
                 .into_iter()
                 .map(|p| (p.material_id, p.page_index))
                 .collect();
@@ -252,6 +252,7 @@ impl WorkspaceView {
             .map(|(ix, row)| {
                 let cover = self.covers.get(&row.material.id).cloned().flatten();
                 let read_to = self
+                    .reader
                     .reading_positions
                     .get(&row.material.id)
                     .copied()

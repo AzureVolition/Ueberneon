@@ -47,7 +47,7 @@ impl WorkspaceView {
     ///
     /// 两条不可协商的约定：
     /// 1. 目标在这里就算好、夹好，作为局部量传进异步闭包；完成时不允许重读自身状态。
-    /// 2. 不写 `self.page_index`——它是「现在看到第几页」，由虚拟列表回调独占写入。
+    /// 2. 不写 `self.reader.page_index`——它是「现在看到第几页」，由虚拟列表回调独占写入。
     ///    写了就会和列表抢同一个字段，也就是这次 bug 的成因。
     pub(crate) fn jump_to_page(&mut self, page_index: u32, cx: &mut Context<Self>) {
         let Some(ix) = self.current_material else {
@@ -63,8 +63,8 @@ impl WorkspaceView {
         }
         let target = page_index.min(pages_total - 1);
         // 进行中的缩放锚点属于被这次跳转顶掉的那次加载，留着会被下一次完成分支取走。
-        self.pending_zoom_anchor = None;
-        self.requested_page = Some(target);
+        self.reader.pending_zoom_anchor = None;
+        self.reader.requested_page = Some(target);
         let lo = target.saturating_sub(1);
         let hi = (target + 1).min(pages_total - 1);
         self.load_page_range(lo, hi, true, Some(target), cx);
@@ -84,13 +84,13 @@ impl WorkspaceView {
         if pages_total == 0 {
             let material_id = row.material.id.clone();
             self.sections = self.material.sections(&material_id).unwrap_or_default();
-            self.reader_pages.clear();
-            self.reader_metrics.clear();
-            self.pdf_error = Some("这份材料还没有解析出页面".into());
+            self.reader.reader_pages.clear();
+            self.reader.reader_metrics.clear();
+            self.reader.pdf_error = Some("这份材料还没有解析出页面".into());
             cx.notify();
             return;
         }
-        let page = self.page_index.min(pages_total - 1);
+        let page = self.reader.page_index.min(pages_total - 1);
         let lo = page.saturating_sub(1);
         let hi = (page + 1).min(pages_total.saturating_sub(1));
         // 不传跳转目标：重载保持当前位置（例如 OCR 回填后的重渲染）。
@@ -102,7 +102,7 @@ impl WorkspaceView {
     /// 连续滚动时调用方会按可视范围传入更大的区间；页面尺寸只算一次并落盘，
     /// 未加载的页在视图里用同尺寸占位，滚动条长度因此从一开始就是整本书。
     /// `scroll_to`: 加载完成后要停到哪一页（0 起）。跳转把它当**局部量**捕获进异步闭包，
-    /// 完成时绝不回头读 `self.page_index`——那正是「页码瞬跳又回退」的成因。
+    /// 完成时绝不回头读 `self.reader.page_index`——那正是「页码瞬跳又回退」的成因。
     pub(in crate::app) fn load_page_range(
         &mut self,
         lo: u32,
@@ -129,50 +129,52 @@ impl WorkspaceView {
         // The selection refers to page/char indices; if the loaded range moves,
         // the old selection is no longer meaningful. Clear it now rather than
         // when the render lands, so a drag cannot start on stale geometry.
-        self.selection = None;
-        self.sel_anchor = None;
-        self.selection_text.clear();
-        self.formula_latex = None;
+        self.reader.selection = None;
+        self.reader.sel_anchor = None;
+        self.reader.selection_text.clear();
+        self.reader.formula_latex = None;
 
-        if self.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
-            self.reader_metrics.clear();
-            self.reader_item_sizes = None;
+        if self.reader.reader_metrics_material.as_deref() != Some(material_id.as_str()) {
+            self.reader.reader_metrics.clear();
+            self.reader.reader_item_sizes = None;
             // 换材料了：旧材料的页图句柄按页号索引，混在一起会释放错页。
-            self.reader_page_images.clear();
+            self.reader.reader_page_images.clear();
         }
 
-        self.page_load_gen = self.page_load_gen.wrapping_add(1);
-        let generation = self.page_load_gen;
-        self.page_loading = true;
-        self.reader_loading_range = Some((lo, hi));
+        self.reader.page_load_gen = self.reader.page_load_gen.wrapping_add(1);
+        let generation = self.reader.page_load_gen;
+        self.reader.page_loading = true;
+        self.reader.reader_loading_range = Some((lo, hi));
         if notify {
             cx.notify();
         }
 
         let service = self.material.clone();
-        let zoom = self.reader_zoom;
+        let zoom = self.reader.reader_zoom;
         let workspace_root = self.workspace_root.clone();
-        let pdf_cache = self.pdf_cache.clone();
+        let pdf_cache = self.reader.pdf_cache.clone();
         let load_material_id = material_id.clone();
         // 只为当前页跑扫描页 OCR；相邻页等成为当前页再处理，避免一次加载卡很久。
         // 跳转时以目标页为准；纯重载（scroll_to 为 None）才读当前可见页。
-        let focus_page = scroll_to.unwrap_or(self.page_index);
+        let focus_page = scroll_to.unwrap_or(self.reader.page_index);
         // 只复用同一份材料、同一缩放的页面。
-        let existing = if self.reader_pages_material.as_deref() == Some(material_id.as_str()) {
-            self.reader_pages.clone()
+        let existing = if self.reader.reader_pages_material.as_deref() == Some(material_id.as_str())
+        {
+            self.reader.reader_pages.clone()
         } else {
             Vec::new()
         };
         // 页面尺寸只跟材料有关：手里已有同一份材料的就别再读一遍 pages.json
         // （5064 页那份是 77KB / 1.1ms，每次范围变化都重来一次全是白做的）。
-        let known_metrics = if self.reader_metrics_material.as_deref() == Some(material_id.as_str())
-            && !self.reader_metrics.is_empty()
+        let known_metrics = if self.reader.reader_metrics_material.as_deref()
+            == Some(material_id.as_str())
+            && !self.reader.reader_metrics.is_empty()
         {
-            Some(self.reader_metrics.clone())
+            Some(self.reader.reader_metrics.clone())
         } else {
             None
         };
-        self.page_task = Some(cx.spawn(async move |this, cx| {
+        self.reader.page_task = Some(cx.spawn(async move |this, cx| {
             // ── 阶段一（后台）：目录 + 页面尺寸 + **已经能看的页** ──
             //
             // 一页一页交给阶段二渲染：谁先好谁先上屏。以前是「整批组好再一次性
@@ -289,7 +291,7 @@ impl WorkspaceView {
             // ── 先把元数据与「已经能看的页」交上去，并立刻消费跳转意图 ──
             let Ok(source) = this.update(cx, |this, cx| {
                 // A newer range was requested while this one rendered.
-                if this.page_load_gen != generation {
+                if this.reader.page_load_gen != generation {
                     return None;
                 }
                 let staged = staged;
@@ -299,33 +301,39 @@ impl WorkspaceView {
                     .map(|source| source.missing.clone())
                     .unwrap_or_default();
                 this.sections = staged.sections;
-                this.outline = staged.outline;
+                this.reader.outline = staged.outline;
                 // 折叠状态不在这里写：默认由 `outline_rows` 每次现算
                 // （当前页那一支展开），用户点过的另存为覆盖。
-                this.reader_metrics = staged.metrics;
+                this.reader.reader_metrics = staged.metrics;
                 // 页面尺寸换了：条目尺寸缓存必须失效（键里只有页数，不含高度）。
-                this.reader_item_sizes = None;
-                this.reader_metrics_material = Some(material_id.clone());
-                this.reader_pages = staged.ready;
+                this.reader.reader_item_sizes = None;
+                this.reader.reader_metrics_material = Some(material_id.clone());
+                this.reader.reader_pages = staged.ready;
                 // 上一批的待办高清档不再有意义：那些页已经不在手里了。
                 let live: std::collections::HashSet<u32> =
-                    this.reader_pages.iter().map(|p| p.index).collect();
-                this.reader_pending_highres
+                    this.reader.reader_pages.iter().map(|p| p.index).collect();
+                this.reader
+                    .reader_pending_highres
                     .retain(|page, _| live.contains(page));
-                this.reader_pages_material = Some(material_id.clone());
+                this.reader.reader_pages_material = Some(material_id.clone());
                 // 缩放：按缩放前记录的页内比例恢复视口；普通跳转对齐页顶。
                 // 跳转优先于缩放锚点：同一帧里既缩放又跳页时，用户要的是跳到那页。
-                let anchor = this.pending_zoom_anchor.take();
+                let anchor = this.reader.pending_zoom_anchor.take();
                 let jump_target = scroll_to;
-                this.requested_page = None;
+                this.reader.requested_page = None;
                 match (jump_target, anchor) {
                     (Some(target), _) => {
                         // **贴顶**要自己算偏移。`ScrollStrategy::Top` 在这个 gpui 分叉里
                         // 只在目标不可见时滚最小距离，于是目标页落在视口底部——
                         // 就是「跳到第 7 页，看到的是第 6 页」。
-                        let offset =
-                            reader_offset_for(&this.reader_metrics, target, 0.0, this.reader_zoom);
-                        this.reader_scroll
+                        let offset = reader_offset_for(
+                            &this.reader.reader_metrics,
+                            target,
+                            0.0,
+                            this.reader.reader_zoom,
+                        );
+                        this.reader
+                            .reader_scroll
                             .base_handle()
                             .set_offset(point(px(0.), px(-offset.as_f32())));
                         // 跳转落地即落进度：偏移此刻还没被列表夹好，不能靠 anchor 读。
@@ -333,12 +341,13 @@ impl WorkspaceView {
                     }
                     (None, Some((page, fraction))) => {
                         let offset = reader_offset_for(
-                            &this.reader_metrics,
+                            &this.reader.reader_metrics,
                             page,
                             fraction,
-                            this.reader_zoom,
+                            this.reader.reader_zoom,
                         );
-                        this.reader_scroll
+                        this.reader
+                            .reader_scroll
                             .base_handle()
                             .set_offset(point(px(0.), px(-offset.as_f32())));
                     }
@@ -346,7 +355,7 @@ impl WorkspaceView {
                 }
                 if let Some(error) = staged.error {
                     this.record_failure("页面渲染", &error);
-                    this.pdf_error = Some(error);
+                    this.reader.pdf_error = Some(error);
                 }
                 cx.notify();
                 // 缺页一页一页补，还没补完时 `page_loading` 保持为真（不抢新范围）。
@@ -361,9 +370,9 @@ impl WorkspaceView {
             // `sync_visible_pages` 从此再也发不出加载（滚动到没缓存的页就一直是灰的）。
             let Some(source) = source else {
                 let _ = this.update(cx, |this, cx| {
-                    if this.page_load_gen == generation {
-                        this.page_loading = false;
-                        this.reader_loading_range = None;
+                    if this.reader.page_load_gen == generation {
+                        this.reader.page_loading = false;
+                        this.reader.reader_loading_range = None;
                         cx.notify();
                     }
                 });
@@ -375,7 +384,7 @@ impl WorkspaceView {
             let mut ocr_job: Option<(u32, Arc<gpui_kit::RenderImage>, f32, f32)> = None;
             for index in source.missing.clone() {
                 let stale = this
-                    .update(cx, |this, _cx| this.page_load_gen != generation)
+                    .update(cx, |this, _cx| this.reader.page_load_gen != generation)
                     .unwrap_or(true);
                 if stale {
                     return;
@@ -404,7 +413,7 @@ impl WorkspaceView {
                 }
                 let last = index == *source.missing.last().unwrap();
                 let _ = this.update(cx, |this, cx| {
-                    if this.page_load_gen != generation {
+                    if this.reader.page_load_gen != generation {
                         return;
                     }
                     match page {
@@ -413,16 +422,16 @@ impl WorkspaceView {
                             // 低清已上屏、高清还在路上：记成待办，等滚动停手 200ms 再补。
                             match staged.high_res_pending {
                                 Some(scale) => {
-                                    this.reader_pending_highres.insert(page.index, scale);
+                                    this.reader.reader_pending_highres.insert(page.index, scale);
                                 }
                                 None => {
-                                    this.reader_pending_highres.remove(&page.index);
+                                    this.reader.reader_pending_highres.remove(&page.index);
                                 }
                             }
                             // 只增删同一页，不重排整批：已经上屏的页不能被撤下去。
-                            this.reader_pages.retain(|p| p.index != page.index);
-                            this.reader_pages.push(page);
-                            this.reader_pages.sort_by_key(|p| p.index);
+                            this.reader.reader_pages.retain(|p| p.index != page.index);
+                            this.reader.reader_pages.push(page);
+                            this.reader.reader_pages.sort_by_key(|p| p.index);
                             this.schedule_highres_swap(job.clone(), cx);
                             cx.notify();
                         }
@@ -433,11 +442,11 @@ impl WorkspaceView {
                         }
                     }
                     if last {
-                        this.page_loading = false;
-                        this.reader_loading_range = None;
+                        this.reader.page_loading = false;
+                        this.reader.reader_loading_range = None;
                         if let Some(error) = first_error.take() {
                             this.record_failure("页面渲染", &error);
-                            this.pdf_error = Some(error);
+                            this.reader.pdf_error = Some(error);
                         }
                         cx.notify();
                     }
@@ -458,7 +467,7 @@ impl WorkspaceView {
             // （被新加载顶掉就停）、只往前不往后（回滚由可见范围自己的 ±1 兜）。
             for offset in 1..=PREFETCH_PAGES {
                 let stale = this
-                    .update(cx, |this, _cx| this.page_load_gen != generation)
+                    .update(cx, |this, _cx| this.reader.page_load_gen != generation)
                     .unwrap_or(true);
                 if stale {
                     return;
@@ -482,7 +491,8 @@ impl WorkspaceView {
                 let focus = source.focus_page;
                 let cached = this
                     .update(cx, |this, _cx| {
-                        this.reader_pages
+                        this.reader
+                            .reader_pages
                             .iter()
                             .find(|page| page.index == focus && !reader::page_has_text(page))
                             .map(|page| (page.image.clone(), page.width, page.height))
@@ -503,10 +513,11 @@ impl WorkspaceView {
                     .await;
                 if let Some(layout) = layout {
                     let _ = this.update(cx, |this, cx| {
-                        if this.page_load_gen != generation {
+                        if this.reader.page_load_gen != generation {
                             return;
                         }
                         if let Some(page) = this
+                            .reader
                             .reader_pages
                             .iter_mut()
                             .find(|page| page.index == index)
@@ -525,7 +536,7 @@ impl WorkspaceView {
     /// 每次滚动都换掉上一个任务——任务被丢弃就等于取消，所以只有"最后一次滚动
     /// 之后 700ms"那一次会真的执行。逐帧写库既慢又没意义：滚动的中间位置没人要。
     pub(in crate::app) fn schedule_progress_write(&mut self, cx: &mut Context<Self>) {
-        self.progress_task = Some(cx.spawn(async move |this, cx| {
+        self.reader.progress_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(700))
                 .await;
@@ -545,12 +556,12 @@ impl WorkspaceView {
         job: HighResJob,
         cx: &mut Context<Self>,
     ) {
-        if self.reader_pending_highres.is_empty() {
-            self.reader_highres_task = None;
+        if self.reader.reader_pending_highres.is_empty() {
+            self.reader.reader_highres_task = None;
             return;
         }
 
-        self.reader_highres_task = Some(cx.spawn(async move |this, cx| {
+        self.reader.reader_highres_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(HIGHRES_DELAY_MS))
                 .await;
@@ -570,6 +581,7 @@ impl WorkspaceView {
                         return Vec::new();
                     }
                     let mut pending: Vec<(u32, f32)> = this
+                        .reader
                         .reader_pending_highres
                         .iter()
                         .map(|(page, scale)| (*page, *scale))
@@ -597,11 +609,16 @@ impl WorkspaceView {
                 };
                 let _ = this.update(cx, |this, cx| {
                     // 待办已被别的档位顶掉（换页/换缩放）就别再套旧的。
-                    if this.reader_pending_highres.get(&page) != Some(&scale) {
+                    if this.reader.reader_pending_highres.get(&page) != Some(&scale) {
                         return;
                     }
-                    this.reader_pending_highres.remove(&page);
-                    if let Some(target) = this.reader_pages.iter_mut().find(|p| p.index == page) {
+                    this.reader.reader_pending_highres.remove(&page);
+                    if let Some(target) = this
+                        .reader
+                        .reader_pages
+                        .iter_mut()
+                        .find(|p| p.index == page)
+                    {
                         target.image = image;
                         this.touch_page_images(cx);
                         cx.notify();
@@ -613,9 +630,9 @@ impl WorkspaceView {
 
     /// 视口顶部所在的页与页内比例。
     pub(in crate::app) fn reader_top_anchor(&self) -> (u32, f32) {
-        let zoom = self.reader_zoom;
-        let offset = (-self.reader_scroll.offset().y).max(px(0.)).as_f32();
-        page_for_offset(&self.reader_metrics, offset, zoom)
+        let zoom = self.reader.reader_zoom;
+        let offset = (-self.reader.reader_scroll.offset().y).max(px(0.)).as_f32();
+        page_for_offset(&self.reader.reader_metrics, offset, zoom)
     }
 
     pub(in crate::app) fn turn_page(&mut self, delta: i64, cx: &mut Context<Self>) {
@@ -627,22 +644,26 @@ impl WorkspaceView {
             return;
         }
         // 以「上一次请求的目标」为基准：连击时不至于每一击都从旧可见页算起。
-        let next = stepped_page(self.requested_page.unwrap_or(self.page_index), delta, pages);
+        let next = stepped_page(
+            self.reader.requested_page.unwrap_or(self.reader.page_index),
+            delta,
+            pages,
+        );
         self.jump_to_page(next, cx);
         self.persist_ui(cx);
     }
 
     /// 阅读缩放。重新渲染当前页窗口，范围 100%–250%。
     pub(in crate::app) fn set_reader_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
-        let next = (self.reader_zoom + delta).clamp(1.0, 2.5);
-        if (next - self.reader_zoom).abs() < 0.001 {
+        let next = (self.reader.reader_zoom + delta).clamp(1.0, 2.5);
+        if (next - self.reader.reader_zoom).abs() < 0.001 {
             return;
         }
         // 缩放前记住视口顶部落在哪一页、页内多少比例，加载完成后恢复。
-        if self.current_material.is_some() && !self.reader_metrics.is_empty() {
-            self.pending_zoom_anchor = Some(self.reader_top_anchor());
+        if self.current_material.is_some() && !self.reader.reader_metrics.is_empty() {
+            self.reader.pending_zoom_anchor = Some(self.reader_top_anchor());
         }
-        self.reader_zoom = next;
+        self.reader.reader_zoom = next;
         self.status = format!("缩放 {:.0}%", next * 100.0);
         self.load_current_page(cx);
     }
@@ -662,7 +683,7 @@ impl WorkspaceView {
         last: usize,
         cx: &mut Context<Self>,
     ) {
-        let total = self.reader_metrics.len();
+        let total = self.reader.reader_metrics.len();
         if total == 0 || first >= total {
             return;
         }
@@ -673,11 +694,12 @@ impl WorkspaceView {
         // 中点就落到上一页上：跳到第 7 页、页码显示 6。而且它和
         // `reader_top_anchor()`（进度、恢复位置都用它）不是同一个口径，
         // 两套口径必然对不上。这里统一成「顶页」。
-        self.page_index = first as u32;
+        self.reader.page_index = first as u32;
 
         let lo = (first as u32).saturating_sub(1);
         let hi = ((last as u32) + 1).min((total - 1) as u32);
         let covered = self
+            .reader
             .reader_pages
             .iter()
             .filter(|p| p.index >= lo && p.index <= hi)
@@ -685,7 +707,10 @@ impl WorkspaceView {
             == (hi - lo + 1) as usize;
         // 有加载在飞行时不要用「补齐可见范围」去顶掉它：
         // 那个加载可能正是用户刚点的跳转（带 scroll_to）。
-        if !covered && !self.page_loading && self.reader_loading_range != Some((lo, hi)) {
+        if !covered
+            && !self.reader.page_loading
+            && self.reader.reader_loading_range != Some((lo, hi))
+        {
             self.load_page_range(lo, hi, false, None, cx);
         }
         self.touch_page_images(cx);
@@ -698,14 +723,15 @@ impl WorkspaceView {
     /// （`gpui-pre` `elements/img.rs:578`）。所以这本账单得自己结：不调
     /// `drop_image`，一本 500 页的书就是 500 × 4.5MB 的显卡内存，永不回收。
     pub(in crate::app) fn touch_page_images(&mut self, cx: &mut Context<Self>) {
-        for page in &self.reader_pages {
-            self.reader_page_images
+        for page in &self.reader.reader_pages {
+            self.reader
+                .reader_page_images
                 .insert(page.index, page.image.clone());
         }
-        let current = self.page_index;
-        let held: Vec<u32> = self.reader_page_images.keys().copied().collect();
+        let current = self.reader.page_index;
+        let held: Vec<u32> = self.reader.reader_page_images.keys().copied().collect();
         for page in pages_to_release(&held, current) {
-            if let Some(image) = self.reader_page_images.remove(&page) {
+            if let Some(image) = self.reader.reader_page_images.remove(&page) {
                 cx.drop_image(image, None);
             }
         }
@@ -722,8 +748,8 @@ impl WorkspaceView {
         if self.materials.get(ix).is_none() {
             return;
         }
-        let (anchor_page, fraction) = if self.reader_metrics.is_empty() {
-            (self.page_index, 0.0)
+        let (anchor_page, fraction) = if self.reader.reader_metrics.is_empty() {
+            (self.reader.page_index, 0.0)
         } else {
             self.reader_top_anchor()
         };
@@ -747,13 +773,16 @@ impl WorkspaceView {
         let Some(id) = self.materials.get(ix).map(|m| m.material.id.clone()) else {
             return;
         };
-        let scale = self.reader_zoom;
-        if self.progress_last.get(&id).copied() == Some((anchor_page, fraction, scale)) {
+        let scale = self.reader.reader_zoom;
+        if self.reader.progress_last.get(&id).copied() == Some((anchor_page, fraction, scale)) {
             return;
         }
-        self.progress_last
+        self.reader
+            .progress_last
             .insert(id.clone(), (anchor_page, fraction, scale));
-        self.reading_positions.insert(id.clone(), anchor_page);
+        self.reader
+            .reading_positions
+            .insert(id.clone(), anchor_page);
         if let Err(e) = self
             .material
             .set_progress(&id, anchor_page, scale, fraction)
