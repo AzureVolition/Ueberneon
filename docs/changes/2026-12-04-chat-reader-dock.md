@@ -19,8 +19,8 @@
 
 | 编号 | 验收标准 |
 |---|---|
-| A1 | 对话页签里能打开材料。阅读区与消息列表**互斥地占同一块面积**（不是分栏、不是浮层）。页签条常驻在输入框上方。 |
-| A2 | 发送消息时阅读区**自动收起**；收起后用户可随时自行展开 / 再收起（自动收起只发生在"发送"这一个时刻）。 |
+| A1 | 对话页签里能打开材料。阅读时**盖住整个对话区**——连标题行（`对话 · 标题` 与 `对话｜上下文`）一起让位，不只是替换消息列表；正文吃满整块高度。页签条与输入框留在下方。|
+| A2 | 发送消息时阅读区**自动收起**，收起 = 阅读器整块消失（大纲 + 检索条 + 正文一起走，不许留 150px 的侧栏残骸），消息列表回满高。收起后用户可随时自行展开 / 再收起（自动收起只发生在"发送"这一个时刻）。|
 | A3 | 页签是**会话级**：切到另一个对话，看到的是那个对话自己开着的书；重启后每个对话的页签、激活项、收起态各自恢复。 |
 | A4 | 选中文字右键 → 「引用到对话」→ 输入框上方出现引用卡片 → 发送时引用作为**一条独立的上下文条目**随请求送出，携带材料、页、**块 id 与字符区间**。回答里的 citation chip 点回来落在原页并高亮。 |
 | A5 | 独立阅读窗口**保留**，与对话内阅读器共用同一份阅读渲染代码、同一条页签栏、同一份选区与右键菜单实现。 |
@@ -102,7 +102,7 @@ A5–A8 是"架构"的验收，不是"没做坏"的验收。
 | S2 | `refactor(desktop): 页签栏收一份列表` | `workspace_tabs` 不再读 `view.tabs`，改收 `TabSource`（窗口页签 / 阅读页签） | 无 |
 | S3 | `refactor(desktop): 右键菜单与选区条跟着阅读面板` | `selection_menu` 从 `shell/reader.rs` 搬进阅读面板渲染 | 无 |
 | S4 | `refactor(desktop): 能力表` | `ReaderCapabilities` + 两个常量 `WINDOW` / `DOCK`；把 `knowledge_actions.rs:17`、`shell/mod.rs:581` 的判断换成查表 | 无 |
-| S5 | `feat(desktop): 对话内阅读器占消息区` | `ChatState.reader` / `reader_collapsed`；阅读区与消息列表互斥；页签条常驻输入框上方；`ask()` 里置收起 | 新界面 |
+| S5 | `feat(desktop): 对话内阅读器盖住对话区` | `ChatState.reader` / `reader_collapsed`；阅读时整块盖住对话区（含标题行），收起时整块移除（含大纲）；页签条常驻输入框上方；`ask()` 里置收起 | 新界面 |
 | S6 | `feat(desktop): 引用到对话` | `Quote` + 引用条 + 菜单项；`chat_focus` 改读 `chat.reader` | 新动作 |
 | S7 | `feat(agent): 引用作为一条独立上下文` | 引用 → `ContextSource`（`block_id` + 字符区间）；`rects` 只进库不进请求；超 6000 字截断并标注 | 请求形状 +1 条 |
 | S8 | `feat(desktop): 三处入口` | citation chip 就地打开；页签条 `⊕` 打开材料小列表；材料库双击保持开独立窗口 | 跳转不再跨窗口 |
@@ -163,7 +163,8 @@ A5–A8 是"架构"的验收，不是"没做坏"的验收。
 
 新契约的测试名（先定名，实现时补）：
 
-- `a_docked_reader_takes_the_message_area`
+- `a_docked_reader_covers_the_conversation_area`
+- `collapsing_the_docked_reader_takes_the_outline_with_it`
 - `sending_a_message_collapses_the_docked_reader`
 - `a_collapsed_reader_can_be_reopened_while_the_answer_streams`
 - `each_conversation_keeps_its_own_reader_tabs`
@@ -230,6 +231,7 @@ impl ReaderCapabilities {
 - [x] 需求澄清（Q1–Q6 + 二轮 6 条全部答复）
 - [x] 原型 v1（占消息区 / 发送收起 / 引用 / 页签条）
 - [x] 原型 v2（宿主切换 + 四套底色对照 + 大纲 / 搜索 / 无详情）
+- [x] 原型 v3（阅读盖住整个对话区；收起时大纲一起消失）
 - [x] 现状核对（§3，17 条全部 `rg` 核过）
 - [ ] **用户确认本文档 + 选定底色**
 - [ ] S1 起开始实现
