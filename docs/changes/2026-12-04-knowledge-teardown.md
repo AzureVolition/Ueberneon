@@ -142,3 +142,44 @@ scripts/dev-desktop.sh
    "废弃"的概念，删行等于替人删知识。
 2. **`候选材料`（检索上下文）要不要一起改名？** 它和知识候选同名但不同物。我建议本次
    不动，等外壳定稿后做一次术语清理。
+
+## 9. 进度与偏差（实现后回写）
+
+### 9.1 commit 列表
+
+| commit | 内容 |
+|---|---|
+| `296d941` | `docs(domain)`：GLOSSARY + ADR 0009 + 本文件 |
+| `1e34bcf` | `refactor(domain)`：ConceptStatus 两值，去掉依据闸门（计划步骤 2） |
+| `8a3c2fd` | `refactor`：拆掉自动抽取管线（计划步骤 3–7 合并） |
+
+### 9.2 偏离计划的五处
+
+1. **步骤 3–7 合成一个 commit。** 删 `scan.rs` 会同时打断 store、knowledge、desktop
+   三处调用点；迁移 drop 表又会打断所有候选测试。任何中间态都编译不过，
+   而「HEAD 必须可编译」优先于「一步一个 commit」。
+2. **`plan_knowledge` 要重建，不只是置 NULL。** 原计划写的是"把 candidate_id 置 NULL"，
+   实际上外键指向被删的表之后，任何对 `plan_knowledge` 的 INSERT/DELETE 都报
+   `no such table: main.knowledge_candidates`。迁移里改成建新表、复制、改名，
+   列本身也去掉（`concepts(id)` 变成 NOT NULL）。
+3. **`apply_create_concept_proposal` 重写了**，不再依赖候选：标题、描述、正文都从
+   提案 payload 取，同名概念复用，页面没有就新写一份。原实现要读候选行。
+4. **`verify_flow.rs` 整个删除。** 它测的是"深度整理产出的推导能被 SymPy 验"，
+   生产者删掉后没有端到端路径；verifier 本身仍由 `crates/verify` 的测试守着。
+   `capabilities.md` 的推导验证那行从 `半通` 改成 `偏移`，写清"没有生产者"。
+5. **`CodeStatus` 的 `deprecated` 归 `saved`**（用户 R3=b 指数据删除，但概念行不删）。
+   迁移里用一条 SELECT 之外的 UPDATE 一次性归一，旧库里三种值都能读。
+
+### 9.3 验证结果
+
+- `cargo test --workspace`：**658 passed / 0 failed / 3 ignored**
+- `cargo check --workspace`：零 warning
+- `capabilities_evidence`：12 行改完通过（4 行改成 `不存在` 并写明是被有意删掉的）
+- 删除 5420 行、新增 125 行
+
+### 9.4 仍未做
+
+- 知识页的布局重构（本次只删到能编译 + 状态词换掉）。
+- 对话里"创建 / 一起编辑概念"的工具链：`AGENTS.md §2.1` 已经允许 Agent 创建修改中的
+  概念，但**还没有对应的 Agent 工具**。这是下一张票（知识在对话里生长的实现部分）。
+- `Candidate` 一词在「候选材料」（检索上下文）里仍然存在，按用户决定本次不动。
