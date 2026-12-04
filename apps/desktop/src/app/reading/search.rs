@@ -4,6 +4,7 @@
 //! 所以这里只换文件、不换数据归属。
 
 use super::super::*;
+use crate::app::reader_state::reader_listener;
 
 impl WorkspaceView {
     /// Hybrid search over the **current** material's blocks.
@@ -190,9 +191,13 @@ impl WorkspaceView {
                                         .text_color(theme.muted_foreground)
                                         .child(chapter),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.jump_to_hit(ix, cx);
-                                }))
+                                .on_click(reader_listener(
+                                    self.reader.host.clone(),
+                                    cx,
+                                    move |this, _, _, cx| {
+                                        this.jump_to_hit(ix, cx);
+                                    },
+                                ))
                         })),
                 )
             })
@@ -242,10 +247,14 @@ impl WorkspaceView {
                     .rounded(px(4.))
                     .items_start()
                     .when(focused, |this| this.bg(theme.selection_fill()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reader.snapshot_focus = Some(block_id.clone());
-                        cx.notify();
-                    }))
+                    .on_click(reader_listener(
+                        self.reader.host.clone(),
+                        cx,
+                        move |this, _, _, cx| {
+                            this.reader.snapshot_focus = Some(block_id.clone());
+                            cx.notify();
+                        },
+                    ))
                     .child(
                         div()
                             .w(px(28.))

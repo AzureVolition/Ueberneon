@@ -233,8 +233,6 @@ pub(crate) struct ReaderCapabilities {
     pub outline: bool,
     /// 页级检索条。
     pub search: bool,
-    /// 材料详情侧栏。
-    pub detail: bool,
     /// PDF 标注（本次不实现）。
     pub annotate: bool,
     /// 右键菜单里的「引用到对话」。
@@ -248,7 +246,6 @@ impl ReaderCapabilities {
     pub(crate) const WINDOW: Self = Self {
         outline: true,
         search: true,
-        detail: true,
         annotate: true,
         quote: false,
         page_bar: true,
@@ -257,7 +254,6 @@ impl ReaderCapabilities {
     pub(crate) const DOCK: Self = Self {
         outline: true,
         search: true,
-        detail: false,
         annotate: false,
         quote: true,
         page_bar: true,
@@ -518,8 +514,7 @@ mod tests {
 
     /// 对话内不给详情与标注：这两样是"对着书做"的工具，不是"跟模型说话"的工具。
     #[test]
-    fn the_dock_has_no_detail_and_no_annotation() {
-        assert!(!ReaderCapabilities::DOCK.detail);
+    fn the_dock_has_no_annotation() {
         assert!(!ReaderCapabilities::DOCK.annotate);
     }
 
@@ -538,4 +533,27 @@ mod tests {
         assert!(ReaderCapabilities::DOCK.quote);
         assert!(!ReaderCapabilities::WINDOW.quote);
     }
+}
+
+/// 生成一个"在宿主状态下执行"的 listener。
+///
+/// 阅读器的每个按钮、每次点选都在改 `self.reader`——对话宿主的那份状态只在
+/// `with_reader` 期间装在里面，而事件回调是**之后**才跑的。不套这一层，
+/// 对话里的按钮就会去改窗口那份（表现：点了没反应）。
+///
+/// 写成自由函数而不是方法：作为方法时返回的 `impl Fn` 会被推断捕获 `&self`
+/// 的生命周期，调用方的 `&WorkspaceView` 就被迫延长。
+pub(in crate::app) fn reader_listener<E, F>(
+    host: ReaderHost,
+    cx: &mut Context<WorkspaceView>,
+    listener: F,
+) -> Box<dyn Fn(&E, &mut Window, &mut App) + 'static>
+where
+    E: 'static,
+    F: Fn(&mut WorkspaceView, &E, &mut Window, &mut Context<WorkspaceView>) + 'static,
+{
+    Box::new(cx.listener(move |this, event: &E, window, cx| {
+        this.with_reader(host.clone(), |this| listener(this, event, window, cx));
+        cx.notify();
+    }))
 }

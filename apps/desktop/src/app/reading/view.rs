@@ -4,6 +4,7 @@
 //! 所以这里只换文件、不换数据归属。
 
 use super::super::*;
+use crate::app::reader_state::reader_listener;
 use gpui_kit::component::Disableable as _;
 
 use super::geometry::*;
@@ -216,13 +217,17 @@ impl WorkspaceView {
                     .child(self.selection_overlay(cx))
                     // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
                     // 监听挂在容器上，滚轮事件照样能到达。
-                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                        // 真的滚起来才收右键栏：它是“针对刚才那一行”的，滚远了就没意义。
-                        // 但触摸板两指右键会带出几像素抖动，那种不算滚（见
-                        // `close_selection_menu_on_scroll`）。
-                        this.close_selection_menu_on_scroll(event, cx);
-                        this.schedule_progress_write(cx);
-                    })),
+                    .on_scroll(reader_listener(
+                        self.reader.host.clone(),
+                        cx,
+                        |this, event: &gpui::ScrollEvent, _, cx| {
+                            // 真的滚起来才收右键栏：它是“针对刚才那一行”的，滚远了就没意义。
+                            // 但触摸板两指右键会带出几像素抖动，那种不算滚（见
+                            // `close_selection_menu_on_scroll`）。
+                            this.close_selection_menu_on_scroll(event, cx);
+                            this.schedule_progress_write(cx);
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -288,27 +293,24 @@ impl WorkspaceView {
             .text_xs();
 
         if let Some(latex) = latex {
-            card =
-                card.child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(theme.foreground)
-                                .child(format!("LaTeX: {}", truncate(&latex, 800))),
-                        )
-                        .child(Button::new("copy-latex").xsmall().label("复制").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    latex.clone(),
-                                ));
-                                this.status = "已复制 LaTeX".into();
-                                cx.notify();
-                            }),
-                        )),
-                );
+            card = card.child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme.foreground)
+                            .child(format!("LaTeX: {}", truncate(&latex, 800))),
+                    )
+                    .child(Button::new("copy-latex").xsmall().label("复制").on_click(
+                        reader_listener(self.reader.host.clone(), cx, move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(latex.clone()));
+                            this.status = "已复制 LaTeX".into();
+                            cx.notify();
+                        }),
+                    )),
+            );
         }
 
         if let Some(translation) = translation {
@@ -325,27 +327,35 @@ impl WorkspaceView {
                         Button::new("copy-translation")
                             .xsmall()
                             .label("复制")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    this.reader
-                                        .translation
-                                        .as_ref()
-                                        .map(|t| t.text.clone())
-                                        .unwrap_or_default(),
-                                ));
-                                this.status = "已复制译文".into();
-                                cx.notify();
-                            })),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        this.reader
+                                            .translation
+                                            .as_ref()
+                                            .map(|t| t.text.clone())
+                                            .unwrap_or_default(),
+                                    ));
+                                    this.status = "已复制译文".into();
+                                    cx.notify();
+                                },
+                            )),
                     )
                     .child(
                         Button::new("close-translation")
                             .xsmall()
                             .outline()
                             .label("关闭")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader.translation = None;
-                                cx.notify();
-                            })),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, _, cx| {
+                                    this.reader.translation = None;
+                                    cx.notify();
+                                },
+                            )),
                     ),
             );
             card = card.child(
@@ -408,27 +418,33 @@ impl WorkspaceView {
             // 也不挂在更外层的阅读区容器上：虚拟列表的滚动块会挡住它后面的 hitbox
             // （`gpui-pre` `window.rs:1169` `hit_test`），指针在列表内部时容器根本
             // 不算 hovered —— 实测那里收不到任何 move。
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if !this.reader.sel_dragging
-                    || event.pressed_button != Some(gpui::MouseButton::Left)
-                {
-                    return;
-                }
-                // 槽比页高（含页间距）：空隙里取最近的那一页，y 夹进页框。
-                let Some((page, x, y)) = page_at(
-                    &this.reader.page_bounds,
-                    &this.reader.reader_metrics,
-                    this.reader.reader_zoom,
-                    event.position,
-                ) else {
-                    return;
-                };
-                this.extend_selection(page, x, y, cx);
-            }))
+            .on_mouse_move(reader_listener(
+                self.reader.host.clone(),
+                cx,
+                |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if !this.reader.sel_dragging
+                        || event.pressed_button != Some(gpui::MouseButton::Left)
+                    {
+                        return;
+                    }
+                    // 槽比页高（含页间距）：空隙里取最近的那一页，y 夹进页框。
+                    let Some((page, x, y)) = page_at(
+                        &this.reader.page_bounds,
+                        &this.reader.reader_metrics,
+                        this.reader.reader_zoom,
+                        event.position,
+                    ) else {
+                        return;
+                    };
+                    this.extend_selection(page, x, y, cx);
+                },
+            ))
             // 抬手也挂在这里：在页间空隙松手不能留着 `sel_dragging`。
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_selection(cx)),
+                reader_listener(self.reader.host.clone(), cx, |this, _, _, cx| {
+                    this.finish_selection(cx)
+                }),
             )
             .child(child)
             .into_any_element()
@@ -484,7 +500,11 @@ impl WorkspaceView {
                         Button::new("copy-selection")
                             .small()
                             .label("复制")
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, _, cx| this.copy_selection(cx),
+                            )),
                     )
                     .when(
                         reader::looks_like_formula(&self.reader.selection_text),
@@ -497,9 +517,13 @@ impl WorkspaceView {
                                     } else {
                                         "识别公式"
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.recognize_formula(cx);
-                                    })),
+                                    .on_click(reader_listener(
+                                        self.reader.host.clone(),
+                                        cx,
+                                        |this, _, _, cx| {
+                                            this.recognize_formula(cx);
+                                        },
+                                    )),
                             )
                         },
                     )
@@ -512,22 +536,34 @@ impl WorkspaceView {
                             } else {
                                 "翻译"
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.translate_selection(cx))),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, _, cx| this.translate_selection(cx),
+                            )),
                     )
                     .child(
                         Button::new("lookup-selection")
                             .small()
                             .outline()
                             .label("在知识中查找")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.lookup_selection_in_knowledge(window, cx)
-                            })),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, window, cx| {
+                                    this.lookup_selection_in_knowledge(window, cx)
+                                },
+                            )),
                     )
                     .child(
                         Button::new("clear-selection")
                             .small()
                             .label("清除")
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                            .on_click(reader_listener(
+                                self.reader.host.clone(),
+                                cx,
+                                |this, _, _, cx| this.clear_selection(cx),
+                            )),
                     )
             })
     }
@@ -638,31 +674,45 @@ impl WorkspaceView {
                             .cursor_text()
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                    let (x, y) =
-                                        page_local(&this.reader.page_bounds, index, event.position);
-                                    // 单击 = 最小单位（拉丁词 / 中文字），双击 = 句，
-                                    // 三击 = 整段，Shift+点 = 从锚点扩展。
-                                    // 粒度与层都在 `begin_selection` 里定。
-                                    this.begin_selection(
-                                        index,
-                                        x,
-                                        y,
-                                        event.modifiers.shift,
-                                        event.click_count,
-                                        cx,
-                                    );
-                                }),
+                                reader_listener(
+                                    self.reader.host.clone(),
+                                    cx,
+                                    move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                        let (x, y) = page_local(
+                                            &this.reader.page_bounds,
+                                            index,
+                                            event.position,
+                                        );
+                                        // 单击 = 最小单位（拉丁词 / 中文字），双击 = 句，
+                                        // 三击 = 整段，Shift+点 = 从锚点扩展。
+                                        // 粒度与层都在 `begin_selection` 里定。
+                                        this.begin_selection(
+                                            index,
+                                            x,
+                                            y,
+                                            event.modifiers.shift,
+                                            event.click_count,
+                                            cx,
+                                        );
+                                    },
+                                ),
                             )
                             // 右键唤出操作栏：没有选区就先选中指针所在的那一行，
                             // 这样"右键 → 复制这一行"不用先拖一次。
                             .on_mouse_down(
                                 gpui::MouseButton::Right,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                    let (x, y) =
-                                        page_local(&this.reader.page_bounds, index, event.position);
-                                    this.open_selection_menu(index, x, y, event.position, cx);
-                                }),
+                                reader_listener(
+                                    self.reader.host.clone(),
+                                    cx,
+                                    move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                        let (x, y) = page_local(
+                                            &this.reader.page_bounds,
+                                            index,
+                                            event.position,
+                                        );
+                                        this.open_selection_menu(index, x, y, event.position, cx);
+                                    },
+                                ),
                             )
                             .child(canvas),
                     ),
@@ -722,7 +772,9 @@ pub(in crate::app) fn selection_menu(
         // 点菜单本身不该穿透到下面的挡板。
         .on_mouse_down(
             gpui::MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            reader_listener(view.reader.host.clone(), cx, |_, _, _, cx| {
+                cx.stop_propagation()
+            }),
         );
 
     panel = panel.child(
@@ -747,15 +799,19 @@ pub(in crate::app) fn selection_menu(
                 .outline()
                 .label(label)
                 .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_selection_menu(cx);
-                    match id {
-                        "menu-copy" => this.copy_selection(cx),
-                        "menu-formula" => this.recognize_formula(cx),
-                        "menu-translate" => this.translate_selection(cx),
-                        _ => this.lookup_selection_in_knowledge(window, cx),
-                    }
-                })),
+                .on_click(reader_listener(
+                    view.reader.host.clone(),
+                    cx,
+                    move |this, _, window, cx| {
+                        this.close_selection_menu(cx);
+                        match id {
+                            "menu-copy" => this.copy_selection(cx),
+                            "menu-formula" => this.recognize_formula(cx),
+                            "menu-translate" => this.translate_selection(cx),
+                            _ => this.lookup_selection_in_knowledge(window, cx),
+                        }
+                    },
+                )),
         );
     }
     panel.into_any_element()
@@ -782,7 +838,9 @@ impl WorkspaceView {
                 // 先铺一层透明挡板：点空白处收起菜单，不必再按一次 Esc。
                 div().absolute().inset_0().on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_selection_menu_from_backdrop(cx)),
+                    reader_listener(self.reader.host.clone(), cx, |this, _, _, cx| {
+                        this.close_selection_menu_from_backdrop(cx)
+                    }),
                 ),
             )
             .child(selection_menu(self, origin, cx))

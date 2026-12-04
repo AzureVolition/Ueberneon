@@ -745,25 +745,26 @@ fn opening_the_materials_page_does_not_pop_a_reader_window() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 库页右侧常驻材料详情，阅读窗口右侧只给详情、不给知识上下文。
+/// 库页右侧常驻材料详情；两个阅读宿主都不给「详情」。
 ///
-/// 2026-12-04 改口径：库页不再画「知识上下文」（那属于知识页），
-/// 右栏常驻材料详情——选材料时它每分钟都要看。
+/// 2026-12-04：详情是材料库的动作，只留在主窗口；阅读窗口与对话内阅读器
+/// 的「详情」按钮与右侧栏一起删掉了。
 #[test]
-fn the_library_keeps_detail_on_the_right_and_the_reader_has_no_context() {
-    use crate::app::pages::materials::reader_side;
-    assert_eq!(
-        reader_side(MaterialPanel::Detail),
-        Some(MaterialPanel::Detail)
+fn only_the_library_keeps_the_detail_panel() {
+    let src = include_str!("pages/materials.rs");
+    assert!(
+        !src.contains("toggle-detail"),
+        "阅读工具栏不该再有「详情」按钮"
     );
-    assert_eq!(
-        reader_side(MaterialPanel::Context),
-        None,
-        "阅读窗口不画知识上下文"
+    assert!(!src.contains("reader_side("), "阅读侧栏的详情分派已经删掉");
+    // 库页仍然常驻详情面板。
+    let library = src.split("fn render(").nth(1).expect("库页 render 存在");
+    assert!(
+        library.contains("detail_panel(view, cx)"),
+        "材料库页要保持常驻材料详情"
     );
 
-    // 详情面板里不许再有「目录」段：阅读窗口本来就有大纲，重复一次就会走样。
-    let src = include_str!("pages/materials.rs");
+    // 详情面板里不许再有「目录」段：大纲是阅读器的事，重复一次就会走样。
     let body = src
         .split("fn detail_panel(")
         .nth(1)
@@ -6221,4 +6222,22 @@ fn the_docked_reader_pane_gets_its_height() {
         f32::from(bounds.size.height)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 阅读 UI 里的事件回调必须经过 `reader_listener`。
+///
+/// 阅读器的按钮与点选都在改 `self.reader`；对话宿主的那份状态只在 `with_reader`
+/// 期间装在里面，回调则是之后才跑的。直接写 `cx.listener` 就会改到窗口那份——
+/// 表现是「点了没反应」（大纲开关、缩放、翻页都中过）。
+#[test]
+fn reader_ui_listeners_go_through_the_host_state() {
+    for (name, src) in [
+        ("reading/view.rs", include_str!("reading/view.rs")),
+        ("reading/search.rs", include_str!("reading/search.rs")),
+    ] {
+        assert!(
+            !src.contains("cx.listener("),
+            "{name} 里还有裸的 cx.listener：它会改到窗口那份阅读状态，要用 reader_listener"
+        );
+    }
 }

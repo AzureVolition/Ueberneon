@@ -4,6 +4,7 @@
 //! 上下文。材料是原文，这里的操作只影响阅读位置、检索与派生的候选，不会改写
 //! 原始文件，也不会直接写正式 Wiki。
 
+use crate::app::reader_state::reader_listener;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
     h_flex, v_flex,
@@ -34,11 +35,6 @@ pub(in crate::app) fn render(
         )
         .child(detail_panel(view, cx))
         .into_any_element()
-}
-
-/// 阅读窗口右栏只显示「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
-pub(in crate::app) fn reader_side(panel: MaterialPanel) -> Option<MaterialPanel> {
-    matches!(panel, MaterialPanel::Detail).then_some(MaterialPanel::Detail)
 }
 
 /// 库页顶部：当前在哪个分组、几份材料、怎么进阅读窗口。
@@ -87,7 +83,11 @@ fn library_header(
                 .xsmall()
                 .outline()
                 .label("导入…")
-                .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
+                .on_click(reader_listener(
+                    view.reader.host.clone(),
+                    cx,
+                    |this, _, _, cx| this.open_import_dialog(cx),
+                )),
         )
         .child(
             Button::new("library-toggle-context")
@@ -97,15 +97,19 @@ fn library_header(
                 .when(view.reader.material_panel == MaterialPanel::Context, |b| {
                     b.primary()
                 })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reader.material_panel =
-                        if this.reader.material_panel == MaterialPanel::Context {
-                            MaterialPanel::None
-                        } else {
-                            MaterialPanel::Context
-                        };
-                    cx.notify();
-                })),
+                .on_click(reader_listener(
+                    view.reader.host.clone(),
+                    cx,
+                    |this, _, _, cx| {
+                        this.reader.material_panel =
+                            if this.reader.material_panel == MaterialPanel::Context {
+                                MaterialPanel::None
+                            } else {
+                                MaterialPanel::Context
+                            };
+                        cx.notify();
+                    },
+                )),
         )
         .into_any_element()
 }
@@ -131,20 +135,14 @@ pub(in crate::app) fn render_reader(
         == Some(Some(ueberneon_material::ViewerKind::Text));
     let blocks = current.map(|m| m.blocks).unwrap_or(0);
 
-    let outline = if caps.outline && view.reader.reader_outline {
+    let has_tabs = !view.reader.tabs.is_empty();
+    let outline = if has_tabs && caps.outline && view.reader.reader_outline {
         Some(outline_panel(view, cx))
     } else {
         None
     };
-    // 阅读窗口只看「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
-    let side = if caps.detail {
-        match reader_side(view.reader.material_panel) {
-            Some(MaterialPanel::Detail) => Some(detail_panel(view, cx)),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    // 阅读两侧都不给「详情」：那是材料库的动作，只留在主窗口
+    // （2026-12-04 用户）。
 
     v_flex()
         .flex_1()
@@ -173,8 +171,7 @@ pub(in crate::app) fn render_reader(
                         .min_w(px(0.))
                         .h_full()
                         .child(view.material_view(cx)),
-                )
-                .when_some(side, |this, panel| this.child(panel)),
+                ),
         )
         .into_any_element()
 }
@@ -218,29 +215,14 @@ fn toolbar(
             } else {
                 "大纲"
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.reader.reader_outline = !this.reader.reader_outline;
-                cx.notify();
-            })),
-    )
-    .child(
-        Button::new("toggle-detail")
-            .debug_selector(|| "reader-toolbar-detail".to_string())
-            .xsmall()
-            .outline()
-            .label("详情")
-            .when(view.reader.material_panel == MaterialPanel::Detail, |b| {
-                b.primary()
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.reader.material_panel = if this.reader.material_panel == MaterialPanel::Detail
-                {
-                    MaterialPanel::None
-                } else {
-                    MaterialPanel::Detail
-                };
-                cx.notify();
-            })),
+            .on_click(reader_listener(
+                view.reader.host.clone(),
+                cx,
+                |this, _, _, cx| {
+                    this.reader.reader_outline = !this.reader.reader_outline;
+                    cx.notify();
+                },
+            )),
     )
     .into_any_element()
 }
@@ -252,6 +234,8 @@ fn toolbar(
 const OUTLINE_ROW_H: f32 = 24.0;
 
 fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    // 虚拟列表的项闭包要求 'static：宿主身份先取出来，闭包里用克隆。
+    let host_for_rows = view.reader.host.clone();
     let theme = cx.theme().clone();
     // 排查「大纲滚不动」：只报几何，不改行为。`PKOS_FRAME_TRACE=1` 时每 60 帧一行。
     if std::env::var_os("PKOS_FRAME_TRACE").is_some() {
@@ -368,7 +352,9 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                             this.child(" ")
                                                         })
                                                         .when(row.has_children, |this| {
-                                                            this.on_click(cx.listener(
+                                                            this.on_click(reader_listener(
+                                                                host_for_rows.clone(),
+                                                                cx,
                                                                 move |this, _, _, cx| {
                                                                     if let Some(id) = this
                                                                         .current_material
@@ -418,14 +404,18 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                             .child(page.to_string()),
                                                     )
                                                 })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(page) = row_page {
-                                                        this.jump_to_page(
-                                                            page.saturating_sub(1),
-                                                            cx,
-                                                        );
-                                                    }
-                                                }))
+                                                .on_click(reader_listener(
+                                                    host_for_rows.clone(),
+                                                    cx,
+                                                    move |this, _, _, cx| {
+                                                        if let Some(page) = row_page {
+                                                            this.jump_to_page(
+                                                                page.saturating_sub(1),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                ))
                                                 .into_any_element(),
                                         )
                                     })
