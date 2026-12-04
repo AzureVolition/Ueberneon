@@ -52,6 +52,7 @@ actions!(
 pub mod agent_loop;
 pub mod chat;
 pub mod chat_tabs;
+pub(in crate::app) mod geometry;
 pub mod knowledge;
 pub mod learning;
 pub mod library;

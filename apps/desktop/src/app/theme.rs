@@ -278,8 +278,8 @@ pub fn apply(cx: &mut App) {
     let base = (*ThemeColor::dark()).clone();
     Theme::update(cx, |theme| {
         theme.colors = color_theme(base);
-        theme.radius = px(6.);
-        theme.radius_lg = px(8.);
+        theme.radius = px(super::geometry::RADIUS_CONTROL);
+        theme.radius_lg = px(super::geometry::RADIUS_CARD);
         theme.shadow = false;
     });
 }

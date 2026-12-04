@@ -32,7 +32,7 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
 
     h_flex()
         .w_full()
-        .h(px(28.))
+        .h(crate::app::geometry::status_bar_height())
         .flex_none()
         .px_3()
         .gap_3()

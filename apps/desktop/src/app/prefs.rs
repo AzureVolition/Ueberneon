@@ -74,7 +74,7 @@ impl Default for UiPrefs {
             plan_context: false,
             proposal_context: false,
             reading: ReadingMode::Read,
-            nav_width: 232.0,
+            nav_width: crate::app::geometry::NAV_WIDTH,
             agent_width: 340.0,
             tabs: Vec::new(),
             active_tab: 0,
@@ -199,7 +199,7 @@ mod tests {
         assert!(!prefs.agent_visible);
         assert!(prefs.nav_visible);
         assert_eq!(prefs.reading, ReadingMode::Read);
-        assert_eq!(prefs.nav_width, 232.0);
+        assert_eq!(prefs.nav_width, crate::app::geometry::NAV_WIDTH);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

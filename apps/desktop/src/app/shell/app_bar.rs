@@ -42,7 +42,7 @@ pub(super) fn app_bar(
 
     h_flex()
         .w_full()
-        .h(px(46.))
+        .h(crate::app::geometry::app_bar_height())
         .flex_none()
         .px_3()
         .gap_3()
