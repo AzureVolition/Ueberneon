@@ -37,7 +37,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use ueberneon_agent::tools::register_material_tools;
+use ueberneon_agent::tools::{register_concept_tools, register_material_tools};
 use ueberneon_agent_loop::agent::{
     Agent, AgentCore, AgentHandler, InterruptState, Running, StreamResult, Streaming,
     UserApprovalGate,
@@ -176,6 +176,13 @@ pub async fn ask_with_provider(
         WebSearch::new(input.search_provider.clone(), input.search_token.clone()),
     );
     register_material_tools(&registry, store.clone());
+    // 写概念的两个工具：建「修改中」的概念、改正文（已保存的会被退回修改中）。
+    register_concept_tools(
+        &registry,
+        Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
+            store.clone(),
+        )),
+    );
     debug_assert!(
         registry.get("WebSearch").is_some()
             && registry.get("WebFetch").is_some()
@@ -328,6 +335,12 @@ fn interrupt_message(state: InterruptState) -> String {
 pub fn tool_names(store: Arc<Store>) -> Vec<String> {
     let registry = Registry::new();
     register_web_tools(&registry, WebSearch::defaults());
+    register_concept_tools(
+        &registry,
+        Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
+            store.clone(),
+        )),
+    );
     register_material_tools(&registry, store);
     registry
         .schemas()
@@ -341,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_conversation_registers_web_and_material_tools_only() {
+    fn the_conversation_registers_read_tools_and_the_two_concept_writers() {
         let (store, _, _) = workspace_fixture("tools");
         let mut names = tool_names(store);
         names.sort();
@@ -350,12 +363,14 @@ mod tests {
             names,
             vec![
                 "CiteMaterial",
+                "CreateConcept",
+                "EditConcept",
                 "ReadMaterial",
                 "SearchMaterial",
                 "WebFetch",
                 "WebSearch"
             ],
-            "只放网络工具与材料工具；bash / 文件编辑不属于这个对话"
+            "读材料 + 写概念；bash / 文件编辑不属于这个对话"
         );
     }
 
