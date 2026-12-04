@@ -60,9 +60,10 @@ pub trait KnowledgeService: Send + Sync {
     /// instead of being re-extracted as duplicates.
     fn set_aliases(&self, concept_id: &str, aliases: &[String]) -> anyhow::Result<()>;
 
-    /// 直接改状态。**不要用它把概念转正式**——转正式走 [`promote_concept`]，它要求依据。
+    /// 直接改状态：`Editing` ↔ `Saved`。
     ///
-    /// 保留这个入口是给"暂定 / 废弃"这类不需要依据的转换用的；正式的闸门只有一处。
+    /// 两个方向都不需要依据——依据是属性，不是闸门（`docs/decisions/0009`）。
+    /// 唯一的人为约束在调用方：Agent 不得把概念置成 `Saved`（`AGENTS.md` §2.1）。
     fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()>;
 
     /// 给概念挂一条依据（指向某份材料的某一段原文）。
@@ -77,10 +78,10 @@ pub trait KnowledgeService: Send + Sync {
     /// 每个概念的依据条数（列表页一次问完）。
     fn concept_evidence_counts(&self) -> anyhow::Result<std::collections::HashMap<String, usize>>;
 
-    /// 把概念转成正式。**人工动作，Agent 不得调用**（`AGENTS.md` §2.1）。
+    /// 把概念定稿（`Saved`）。**人工动作，Agent 不得调用**（`AGENTS.md` §2.1）。
     ///
-    /// 要求至少一条依据；没有依据时返回错误且状态不变。
-    fn promote_concept(&self, concept_id: &str) -> anyhow::Result<()>;
+    /// 不检查依据。名字里没有 "promote" 是因为它不再是一次"晋升"：没有闸门要跨。
+    fn mark_concept_saved(&self, concept_id: &str) -> anyhow::Result<()>;
 
     /// Create a Wiki page from the standard concept template and link it.
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage>;
@@ -275,8 +276,9 @@ impl KnowledgeService for SqliteKnowledgeService {
         self.store.concept_evidence_counts()
     }
 
-    fn promote_concept(&self, concept_id: &str) -> anyhow::Result<()> {
-        self.store.promote_concept_if_evidenced(concept_id)
+    fn mark_concept_saved(&self, concept_id: &str) -> anyhow::Result<()> {
+        self.store
+            .set_concept_status(concept_id, ConceptStatus::Saved)
     }
 
     fn promote_candidate(
@@ -414,7 +416,7 @@ impl SqliteKnowledgeService {
     /// Test/diagnostic helper: create a provisional concept.
     pub fn create_concept_full_svc(&self, title: &str) -> anyhow::Result<Concept> {
         self.store
-            .create_concept_full(title, None, None, &[], ConceptStatus::Provisional)
+            .create_concept_full(title, None, None, &[], ConceptStatus::Editing)
     }
 
     fn require_pending(&self, relation_id: &str) -> anyhow::Result<()> {
@@ -491,7 +493,7 @@ mod tests {
         let svc = service();
         assert!(svc.set_aliases("nope", &["x".to_string()]).is_err());
         assert!(
-            svc.set_concept_status("nope", ConceptStatus::Active)
+            svc.set_concept_status("nope", ConceptStatus::Saved)
                 .is_err()
         );
     }
@@ -533,7 +535,7 @@ mod promotion_tests {
         assert_eq!(concept.title, "特征值");
         assert_eq!(
             concept.status,
-            ConceptStatus::Provisional,
+            ConceptStatus::Editing,
             "晋升只复制依据，转正式要人点（A1）"
         );
         assert_eq!(page.title, "特征值");
@@ -741,14 +743,14 @@ mod relation_review_tests {
     fn concept_status_is_independent_of_relation_review() {
         let svc = service();
         let a = svc.create_concept_full_svc("临时概念").unwrap();
-        assert_eq!(a.status, ConceptStatus::Provisional);
+        assert_eq!(a.status, ConceptStatus::Editing);
         // Reviewing relations must not implicitly publish concepts.
         let b = svc.create_concept("正式概念", None, None).unwrap();
         let id = propose(&svc, &a, &b);
         svc.accept_relation(&id).unwrap();
         assert_eq!(
             svc.get_concept(&a.id).unwrap().unwrap().status,
-            ConceptStatus::Provisional
+            ConceptStatus::Editing
         );
     }
 }

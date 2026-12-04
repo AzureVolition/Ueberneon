@@ -905,10 +905,10 @@ mod tests {
         let f = fixture();
         let existing = f
             .store
-            .create_concept_full("特征值", None, None, &[], ConceptStatus::Active)
+            .create_concept_full("特征值", None, None, &[], ConceptStatus::Saved)
             .unwrap();
         f.store
-            .set_concept_status(&existing.id, ConceptStatus::Active)
+            .set_concept_status(&existing.id, ConceptStatus::Saved)
             .unwrap();
 
         let chapter = DeepenedChapter {

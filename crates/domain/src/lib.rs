@@ -13,33 +13,38 @@ pub type Confidence = f64;
 
 // ── Knowledge Wiki ─────────────────────────────────────────────────────────
 
-/// Lifecycle of a knowledge entity.
+/// 概念的生命周期：只有**修改中**与**已保存**两个状态。
 ///
-/// `Provisional` is what the Agent may create on its own initiative; it is not
-/// part of the curated graph until promoted. `Deprecated` keeps the row for
-/// history instead of deleting knowledge that evidence still points at.
+/// 见 `docs/decisions/0009-knowledge-grows-in-conversation.md`。`Editing` 是人和 Agent
+/// 都还能改的；`Saved` 是定稿了、它就是现在的话。没有第三态——不要了的概念直接删
+/// （`AGENTS.md` §2.1 规定 Agent 不许把任何概念置成 `Saved`）。
+///
+/// 依据（evidence）是属性，**不是**定稿的闸门：没有依据的概念照样可以被保存。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConceptStatus {
-    Provisional,
-    Active,
-    Deprecated,
+    Editing,
+    Saved,
 }
 
 impl ConceptStatus {
+    /// 写进数据库的字符串。
+    ///
+    /// 用 `editing` / `saved`，不沿用旧的 `provisional` / `active`：旧词说的是
+    /// "准不准"，新词说的是"定稿没有"。语义换过一次，名字就该跟着换。
     pub fn as_str(self) -> &'static str {
         match self {
-            ConceptStatus::Provisional => "provisional",
-            ConceptStatus::Active => "active",
-            ConceptStatus::Deprecated => "deprecated",
+            ConceptStatus::Editing => "editing",
+            ConceptStatus::Saved => "saved",
         }
     }
 
+    /// 读旧库里写过的值：迁移之前落盘的 `provisional` / `active` / `deprecated`
+    /// 都要能读回来（`deprecated` 归 `saved`——它曾经是正式知识）。
     pub fn from_str_lossy(s: &str) -> Self {
         match s {
-            "provisional" => ConceptStatus::Provisional,
-            "deprecated" => ConceptStatus::Deprecated,
-            _ => ConceptStatus::Active,
+            "editing" | "provisional" => ConceptStatus::Editing,
+            _ => ConceptStatus::Saved,
         }
     }
 }

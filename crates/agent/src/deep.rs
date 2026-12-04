@@ -840,7 +840,7 @@ mod tests {
             description: None,
             domain: Some("math".into()),
             aliases: vec!["eigenvalue".into()],
-            status: ConceptStatus::Active,
+            status: ConceptStatus::Saved,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
@@ -1028,7 +1028,7 @@ mod tests {
                 None,
                 None,
                 &["eigenvalue".to_string()],
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
             )
             .unwrap();
 
@@ -1049,7 +1049,7 @@ mod tests {
                 None,
                 None,
                 &["eigenvalue".to_string()],
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
             )
             .unwrap();
 

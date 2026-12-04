@@ -46,12 +46,11 @@ pub(in crate::app) fn render(
                         view.selected_row().map(|r| r.concept.status),
                         |this, status| {
                             let (label, color) = match status {
-                                ueberneon_domain::ConceptStatus::Provisional => {
-                                    ("暂定", theme.warning)
+                                ueberneon_domain::ConceptStatus::Editing => {
+                                    ("修改中", theme.text_muted())
                                 }
-                                ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
-                                ueberneon_domain::ConceptStatus::Deprecated => {
-                                    ("废弃", theme.muted_foreground)
+                                ueberneon_domain::ConceptStatus::Saved => {
+                                    ("已保存", theme.foreground)
                                 }
                             };
                             this.child(
@@ -357,23 +356,15 @@ pub(in crate::app) fn row_menu_overlay(
                         .text_color(theme.muted_foreground)
                         .child(format!("{title} · 依据 {evidence}")),
                 )
-                .child(if evidence == 0 {
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child("转正式（缺依据，先补一条）")
-                        .into_any_element()
-                } else {
+                // 保存不看依据：依据是属性，不是闸门（`docs/decisions/0009`）。
+                .child(
                     Button::new("promote-concept-menu")
                         .small()
-                        .label("转正式")
+                        .label("保存")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.promote_concept_at(ix, cx);
-                        }))
-                        .into_any_element()
-                })
+                        })),
+                )
                 .into_any_element()
         },
     )

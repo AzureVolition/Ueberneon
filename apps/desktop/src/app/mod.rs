@@ -588,7 +588,7 @@ pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
     pub status: LearnerStatus,
-    /// 该概念有几条依据（A1：转正式的前提条件，界面要看得见）。
+    /// 该概念有几条依据（属性，不是定稿的前提；界面仍然要看得见）。
     pub evidence_count: usize,
 }
 
@@ -1794,25 +1794,24 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 把**第 `ix` 行**的概念转正式（人工动作）。
+    /// 把**第 `ix` 行**的概念定稿（人工动作；不检查依据）。
     ///
     /// 按行身份而不是"当前选中"：行级菜单可以开在没被选中的那一行上，
-    /// 用 `selected` 会把别的概念写成正式（评审 P0-1）。
-    /// 没有依据时状态不变，只在状态栏说明原因。
+    /// 用 `selected` 会把别的概念定稿（评审 P0-1）。
     pub(crate) fn promote_concept_at(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else { return };
         let id = row.concept.id.clone();
         let title = self.rows[ix].concept.title.clone();
-        match self.knowledge.promote_concept(&id) {
+        match self.knowledge.mark_concept_saved(&id) {
             Ok(()) => {
-                self.status = format!("「{title}」已转正式");
+                self.status = format!("「{title}」已保存");
                 if let Ok(c) = self.knowledge.get_concept(&id) {
                     if let Some(c) = c {
                         self.rows[ix].concept = c;
                     }
                 }
             }
-            Err(e) => self.status = format!("不能转正式：{e}"),
+            Err(e) => self.status = format!("没能保存：{e}"),
         }
         self.row_menu = None;
         cx.notify();

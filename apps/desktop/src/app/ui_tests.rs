@@ -4119,12 +4119,12 @@ fn promoting_targets_the_row_not_the_selection() {
 
             assert_eq!(
                 view.rows[0].concept.status,
-                ConceptStatus::Provisional,
+                ConceptStatus::Editing,
                 "第 0 行没有依据，不能因为被选中就被转正式"
             );
             assert_eq!(
                 view.rows[1].concept.status,
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
                 "转正式必须命中被点的那一行"
             );
         })
@@ -4199,7 +4199,7 @@ fn concept_starts_provisional_and_promotes_only_with_evidence() {
 
     handle
         .update(&mut cx, |view, window, cx| {
-            assert_eq!(view.rows[0].concept.status, ConceptStatus::Provisional);
+            assert_eq!(view.rows[0].concept.status, ConceptStatus::Editing);
             assert_eq!(view.rows[0].evidence_count, 0);
 
             // 无依据 → 拒绝，状态不变
@@ -4207,7 +4207,7 @@ fn concept_starts_provisional_and_promotes_only_with_evidence() {
             view.promote_concept_at(0, cx);
             assert_eq!(
                 view.rows[0].concept.status,
-                ConceptStatus::Provisional,
+                ConceptStatus::Editing,
                 "没有依据不能转正式"
             );
             assert!(view.status.contains("不能转正式"), "{}", view.status);
@@ -4254,7 +4254,7 @@ fn concept_starts_provisional_and_promotes_only_with_evidence() {
             view.promote_concept_at(0, cx);
             assert_eq!(
                 view.rows[0].concept.status,
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
                 "有依据后可以转正式"
             );
         })

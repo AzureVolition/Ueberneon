@@ -246,7 +246,7 @@ impl Store {
         domain: Option<&str>,
     ) -> Result<Concept> {
         // 没有依据的新概念只能是暂定；转正式要人工做，且要 ≥1 条依据（0011 + 闸门）。
-        self.create_concept_full(title, description, domain, &[], ConceptStatus::Provisional)
+        self.create_concept_full(title, description, domain, &[], ConceptStatus::Editing)
     }
 
     pub fn create_concept_full(
@@ -323,7 +323,7 @@ impl Store {
             domain: None,
             aliases: Vec::new(),
             // 与 `create_concept` 一致：没有依据的新概念只能是暂定。
-            status: ConceptStatus::Provisional,
+            status: ConceptStatus::Editing,
             created_at: now(),
             updated_at: now(),
         };
@@ -415,31 +415,6 @@ impl Store {
             out.insert(id, n);
         }
         Ok(out)
-    }
-
-    /// 转正式：**先数依据再改状态**，两件事在同一个事务里。
-    ///
-    /// 这是人工动作（`KnowledgeService` 的文档里会写明），Agent 不得调用。
-    pub fn promote_concept_if_evidenced(&self, concept_id: &str) -> Result<()> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM concept_evidence WHERE concept_id = ?1",
-            [concept_id],
-            |row| row.get(0),
-        )?;
-        if count == 0 {
-            return Err(anyhow!("概念「{concept_id}」还没有依据，不能转正式"));
-        }
-        let changed = tx.execute(
-            "UPDATE concepts SET status = ?2, updated_at = ?3 WHERE id = ?1",
-            params![concept_id, ConceptStatus::Active.as_str(), ts(now())],
-        )?;
-        if changed == 0 {
-            return Err(anyhow!("概念不存在: {concept_id}"));
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> Result<()> {
@@ -2795,7 +2770,7 @@ mod prd_alignment_tests {
                 None,
                 Some("math/linalg"),
                 &["线性变换".to_string(), "linear transformation".to_string()],
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
             )
             .unwrap();
 
@@ -2818,25 +2793,24 @@ mod prd_alignment_tests {
         // Round-trip: aliases survive a reload.
         let reloaded = s.get_concept(&c.id).unwrap().unwrap();
         assert_eq!(reloaded.aliases.len(), 2);
-        assert_eq!(reloaded.status, ConceptStatus::Active);
+        assert_eq!(reloaded.status, ConceptStatus::Saved);
     }
 
     #[test]
     fn concept_status_round_trips() {
         let s = store();
         let c = s
-            .create_concept_full("特征空间", None, None, &[], ConceptStatus::Provisional)
+            .create_concept_full("特征空间", None, None, &[], ConceptStatus::Editing)
             .unwrap();
         assert_eq!(
             s.get_concept(&c.id).unwrap().unwrap().status,
-            ConceptStatus::Provisional
+            ConceptStatus::Editing
         );
 
-        s.set_concept_status(&c.id, ConceptStatus::Deprecated)
-            .unwrap();
+        s.set_concept_status(&c.id, ConceptStatus::Saved).unwrap();
         assert_eq!(
             s.get_concept(&c.id).unwrap().unwrap().status,
-            ConceptStatus::Deprecated
+            ConceptStatus::Saved
         );
     }
 
@@ -5733,7 +5707,7 @@ impl Store {
                         title,
                         candidate.description,
                         t,
-                        ConceptStatus::Provisional.as_str()
+                        ConceptStatus::Editing.as_str()
                     ],
                 )?;
             }
@@ -6535,7 +6509,7 @@ mod proposal_tests {
         let c = s.create_concept("线性映射", None, None).unwrap();
         assert_eq!(
             c.status,
-            ueberneon_domain::ConceptStatus::Provisional,
+            ueberneon_domain::ConceptStatus::Editing,
             "没有依据的新概念只能是暂定"
         );
     }
@@ -6568,26 +6542,29 @@ mod proposal_tests {
         );
     }
 
+    /// 保存**不看依据**。
+    ///
+    /// 依据从闸门降成属性（`docs/decisions/0009`）：一个概念可以一处依据都没有，
+    /// 人是它的作者，他按了保存就是保存。这条测试盯住"没有依据也能保存"，
+    /// 以及"保存确实换了状态"。
     #[test]
-    fn promoting_without_evidence_is_refused() {
+    fn saving_is_not_gated_by_evidence() {
         let s = store();
         let c = s.create_concept("线性映射", None, None).unwrap();
-        assert!(s.promote_concept_if_evidenced(&c.id).is_err());
+        assert_eq!(s.concept_evidence(&c.id).unwrap().len(), 0);
+
+        s.set_concept_status(&c.id, ueberneon_domain::ConceptStatus::Saved)
+            .unwrap();
         let after = s.get_concept(&c.id).unwrap().unwrap();
-        assert_eq!(after.status, ueberneon_domain::ConceptStatus::Provisional);
+        assert_eq!(after.status, ueberneon_domain::ConceptStatus::Saved);
     }
 
+    /// 新概念从 `Editing` 开始，人点保存才变 `Saved`。
     #[test]
-    fn promoting_with_evidence_switches_to_active() {
+    fn a_new_concept_starts_editing() {
         let s = store();
         let c = s.create_concept("线性映射", None, None).unwrap();
-        let block = block_for_evidence(&s);
-        s.add_concept_evidence(&c.id, &block).unwrap();
-        assert_eq!(s.concept_evidence(&c.id).unwrap().len(), 1);
-
-        s.promote_concept_if_evidenced(&c.id).unwrap();
-        let after = s.get_concept(&c.id).unwrap().unwrap();
-        assert_eq!(after.status, ueberneon_domain::ConceptStatus::Active);
+        assert_eq!(c.status, ueberneon_domain::ConceptStatus::Editing);
     }
 
     #[test]
@@ -6641,7 +6618,7 @@ mod proposal_tests {
         let concept = s.get_concept(&report.concept_id).unwrap().unwrap();
         assert_eq!(
             concept.status,
-            ueberneon_domain::ConceptStatus::Provisional,
+            ueberneon_domain::ConceptStatus::Editing,
             "晋升只复制依据，不替人做「转正式」"
         );
         let ev = s.concept_evidence(&concept.id).unwrap();

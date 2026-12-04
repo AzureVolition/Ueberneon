@@ -530,7 +530,7 @@ fn level3_curation_produces_a_reviewable_proposal() {
 
     // Re-applying is refused; the page is not silently rewritten twice.
     assert!(store.apply_proposal(&proposal_id).is_err());
-    let _ = ConceptStatus::Active;
+    let _ = ConceptStatus::Saved;
 
     let _ = std::fs::remove_dir_all(&dir);
 }

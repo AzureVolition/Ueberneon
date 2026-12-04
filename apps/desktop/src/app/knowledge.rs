@@ -44,12 +44,12 @@ impl WorkspaceView {
                         let vers = row.page.as_ref().map(|p| p.version);
                         let concept = row.concept.clone();
                         let evidence = row.evidence_count;
+                        // 状态靠字不靠色：两值只差墨的深浅，不占任何色轴。
                         let (status_label, status_color) = match concept.status {
-                            ueberneon_domain::ConceptStatus::Provisional => ("暂定", theme.warning),
-                            ueberneon_domain::ConceptStatus::Active => ("正式", theme.accent),
-                            ueberneon_domain::ConceptStatus::Deprecated => {
-                                ("废弃", theme.muted_foreground)
+                            ueberneon_domain::ConceptStatus::Editing => {
+                                ("修改中", theme.text_muted())
                             }
+                            ueberneon_domain::ConceptStatus::Saved => ("已保存", theme.foreground),
                         };
                         let theme = theme.clone();
                         v_flex().relative().child(

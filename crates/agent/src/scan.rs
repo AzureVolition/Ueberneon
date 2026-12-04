@@ -734,7 +734,7 @@ mod tests {
                 None,
                 None,
                 &["线性变换".to_string()],
-                ConceptStatus::Active,
+                ConceptStatus::Saved,
             )
             .unwrap();
 
