@@ -105,18 +105,32 @@ diff 之外的东西），**必须给出可直接粘贴的命令**，并且指�
 未合并的改动只在分支上，主 checkout 里没有。
 
 写成**两行**：第一行 `cd <worktree>`，第二行 `scripts/dev-desktop.sh`。不要写成一整行
-绝对路径——终端会把长路径折行，`&&` 或路径被断在中间就成了一条不存在的命令（踩过两次）。
+绝对路径——终端会把长路径折行，`&&` 或路径被断在中间就成了一条不存在的命令（踩过三次）。
 
 ```bash
-# 模板（可带材料：末尾加 -- ~/book.pdf）
-cd <repo>/.worktrees/<task-slug> && scripts/dev-desktop.sh
+cd <repo>/.worktrees/<task-slug>
+scripts/dev-desktop.sh
 ```
 
 - `<repo>` / `<task-slug>` 填成实际值，例：
-  `cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-learning-tabs && scripts/dev-desktop.sh`
+  `cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-learning-tabs`，下一行 `scripts/dev-desktop.sh`。
 - **不要把 `cd` 和启动拆成两段**让用户自己拼，也不要只说「跑一下 dev-desktop.sh」。
 - 纯后端 / CLI 的验证给对应的一行：`cargo test -p <crate> --test <name>`，同样带 `cd` 前缀。
 - 只读调研、纯问答不需要这条。
+
+### 让用户读文档时：直接给路径，别让用户猜「§4 是啥」
+
+任何「请你确认 / 你看一下」的场合，**交付物是路径，不是章节编号**。
+
+1. **先给绝对路径**，单独一行，纯文本：
+   `/Users/linjiageng/code/rust/ueberneon/.worktrees/<task-slug>/docs/changes/<date>-<slug>.md`
+2. **再给一条能直接粘贴成功的命令**，同样**两行**：先 `cd <worktree>`，再
+   `open docs/changes/<date>-<slug>.md`（相对路径）。**绝对不要**把长路径塞进一行
+   `open /...long.../file.md`——终端折行后 `open` 会拿半个路径去执行，报
+   `Usage: open ...` 加 `No such file or directory`（踩过一次）。
+3. **引用章节时必须就地给出内容**：要么把那一节贴进回复，要么说清「§4 = 计划步骤」。
+   不要让用户去翻文档才能知道 §4 指什么。
+4. **「见文档」「按上面」不算交付**——用户没有打开文件时，等于你什么都没说。
 
 ### 提交前必须过的检查
 
