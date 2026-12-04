@@ -284,6 +284,27 @@ impl ReaderState {
         self.tabs.get(self.active).map(|tab| tab.pages).unwrap_or(0)
     }
 
+    /// 宿主标签，用于派生元素 id。
+    ///
+    /// 虚拟列表按 `(entity, id)` 复用元素状态；同一个窗口里两套阅读状态用同一个
+    /// id，会互相复用上一套的布局记录（尺寸、偏移）。所以 id 必须带宿主。
+    pub(crate) fn host_tag(&self) -> String {
+        match &self.host {
+            ReaderHost::Window => "win".into(),
+            ReaderHost::Chat(session) => {
+                let tail: String = session
+                    .chars()
+                    .rev()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                format!("chat-{tail}")
+            }
+        }
+    }
+
     /// 当前这本的标题（来自页签，不查库）。
     pub(crate) fn active_title(&self) -> Option<&str> {
         self.tabs.get(self.active).map(|tab| tab.title.as_str())
