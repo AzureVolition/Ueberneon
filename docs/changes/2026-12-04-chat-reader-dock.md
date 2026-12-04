@@ -110,6 +110,126 @@ A5–A8 是"架构"的验收，不是"没做坏"的验收。
 | S10 | `refactor(desktop): 夜空底` | `PALETTE` 换值 + 钉值测试同步 + 对比度重算 | 纯视觉 |
 | S11 | `docs: 0010 与能力表` | ADR 0010；`capabilities.md` 两行；`capabilities-spec.md` §2 一条；`GLOSSARY.md` 三个词 | 无 |
 
+## 4.1 阅读核的架构（三个类型 + 两个接口）
+
+### 铁律
+
+**阅读核心里不允许出现任何知道对话的代码。** AI 能力全挂在宿主侧，只通过 `Excerpt`
+一个出口拿东西。
+
+### `ReaderState` —— 一份正在读的书
+
+谁拥有它，谁就有一套独立的阅读。字段分六组：身份、页签、位置、派生几何、选区、
+侧栏与检索。**不持有 `Vec<MaterialRow>`**——页签自带 `title` + `pages`，于是阅读核心
+doesn't 依赖材料库。
+
+```rust
+pub(crate) struct ReaderState {
+    svc: MaterialService,          // Clone：内部 Arc<Store> + 解析器
+    cache: PdfCache,               // Clone：内部 Arc<Mutex<..>>
+    tabs: Vec<ReaderTab>,          // { material_id, title, pages }
+    active: usize,
+    page_index: u32, zoom: f32, pending_zoom_anchor: Option<(u32, f32)>,
+    pages: Vec<RenderedPage>, metrics: Vec<(f32, f32)>,
+    page_images: HashMap<u32, Arc<RenderImage>>,
+    page_bounds: Rc<RefCell<HashMap<u32, Bounds<Px>>>>,
+    scroll: VirtualListScrollHandle,
+    selection: Option<Selection>, selection_menu: Option<Point<Px>>,
+    hit_highlight: Option<HitHighlight>,   // 从 WorkspaceView 搬过来
+    outline: bool, panel: MaterialPanel, search: SearchState,
+    attention: Attention,                   // 状态行 / 失败原因
+}
+```
+
+### `ReaderEffect` —— 核心不 spawn、不写库、不发通知
+
+```rust
+pub(crate) enum ReaderEffect {
+    LoadPages { material: String, range: (u32, u32) },
+    PersistProgress { material: String, page: u32 },
+    Status(String),
+}
+```
+
+`ReaderState` 的方法全部是**纯状态变迁**（不要 `Window`、不要 `cx`），
+返回 `Vec<ReaderEffect>`。好处：步页、选区、几何这些现在只能开窗口跑的逻辑，
+可以写成普通单测（`ui_tests.rs` 现在 5917 行、大半在开窗口）。
+
+### 两个接口
+
+```rust
+impl ReaderState {
+    // 进
+    fn open(&mut self, tab: ReaderTab, page: Option<u32>) -> Vec<ReaderEffect>;
+    fn close(&mut self, ix: usize) -> Vec<ReaderEffect>;      // 关掉最后一个 = 宿主收起
+    fn activate(&mut self, ix: usize) -> Vec<ReaderEffect>;
+    fn jump_to_page(&mut self, page: u32) -> Vec<ReaderEffect>;
+    fn turn_page(&mut self, delta: i64) -> Vec<ReaderEffect>;
+    fn set_zoom(&mut self, z: f32) -> Vec<ReaderEffect>;
+    fn begin_selection(&mut self, page: u32, x: f32, y: f32, shift: bool, clicks: usize);
+    fn search(&mut self, query: &str) -> Vec<ReaderEffect>;
+    // 出（唯一一条）
+    fn excerpt(&self) -> Option<Excerpt>;
+}
+```
+
+`Excerpt { material_id, page, block_id, start, end, rects, text }` 是**纯事实，不是引用**：
+不知道对话、不知道消息。谁把它变成引用是宿主的事：
+
+```
+Excerpt --(chat)--> ChatState.quotes --(ask)--> ContextSource --> 【材料片段】
+```
+
+### 宿主怎么共用同一份渲染
+
+```rust
+impl WorkspaceView {
+    fn reader(&self) -> Option<&ReaderState>;      // chrome==Reader → self.reader；否则当前对话的
+    fn reader_mut(&mut self) -> Option<&mut ReaderState>;
+}
+```
+
+两个宿主调同一个 `render_reader(state, caps, cx)`，区别只有 `caps`。
+**没有第二份阅读界面**，也没有散在渲染里的 `if chrome == Reader`。
+
+页签栏同理：`strip(&[TabMeta], active, mode, sink)` 是唯一实现，
+`sink` 是 `{ Window, ReaderWindow, ChatDock }` 三个分支的派发入口（
+`docs/product/capabilities-spec.md:198` 的"页签栏只有一条实现"）。
+
+### S1 的迁移配方
+
+`reading/*.rs` 里 20 个挂在 `WorkspaceView` 上的方法全按同一形状改：
+
+```rust
+// 改前
+self.page_index = page; self.load_current_page(cx); self.persist_progress(cx);
+self.status = format!("跳转到第 {page} 页"); cx.notify();
+
+// 改后
+let effects = self.reader_mut().map(|s| s.jump_to_page(page));
+self.apply(effects, cx);        // 副作用只有这一个落点
+```
+
+方法归属：
+
+| 现状方法（`reading/*.rs`） | 改后 |
+|---|---|
+| `jump_to_page` `turn_page` `set_zoom` `defer_page_load` | `ReaderState` 纯状态 + `LoadPages` |
+| `begin_selection` `update_selection_text` `finish_selection` `clear_selection` | `ReaderState` 纯状态 |
+| `copy_selection` `recognize_formula` `translate_selection` | 副作用层 |
+| `run_material_search` `jump_to_hit` | `ReaderState` + `LoadPages` |
+| `open_selection_menu` `close_selection_menu*` | `ReaderState`（菜单是状态） |
+| `record_progress` `schedule_progress_write` | 副作用层（`PersistProgress`） |
+| `load_current_page` `touch_page_images` `reader_top_anchor` | 副作用层 |
+| `reader_tab_ids` `selection_bar` `material_view` `material_search_bar` | 删掉 / 换成 `state.tab_ids()` + `render_reader` |
+
+### S1 不做什么
+
+- **不造 `ReaderPane` Entity**：状态跟 `ChatState` 同生共死，独立 Entity 只多一层句柄。
+- **不做跨窗口共享**：两个宿主两份 `ReaderState`，进度都写 `material_progress`，最后写者胜。
+- **不把能力表配置化**：`WINDOW` / `DOCK` 是常量，不是设置项。
+- **不动材料层**：`Excerpt` 用现有的 `unit_span` / `map_span_to_lines` 拼，`crates/material` 一行不改。
+
 ## 5. 涉及文件
 
 | 文件 | 改什么 | 风险 |
