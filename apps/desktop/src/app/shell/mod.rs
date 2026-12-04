@@ -1108,6 +1108,7 @@ impl WorkspaceView {
             .child(tabs::tab_menu_overlay(
                 self,
                 tabs::TabStripMode::MAIN,
+                tabs::TabSink::Main,
                 window,
                 cx,
             ))
@@ -1160,7 +1161,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        tabs::workspace_tabs(self, tabs::TabStripMode::MAIN, cx)
+        tabs::workspace_tabs(self, tabs::TabStripMode::MAIN, tabs::TabSink::Main, cx)
     }
 
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {

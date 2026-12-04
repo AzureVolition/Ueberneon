@@ -58,13 +58,56 @@ impl Render for TabDragPreview {
     }
 }
 
-/// 页签栏。两个窗口共用**同一条**（渲染 `view.tabs` 与右端的 `⋯`）。
+/// 一条页签的展示数据。页签栏只认这个，不认 `DocTab`，也不认以后的 `ReaderTab`。
+///
+/// 参数化到这一层，是为了让"页签从哪张列表来"由**调用方**决定：
+/// 主窗口读 `view.tabs`，对话内页签条读那个对话的 `reader.tabs`，
+/// 而画出来的东西只有一份实现。
+pub(super) struct TabView {
+    pub title: String,
+    pub pinned: bool,
+}
+
+impl TabView {
+    pub(super) fn from_doc(tab: &crate::app::DocTab) -> Self {
+        Self {
+            title: tab.title.clone(),
+            pinned: tab.kind.pinned(),
+        }
+    }
+}
+
+/// 页签上的动作落到**哪一份列表**上。
+///
+/// 现在两个变体读的是同一张 `view.tabs`（主窗口与阅读窗口各自持有自己的那份），
+/// 差别只在语义；对话内页签条接进来时加一个 `ChatDock`，仍然走这一个 `match`。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TabSink {
+    Main,
+    Reader,
+}
+
+/// 页签栏。两个窗口共用**同一条**（渲染传进来的那份列表与右端的 `⋯`）。
 ///
 /// 两个窗口唯一的区别在菜单里那句"拖到正文区域可拆分为新窗口"——见
 /// [`tab_menu_overlay`] 的 `tear_off`：主窗口的正文区是拆窗落点，阅读窗口不是。
 pub(super) fn workspace_tabs(
     view: &WorkspaceView,
     mode: TabStripMode,
+    sink: TabSink,
+    cx: &mut Context<WorkspaceView>,
+) -> impl IntoElement {
+    let tabs: Vec<TabView> = view.tabs.iter().map(TabView::from_doc).collect();
+    tab_strip(tabs, view.active_tab, mode, sink, &view.tab_scroll, cx)
+}
+
+/// 页签栏的**唯一**实现。列表与选中项都由调用方给。
+fn tab_strip(
+    tabs: Vec<TabView>,
+    active: usize,
+    mode: TabStripMode,
+    sink: TabSink,
+    scroll: &gpui::ScrollHandle,
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
@@ -90,9 +133,17 @@ pub(super) fn workspace_tabs(
                 .gap_0p5()
                 .overflow_x_scroll()
                 // 开/切标签后把它滚进可视区，见 `WorkspaceView::reveal_tab`。
-                .track_scroll(&view.tab_scroll)
-                .children(view.tabs.iter().enumerate().map(|(ix, tab)| {
-                    tab_item(view, ix, tab.title.clone(), tab.kind.pinned(), mode, cx)
+                .track_scroll(scroll)
+                .children(tabs.iter().enumerate().map(|(ix, tab)| {
+                    tab_item(
+                        ix,
+                        tab.title.clone(),
+                        tab.pinned,
+                        ix == active,
+                        mode,
+                        sink,
+                        cx,
+                    )
                 })),
         )
         .child(
@@ -123,6 +174,7 @@ pub(super) fn workspace_tabs(
 pub(super) fn tab_menu_overlay(
     view: &WorkspaceView,
     mode: TabStripMode,
+    sink: TabSink,
     window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
@@ -155,16 +207,22 @@ pub(super) fn tab_menu_overlay(
                     theme.surface_hover(),
                     cx.listener(move |this, _, window, cx| {
                         this.tab_menu_open = false;
-                        this.close_other_tabs(active, window, cx);
+                        match sink {
+                            TabSink::Main | TabSink::Reader => {
+                                this.close_other_tabs(active, window, cx)
+                            }
+                        }
                     }),
                 ))
                 .child(menu_action(
                     "close-all",
                     "关闭全部",
                     theme.surface_hover(),
-                    cx.listener(|this, _, window, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.tab_menu_open = false;
-                        this.close_all_tabs(window, cx);
+                        match sink {
+                            TabSink::Main | TabSink::Reader => this.close_all_tabs(window, cx),
+                        }
                     }),
                 ))
                 .when(mode.tear_off, |this| {
@@ -191,15 +249,15 @@ fn tab_title(title: String) -> impl IntoElement {
 }
 
 fn tab_item(
-    view: &WorkspaceView,
     ix: usize,
     title: String,
     pinned: bool,
+    active: bool,
     mode: TabStripMode,
+    sink: TabSink,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let active = view.active_tab == ix;
     let drag_label = title.clone();
 
     h_flex()
@@ -227,8 +285,8 @@ fn tab_item(
                 .debug_selector(move || format!("workspace-tab-label-{ix}"))
                 .tooltip(crate::app::theme::title_tooltip(title.clone()))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_tab(ix, window, cx);
+                .on_click(cx.listener(move |this, _, window, cx| match sink {
+                    TabSink::Main | TabSink::Reader => this.activate_tab(ix, window, cx),
                 }))
                 .when(mode.drag, |this| {
                     this.on_drag(TabDrag(ix), move |_, _, _, cx| {
@@ -250,8 +308,8 @@ fn tab_item(
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover()))
                     .child("×")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_tab_at(ix, window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| match sink {
+                        TabSink::Main | TabSink::Reader => this.close_tab_at(ix, window, cx),
                     })),
             )
         })

@@ -73,7 +73,8 @@ fn a_web_snapshot_is_read_as_paragraphs_not_as_pdf_pages() {
                 view.reader.snapshot_blocks.len()
             );
             let text: String = view
-                .reader.snapshot_blocks
+                .reader
+                .snapshot_blocks
                 .iter()
                 .filter_map(|b| b.content.clone())
                 .collect::<Vec<_>>()
@@ -468,7 +469,8 @@ fn low_res_shows_before_high_res() {
     let first = handle
         .update(&mut cx, |view, _window, _cx| {
             let page = view
-                .reader.reader_pages
+                .reader
+                .reader_pages
                 .iter()
                 .find(|p| p.index == 0)
                 .expect("第一页要上屏");
@@ -491,7 +493,8 @@ fn low_res_shows_before_high_res() {
     let after = handle
         .update(&mut cx, |view, _window, _cx| {
             let page = view
-                .reader.reader_pages
+                .reader
+                .reader_pages
                 .iter()
                 .find(|p| p.index == 0)
                 .expect("换档不能把页撤下去");
@@ -4490,7 +4493,8 @@ fn a_search_hit_highlights_the_lines_it_came_from() {
 
             view.jump_to_hit(0, cx);
             let highlight = view
-                .reader.hit_highlight
+                .reader
+                .hit_highlight
                 .as_ref()
                 .expect("a hit on a material with line geometry is highlighted");
             assert_eq!(highlight.page, 1);
