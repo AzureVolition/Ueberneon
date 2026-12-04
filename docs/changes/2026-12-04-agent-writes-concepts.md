@@ -84,3 +84,28 @@
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-refactor
 cargo fmt --all && cargo check --workspace && cargo test --workspace
 ```
+
+## 8. 进度（实现后回写）
+
+| commit | 内容 |
+|---|---|
+| `0ee8156` | 术语去候选 |
+| `f0b5ac5` | 关系不再有状态 |
+| `6a20009` | 两个写概念的工具 |
+| `fd60a64` | AGENTS §2.1 的权限表 |
+
+### 与计划的偏差
+
+1. **`CreateConcept` 先建模板页再写正文**：这样页面版本历史里能看到"从模板开始"，
+   而不是凭空一版。多一次写入，换来可追溯。
+2. **diff 摘要只回前 20 行变化**，超出部分提示去知识页。计划里没定数量。
+3. **`ProposalCreated` 这个历史事件值没改名**：它已经是纯历史值，改名不带来任何
+   真实的清晰度，只在 `from_str_lossy` 里保留兼容。
+4. **工具注册在 `ask_with_provider` 与 `tool_names` 两处**：后者是给测试与调用方看的
+   清单，两处必须同步，测试断言七个工具名。
+
+### 验证
+
+- `cargo test --workspace`：629 passed / 0 failed
+- `cargo check --workspace`：零 warning
+- 新增 5 条工具测试（建 / 重名 / 改已保存退回 / 没变化 / 不写 saved）
