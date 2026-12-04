@@ -131,7 +131,7 @@ pub(super) fn navigation(
                         } else {
                             theme.muted_foreground
                         })
-                        .when(active, |this| this.bg(theme.accent_soft()))
+                        .when(active, |this| this.bg(theme.selection_fill()))
                         .when(!active, |this| {
                             this.hover(|style| style.bg(theme.surface_hover()))
                         })
@@ -449,7 +449,7 @@ fn nav_item(
             theme.muted_foreground
         })
         .when(selected, |this| {
-            this.bg(theme.accent_soft()).font_semibold()
+            this.bg(theme.selection_fill()).font_semibold()
         })
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme.surface_hover()))

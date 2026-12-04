@@ -241,7 +241,7 @@ impl WorkspaceView {
                     .py_0p5()
                     .rounded(px(4.))
                     .items_start()
-                    .when(focused, |this| this.bg(theme.accent_soft()))
+                    .when(focused, |this| this.bg(theme.selection_fill()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.snapshot_focus = Some(block_id.clone());
                         cx.notify();

@@ -158,7 +158,7 @@ fn plan_row(
         .gap_1()
         .rounded(px(5.))
         .cursor_pointer()
-        .when(selected, |this| this.bg(theme.accent_soft()))
+        .when(selected, |this| this.bg(theme.selection_fill()))
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme.surface_hover()))
         })
@@ -794,7 +794,9 @@ fn context_tab(
         .rounded(px(4.))
         .text_xs()
         .cursor_pointer()
-        .when(active, |this| this.bg(theme.accent_soft()).font_semibold())
+        .when(active, |this| {
+            this.bg(theme.selection_fill()).font_semibold()
+        })
         .when(!active, |this| {
             this.hover(|style| style.bg(theme.surface_hover()))
         })

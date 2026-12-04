@@ -809,7 +809,10 @@ impl WorkspaceView {
                                                                 "{:.0}%",
                                                                 preset * 100.0
                                                             ))
-                                                            .when(active, |b| b.primary())
+                                                            .when(active, |b| {
+                                                                b.bg(theme.learner())
+                                                                    .text_color(theme.canvas())
+                                                            })
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
                                                                     this.set_ability(
@@ -917,7 +920,9 @@ impl WorkspaceView {
                                         Button::new(format!("evkind-{}", kind.as_str()))
                                             .xsmall()
                                             .label(kind.label())
-                                            .when(active, |b| b.primary())
+                                            .when(active, |b| {
+                                                b.bg(theme.learner()).text_color(theme.canvas())
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.evidence_kind = kind;
                                                 cx.notify();

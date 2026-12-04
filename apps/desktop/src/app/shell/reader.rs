@@ -64,7 +64,7 @@ pub(crate) fn render(
     let mut root = v_flex()
         .size_full()
         .relative()
-        .bg(theme.background)
+        .bg(theme.paper())
         .text_color(theme.foreground)
         .child(material_tabs(view, cx))
         .child(super::super::pages::materials::render_reader(view, cx))

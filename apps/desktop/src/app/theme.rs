@@ -1,13 +1,23 @@
 //! 设计令牌：全应用唯一的颜色来源。
 //!
-//! UI 规范要求语义令牌而不是散落的十六进制值。gpui-kit 的 `ThemeColor`
-//! 已经有一组语义字段（background / surface / border / …），这里把规范里的
-//! 调色板投影到它上面；规范里有、主题里没有的几个（surface-secondary、
-//! surface-hover、text-muted）通过 [`DesignTokens`] 暴露，避免各页面自己
-//! 再定义一套颜色。
+//! 规格见 `docs/changes/2026-12-04-ui-design-system.md` §5。三条硬规则先写在这里，
+//! 改色前先读一遍：
 //!
-//! **只有一个主题。** 浅色在 2026-12-04 被删掉：这个应用是深色环境里的阅读器，
-//! 两套调色板只会让"这个色该取哪一份"变成每次都要回答的问题。
+//! 1. **亮度不表示选择。** 选中 = `selection_fill` 铺满 + 2px 环；焦点环 2px + 2px
+//!    offset。调色板里没有"更亮的那个蓝"这种东西。
+//! 2. **白色不做点。** 不存在 `#FFFFFF` 量值；最亮的量值是 `starlight_strong`，
+//!    而且它说的是"这里有 4 处以上依据"，不是说"我选中了它"。
+//! 3. **链接不用蓝。** 蓝被 `starlight`（数据）占了；正文里的链接一律
+//!    `text_primary` + 下划线，否则用户会把概念星当成可点的外链。
+//!
+//! 另外：
+//!
+//! - **只有一个主题。** 浅色在 2026-12-04 被删掉：这个应用是深色环境里的阅读器，
+//!   两套调色板只让"这个色取哪一份"变成每次都要回答的问题。
+//! - **阅读纸是独立令牌**（`paper` / `reading_text`）：它和界面底色不是一回事，
+//!   界面是夜空，正文是纸。
+//! - **换底色要连带换中性面。** 画布偏蓝（`#0A0E12`）时，面板、卡片、边框都得
+//!   跟着偏蓝，否则那些偏白的点会读成灰。
 //!
 //! 装主题必须分两步：`Theme::change` 会先加载注册主题、把颜色覆盖回默认值，
 //! 颜色只能在第二步写。见 [`apply`]。
@@ -21,59 +31,93 @@ fn hex(value: u32) -> Hsla {
 
 /// 调色板。只有一份（深色），没有第二套。
 struct Palette {
-    background: u32,
+    /// 窗口底。
+    canvas: u32,
+    /// 侧栏、状态栏。
     surface: u32,
+    /// 次级面（弱底、骨架、表头）。
     surface_secondary: u32,
+    /// 列表行悬停。
     surface_hover: u32,
+    /// 卡片、浮层。
+    raised: u32,
+    /// 顶栏。比画布更暗：上方是夜空。
+    sky: u32,
+    /// 阅读纸。**独立于画布**，不与 `canvas` 共用。
+    paper: u32,
+    /// 分割线。
     border: u32,
+    /// 需要勾轮廓时的边（选中框、输入框边界）。
+    border_strong: u32,
+    /// 正文。
     text_primary: u32,
+    /// 次要。
     text_secondary: u32,
+    /// 最弱一级：时间戳、提示。
     text_muted: u32,
-    accent: u32,
-    accent_hover: u32,
-    accent_soft: u32,
+    /// 数据：概念、关系线、进度。**只陈述事实，不表示状态。**
+    starlight: u32,
+    /// 依据 ≥4 时的浓度。只给 6px 那一档，不下沉到小点。
+    starlight_strong: u32,
+    /// 选中项的底（霁蓝）。这是"面"，不是"点"。
+    selection_fill: u32,
+    /// 学习者侧：标记、分数、证据。
+    learner: u32,
     success: u32,
     warning: u32,
     danger: u32,
-    info: u32,
 }
 
 const PALETTE: Palette = Palette {
-    background: 0x20231F,
-    surface: 0x292D28,
-    surface_secondary: 0x30352F,
-    surface_hover: 0x373D36,
-    border: 0x41473F,
-    text_primary: 0xE6E8E2,
-    text_secondary: 0xA4AA9F,
-    text_muted: 0x81887D,
-    accent: 0x91AD9E,
-    accent_hover: 0xA8C0B1,
-    accent_soft: 0x35443A,
-    success: 0x7FB393,
-    warning: 0xD3AD70,
-    danger: 0xD47E76,
-    info: 0x8AA9C4,
+    canvas: 0x0A0E12,
+    surface: 0x111822,
+    surface_secondary: 0x0E141C,
+    surface_hover: 0x1A2230,
+    raised: 0x19212C,
+    sky: 0x070A11,
+    paper: 0x15181D,
+    border: 0x232C38,
+    border_strong: 0x33404E,
+    text_primary: 0xE7EBF0,
+    text_secondary: 0xA1AAB8,
+    text_muted: 0x7E8897,
+    starlight: 0x7FB0E8,
+    starlight_strong: 0x5C9CFF,
+    selection_fill: 0x3C4654,
+    learner: 0xE9B268,
+    success: 0x57B98A,
+    warning: 0xD9A441,
+    danger: 0xE8615F,
 };
 
-fn palette() -> &'static Palette {
-    &PALETTE
-}
-
-/// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 已经覆盖了大部分；
-/// 这三个是规范明确要求、但组件主题没有对应字段的。
+/// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 覆盖了大部分；
+/// 这些是它没有对应字段、而页面必须共用的。
 pub trait DesignTokens {
+    /// 画布底。
+    fn canvas(&self) -> Hsla;
+    /// 阅读纸底。
+    fn paper(&self) -> Hsla;
     /// 次级面板背景（侧栏里的筛选项、代码块底色）。
     fn surface_secondary(&self) -> Hsla;
     /// 悬停背景。比 `surface_secondary` 深一档，用于列表行。
     fn surface_hover(&self) -> Hsla;
     /// 最弱一级文字：时间戳、提示。
     fn text_muted(&self) -> Hsla;
-    /// 品牌色的浅底，用于选中行与 Agent 气泡。
-    fn accent_soft(&self) -> Hsla;
+    /// 选中项的底。**选中靠"被填住"，不靠变亮。**
+    fn selection_fill(&self) -> Hsla;
+    /// 学习者侧的颜色：标记、分数、证据。
+    fn learner(&self) -> Hsla;
 }
 
 impl DesignTokens for Theme {
+    fn canvas(&self) -> Hsla {
+        hex(PALETTE.canvas)
+    }
+
+    fn paper(&self) -> Hsla {
+        hex(PALETTE.paper)
+    }
+
     fn surface_secondary(&self) -> Hsla {
         hex(PALETTE.surface_secondary)
     }
@@ -86,95 +130,106 @@ impl DesignTokens for Theme {
         hex(PALETTE.text_muted)
     }
 
-    fn accent_soft(&self) -> Hsla {
-        hex(PALETTE.accent_soft)
+    fn selection_fill(&self) -> Hsla {
+        hex(PALETTE.selection_fill)
+    }
+
+    fn learner(&self) -> Hsla {
+        hex(PALETTE.learner)
     }
 }
 
 /// 把调色板投影到组件主题上。
 fn color_theme(base: ThemeColor) -> ThemeColor {
-    let p = palette();
+    let p = &PALETTE;
     let mut c = base;
 
-    let accent = hex(p.accent);
-    let accent_fg = hex(p.background);
+    // 数据色。组件的"主色"就是它——主按钮、进度条、开关、焦点环。
+    let starlight = hex(p.starlight);
+    let starlight_strong = hex(p.starlight_strong);
+    // 压在数据色上的字：用画布色。深字压亮蓝 = 8.6:1。
+    let on_starlight = hex(p.canvas);
+    let selection_fill = hex(p.selection_fill);
     let success = hex(p.success);
     let warning = hex(p.warning);
     let danger = hex(p.danger);
-    let info = hex(p.info);
 
-    c.background = hex(p.background);
+    c.background = hex(p.canvas);
     c.foreground = hex(p.text_primary);
-    c.popover = hex(p.surface);
+    c.popover = hex(p.raised);
     c.popover_foreground = hex(p.text_primary);
     c.border = hex(p.border);
-    c.input = hex(p.border);
-    c.ring = accent;
-    c.caret = accent;
+    c.input = hex(p.border_strong);
+    // 焦点环用数据色：2px + 2px offset 由使用处给，这里只给颜色。
+    c.ring = starlight;
+    // 光标跟正文，不跟主色：一个满亮的蓝光标在深色正文里像霓虹灯管。
+    c.caret = hex(p.text_primary);
     // 选区高亮必须**半透明**：它直接盖在 PDF 位图上，不透明色块会把选中的字整个吃掉。
-    // 旧世界用的是 `rgba(98,177,255,0.38)`（旧世界 `style.css`）。
-    // 这里跟品牌色走，取 28%：白底上能看出范围，黑字仍然清楚。
-    c.selection = accent.opacity(0.28);
+    // 颜色跟"选中"走（霁蓝），不跟数据色走；45% 在白纸上还能看清字。
+    c.selection = selection_fill.opacity(0.45);
     c.muted = hex(p.surface_secondary);
     c.muted_foreground = hex(p.text_secondary);
-    c.accent = accent;
-    c.accent_foreground = accent_fg;
-    c.primary = accent;
-    c.primary_foreground = accent_fg;
-    c.primary_hover = hex(p.accent_hover);
-    c.primary_active = hex(p.accent_hover);
+    c.accent = starlight;
+    c.accent_foreground = on_starlight;
+    c.primary = starlight;
+    c.primary_foreground = on_starlight;
+    // 悬停往"更浓"走，不往"更亮"走——亮度已经归依据数了。
+    c.primary_hover = starlight_strong;
+    c.primary_active = starlight_strong;
     c.secondary = hex(p.surface_secondary);
     c.secondary_foreground = hex(p.text_primary);
     c.secondary_hover = hex(p.surface_hover);
     c.secondary_active = hex(p.surface_hover);
     c.success = success;
-    c.success_foreground = accent_fg;
+    c.success_foreground = on_starlight;
     c.warning = warning;
-    c.warning_foreground = accent_fg;
+    c.warning_foreground = on_starlight;
     c.danger = danger;
-    c.danger_foreground = accent_fg;
-    c.info = info;
-    c.info_foreground = accent_fg;
-    c.link = accent;
-    c.link_hover = hex(p.accent_hover);
+    c.danger_foreground = on_starlight;
+    // info 也归数据色：它是"说明性信息"，不是状态。
+    c.info = starlight;
+    c.info_foreground = on_starlight;
+    c.link = starlight;
+    c.link_hover = starlight_strong;
 
     c.sidebar = hex(p.surface);
     c.sidebar_foreground = hex(p.text_primary);
     c.sidebar_border = hex(p.border);
-    c.sidebar_accent = hex(p.accent_soft);
-    c.sidebar_accent_foreground = accent;
-    c.sidebar_primary = accent;
-    c.sidebar_primary_foreground = accent_fg;
-    c.title_bar = hex(p.surface);
+    c.sidebar_accent = selection_fill;
+    c.sidebar_accent_foreground = hex(p.text_primary);
+    c.sidebar_primary = starlight;
+    c.sidebar_primary_foreground = on_starlight;
+    c.title_bar = hex(p.sky);
     c.title_bar_border = hex(p.border);
     c.status_bar = hex(p.surface);
     c.status_bar_border = hex(p.border);
-    c.tab_bar = hex(p.background);
+    c.tab_bar = hex(p.canvas);
     c.tab_active = hex(p.surface);
     c.tab_active_foreground = hex(p.text_primary);
     c.tab_foreground = hex(p.text_secondary);
-    c.tab = hex(p.surface);
+    c.tab = hex(p.canvas);
     c.list = hex(p.surface);
     c.list_hover = hex(p.surface_hover);
-    c.list_active = hex(p.accent_soft);
-    c.list_active_border = accent;
+    // 选中 = 一整块被填住 + 1px 边。不是"更亮的一行"。
+    c.list_active = selection_fill;
+    c.list_active_border = starlight;
     c.list_even = hex(p.surface_secondary);
     c.list_head = hex(p.surface_secondary);
     c.table = hex(p.surface);
     c.table_hover = hex(p.surface_hover);
-    c.table_active = hex(p.accent_soft);
-    c.table_active_border = accent;
+    c.table_active = selection_fill;
+    c.table_active_border = starlight;
     c.table_head = hex(p.surface_secondary);
     c.table_head_foreground = hex(p.text_secondary);
     c.table_row_border = hex(p.border);
-    c.scrollbar = hex(p.background);
+    c.scrollbar = hex(p.canvas);
     c.scrollbar_thumb = hex(p.border);
-    c.scrollbar_thumb_hover = hex(p.text_muted);
-    c.progress_bar = accent;
-    c.switch = accent;
-    c.switch_thumb = accent_fg;
-    c.slider_bar = accent;
-    c.slider_thumb = accent;
+    c.scrollbar_thumb_hover = hex(p.border_strong);
+    c.progress_bar = starlight;
+    c.switch = starlight;
+    c.switch_thumb = on_starlight;
+    c.slider_bar = starlight;
+    c.slider_thumb = starlight;
 
     c.green = success;
     c.green_light = success;
@@ -182,17 +237,17 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     c.yellow_light = warning;
     c.red = danger;
     c.red_light = danger;
-    c.blue = info;
-    c.blue_light = info;
+    c.blue = starlight;
+    c.blue_light = starlight;
 
     c.button = hex(p.surface);
     c.button_hover = hex(p.surface_hover);
     c.button_active = hex(p.surface_hover);
     c.button_foreground = hex(p.text_primary);
-    c.button_primary = accent;
-    c.button_primary_hover = hex(p.accent_hover);
-    c.button_primary_active = hex(p.accent_hover);
-    c.button_primary_foreground = accent_fg;
+    c.button_primary = starlight;
+    c.button_primary_hover = starlight_strong;
+    c.button_primary_active = starlight_strong;
+    c.button_primary_foreground = on_starlight;
     c.button_secondary = hex(p.surface_secondary);
     c.button_secondary_hover = hex(p.surface_hover);
     c.button_secondary_active = hex(p.surface_hover);
@@ -200,14 +255,14 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     c.button_danger = danger;
     c.button_danger_hover = danger;
     c.button_danger_active = danger;
-    c.button_danger_foreground = accent_fg;
+    c.button_danger_foreground = on_starlight;
     c.button_success = success;
-    c.button_success_foreground = accent_fg;
+    c.button_success_foreground = on_starlight;
     c.button_warning = warning;
-    c.button_warning_foreground = accent_fg;
-    c.button_info = info;
-    c.button_info_foreground = accent_fg;
-    c.group_box = hex(p.surface);
+    c.button_warning_foreground = on_starlight;
+    c.button_info = starlight;
+    c.button_info_foreground = on_starlight;
+    c.group_box = hex(p.raised);
     c.group_box_foreground = hex(p.text_primary);
     c.description_list_label = hex(p.surface_secondary);
     c.description_list_label_foreground = hex(p.text_secondary);
@@ -238,20 +293,70 @@ mod tests {
 
     #[test]
     fn palettes_match_the_specified_tokens() {
-        assert_eq!(PALETTE.background, 0x20231F);
-        assert_eq!(PALETTE.accent, 0x91AD9E);
+        assert_eq!(PALETTE.canvas, 0x0A0E12);
+        assert_eq!(PALETTE.sky, 0x070A11);
+        assert_eq!(PALETTE.surface, 0x111822);
+        assert_eq!(PALETTE.raised, 0x19212C);
+        assert_eq!(PALETTE.paper, 0x15181D);
+        assert_eq!(PALETTE.border, 0x232C38);
+        assert_eq!(PALETTE.text_primary, 0xE7EBF0);
+        assert_eq!(PALETTE.text_secondary, 0xA1AAB8);
+        assert_eq!(PALETTE.text_muted, 0x7E8897);
+        assert_eq!(PALETTE.starlight, 0x7FB0E8);
+        assert_eq!(PALETTE.starlight_strong, 0x5C9CFF);
+        assert_eq!(PALETTE.selection_fill, 0x3C4654);
+        assert_eq!(PALETTE.learner, 0xE9B268);
+    }
+
+    /// 调色板里不许出现白色：最亮只到 `starlight_strong`。
+    ///
+    /// 白色一旦进来，它就会同时被当成"依据最多"和"我选中的"——两条信息挤在一个
+    /// 通道里，谁也读不准。这条是那条规矩的机械版本，别删。
+    #[test]
+    fn no_white_in_the_palette() {
+        let all = [
+            PALETTE.canvas,
+            PALETTE.surface,
+            PALETTE.surface_secondary,
+            PALETTE.surface_hover,
+            PALETTE.raised,
+            PALETTE.sky,
+            PALETTE.paper,
+            PALETTE.border,
+            PALETTE.border_strong,
+            PALETTE.text_primary,
+            PALETTE.text_secondary,
+            PALETTE.text_muted,
+            PALETTE.starlight,
+            PALETTE.starlight_strong,
+            PALETTE.selection_fill,
+            PALETTE.learner,
+        ];
+        assert!(!all.contains(&0xFFFFFF), "调色板里不允许 #FFFFFF");
+        // 最亮的那几个也不能逼近白色（三个通道全 ≥ 0xF0）。
+        for value in all {
+            let approaches_white =
+                (value >> 16) & 0xFF >= 0xF0 && (value >> 8) & 0xFF >= 0xF0 && value & 0xFF >= 0xF0;
+            assert!(!approaches_white, "{value:#08X} 已经逼近白色");
+        }
     }
 
     #[test]
     fn every_token_is_projected_onto_the_component_theme() {
         let c = color_theme((*ThemeColor::dark()).clone());
-        assert_eq!(c.background, hex(PALETTE.background));
+        assert_eq!(c.background, hex(PALETTE.canvas));
         assert_eq!(c.foreground, hex(PALETTE.text_primary));
         assert_eq!(c.border, hex(PALETTE.border));
         assert_eq!(c.sidebar, hex(PALETTE.surface));
+        assert_eq!(c.title_bar, hex(PALETTE.sky));
+        assert_eq!(c.group_box, hex(PALETTE.raised));
         assert_eq!(c.list_hover, hex(PALETTE.surface_hover));
         assert_eq!(c.muted_foreground, hex(PALETTE.text_secondary));
-        assert_eq!(c.accent, hex(PALETTE.accent));
+        // 选中走填充，不走进数据色。
+        assert_eq!(c.list_active, hex(PALETTE.selection_fill));
+        assert_eq!(c.accent, hex(PALETTE.starlight));
+        assert_eq!(c.button_primary, hex(PALETTE.starlight));
+        assert_eq!(c.progress_bar, hex(PALETTE.starlight));
     }
 
     /// 选区高亮必须半透明。

@@ -172,7 +172,7 @@ pub(super) fn render(
                         .rounded(px(5.))
                         .cursor_pointer()
                         .when(ix == view.palette_selected, |this| {
-                            this.bg(theme.accent_soft())
+                            this.bg(theme.selection_fill())
                         })
                         .when(ix != view.palette_selected, |this| {
                             this.hover(|style| style.bg(theme.surface_hover()))

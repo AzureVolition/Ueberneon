@@ -97,7 +97,9 @@ fn tabs(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
                     } else {
                         theme.muted_foreground
                     })
-                    .when(active, |this| this.bg(theme.accent_soft()).font_semibold())
+                    .when(active, |this| {
+                        this.bg(theme.selection_fill()).font_semibold()
+                    })
                     .when(!active, |this| {
                         this.hover(|style| style.bg(theme.surface_hover()))
                     })

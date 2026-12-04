@@ -412,7 +412,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                 .text_xs()
                                                 // 选中标识：底色 + 左侧竖条，一眼看得出现在读的是哪一章。
                                                 .when(active, |this| {
-                                                    this.bg(theme.accent_soft())
+                                                    this.bg(theme.selection_fill())
                                                         .border_l_2()
                                                         .border_color(theme.accent)
                                                 })

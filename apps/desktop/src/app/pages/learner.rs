@@ -97,7 +97,7 @@ pub(in crate::app) fn render(
                                         .rounded(px(5.))
                                         .cursor_pointer()
                                         .text_sm()
-                                        .when(selected, |this| this.bg(theme.accent_soft()))
+                                        .when(selected, |this| this.bg(theme.selection_fill()))
                                         .when(!selected, |this| {
                                             this.hover(|style| style.bg(theme.surface_hover()))
                                         })

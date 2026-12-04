@@ -214,7 +214,9 @@ fn sub_tab(
         .rounded(px(4.))
         .text_xs()
         .cursor_pointer()
-        .when(active, |this| this.bg(theme.accent_soft()).font_semibold())
+        .when(active, |this| {
+            this.bg(theme.selection_fill()).font_semibold()
+        })
         .child(label.into())
         .on_click(cx.listener(move |this, _, _, cx| {
             this.center = target;
