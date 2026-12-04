@@ -470,7 +470,7 @@ impl WorkspaceView {
                 .into_any_element(),
             PageMode::Read => {
                 self.ensure_page_render(cx);
-                let Some(render) = self.reader.page_render.as_ref() else {
+                let Some(render) = self.page_render.as_ref() else {
                     return div().flex_1().into_any_element();
                 };
                 if render.body.trim().is_empty() {
@@ -545,7 +545,6 @@ impl WorkspaceView {
     pub(in crate::app) fn ensure_page_render(&mut self, cx: &mut Context<Self>) {
         let body = self.page_source(cx);
         if self
-            .reader
             .page_render
             .as_ref()
             .is_some_and(|render| render.body == body)
@@ -560,7 +559,7 @@ impl WorkspaceView {
             };
             markdown_with_formulas(&mut **renderer, &body, &color)
         };
-        self.reader.page_render = Some(PageRender {
+        self.page_render = Some(PageRender {
             body,
             markdown,
             images: Arc::new(images),

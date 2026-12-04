@@ -132,12 +132,13 @@ impl WorkspaceView {
         };
         let id = self.materials[ix].material.id.clone();
         let title = self.materials[ix].material.title.clone();
+        let page = self.reader_pane.read(cx).state.page_index;
         self.sync_active_tab(cx);
         if let Some(pos) = self.tabs.iter().position(
             |t| matches!(&t.kind, super::TabKind::Material { material_id: Some(m) } if *m == id),
         ) {
             self.active_tab = pos;
-            self.tabs[pos].page_index = self.reader.page_index;
+            self.tabs[pos].page_index = page;
         } else {
             let mut tab = super::DocTab::new(
                 super::TabKind::Material {
@@ -145,14 +146,14 @@ impl WorkspaceView {
                 },
                 title,
             );
-            tab.page_index = self.reader.page_index;
+            tab.page_index = page;
             self.tabs.push(tab);
             self.active_tab = self.tabs.len() - 1;
         }
         self.page = WorkspacePage::Materials;
         self.center = super::CenterPane::Material;
         // 标签有了，阅读宿主也要真的有这本书。
-        self.open_in_reader_state(ix, self.reader.page_index);
+        self.open_in_reader_state(ix, page, cx);
         self.persist_ui(cx);
         cx.notify();
     }
@@ -203,11 +204,15 @@ impl WorkspaceView {
         }
         self.page = WorkspacePage::Materials;
         self.center = super::CenterPane::Material;
-        self.open_in_reader_state(mat_ix, page_index);
+        self.open_in_reader_state(mat_ix, page_index, cx);
         // 不清空命中列表：证据跳转常常是从命中列表点进来的，清空会让列表
         // 在用户眼前消失。active_hit 由调用方决定。
         // 跳页统一走 jump_to_page：它不写 page_index（那是虚拟列表的字段）。
-        self.jump_to_page(page_index, cx);
+        let pane = self.reader_pane.clone();
+        let why = pane.update(cx, |pane, cx| pane.jump_to_page(page_index, cx));
+        if let Some(why) = why {
+            self.status = why.into();
+        }
         self.persist_ui(cx);
         cx.notify();
     }
@@ -454,27 +459,33 @@ impl WorkspaceView {
             .find(|row| row.material.id == material_id)
             .map(|row| row.pages)
             .unwrap_or(0);
-        self.reader.open(
-            crate::app::reader_state::ReaderTab {
-                material_id: material_id.to_string(),
-                title: title.to_string(),
-                pages,
-                kind: self
-                    .materials
-                    .iter()
-                    .find(|row| row.material.id == material_id)
-                    .map(|row| row.material.material_type.clone())
-                    .unwrap_or_default(),
-                blocks: self
-                    .materials
-                    .iter()
-                    .find(|row| row.material.id == material_id)
-                    .map(|row| row.blocks)
-                    .unwrap_or(0),
-            },
-            target,
-        );
-        self.jump_to_page(target, cx);
+        let kind = self
+            .materials
+            .iter()
+            .find(|row| row.material.id == material_id)
+            .map(|row| row.material.material_type.clone())
+            .unwrap_or_default();
+        let blocks = self
+            .materials
+            .iter()
+            .find(|row| row.material.id == material_id)
+            .map(|row| row.blocks)
+            .unwrap_or(0);
+        let tab = crate::app::reader_state::ReaderTab {
+            material_id: material_id.to_string(),
+            title: title.to_string(),
+            pages,
+            kind,
+            blocks,
+        };
+        let pane = self.reader_pane.clone();
+        let why = pane.update(cx, |pane, cx| {
+            pane.state.open(tab, target);
+            pane.jump_to_page(target, cx)
+        });
+        if let Some(why) = why {
+            self.status = why.into();
+        }
         self.persist_ui(cx);
         cx.notify();
         let _ = window;
@@ -567,13 +578,20 @@ impl WorkspaceView {
     /// `reading_positions` 只是内存缓存，而每个窗口各持一份：阅读窗口写进库的进度，
     /// 主窗口那份副本看不到。于是「关掉阅读器再从库里打开」会退回到启动时的旧页
     /// （用户报的「新打开就是第一页」）。库是权威，内存只是兜底。
-    pub(crate) fn saved_page(&self, material_id: &str) -> u32 {
+    pub(crate) fn saved_page(&self, material_id: &str, cx: &Context<Self>) -> u32 {
         self.material
             .progress(material_id)
             .ok()
             .flatten()
             .map(|progress| progress.page_index)
-            .or_else(|| self.reader.reading_positions.get(material_id).copied())
+            .or_else(|| {
+                self.reader_pane
+                    .read(cx)
+                    .state
+                    .reading_positions
+                    .get(material_id)
+                    .copied()
+            })
             .unwrap_or(0)
     }
 
@@ -594,12 +612,12 @@ impl WorkspaceView {
 
         // 已经在阅读窗口里：就地开页签，别再开一个窗口（证据跳转走的就是这条）。
         if self.in_reader_window() {
-            let target = page.unwrap_or_else(|| self.saved_page(material_id));
+            let target = page.unwrap_or_else(|| self.saved_page(material_id, cx));
             self.open_material_tab_at(material_id, target + 1, cx);
             return;
         }
 
-        let page = page.unwrap_or_else(|| self.saved_page(material_id));
+        let page = page.unwrap_or_else(|| self.saved_page(material_id, cx));
         let id = material_id.to_string();
 
         if let Some(handle) = self.reader_window {
@@ -685,7 +703,7 @@ impl WorkspaceView {
         };
         let id = row.material.id.clone();
         let title = row.material.title.clone();
-        let saved_page = self.saved_page(&id);
+        let saved_page = self.saved_page(&id, cx);
         if let Some(pos) = self
             .tabs
             .iter()
@@ -791,8 +809,12 @@ impl WorkspaceView {
     }
 
     /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
-    pub(crate) fn sync_active_tab(&mut self, cx: &Context<Self>) {
-        let page_index = self.reader.page_index;
+    pub(crate) fn sync_active_tab(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        let (page_index, requested) = {
+            let state = pane.read(cx);
+            (state.state.page_index, state.state.requested_page)
+        };
         let dirty = self.dirty;
         let draft = dirty.then(|| self.editor.read(cx).value().to_string());
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
@@ -803,8 +825,13 @@ impl WorkspaceView {
         } = &tab.kind
         {
             // 与标签页码同一条规则：跳转在飞时不把旧页写进阅读位置。
-            if self.reader.requested_page.is_none() {
-                self.reader.reading_positions.insert(id.clone(), page_index);
+            if requested.is_none() {
+                let id = id.clone();
+                self.reader_pane
+                    .as_mut(cx)
+                    .state
+                    .reading_positions
+                    .insert(id, page_index);
             }
         }
         match &tab.kind {
@@ -822,7 +849,7 @@ impl WorkspaceView {
                 // 落下去就成了「跳转成功但标签记住的是旧页」。用 requested_page 而不是
                 // page_loading 更精确——普通滚动触发的补齐加载同样会置 page_loading，
                 // 那种情况本来就该照常落盘。
-                if self.reader.requested_page.is_none() {
+                if requested.is_none() {
                     tab.page_index = page_index;
                 }
             }
@@ -861,7 +888,7 @@ impl WorkspaceView {
                             if let Some(text) = draft {
                                 self.editor
                                     .update(cx, |state, cx| state.set_value(&text, window, cx));
-                                self.reader.page_render = None;
+                                self.page_render = None;
                                 self.dirty = true;
                             }
                         }
@@ -883,22 +910,33 @@ impl WorkspaceView {
                             self.open_in_reader_state(
                                 mat_ix,
                                 page_index.min(pages.saturating_sub(1)),
+                                cx,
                             );
-                            self.hits.clear();
-                            self.active_hit = None;
                             // 恢复「上次看到第几页」也走单入口，否则切回来会落在旧页。
-                            self.jump_to_page(page_index.min(pages.saturating_sub(1)), cx);
+                            let target = page_index.min(pages.saturating_sub(1));
+                            let pane = self.reader_pane.clone();
+                            let why = pane.update(cx, |pane, cx| {
+                                pane.forget_hits();
+                                pane.jump_to_page(target, cx)
+                            });
+                            if let Some(why) = why {
+                                self.status = why.into();
+                            }
                         } else {
                             self.current_material = None;
-                            self.reader.tabs.clear();
-                            self.reader.reader_pages.clear();
+                            self.reader_pane.update(cx, |pane, _| {
+                                pane.state.tabs.clear();
+                                pane.state.reader_pages.clear();
+                            });
                             self.status = "这个标签指向的材料已不存在".into();
                         }
                     }
                     None => {
                         self.current_material = None;
-                        self.reader.tabs.clear();
-                        self.reader.reader_pages.clear();
+                        self.reader_pane.update(cx, |pane, _| {
+                            pane.state.tabs.clear();
+                            pane.state.reader_pages.clear();
+                        });
                     }
                 }
             }

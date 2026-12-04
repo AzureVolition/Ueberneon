@@ -9,6 +9,26 @@ use super::*;
 pub(in crate::app) const LIBRARY_CARD_W: f32 = 104.0;
 
 impl WorkspaceView {
+    /// 把材料库快照推给所有阅读面板（窗口的 + 每个对话的）。
+    ///
+    /// 阅读核心不持有材料库；它只需要回答"这本还在库里吗 / 几页"。
+    /// 刷新点只有材料库重载这一处，所以没有第二份真相。
+    pub(in crate::app) fn sync_reader_library(&mut self, cx: &mut Context<Self>) {
+        let library: std::collections::HashMap<String, u32> = self
+            .materials
+            .iter()
+            .map(|row| (row.material.id.clone(), row.pages))
+            .collect();
+        let panes: Vec<Entity<crate::app::reader_pane::ReaderPane>> =
+            std::iter::once(self.reader_pane.clone())
+                .chain(self.chat_tabs.values().map(|chat| chat.reader_pane.clone()))
+                .collect();
+        for pane in panes {
+            let library = library.clone();
+            pane.update(cx, |pane, _| pane.set_library(library));
+        }
+    }
+
     pub(in crate::app) fn reload_materials(&mut self, cx: &mut Context<Self>) {
         match self.material.list() {
             Ok(items) => {
@@ -33,11 +53,17 @@ impl WorkspaceView {
         // 阅读窗口写进库的进度，主窗口那份永远看不见（「从库页打开退回旧页」就是这么来的）。
         // 现在它只是一份**只读快照**，刷新时机固定在 `reload_materials`。
         if let Ok(progress) = self.material.all_progress() {
-            self.reader.reading_positions = progress
+            let positions: std::collections::HashMap<String, u32> = progress
                 .into_iter()
                 .map(|p| (p.material_id, p.page_index))
                 .collect();
+            // 面板持有那份快照；宿主只把新值推给它。
+            let mut pane = self.reader_pane.as_mut(cx);
+            pane.state.reading_positions = positions;
         }
+        // 面板不持有材料库：把「库里有哪些书」这份快照推给它（空态提示、
+        // 进度落库的前置判断、翻页页数都靠它）。
+        self.sync_reader_library(cx);
         // 缺封面的材料在这里排队补（后台渲染，不挡界面）。
         self.ensure_covers(cx);
         cx.notify();
@@ -237,6 +263,8 @@ impl WorkspaceView {
     /// 封面墙：库页的主区域。单击选中看详情，双击进阅读窗口。
     pub(in crate::app) fn library_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // 阅读进度那一列来自面板的只读快照（库是权威，快照每次 reload 刷新）。
+        let reader_positions = self.reader_pane.read(cx).state.reading_positions.clone();
         let cards: Vec<(usize, String, String, u32, i64, Option<CoverThumb>, u32)> = self
             .materials
             .iter()
@@ -251,12 +279,7 @@ impl WorkspaceView {
             })
             .map(|(ix, row)| {
                 let cover = self.covers.get(&row.material.id).cloned().flatten();
-                let read_to = self
-                    .reader
-                    .reading_positions
-                    .get(&row.material.id)
-                    .copied()
-                    .unwrap_or(0);
+                let read_to = reader_positions.get(&row.material.id).copied().unwrap_or(0);
                 (
                     ix,
                     row.material.id.clone(),

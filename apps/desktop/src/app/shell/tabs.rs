@@ -112,11 +112,17 @@ pub(super) fn workspace_tabs(
             view.tabs.iter().map(TabView::from_doc).collect(),
             view.active_tab,
         ),
-        TabSink::Reader => (view.reader.tab_views(), view.reader.active),
+        TabSink::Reader => {
+            let pane = view.reader_pane.read(cx);
+            (pane.state.tab_views(), pane.state.active)
+        }
         TabSink::Chat(session) => view
             .chat_tabs
             .get(session.as_str())
-            .map(|chat| (chat.reader.tab_views(), chat.reader.active))
+            .map(|chat| {
+                let pane = chat.reader_pane.read(cx);
+                (pane.state.tab_views(), pane.state.active)
+            })
             .unwrap_or_default(),
     };
     tab_strip(tabs, active, mode, sink, &view.tab_scroll, cx)
@@ -392,11 +398,11 @@ pub(crate) fn chat_dock_tabs(
     let strip = tab_strip(
         view.chat_tabs
             .get(session)
-            .map(|chat| chat.reader.tab_views())
+            .map(|chat| chat.reader_pane.read(cx).state.tab_views())
             .unwrap_or_default(),
         view.chat_tabs
             .get(session)
-            .map(|chat| chat.reader.active)
+            .map(|chat| chat.reader_pane.read(cx).state.active)
             .unwrap_or(0),
         TabStripMode::DOCK,
         TabSink::Chat(session.to_string()),

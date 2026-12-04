@@ -1,35 +1,40 @@
 //! 页级检索与命中跳转，以及网页快照的段落视图。
 //!
-//! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
-//! 所以这里只换文件、不换数据归属。
+//! 检索属于**这一份阅读**：输入框、命中列表、当前高亮都在面板上，所以两个宿主
+//! 各有各的检索，谁也不覆盖谁。
 
 use super::super::*;
-use crate::app::reader_state::reader_listener;
+use crate::app::reader_pane::{HitJump, ReaderPane};
 
-impl WorkspaceView {
+impl ReaderPane {
     /// Hybrid search over the **current** material's blocks.
     ///
     /// Scoped on purpose: a hit carries only a page number, so a global search
     /// would show "p.42" for a different book and jump to page 42 of whatever
     /// happens to be open.
-    pub(in crate::app) fn run_material_search(&mut self, cx: &mut Context<Self>) {
+    /// 返回状态栏该说的那句话。**不自己写状态栏**：面板的方法也可能被宿主直接调
+    /// （那时宿主正被借用，回调它就会重入），谁调谁负责把那句话放到界面上。
+    pub(in crate::app) fn run_material_search(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let query = self.material_search.read(cx).value().to_string();
         self.active_hit = None;
         // A new query makes the old bands meaningless.
-        self.reader.hit_highlight = None;
+        self.state.hit_highlight = None;
         if query.trim().is_empty() {
             self.hits.clear();
             cx.notify();
-            return;
+            return None;
         }
-        let Some(row) = self.reader.active_row(&self.materials) else {
-            self.status = "请先选择一份材料".into();
+        let Some(material_id) = self.state.active_material_id().map(str::to_string) else {
             self.hits.clear();
             cx.notify();
-            return;
+            return Some("请先选择一份材料".into());
         };
-        let material_id = row.material.id.clone();
-        match self.material.search_hits_in(&material_id, &query, 50) {
+        if !self.library.contains_key(&material_id) {
+            self.hits.clear();
+            cx.notify();
+            return Some("请先选择一份材料".into());
+        }
+        let status = match self.state.svc.search_hits_in(&material_id, &query, 50) {
             Ok(hits) => {
                 let mode = hits
                     .first()
@@ -39,19 +44,21 @@ impl WorkspaceView {
                         ueberneon_material::SearchMode::Substring => "子串匹配",
                     })
                     .unwrap_or("");
-                self.status = if hits.is_empty() {
+                let status = if hits.is_empty() {
                     format!("「{}」未命中", query.trim())
                 } else {
                     format!("「{}」命中 {} 处（{}）", query.trim(), hits.len(), mode)
                 };
                 self.hits = hits;
+                status
             }
             Err(e) => {
                 self.hits.clear();
-                self.status = format!("搜索失败: {e}");
+                format!("搜索失败: {e}")
             }
-        }
+        };
         cx.notify();
+        Some(status)
     }
 
     /// Jump to the page of a search hit.
@@ -60,15 +67,18 @@ impl WorkspaceView {
     /// the hit knows which material it belongs to, and jumping must switch that
     /// too. Setting only the page number is how "search hit in book B" used to
     /// land on page N of book A.
-    pub(in crate::app) fn jump_to_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// 点到一条命中：同一本就地跳，另一本就请宿主去开。
+    ///
+    /// 两条路都由**调用方**落地：面板只报告"发生了什么"，因为开另一本属于宿主
+    /// （材料库选中项、文档页签、对话收起），而面板不能回调宿主。
+    pub(in crate::app) fn jump_to_hit(&mut self, index: usize, cx: &mut Context<Self>) -> HitJump {
         let Some(hit) = self.hits.get(index) else {
-            return;
+            return HitJump::Done(None);
         };
         let Some(page) = hit.page else {
-            self.status = "该结果没有页码定位".into();
-            cx.notify();
-            return;
+            return HitJump::Done(Some("该结果没有页码定位".into()));
         };
+        let same_book = self.state.active_material_id() == Some(hit.material_id.as_str());
         let material_id = hit.material_id.clone();
         let chapter = hit
             .section_title
@@ -114,16 +124,26 @@ impl WorkspaceView {
                 Some("该材料没有行级位置信息（重新扫描后可高亮命中）"),
             ),
         };
-        self.reader.hit_highlight = highlight;
-        self.open_evidence(&material_id, page, cx);
-        self.status = match note {
+        let status = match note {
             Some(note) => format!("跳转到第 {page} 页 · {chapter} · {note}"),
             None => format!("跳转到第 {page} 页 · {chapter}"),
         };
-        cx.notify();
+        self.state.hit_highlight = highlight;
+        if same_book {
+            if let Some(why) = self.jump_to_page(page.saturating_sub(1), cx) {
+                return HitJump::Done(Some(why.to_string()));
+            }
+            cx.notify();
+            return HitJump::Done(Some(status));
+        }
+        HitJump::OpenMaterial {
+            material_id,
+            page,
+            status,
+        }
     }
 
-    pub(in crate::app) fn material_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::app) fn material_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let has_hits = !self.hits.is_empty();
 
@@ -191,16 +211,14 @@ impl WorkspaceView {
                                         .text_color(theme.muted_foreground)
                                         .child(chapter),
                                 )
-                                .on_click(reader_listener(
-                                    self.reader.host.clone(),
-                                    cx,
-                                    move |this, _, _, cx| {
-                                        this.jump_to_hit(ix, cx);
-                                    },
-                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let outcome = this.jump_to_hit(ix, cx);
+                                    outcome.apply(this, cx);
+                                }))
                         })),
                 )
             })
+            .into_any_element()
     }
 
     /// The reader: a small stack of pages you can drag-select across.
@@ -210,21 +228,21 @@ impl WorkspaceView {
     /// 原件永远是权威：`materials/originals/<id>/original.html`。
     pub(in crate::app) fn snapshot_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(material_id) = self.reader.active_material_id().map(str::to_string) else {
+        let Some(material_id) = self.state.active_material_id().map(str::to_string) else {
             return div().into_any_element();
         };
         let title = self
-            .reader
+            .state
             .active_title()
             .map(str::to_string)
             .unwrap_or_default();
-        if self.reader.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
-            self.reader.snapshot_blocks = self.material.blocks(&material_id).unwrap_or_default();
-            self.reader.snapshot_blocks_material = Some(material_id.clone());
+        if self.state.snapshot_blocks_material.as_deref() != Some(material_id.as_str()) {
+            self.state.snapshot_blocks = self.state.svc.blocks(&material_id).unwrap_or_default();
+            self.state.snapshot_blocks_material = Some(material_id.clone());
         }
 
         let mut list = v_flex().w_full().px_4().py_3().gap_1();
-        if self.reader.snapshot_blocks.is_empty() {
+        if self.state.snapshot_blocks.is_empty() {
             list = list.child(
                 div()
                     .text_xs()
@@ -232,14 +250,14 @@ impl WorkspaceView {
                     .child("这份快照没有解析到正文：页面可能需要登录，或由脚本渲染。"),
             );
         }
-        for block in &self.reader.snapshot_blocks {
+        for block in &self.state.snapshot_blocks {
             let text = block.content.clone().unwrap_or_default();
             if text.is_empty() {
                 continue;
             }
             let is_heading = block.block_type == "heading";
             let block_id = block.id.clone();
-            let focused = self.reader.snapshot_focus.as_deref() == Some(block.id.as_str());
+            let focused = self.state.snapshot_focus.as_deref() == Some(block.id.as_str());
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("snapshot-block-{block_id}")))
@@ -250,14 +268,10 @@ impl WorkspaceView {
                     .rounded(px(4.))
                     .items_start()
                     .when(focused, |this| this.bg(theme.selection_fill()))
-                    .on_click(reader_listener(
-                        self.reader.host.clone(),
-                        cx,
-                        move |this, _, _, cx| {
-                            this.reader.snapshot_focus = Some(block_id.clone());
-                            cx.notify();
-                        },
-                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.snapshot_focus = Some(block_id.clone());
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .w(px(28.))

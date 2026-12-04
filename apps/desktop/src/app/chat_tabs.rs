@@ -28,15 +28,18 @@ impl WorkspaceView {
     ///
     /// `current_material` 在启动时被设成 `Some(0)`（列表第一份），拿它当
     /// 「当前材料」会让对话页签在问「你好」时也收到一页材料原文。
-    pub(crate) fn chat_focus(&self) -> Focus {
+    pub(crate) fn chat_focus(&self, cx: &Context<Self>) -> Focus {
         let on_material = self.center == CenterPane::Material;
+        // 「当前材料」= 主窗口这一侧在读的那本。对话内那块面板是"边问边看"的
+        // 临时阅读区，不属于这一轮提问的焦点（焦点跟着材料页走）。
+        let pane = self.reader_pane.read(cx);
         let material = on_material
-            .then(|| self.reader.active_row(&self.materials))
+            .then(|| pane.state.active_row(&self.materials))
             .flatten();
         Focus {
             material_id: material.map(|m| m.material.id.clone()),
             material_title: material.map(|m| m.material.title.clone()),
-            page: on_material.then(|| self.reader.page_index + 1),
+            page: on_material.then(|| pane.state.page_index + 1),
             // A real selection, when there is one, beats "the whole page".
             selection: self
                 .chat()

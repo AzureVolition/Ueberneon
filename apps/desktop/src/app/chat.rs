@@ -31,13 +31,32 @@ impl WorkspaceView {
             }
         })
         .detach();
-        // 这个对话自己的阅读器：页码从库里那份进度起步。
-        let reader = ReaderState::new(
-            crate::app::reader_state::ReaderHost::Chat(session_id.to_string()),
-            (*self.material).clone(),
-            self.reader.reading_positions.clone(),
-            cx.new(|cx| InputState::new(window, cx)),
-        );
+        // 这个对话自己的阅读面板：页码从窗口那份进度起步，材料库快照跟着窗口走。
+        // 面板持有状态与渲染，宿主只嵌入它——所以这里建的是**实体**，不是一个结构体。
+        let shell = cx.entity().downgrade();
+        let reading_positions = self.reader_pane.read(cx).state.reading_positions.clone();
+        let library = self.reader_pane.read(cx).library.clone();
+        let svc = (*self.material).clone();
+        let workspace_root = self.workspace_root.clone();
+        let pane_session = session_id.to_string();
+        let reader_pane = cx.new(|cx| {
+            crate::app::reader_pane::ReaderPane::new(
+                shell,
+                crate::app::reader_state::ReaderHost::Chat(pane_session),
+                svc,
+                reading_positions,
+                workspace_root,
+                window,
+                cx,
+            )
+        });
+        reader_pane.update(cx, |pane, _| pane.set_library(library));
+        // 面板发来的请求由宿主接住：换书、引用、落偏好——都是面板做不了的事。
+        cx.subscribe_in(&reader_pane, window, |this, pane, event, window, cx| {
+            let pane = pane.clone();
+            this.on_reader_event(pane, event, window, cx)
+        })
+        .detach();
         let messages = self.chat_history(session_id);
         // 库是唯一真相：这里问一次，重启恢复的草稿才不会把自己当成真会话。
         let persisted = self
@@ -53,7 +72,7 @@ impl WorkspaceView {
                 persisted,
                 asking: false,
                 task: None,
-                reader,
+                reader_pane,
                 quotes: Vec::new(),
                 dock_picker: false,
                 reader_collapsed: true,
@@ -383,7 +402,7 @@ impl WorkspaceView {
             return;
         }
 
-        let focus = self.chat_focus();
+        let focus = self.chat_focus(cx);
 
         let quotes_for_run = self
             .chat()
@@ -1014,25 +1033,16 @@ impl WorkspaceView {
     ///
     /// 阅读区与消息列表**互斥地占同一块面积**（不是分栏、不是浮层），
     /// 收起时整块消失（含大纲），消息列表回满高。
-    fn chat_reader_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_reader_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(session) = self.active_chat.clone() else {
             return div().into_any_element();
         };
-        let reader = self
-            .with_reader(
-                crate::app::reader_state::ReaderHost::Chat(session.clone()),
-                |view| crate::app::pages::materials::render_reader(view, cx),
-            )
-            .unwrap_or_else(|| div().into_any_element());
-        // 右键操作栏挂在**窗口根**（窗口坐标）：它是浮层，得跟着面板一起画出来，
-        // 否则对话里的右键只会静默设置状态、屏幕上什么都不出现（用户报过）。
-        let menu = self
-            .with_reader(
-                crate::app::reader_state::ReaderHost::Chat(session.clone()),
-                |view| view.selection_menu_overlay(window, cx),
-            )
-            .unwrap_or_else(|| div().into_any_element());
+        // 阅读区 = **同一个面板实体**（独立阅读窗口嵌的也是它）。右键浮层由面板自己画，
+        // 宿主不再需要记得多挂一层——那正是以前"右键没反应"的成因。
+        let Some(pane) = self.reader_pane_of(Some(&session)) else {
+            return div().into_any_element();
+        };
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
         let picker_open = self
             .chat_tabs
@@ -1042,8 +1052,7 @@ impl WorkspaceView {
             .size_full()
             .min_h(gpui::px(0.))
             .relative()
-            .child(reader)
-            .child(menu)
+            .child(pane)
             .child(strip)
             .when(picker_open, |this| {
                 this.child(self.dock_material_picker(&session, &theme, cx))
@@ -1065,7 +1074,7 @@ impl WorkspaceView {
         let open: Vec<String> = self
             .chat_tabs
             .get(session)
-            .map(|chat| chat.reader.tab_ids())
+            .map(|chat| chat.reader_pane.read(cx).state.tab_ids())
             .unwrap_or_default();
         let mut rows: Vec<(String, String, u32)> = self
             .materials
@@ -1254,14 +1263,15 @@ impl WorkspaceView {
         // 高亮**在打开之后**写：打开会换书并清派生缓存（含 hit_highlight），
         // 先写就被清掉了。
         if let Some(rects) = rects {
-            let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-            self.with_reader(host, |view| {
-                view.reader.hit_highlight = Some(HitHighlight {
-                    material_id: material_id.to_string(),
-                    page,
-                    rects,
+            if let Some(pane) = self.reader_pane_of(Some(session)) {
+                pane.update(cx, |pane, _| {
+                    pane.state.hit_highlight = Some(HitHighlight {
+                        material_id: material_id.to_string(),
+                        page,
+                        rects,
+                    });
                 });
-            });
+            }
         }
         if opened {
             self.status = format!("跳转到第 {page} 页");
@@ -1269,32 +1279,23 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 把阅读器里的选区变成一枚引用，放在这个对话的输入框上方。
+    /// 把一条 `Excerpt` 变成引用，放在这个对话的输入框上方。
     ///
-    /// **调用者必须已经在本宿主的阅读状态下**（`reader_listener` 或 `with_reader`
-    /// 里）——它直接读 `self.reader`，不再自己换状态（换了就是嵌套）。
+    /// **这是 AI 层的事**：面板只交出一条纯事实（选中了哪些字、第几页、行框在哪），
+    /// 变成 `Quote` 需要对话 id 与块定位，两样都不属于阅读核心。
     ///
     /// 位置靠 `blocks_in_page` 反查：选区文本来自页面的取文流，块的正文也是同一份，
     /// 所以直接找子串就能拿到块 id 与块内字符区间（给模型定位用）。
-    pub(crate) fn quote_selection_into_chat(&mut self, cx: &mut Context<Self>) {
-        let crate::app::reader_state::ReaderHost::Chat(session) = self.reader.host.clone() else {
-            // 独立窗口没有对话可进：以后要支持就发事件给父层。
-            self.status = "引用到对话只在对话内阅读器里可用".into();
-            cx.notify();
-            return;
-        };
-        let Some(excerpt) = self.reader.selection_excerpt() else {
-            self.status = "先选中一段原文，再引用".into();
-            cx.notify();
-            return;
-        };
-        let Some(material_id) = self.reader.active_material_id().map(str::to_string) else {
-            return;
-        };
-        let title = self.reader.active_title().unwrap_or("材料").to_string();
+    pub(crate) fn quote_excerpt_into_chat(
+        &mut self,
+        session: &str,
+        material_id: String,
+        title: String,
+        excerpt: crate::app::reader_state::Excerpt,
+        cx: &mut Context<Self>,
+    ) {
         let blocks = self
-            .reader
-            .svc
+            .material
             .store_arc()
             .blocks_in_page(&material_id, excerpt.page)
             .unwrap_or_default();
@@ -1312,7 +1313,7 @@ impl WorkspaceView {
             range,
             rects: excerpt.rects,
         };
-        if let Some(chat) = self.chat_tabs.get_mut(&session) {
+        if let Some(chat) = self.chat_tabs.get_mut(session) {
             chat.quotes.push(quote);
             // 引用完就收起阅读区：接下来要在输入框里接着问。
             chat.reader_collapsed = true;
@@ -1322,7 +1323,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 打开（或切到）这个对话阅读器里的一个材料。
+    /// 打开（或切到）这个对话阅读面板里的一个材料。
     pub(crate) fn open_in_chat_reader(
         &mut self,
         session: &str,
@@ -1347,21 +1348,76 @@ impl WorkspaceView {
             kind: row.material.material_type.clone(),
             blocks: row.blocks,
         };
-        let page = page.unwrap_or_else(|| self.saved_page(material_id));
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            view.reader.open(tab, page);
+        let page = page.unwrap_or_else(|| self.saved_page(material_id, cx));
+        let Some(pane) = self.reader_pane_of(Some(session)) else {
+            return false;
+        };
+        let why = pane.update(cx, |pane, cx| {
+            pane.open_tab(tab, page);
+            pane.jump_to_page(page, cx)
         });
         if let Some(chat) = self.chat_tabs.get_mut(session) {
             chat.reader_collapsed = false;
         }
-        self.with_reader(
-            crate::app::reader_state::ReaderHost::Chat(session.to_string()),
-            |view| view.jump_to_page(page, cx),
-        );
+        if let Some(why) = why {
+            self.status = why.into();
+        }
         self.persist_ui(cx);
         cx.notify();
         true
+    }
+
+    /// 面板发来的请求：**在面板这一帧之外**接住（`cx.emit` 是延迟的），
+    /// 所以这里可以放心再回头读面板状态。
+    pub(in crate::app) fn on_reader_event(
+        &mut self,
+        pane: Entity<crate::app::reader_pane::ReaderPane>,
+        event: &crate::app::reader_pane::ReaderEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::app::reader_pane::ReaderEvent;
+        match event {
+            ReaderEvent::PersistPrefs => self.persist_ui(cx),
+            ReaderEvent::ReadingPosition { page } => {
+                // 材料文档页签记住"读到哪一页"（与原来的时机一致：落进度时顺带记一笔）。
+                let active = self.active_tab;
+                if let Some(tab) = self.tabs.get_mut(active) {
+                    if matches!(tab.kind, TabKind::Material { .. }) {
+                        tab.page_index = *page;
+                    }
+                }
+            }
+            ReaderEvent::Quote {
+                session,
+                material_id,
+                title,
+                excerpt,
+            } => self.quote_excerpt_into_chat(
+                session,
+                material_id.clone(),
+                title.clone(),
+                excerpt.clone(),
+                cx,
+            ),
+            ReaderEvent::OpenMaterial {
+                material_id,
+                page,
+                status,
+            } => {
+                // 换书就是"证据跳转"：材料库选中项、文档页签都跟着动。
+                let session = pane.read(cx).state.host.clone();
+                if let crate::app::reader_state::ReaderHost::Chat(session) = session {
+                    self.open_in_chat_reader(&session, material_id, Some(page - 1), cx);
+                } else {
+                    self.open_evidence(material_id, *page, cx);
+                }
+                if let Some(status) = status {
+                    self.status = status.clone();
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// 上下文视图：**一条 message 一块**，全部从库里读，默认收起只露一行。

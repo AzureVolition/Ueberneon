@@ -1,23 +1,24 @@
-//! 选区与选区动作：拖动选区、复制、识别公式、翻译、问 Agent、按选区搜概念。
+//! 选区与选区动作：拖动选区、复制、识别公式、翻译、按选区搜概念。
 //!
-//! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
-//! 所以这里只换文件、不换数据归属。
+//! 选区本身与它的动作挂在 `ReaderPane` 上；翻译与"按选区搜概念"要用宿主的
+//! 模型配置与知识服务，它们是**宿主的动作**，面板只把选中的字交出去。
 
 use super::super::*;
+use crate::app::reader_pane::ReaderPane;
 
 /// `to` 相对 `from` 跨了几页（带符号）。
 fn page_delta(from: u32, to: u32) -> i64 {
     to as i64 - from as i64
 }
 
-impl WorkspaceView {
+impl ReaderPane {
     pub(in crate::app) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.reader.selection = None;
-        self.reader.sel_anchor = None;
-        self.reader.sel_layer = None;
-        self.reader.sel_dragging = false;
-        self.reader.selection_text.clear();
-        self.reader.formula_latex = None;
+        self.state.selection = None;
+        self.state.sel_anchor = None;
+        self.state.sel_layer = None;
+        self.state.sel_dragging = false;
+        self.state.selection_text.clear();
+        self.state.formula_latex = None;
         cx.notify();
     }
 
@@ -38,7 +39,7 @@ impl WorkspaceView {
         click_count: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(rendered) = self.reader.reader_pages.iter().find(|p| p.index == page) else {
+        let Some(rendered) = self.state.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
@@ -52,12 +53,12 @@ impl WorkspaceView {
         // Shift：从已有锚点延伸到点击处（粒度仍是最小单位）。
         // 与拖动同一道判据：目标行不在锚点那一层就**不动**（冻结），也不换成新选区。
         if shift {
-            match (self.reader.sel_anchor, self.reader.sel_layer) {
+            match (self.state.sel_anchor, self.state.sel_layer) {
                 (Some(anchor), Some(active)) if active == layer => {
                     let (unit_start, unit_end) = reader::unit_span(rendered, hit);
                     let candidate = if hit >= anchor { unit_end } else { unit_start };
-                    self.reader.selection = Some(Selection::new(anchor, candidate, layer));
-                    self.reader.sel_dragging = true;
+                    self.state.selection = Some(Selection::new(anchor, candidate, layer));
+                    self.state.sel_dragging = true;
                     self.update_selection_text();
                     cx.notify();
                     return;
@@ -74,26 +75,26 @@ impl WorkspaceView {
         // 要扩展就用 Shift。
         if click_count >= 2 {
             let paragraph = if click_count >= 3 {
-                reader::paragraph_span(&self.reader.reader_pages, hit, layer)
+                reader::paragraph_span(&self.state.reader_pages, hit, layer)
             } else {
                 None
             };
             let selection = paragraph
-                .unwrap_or_else(|| reader::sentence_span(&self.reader.reader_pages, hit, layer));
-            self.reader.sel_anchor = Some(selection.start);
-            self.reader.sel_layer = Some(layer);
-            self.reader.selection = Some(selection);
-            self.reader.sel_dragging = false;
+                .unwrap_or_else(|| reader::sentence_span(&self.state.reader_pages, hit, layer));
+            self.state.sel_anchor = Some(selection.start);
+            self.state.sel_layer = Some(layer);
+            self.state.selection = Some(selection);
+            self.state.sel_dragging = false;
             self.update_selection_text();
             cx.notify();
             return;
         }
 
         let (start, end) = reader::unit_span(rendered, hit);
-        self.reader.sel_anchor = Some(start);
-        self.reader.sel_layer = Some(layer);
-        self.reader.selection = Some(Selection { start, end, layer });
-        self.reader.sel_dragging = true;
+        self.state.sel_anchor = Some(start);
+        self.state.sel_layer = Some(layer);
+        self.state.selection = Some(Selection { start, end, layer });
+        self.state.sel_dragging = true;
         self.update_selection_text();
         cx.notify();
     }
@@ -111,16 +112,16 @@ impl WorkspaceView {
         y: f32,
         cx: &mut Context<Self>,
     ) {
-        if !self.reader.sel_dragging {
+        if !self.state.sel_dragging {
             return;
         }
-        let Some(anchor) = self.reader.sel_anchor else {
+        let Some(anchor) = self.state.sel_anchor else {
             return;
         };
-        let Some(layer) = self.reader.sel_layer else {
+        let Some(layer) = self.state.sel_layer else {
             return;
         };
-        let Some(rendered) = self.reader.reader_pages.iter().find(|p| p.index == page) else {
+        let Some(rendered) = self.state.reader_pages.iter().find(|p| p.index == page) else {
             return;
         };
         let Some(hit) = reader::hit_test(rendered, x, y) else {
@@ -135,14 +136,14 @@ impl WorkspaceView {
         // 而不是悄悄选过两页——停在哪儿要让用户看得见。
         let candidate = match page_delta(anchor.page, candidate.page) {
             d if d > 1 => self
-                .reader
+                .state
                 .reader_pages
                 .iter()
                 .find(|p| p.index == anchor.page + 1)
                 // 向下拖：夹到下一页**末尾**。
                 .and_then(|p| reader::layer_edge(p, layer, reader::LayerEdge::Last)),
             d if d < -1 => self
-                .reader
+                .state
                 .reader_pages
                 .iter()
                 .find(|p| p.index + 1 == anchor.page)
@@ -153,7 +154,7 @@ impl WorkspaceView {
         let Some(candidate) = candidate else {
             return;
         };
-        self.reader.selection = Some(Selection::new(anchor, candidate, layer));
+        self.state.selection = Some(Selection::new(anchor, candidate, layer));
         self.update_selection_text();
         cx.notify();
     }
@@ -161,32 +162,33 @@ impl WorkspaceView {
     pub(in crate::app) fn finish_selection(&mut self, cx: &mut Context<Self>) {
         // **锚点要留着**：它是 Shift+点的起点。以前这里连锚点一起清了，
         // 于是"单击一个词 → Shift+点另一个词"没有锚点可用，只能重新选一个词。
-        self.reader.sel_dragging = false;
-        if self.reader.selection_text.is_empty() {
-            self.reader.selection = None;
+        self.state.sel_dragging = false;
+        if self.state.selection_text.is_empty() {
+            self.state.selection = None;
         }
         cx.notify();
     }
 
     pub(in crate::app) fn update_selection_text(&mut self) {
-        self.reader.selection_text = match self.reader.selection {
-            Some(selection) => reader::selected_text(&selection, &self.reader.reader_pages),
+        self.state.selection_text = match self.state.selection {
+            Some(selection) => reader::selected_text(&selection, &self.state.reader_pages),
             None => String::new(),
         };
     }
 
     /// Copy the current selection to the system clipboard.
     pub(in crate::app) fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if self.reader.selection_text.is_empty() {
-            self.status = "先拖选一段文字".into();
-            cx.notify();
+        if self.state.selection_text.is_empty() {
+            self.set_status("先拖选一段文字", cx);
             return;
         }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-            self.reader.selection_text.clone(),
+            self.state.selection_text.clone(),
         ));
-        self.status = format!("已复制 {} 字", self.reader.selection_text.chars().count());
-        cx.notify();
+        self.set_status(
+            format!("已复制 {} 字", self.state.selection_text.chars().count()),
+            cx,
+        );
     }
 
     /// Recognise the current selection as a formula (UniMERNet → LaTeX).
@@ -194,50 +196,47 @@ impl WorkspaceView {
     /// Blocking ONNX inference runs on GPUI's background executor; the UI stays
     /// responsive and the result lands in `formula_latex`.
     pub(in crate::app) fn recognize_formula(&mut self, cx: &mut Context<Self>) {
-        if self.reader.recognizing {
+        if self.state.recognizing {
             return;
         }
-        let Some(selection) = self.reader.selection else {
-            self.status = "先拖选公式".into();
-            cx.notify();
+        let Some(selection) = self.state.selection else {
+            self.set_status("先拖选公式", cx);
             return;
         };
 
         // OCR the page that holds the selection's start.
         let Some(page) = self
-            .reader
+            .state
             .reader_pages
             .iter()
             .find(|p| p.index == selection.start.page)
         else {
-            self.status = "找不到对应页面".into();
-            cx.notify();
+            self.set_status("找不到对应页面", cx);
             return;
         };
 
         // Selection may span pages; OCR only makes sense on one page's crop.
         let cropped = reader::crop_selection_png(page, &selection, 6.0);
         let Some((png, width, height)) = cropped else {
-            self.status = "选区太小，无法识别".into();
-            cx.notify();
+            self.set_status("选区太小，无法识别", cx);
             return;
         };
 
         let backends = ueberneon_ocr::discover_models();
         if backends.is_empty() {
-            self.status =
-                "未安装公式模型：把 UniMERNet 模型包放到 ~/.ueberneon/formula-models/".into();
-            cx.notify();
+            self.set_status(
+                "未安装公式模型：把 UniMERNet 模型包放到 ~/.ueberneon/formula-models/",
+                cx,
+            );
             return;
         }
 
-        self.reader.recognizing = true;
-        self.reader.formula_latex = None;
-        self.status = format!("正在识别公式（{}×{}）…", width, height);
+        self.state.recognizing = true;
+        self.state.formula_latex = None;
+        self.set_status(format!("正在识别公式（{}×{}）…", width, height), cx);
         cx.notify();
 
-        let host = self.reader.host.clone();
-        self.reader.ocr_task = Some(cx.spawn(async move |this, cx| {
+        self.state.ocr_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let backend = ueberneon_ocr::backend_arc()
@@ -254,27 +253,35 @@ impl WorkspaceView {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.with_reader(host.clone(), |this| {
-                    this.reader.recognizing = false;
-                    match result {
-                        Ok(latex) if !latex.trim().is_empty() => {
-                            this.status = "公式已识别，可复制 LaTeX".into();
-                            this.reader.formula_latex = Some(latex);
-                        }
-                        Ok(_) => this.status = "模型没有返回内容".into(),
-                        Err(e) => this.status = format!("{e}"),
+                this.state.recognizing = false;
+                match result {
+                    Ok(latex) if !latex.trim().is_empty() => {
+                        this.state.formula_latex = Some(latex);
+                        this.set_status("公式已识别，可复制 LaTeX", cx);
                     }
-                    cx.notify();
-                })
+                    Ok(_) => this.set_status("模型没有返回内容", cx),
+                    Err(e) => this.set_status(format!("{e}"), cx),
+                }
+                cx.notify();
             });
         }));
     }
+}
 
+impl WorkspaceView {
     /// 翻译选区：用「任务路由」里配的翻译模型（fast 优先，缺则 advanced）。
     ///
+    /// 这是**宿主的动作**：读哪一档模型、有没有配，都是宿主的配置；面板只提供
+    /// "选中了哪段字"（`Excerpt` 之外的第二件事：翻译要的是原文，不是引用）。
     /// 结果就地显示在选区条下方（不做覆盖层）：用户刚选完就在看结果，少一次关闭动作。
-    pub(in crate::app) fn translate_selection(&mut self, cx: &mut Context<Self>) {
-        let source = self.reader.selection_text.trim().to_string();
+    pub(crate) fn translate_selection(&mut self, cx: &mut Context<Self>) {
+        let source = self
+            .reader_pane
+            .read(cx)
+            .state
+            .selection_text
+            .trim()
+            .to_string();
         if source.is_empty() {
             self.status = "先拖选一段文字".into();
             cx.notify();
@@ -309,67 +316,70 @@ impl WorkspaceView {
             "把下面这段内容翻译成{target}。保持公式、术语与编号不变，只输出译文，不要解释。\n\n{source}"
         );
 
-        self.reader.translating = true;
-        self.reader.translation = None;
+        {
+            let mut pane = self.reader_pane.as_mut(cx);
+            pane.state.translating = true;
+            pane.state.translation = None;
+        }
         self.status = format!("正在翻译（{target}）…");
         cx.notify();
 
         let target_label = target.to_string();
-        let host = self.reader.host.clone();
-        self.reader.translate_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    run_with_llm(config, |provider| async move {
-                        let request = llm::Request {
-                            messages: vec![llm::Message {
-                                role: llm::Role::User,
-                                content: Some(prompt),
-                                ..Default::default()
-                            }],
-                            tools: Vec::new(),
-                            temperature: 0.0,
-                            max_tokens,
-                        };
-                        let stream = provider
-                            .stream(&request)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("模型请求失败: {e}"))?;
-                        let report = model::probe_text(stream)
-                            .await
-                            .map_err(anyhow::Error::msg)?;
-                        Ok::<String, anyhow::Error>(report.text)
+        self.reader_pane.clone().update(cx, |pane, cx| {
+            pane.state.translate_task = Some(cx.spawn(async move |pane, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        run_with_llm(config, |provider| async move {
+                            let request = llm::Request {
+                                messages: vec![llm::Message {
+                                    role: llm::Role::User,
+                                    content: Some(prompt),
+                                    ..Default::default()
+                                }],
+                                tools: Vec::new(),
+                                temperature: 0.0,
+                                max_tokens,
+                            };
+                            let stream = provider
+                                .stream(&request)
+                                .await
+                                .map_err(|e| anyhow::anyhow!("模型请求失败: {e}"))?;
+                            let report = model::probe_text(stream)
+                                .await
+                                .map_err(anyhow::Error::msg)?;
+                            Ok::<String, anyhow::Error>(report.text)
+                        })
                     })
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.with_reader(host.clone(), |this| {
-                    this.reader.translating = false;
+                    .await;
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.state.translating = false;
                     match result {
                         Ok(text) => {
-                            this.status = format!("已翻译成{target_label}");
-                            this.reader.translation = Some(Translation {
+                            pane.state.translation = Some(Translation {
                                 source,
-                                target: target_label,
+                                target: target_label.clone(),
                                 text,
                             });
+                            pane.set_status(format!("已翻译成{target_label}"), cx);
                         }
-                        Err(e) => this.record_failure("翻译", e.to_string()),
+                        Err(e) => pane.record_failure("翻译", e.to_string(), cx),
                     }
                     cx.notify();
-                })
-            });
-        }));
+                });
+            }));
+        });
     }
 
     /// 用选区第一行去知识空间搜概念。找不到就如实说找不到，不假装跳转成功。
-    pub(in crate::app) fn lookup_selection_in_knowledge(
+    ///
+    /// 同样是宿主的动作：搜索框、结果列表、跳页都在知识页上。
+    pub(crate) fn lookup_selection_in_knowledge(
         &mut self,
+        selection: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let query: String = self
-            .reader
-            .selection_text
+        let query: String = selection
             .lines()
             .next()
             .unwrap_or("")
@@ -395,7 +405,7 @@ impl WorkspaceView {
     }
 }
 
-impl WorkspaceView {
+impl ReaderPane {
     /// 菜单刚开出来的这段时间不响应“关掉”。
     ///
     /// 触摸板两指轻点右键时，同一串事件里可能补一个左键按下（会打到挡板上），
@@ -416,12 +426,12 @@ impl WorkspaceView {
         at: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.reader.selection_text.trim().is_empty() {
+        if self.state.selection_text.trim().is_empty() {
             self.select_line_at(page_index, x, y, cx);
         }
-        self.reader.selection_menu = Some(at);
-        self.reader.selection_menu_scroll = 0.0;
-        self.reader.selection_menu_opened_at = Some(std::time::Instant::now());
+        self.state.selection_menu = Some(at);
+        self.state.selection_menu_scroll = 0.0;
+        self.state.selection_menu_opened_at = Some(std::time::Instant::now());
         if menu_trace_enabled() {
             eprintln!(
                 "[menu] open at ({:.0}, {:.0})",
@@ -433,12 +443,12 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
-        if self.reader.selection_menu.take().is_some() {
+        if self.state.selection_menu.take().is_some() {
             if menu_trace_enabled() {
                 eprintln!("[menu] close: explicit");
             }
-            self.reader.selection_menu_scroll = 0.0;
-            self.reader.selection_menu_opened_at = None;
+            self.state.selection_menu_scroll = 0.0;
+            self.state.selection_menu_opened_at = None;
             cx.notify();
         }
     }
@@ -451,7 +461,7 @@ impl WorkspaceView {
             }
             return;
         }
-        if menu_trace_enabled() && self.reader.selection_menu.is_some() {
+        if menu_trace_enabled() && self.state.selection_menu.is_some() {
             eprintln!("[menu] close: backdrop click");
         }
         self.close_selection_menu(cx);
@@ -470,15 +480,15 @@ impl WorkspaceView {
         event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.reader.selection_menu.is_none() {
+        if self.state.selection_menu.is_none() {
             return;
         }
-        self.reader.selection_menu_scroll += scroll_amount(event);
-        let close = scroll_worth_closing(self.reader.selection_menu_scroll, self.menu_is_fresh());
+        self.state.selection_menu_scroll += scroll_amount(event);
+        let close = scroll_worth_closing(self.state.selection_menu_scroll, self.menu_is_fresh());
         if menu_trace_enabled() {
             eprintln!(
                 "[menu] scroll accumulated={:.1} close={close} phase={:?}",
-                self.reader.selection_menu_scroll, event.touch_phase
+                self.state.selection_menu_scroll, event.touch_phase
             );
         }
         if close {
@@ -487,7 +497,7 @@ impl WorkspaceView {
     }
 
     fn menu_is_fresh(&self) -> bool {
-        self.reader
+        self.state
             .selection_menu_opened_at
             .is_some_and(|at| at.elapsed() < Self::MENU_GRACE)
     }
@@ -501,7 +511,7 @@ fn scroll_amount(event: &gpui::ScrollEvent) -> f32 {
 
 /// 累计滚动量够不够收菜单。刚开出来的宽限期内一律不收。
 fn scroll_worth_closing(accumulated: f32, fresh: bool) -> bool {
-    !fresh && accumulated >= WorkspaceView::MENU_SCROLL_CLOSE_PX
+    !fresh && accumulated >= ReaderPane::MENU_SCROLL_CLOSE_PX
 }
 
 /// `PKOS_MENU_TRACE=1` 时打印菜单开合的原因（排查“瞬间消失”这类问题用）。
@@ -510,7 +520,7 @@ fn menu_trace_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("PKOS_MENU_TRACE").is_some())
 }
 
-impl WorkspaceView {
+impl ReaderPane {
     /// 把指针所在的那一行整行选中。
     ///
     /// 行与词都来自同一份排版几何（`layout`），所以"选中的就是看到的那一行"；
@@ -523,7 +533,7 @@ impl WorkspaceView {
         _cx: &mut Context<Self>,
     ) {
         let Some(page) = self
-            .reader
+            .state
             .reader_pages
             .iter()
             .find(|p| p.index == page_index)
@@ -534,7 +544,7 @@ impl WorkspaceView {
             return;
         };
         let words = crate::reader::line_word_count(page, hit);
-        self.reader.selection = Some(Selection {
+        self.state.selection = Some(Selection {
             start: Pos {
                 word: 0,
                 ch: 0,

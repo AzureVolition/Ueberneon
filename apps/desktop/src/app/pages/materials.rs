@@ -4,7 +4,7 @@
 //! 上下文。材料是原文，这里的操作只影响阅读位置、检索与派生的候选，不会改写
 //! 原始文件，也不会直接写正式 Wiki。
 
-use crate::app::reader_state::reader_listener;
+use crate::app::reader_pane::ReaderPane;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
 };
@@ -82,131 +82,55 @@ fn library_header(
                 .xsmall()
                 .outline()
                 .label("导入…")
-                .on_click(reader_listener(
-                    view.reader.host.clone(),
-                    cx,
-                    |this, _, _, cx| this.open_import_dialog(cx),
-                )),
+                .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
         )
         .into_any_element()
 }
 
-/// 阅读窗口里的正文区：材料页签由外壳画，这里只有大纲 + 正文 + 右栏。
-///
-/// 与 [`render`] 的区别只有一点：**没有材料库栏**。库里选书是主窗口的事，
-/// 阅读窗口只负责读已经打开的那几份。
-pub(in crate::app) fn render_reader(
-    view: &mut WorkspaceView,
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    // 能力表：宿主声明要哪几项，这里只按表裁剪，不自己判断"我在哪个窗口"。
-    let caps = view.reader_caps();
-    // 全靠页签上的信息：阅读核心不回头查材料库。
-    let title = view
-        .reader
-        .active_title()
-        .unwrap_or("未打开材料")
-        .to_string();
-    let pages = view.reader.active_pages();
-    // 「有没有页」也由收口点决定，和正文用同一个判断。
-    let is_snapshot = view
-        .reader
-        .active_kind()
-        .and_then(|kind| view.material.viewer_kind(kind))
-        == Some(ueberneon_material::ViewerKind::Text);
-    let blocks = view.reader.active_blocks();
+impl ReaderPane {
+    pub(in crate::app) fn toolbar(
+        &self,
+        title: &str,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bar = h_flex()
+            .w_full()
+            .min_h(px(36.))
+            .flex_none()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .flex_wrap()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(title.to_string()),
+            );
 
-    let has_tabs = !view.reader.tabs.is_empty();
-    let outline = if has_tabs && caps.outline && view.reader.reader_outline {
-        Some(outline_panel(view, cx))
-    } else {
-        None
-    };
-    // 阅读两侧都不给「详情」：那是材料库的动作，只留在主窗口
-    // （2026-12-04 用户）。
-
-    v_flex()
-        .flex_1()
-        .min_h(px(0.))
-        .w_full()
-        // 阅读窗口的内容区铺纸色：页面位图是画在纸上的，四周不该是外壳的夜色。
-        .bg(theme.paper())
-        .child(toolbar(
-            view,
-            &title,
-            pages,
-            is_snapshot,
-            blocks,
-            &theme,
-            cx,
-        ))
-        .child(view.material_search_bar(cx))
-        .child(
-            h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .when_some(outline, |this, panel| this.child(panel))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(view.material_view(cx)),
-                ),
-        )
-        .into_any_element()
-}
-
-fn toolbar(
-    view: &WorkspaceView,
-    title: &str,
-    _pages: u32,
-    _is_snapshot: bool,
-    _blocks: i64,
-    theme: &gpui_kit::component::Theme,
-    cx: &mut Context<WorkspaceView>,
-) -> AnyElement {
-    let bar = h_flex()
-        .w_full()
-        .min_h(px(36.))
-        .flex_none()
-        .px_3()
-        .py_1()
-        .gap_2()
-        .flex_wrap()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(theme.muted_foreground)
-                .child(title.to_string()),
-        );
-
-    // 页码与缩放搬到了窗口底部的状态栏（`shell/reader.rs`）：它们回答"我在哪、
-    // 看多大"，和后台任务一样是状态，不是命令。工具栏只留"看什么、怎么摆"。
-    bar.child(
-        Button::new("toggle-outline")
-            .debug_selector(|| "reader-toolbar-outline".to_string())
-            .xsmall()
-            .outline()
-            .label(if view.reader.reader_outline {
-                "隐藏大纲"
-            } else {
-                "大纲"
-            })
-            .on_click(reader_listener(
-                view.reader.host.clone(),
-                cx,
-                |this, _, _, cx| {
-                    this.reader.reader_outline = !this.reader.reader_outline;
+        // 页码与缩放搬到了窗口底部的状态栏（`shell/reader.rs`）：它们回答"我在哪、
+        // 看多大"，和后台任务一样是状态，不是命令。工具栏只留"看什么、怎么摆"。
+        bar.child(
+            Button::new("toggle-outline")
+                .debug_selector(|| "reader-toolbar-outline".to_string())
+                .xsmall()
+                .outline()
+                .label(if self.state.reader_outline {
+                    "隐藏大纲"
+                } else {
+                    "大纲"
+                })
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.state.reader_outline = !pane.state.reader_outline;
                     cx.notify();
-                },
-            )),
-    )
-    .into_any_element()
+                })),
+        )
+        .into_any_element()
+    }
 }
 
 /// 大纲每一行的高度（`py_1` + `text_xs` 的实际高度，给虚拟列表用）。
@@ -215,18 +139,16 @@ fn toolbar(
 ///「每帧为每条建一个元素」会吃掉整整 3ms —— 那是掉帧的直接来源。
 const OUTLINE_ROW_H: f32 = 24.0;
 
-fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    // 虚拟列表的项闭包要求 'static：宿主身份先取出来，闭包里用克隆。
-    let host_for_rows = view.reader.host.clone();
+pub(in crate::app) fn outline_panel(pane: &ReaderPane, cx: &mut Context<ReaderPane>) -> AnyElement {
     let theme = cx.theme().clone();
     // 排查「大纲滚不动」：只报几何，不改行为。`PKOS_FRAME_TRACE=1` 时每 60 帧一行。
     if std::env::var_os("PKOS_FRAME_TRACE").is_some() {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         if N.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
-            let bounds = view.reader.outline_scroll.bounds();
-            let max = view.reader.outline_scroll.max_offset();
-            let off = view.reader.outline_scroll.offset();
+            let bounds = pane.state.outline_scroll.bounds();
+            let max = pane.state.outline_scroll.max_offset();
+            let off = pane.state.outline_scroll.offset();
             eprintln!(
                 "[outline] bounds={}x{} offset={:?} max_offset={:?}",
                 bounds.size.width.as_f32(),
@@ -236,9 +158,9 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
             );
         }
     }
-    let current_page = view.reader.page_index + 1;
+    let current_page = pane.state.page_index + 1;
     // 行数据一帧只算一次；虚拟列表只建视口里的那几行。
-    let rows: std::rc::Rc<Vec<OutlineRow>> = std::rc::Rc::new(outline_rows(view));
+    let rows: std::rc::Rc<Vec<OutlineRow>> = std::rc::Rc::new(outline_rows(pane));
     let sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> = std::rc::Rc::new(
         (0..rows.len())
             .map(|_| gpui_kit::size(px(184.), px(OUTLINE_ROW_H)))
@@ -334,23 +256,18 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                             this.child(" ")
                                                         })
                                                         .when(row.has_children, |this| {
-                                                            this.on_click(reader_listener(
-                                                                host_for_rows.clone(),
-                                                                cx,
+                                                            this.on_click(cx.listener(
                                                                 move |this, _, _, cx| {
+                                                                    // 折叠覆盖按**正在读的这本**记。
                                                                     if let Some(id) = this
-                                                                        .current_material
-                                                                        .and_then(|ix| {
-                                                                            this.materials.get(ix)
-                                                                        })
-                                                                        .map(|m| {
-                                                                            m.material.id.clone()
-                                                                        })
+                                                                        .state
+                                                                        .active_material_id()
+                                                                        .map(str::to_string)
                                                                     {
                                                                         // 记成「用户显式选择」：true = 折叠，false = 展开。
                                                                         // 默认值不写进来，否则改一次默认规则就得手动清 ui.json。
                                                                         let overrides = this
-                                                                            .reader
+                                                                            .state
                                                                             .outline_overrides
                                                                             .entry(id)
                                                                             .or_default();
@@ -364,7 +281,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                                             title.clone(),
                                                                             !now,
                                                                         );
-                                                                        this.persist_ui(cx);
+                                                                        this.persist_prefs(cx);
                                                                     }
                                                                     cx.notify();
                                                                 },
@@ -386,25 +303,23 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
                                                             .child(page.to_string()),
                                                     )
                                                 })
-                                                .on_click(reader_listener(
-                                                    host_for_rows.clone(),
-                                                    cx,
-                                                    move |this, _, _, cx| {
-                                                        if let Some(page) = row_page {
-                                                            this.jump_to_page(
-                                                                page.saturating_sub(1),
-                                                                cx,
-                                                            );
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(page) = row_page {
+                                                        if let Some(why) = this.jump_to_page(
+                                                            page.saturating_sub(1),
+                                                            cx,
+                                                        ) {
+                                                            this.set_status(why, cx);
                                                         }
-                                                    },
-                                                ))
+                                                    }
+                                                }))
                                                 .into_any_element(),
                                         )
                                     })
                                     .collect::<Vec<_>>()
                             },
                         )
-                        .track_scroll(&view.reader.outline_scroll)
+                        .track_scroll(&pane.state.outline_scroll)
                         .w_full()
                         .h_full(),
                     )
@@ -415,7 +330,7 @@ fn outline_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEl
 
 fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let Some(m) = view.reader.active_row(&view.materials) else {
+    let Some(m) = view.reader_pane.read(cx).state.active_row(&view.materials) else {
         return side_shell("材料详情", cx)
             .child(
                 div()
@@ -476,8 +391,8 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 ))
                 .child(status_line(
                     "章节结构",
-                    !view.reader.outline.is_empty(),
-                    if view.reader.outline.is_empty() {
+                    !view.reader_pane.read(cx).state.outline.is_empty(),
+                    if view.reader_pane.read(cx).state.outline.is_empty() {
                         "无目录"
                     } else {
                         "已解析"
@@ -570,31 +485,31 @@ pub(in crate::app) fn outline_active_index(
         .rposition(|row| row.page.is_some_and(|page| page <= current_page))
 }
 
-fn outline_rows(view: &WorkspaceView) -> Vec<OutlineRow> {
+fn outline_rows(pane: &ReaderPane) -> Vec<OutlineRow> {
     // 默认每次现算，再叠上用户亲手点过的条目（覆盖优先）。
     // 默认值不进持久化，所以改规则立刻生效，也不会和旧记录打架。
-    let overrides = view
-        .reader
+    let overrides = pane
+        .state
         .active_material_id()
-        .and_then(|id| view.reader.outline_overrides.get(id))
+        .and_then(|id| pane.state.outline_overrides.get(id))
         .cloned()
         .unwrap_or_default();
     let collapsed = crate::app::collapsed_titles(
-        &view.reader.outline,
-        Some(view.reader.page_index.saturating_add(1)),
+        &pane.state.outline,
+        Some(pane.state.page_index.saturating_add(1)),
         &overrides,
     );
     let mut rows = Vec::new();
     let mut skip_level: Option<u32> = None;
-    for (ix, entry) in view.reader.outline.iter().enumerate() {
+    for (ix, entry) in pane.state.outline.iter().enumerate() {
         if let Some(level) = skip_level {
             if entry.level > level {
                 continue;
             }
             skip_level = None;
         }
-        let has_children = view
-            .reader
+        let has_children = pane
+            .state
             .outline
             .get(ix + 1)
             .is_some_and(|next| next.level > entry.level);

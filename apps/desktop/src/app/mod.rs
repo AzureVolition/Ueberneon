@@ -51,8 +51,8 @@ pub mod library;
 pub mod model;
 pub mod pages;
 pub mod prefs;
+mod reader_pane;
 mod reader_state;
-pub(crate) use reader_state::ReaderState;
 pub mod reading;
 pub mod services;
 pub mod settings;
@@ -585,8 +585,8 @@ pub struct ChatState {
     pub preset: Option<String>,
     /// 流式句柄：`asking` 期间有值，视图靠它边跑边看、也靠它停止。
     pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
-    /// 这个对话自己的阅读器。每个对话一套页签与页码，互不覆盖。
-    pub reader: ReaderState,
+    /// 这个对话自己的阅读面板。每个对话一套页签与页码，互不覆盖。
+    pub reader_pane: Entity<reader_pane::ReaderPane>,
     /// 输入框上方那几枚引用（发送时就随请求送出去，发完清空）。
     pub quotes: Vec<chat_quotes::Quote>,
     /// 「打开材料」的小列表是否展开（页签条右端那个 `+`）。
@@ -829,11 +829,9 @@ pub struct Services {
 }
 
 pub struct WorkspaceView {
-    /// 这一窗口的阅读状态。对话宿主不用它（每个对话 `ChatState` 自带一份），
-    /// 独立阅读窗口与主窗口的外壳读写它。
-    reader: ReaderState,
-    /// `with_reader` 正在把某个对话的状态装进 `reader`。只用于断言不许嵌套。
-    reader_installed: bool,
+    /// 这个窗口的阅读面板。状态与渲染都在这个实体里，两个宿主嵌的是**同一份实现**：
+    /// 独立阅读窗口嵌它，对话内阅读器（`ChatState.reader_pane`）也嵌它。
+    reader_pane: Entity<reader_pane::ReaderPane>,
     knowledge: Arc<dyn KnowledgeService>,
     learner: Arc<dyn LearnerService>,
     material: Arc<MaterialService>,
@@ -921,19 +919,14 @@ pub struct WorkspaceView {
     sessions: Vec<ueberneon_domain::LearningSession>,
     active_session: Option<ueberneon_domain::LearningSession>,
 
+    /// 概念页「阅读」模式下的渲染产物（Markdown + 公式图）。**不是阅读状态**：
+    /// 它属于概念编辑器，曾经借住在 `ReaderState` 里。
+    pub(crate) page_render: Option<PageRender>,
     editor: Entity<TextareaState>,
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
     new_prereq: Entity<InputState>,
     import_path: Entity<InputState>,
-    material_search: Entity<InputState>,
-
-    /// Search hits over the current material's blocks.
-    hits: Vec<ueberneon_material::BlockHit>,
-    /// Index of the hit we jumped to, highlighted in the result list.
-    active_hit: Option<usize>,
-    /// 1-based pages of the current material's chapters, for the chapter list.
-    sections: Vec<ueberneon_material::DocumentSection>,
 
     /// 左侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
@@ -1091,11 +1084,9 @@ impl WorkspaceView {
         let new_prereq = cx.new(|cx| InputState::new(window, cx));
         let import_path = cx.new(|cx| InputState::new(window, cx));
         let web_url = cx.new(|cx| InputState::new(window, cx));
-        let material_search = cx.new(|cx| InputState::new(window, cx));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
         let palette_query = cx.new(|cx| InputState::new(window, cx));
-        let page_jump = cx.new(|cx| InputState::new(window, cx));
         let evidence_input = cx.new(|cx| InputState::new(window, cx));
         let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
         let plan_material_query = cx.new(|cx| InputState::new(window, cx));
@@ -1186,15 +1177,21 @@ impl WorkspaceView {
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
         let math_label = services.math_label.clone();
-        let reader = ReaderState::new(
-            reader_state::ReaderHost::Window,
-            (*services.material).clone(),
-            reading_positions,
-            page_jump,
-        );
+        let shell = cx.entity().downgrade();
+        let reader_pane = cx.new(|cx| {
+            reader_pane::ReaderPane::new(
+                shell,
+                reader_state::ReaderHost::Window,
+                (*services.material).clone(),
+                reading_positions,
+                services.workspace_root.clone(),
+                window,
+                cx,
+            )
+        });
         let mut view = Self {
-            reader_installed: false,
-            reader,
+            reader_pane,
+            page_render: None,
             knowledge: services.knowledge,
             learner: services.learner,
             material: services.material,
@@ -1248,10 +1245,6 @@ impl WorkspaceView {
             new_prereq,
             import_path,
             web_url,
-            material_search,
-            hits: Vec::new(),
-            active_hit: None,
-            sections: Vec::new(),
             chat_sessions: Vec::new(),
             chat_process_open: std::collections::HashSet::new(),
             chat_renders: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1365,9 +1358,6 @@ impl WorkspaceView {
         view.palette_query.update(cx, |s, cx| {
             s.set_placeholder("输入命令或关键词…", window, cx)
         });
-        view.reader
-            .page_jump
-            .update(cx, |s, cx| s.set_placeholder("页码", window, cx));
 
         // 命令面板：输入即过滤，回车执行第一项。
         cx.subscribe_in(
@@ -1382,30 +1372,6 @@ impl WorkspaceView {
                     this.run_selected_palette(window, cx);
                 }
                 _ => {}
-            },
-        )
-        .detach();
-
-        // 页码跳转：只接受有效页，越界夹到最后一页。
-        cx.subscribe_in(
-            &view.reader.page_jump,
-            window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let raw = this.reader.page_jump.read(cx).value().to_string();
-                    match raw.trim().parse::<u32>() {
-                        Ok(page) if page > 0 => {
-                            this.jump_to_page(page - 1, cx);
-                            this.reader
-                                .page_jump
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                        }
-                        _ => {
-                            this.status = "页码必须是正整数".into();
-                            cx.notify();
-                        }
-                    }
-                }
             },
         )
         .detach();
@@ -1442,7 +1408,7 @@ impl WorkspaceView {
                 if matches!(event, InputEvent::Change) {
                     this.dirty = true;
                     // The preview (and its formulas) must follow the text.
-                    this.reader.page_render = None;
+                    this.page_render = None;
                     cx.notify();
                 }
             },
@@ -1455,17 +1421,6 @@ impl WorkspaceView {
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.reload(window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &view.material_search,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.run_material_search(cx);
                 }
             },
         )
@@ -1488,10 +1443,12 @@ impl WorkspaceView {
         if let Some(path) = services.pending_import {
             view.import_file(path, cx);
         }
-        if view.current_material.is_some() && !view.reader.page_loading {
+        let page_loading = view.reader_pane.read(cx).state.page_loading;
+        if view.current_material.is_some() && !page_loading {
             // 恢复标签时已经发过一次加载（jump_to_page），这里再发一次会用同范围的
             // 新 generation 顶掉它，让「重启回到上次页」静默失效。
-            view.defer_page_load(cx);
+            view.reader_pane
+                .update(cx, |pane, cx| pane.defer_page_load(cx));
         }
 
         view
@@ -1603,11 +1560,12 @@ impl WorkspaceView {
                             .position(|m| m.material.id == report.material.id)
                         {
                             this.current_material = Some(ix);
-                            this.hits.clear();
-                            this.active_hit = None;
                             this.attach_material_tab(cx);
+                            // 新导入的书没有命中列表：旧列表属于上一本。
+                            this.reader_pane.update(cx, |pane, _| pane.forget_hits());
                             // 新导入的书从第 1 页开始：只删掉旧写法会让视口停在上本书的位置。
-                            this.jump_to_page(0, cx);
+                            let pane = this.reader_pane.clone();
+                            pane.update(cx, |pane, cx| pane.jump_to_page(0, cx));
                         }
                     }
                     Err(e) => {
@@ -1762,7 +1720,7 @@ impl WorkspaceView {
     }
 
     /// 界面偏好落盘。只在用户真的改了布局时调用，渲染路径不写文件。
-    fn persist_ui(&mut self, cx: &Context<Self>) {
+    fn persist_ui(&mut self, cx: &mut Context<Self>) {
         self.sync_active_tab(cx);
         // 副窗口只更新布局/主题，不覆盖主窗口的标签列表。
         if self.is_secondary_window {
@@ -1775,7 +1733,7 @@ impl WorkspaceView {
             };
             p.nav_width = self.nav_width;
             // 页签是界面状态：关窗后再开，还是那几本。
-            p.reader_tabs = self.reader_tab_ids();
+            p.reader_tabs = self.reader_tab_ids(cx);
             p.reader_active = self.active_tab;
             prefs::save(&self.workspace_root, &p);
             return;
@@ -1793,7 +1751,7 @@ impl WorkspaceView {
             // 页码已经搬进 `material_progress`：偏好文件不再写它，两个窗口同时开
             // 也就不会再互相覆盖。
             positions: std::collections::HashMap::new(),
-            reader_tabs: self.reader_tab_ids(),
+            reader_tabs: self.reader_tab_ids(cx),
             reader_active: self.active_tab,
         };
         prefs::save(&self.workspace_root, &prefs);

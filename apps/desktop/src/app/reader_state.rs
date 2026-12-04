@@ -14,6 +14,7 @@ use super::*;
 ///
 /// 它不认识"引用"、不认识"对话"——把这段变成引用是 AI 层的事
 /// （`apps/desktop/src/app/chat_quotes.rs`）。
+#[derive(Clone)]
 pub(crate) struct Excerpt {
     pub text: String,
     /// 1 起。
@@ -151,9 +152,6 @@ pub(crate) struct ReaderState {
     /// True while an OCR request is in flight.
     pub(crate) recognizing: bool,
     pub(crate) ocr_task: Option<gpui::Task<()>>,
-    /// The current page prepared for rendering: cached because it costs a
-    /// subprocess round-trip per formula.
-    pub(crate) page_render: Option<PageRender>,
     /// Line bands of that hit on its page, painted under the selection.
     pub(crate) hit_highlight: Option<HitHighlight>,
     /// 阅读器选区翻译：结果（原文 / 译文 / 目标语言）、在途标记与任务句柄。
@@ -225,7 +223,6 @@ impl ReaderState {
             formula_latex: None,
             recognizing: false,
             ocr_task: None,
-            page_render: None,
             hit_highlight: None,
             translation: None,
             translating: false,
@@ -270,8 +267,21 @@ impl ReaderCapabilities {
         search: true,
         annotate: false,
         quote: true,
-        page_bar: true,
+        page_bar: false,
     };
+}
+
+impl ReaderCapabilities {
+    /// 宿主 → 能力表。**唯一的映射**：谁要哪几项只在这里决定。
+    ///
+    /// 两个常量仍然是声明的**唯一处**；这个函数只是把"哪个宿主用哪张表"
+    /// 收成一个纯函数，于是没有哪一处能"忘了声明"。
+    pub(crate) fn for_host(host: &ReaderHost) -> Self {
+        match host {
+            ReaderHost::Window => Self::WINDOW,
+            ReaderHost::Chat(_) => Self::DOCK,
+        }
+    }
 }
 
 impl ReaderState {
@@ -450,81 +460,37 @@ impl ReaderState {
     }
 }
 
-/// 阅读状态归谁。
+/// 这份阅读归哪个宿主。
 ///
-/// 独立窗口一份（`WorkspaceView.reader`），每个对话各一份
-/// （`ChatState.reader`）。所有读写阅读状态的地方都必须说清是哪一个——
-/// 不说清就会回到"两本不同的书抢同一个 page_index"。
+/// 只用来生成元素 id 与决定「引用到对话」往哪儿送：状态本身在 `ReaderPane` 里，
+/// 一个宿主一个面板，谁也不抢谁的 `page_index`。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ReaderHost {
-    /// 独立阅读窗口（也就是当前窗口自己的 `reader`）。
-    ///
-    /// 现在只出现在 `with_reader` 的分支里（窗口宿主不需要搬家），所以没有构造点。
-    #[allow(dead_code)]
+    /// 独立阅读窗口（这个窗口自己的面板）。
     Window,
     /// 某个对话的阅读器。
     Chat(String),
 }
 
 impl WorkspaceView {
-    /// 在这个宿主的阅读状态下跑一段代码。
-    ///
-    /// 阅读的渲染与事件处理器有 600 多行，全都直接读 `self.reader.*`。
-    /// 与其给它们逐个改签名（20 多个方法、200 多处字段访问，改一次错一次），
-    /// 不如让"当前是哪个宿主"在**一个地方**生效：调用期间把宿主那份状态装进
-    /// `self.reader`，返回前换回。窗口宿主就是它自己，什么都不用搬。
-    ///
-    /// 约束：**不许嵌套**（同一个视图同时读两份状态没有意义），所以带断言。
-    /// 宿主不存在（对话已经关掉）时返回 `None`，调用方当作"没有阅读器"。
-    pub(crate) fn with_reader<R>(
-        &mut self,
-        host: ReaderHost,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> Option<R> {
-        let ReaderHost::Chat(session) = host.clone() else {
-            return Some(f(self));
-        };
-        let chat = self.chat_tabs.get_mut(&session)?;
-        debug_assert!(
-            !self.reader_installed,
-            "with_reader 不能嵌套：同一时刻只有一个宿主的状态在 self.reader 里"
-        );
-        std::mem::swap(&mut self.reader, &mut chat.reader);
-        self.reader_installed = true;
-        debug_assert_eq!(self.reader.host, host, "换进来的状态不是这个宿主的");
-        let out = f(self);
-        self.reader_installed = false;
-        if let Some(chat) = self.chat_tabs.get_mut(&session) {
-            std::mem::swap(&mut self.reader, &mut chat.reader);
-        }
-        Some(out)
-    }
-
     /// 这个窗口是阅读宿主吗（独立阅读窗口）。
     ///
-    /// 与能力表分开：能力表回答"要哪几项"，这个回答"我在哪种壳里"。
-    /// 两处散落的 `chrome == Reader` 都走这里，将来加宿主只改这一处。
+    /// 与能力表分开：能力表回答"要哪几项"（面板构造时声明），这个回答"我在哪种壳里"。
     pub(in crate::app) fn in_reader_window(&self) -> bool {
         self.chrome == ViewChrome::Reader
     }
 
-    /// 当前宿主的能力表。对话内阅读器接进来之前，主窗口按 `DOCK` 算。
-    pub(in crate::app) fn reader_caps(&self) -> ReaderCapabilities {
-        if self.in_reader_window() {
-            ReaderCapabilities::WINDOW
-        } else {
-            ReaderCapabilities::DOCK
-        }
+    /// 窗口宿主的阅读面板。
+    pub(in crate::app) fn reader_pane(&self) -> &Entity<crate::app::reader_pane::ReaderPane> {
+        &self.reader_pane
     }
-}
 
-impl WorkspaceView {
     /// 把"当前材料"同时写进材料库选中项与阅读宿主。
     ///
     /// 分成两份之后，"材料库选中谁"和"阅读器在读哪本"是两个问题；但凡是
     /// **材料文档**（标签 / 导入完成 / 证据跳转）引起的切换，两者必须一起动，
     /// 否则会出现"选中了但阅读器里没有书"。
-    pub(crate) fn open_in_reader_state(&mut self, ix: usize, page: u32) {
+    pub(crate) fn open_in_reader_state(&mut self, ix: usize, page: u32, cx: &mut Context<Self>) {
         let Some(row) = self.materials.get(ix) else {
             return;
         };
@@ -536,7 +502,8 @@ impl WorkspaceView {
             blocks: row.blocks,
         };
         self.current_material = Some(ix);
-        self.reader.open(tab, page);
+        self.reader_pane
+            .update(cx, |pane, _| pane.open_tab(tab, page));
     }
 }
 
@@ -547,19 +514,164 @@ impl WorkspaceView {
     /// 以前测试直接写 `view.current_material = Some(ix)`——那是"阅读器当前材料"
     /// 与"材料库选中项"共用一个字段的年代。分成两份之后，测试要明确表达的是
     /// "阅读宿主打开了这一份"，所以走这个助手（它顺手也设库选中项，保持旧断言可用）。
-    pub(crate) fn test_open_reader_material(&mut self, ix: usize) {
-        self.test_open_reader_material_at(ix, 0);
+    pub(crate) fn test_open_reader_material(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.test_open_reader_material_at(ix, 0, cx);
     }
 
-    pub(crate) fn test_open_reader_material_at(&mut self, ix: usize, page: u32) {
-        self.open_in_reader_state(ix, page);
+    pub(crate) fn test_open_reader_material_at(
+        &mut self,
+        ix: usize,
+        page: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_reader_state(ix, page, cx);
     }
 
     /// 测试用：阅读宿主关掉所有书（材料库选中项也清掉）。
-    pub(crate) fn test_close_reader(&mut self) {
-        self.reader.tabs.clear();
-        self.reader.active = 0;
+    pub(crate) fn test_close_reader(&mut self, cx: &mut Context<Self>) {
+        self.reader_pane.update(cx, |pane, _| {
+            pane.state.tabs.clear();
+            pane.state.active = 0;
+        });
         self.current_material = None;
+    }
+
+    /// 测试驱动面板动作。
+    ///
+    /// 这些是**一行转发**，不是第二份实现：阅读的动作只有面板上那一份，
+    /// 这里只是让测试不必每次写 `pane.update(cx, ..)`——面板自己拿到 `cx` 时
+    /// 走的是同一个方法。
+    pub(crate) fn begin_selection(
+        &mut self,
+        page: u32,
+        x: f32,
+        y: f32,
+        shift: bool,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| {
+            pane.begin_selection(page, x, y, shift, click_count, cx)
+        });
+    }
+
+    pub(crate) fn extend_selection(&mut self, page: u32, x: f32, y: f32, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.extend_selection(page, x, y, cx));
+    }
+
+    pub(crate) fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.finish_selection(cx));
+    }
+
+    pub(crate) fn open_selection_menu(
+        &mut self,
+        page: u32,
+        x: f32,
+        y: f32,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.open_selection_menu(page, x, y, at, cx));
+    }
+
+    pub(crate) fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.close_selection_menu(cx));
+    }
+
+    pub(crate) fn jump_to_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        let why = pane.update(cx, |pane, cx| pane.jump_to_page(page, cx));
+        if let Some(why) = why {
+            self.status = why.into();
+        }
+    }
+
+    pub(crate) fn set_reader_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        let zoom = pane.update(cx, |pane, cx| pane.set_reader_zoom(delta, cx));
+        self.status = format!("缩放 {:.0}%", zoom * 100.0);
+    }
+
+    pub(crate) fn run_material_search(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        if let Some(status) = pane.update(cx, |pane, cx| pane.run_material_search(cx)) {
+            self.status = status;
+        }
+    }
+
+    pub(crate) fn jump_to_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        let outcome = pane.update(cx, |pane, cx| pane.jump_to_hit(index, cx));
+        match outcome {
+            reader_pane::HitJump::Done(status) => {
+                if let Some(status) = status {
+                    self.status = status;
+                }
+            }
+            reader_pane::HitJump::OpenMaterial {
+                material_id,
+                page,
+                status,
+            } => {
+                self.open_evidence(&material_id, page, cx);
+                self.status = status;
+            }
+        }
+    }
+
+    pub(crate) fn load_current_page(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.load_current_page(cx));
+    }
+
+    pub(crate) fn load_page_range(
+        &mut self,
+        lo: u32,
+        hi: u32,
+        notify: bool,
+        scroll_to: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| {
+            pane.load_page_range(lo, hi, notify, scroll_to, cx)
+        });
+    }
+
+    pub(crate) fn record_progress(&mut self, cx: &mut Context<Self>) {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.record_progress(cx));
+    }
+
+    pub(crate) fn snapshot_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.snapshot_view(cx))
+    }
+
+    pub(crate) fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let pane = self.reader_pane.clone();
+        pane.update(cx, |pane, cx| pane.material_view(cx))
+    }
+
+    /// 测试取数路径：窗口宿主的阅读状态（面板是它唯一的持有者）。
+    pub(crate) fn reader_state<'a>(&'a self, cx: &'a App) -> &'a ReaderState {
+        &self.reader_pane.read(cx).state
+    }
+
+    /// 测试改数路径：拿到面板本身的可变借用，`.state` 就是那份状态。
+    ///
+    /// 返回面板而不是 `&mut ReaderState`，是因为状态被实体持有：
+    /// 借用必须由实体发、由实体收（`GpuiBorrow`）。
+    pub(crate) fn reader_state_mut<'a>(
+        &'a self,
+        cx: &'a mut App,
+    ) -> gpui::GpuiBorrow<'a, crate::app::reader_pane::ReaderPane> {
+        self.reader_pane.as_mut(cx)
     }
 }
 
@@ -589,27 +701,4 @@ mod tests {
         assert!(ReaderCapabilities::DOCK.quote);
         assert!(!ReaderCapabilities::WINDOW.quote);
     }
-}
-
-/// 生成一个"在宿主状态下执行"的 listener。
-///
-/// 阅读器的每个按钮、每次点选都在改 `self.reader`——对话宿主的那份状态只在
-/// `with_reader` 期间装在里面，而事件回调是**之后**才跑的。不套这一层，
-/// 对话里的按钮就会去改窗口那份（表现：点了没反应）。
-///
-/// 写成自由函数而不是方法：作为方法时返回的 `impl Fn` 会被推断捕获 `&self`
-/// 的生命周期，调用方的 `&WorkspaceView` 就被迫延长。
-pub(in crate::app) fn reader_listener<E, F>(
-    host: ReaderHost,
-    cx: &mut Context<WorkspaceView>,
-    listener: F,
-) -> Box<dyn Fn(&E, &mut Window, &mut App) + 'static>
-where
-    E: 'static,
-    F: Fn(&mut WorkspaceView, &E, &mut Window, &mut Context<WorkspaceView>) + 'static,
-{
-    Box::new(cx.listener(move |this, event: &E, window, cx| {
-        this.with_reader(host.clone(), |this| listener(this, event, window, cx));
-        cx.notify();
-    }))
 }

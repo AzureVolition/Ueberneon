@@ -1,13 +1,27 @@
 //! 阅读页签：开 / 关 / 恢复。
 //!
-//! 页签的真相在 `ReaderState.tabs`（材料 id + 标题 + 页数），不在窗口的文档页签里。
-//! 这一条是"每个对话一套阅读"能成立的前提：两个宿主各持一份 `ReaderState`，
-//! 也就各有一套页签，谁也不覆盖谁。
+//! 页签的真相在 `ReaderState.tabs`（材料 id + 标题 + 页数），在**面板**里。
+//! 一个宿主一个面板，也就各有一套页签，谁也不覆盖谁。
+//!
+//! 这个文件里剩下的都是**宿主的编排**：关掉最后一本之后是收起对话还是关窗口、
+//! 什么时候落偏好——面板自己不知道这些，它只知道"页签没了"。
 
+use crate::app::reader_pane::ReaderPane;
 use crate::app::reader_state::ReaderTab;
 use crate::app::*;
 
 impl WorkspaceView {
+    /// 某个宿主的阅读面板。`None` = 那个对话已经关掉了。
+    pub(in crate::app) fn reader_pane_of(
+        &self,
+        session: Option<&str>,
+    ) -> Option<Entity<ReaderPane>> {
+        match session {
+            None => Some(self.reader_pane.clone()),
+            Some(id) => self.chat_tabs.get(id).map(|chat| chat.reader_pane.clone()),
+        }
+    }
+
     /// 按偏好恢复页签，并落到 `active` 那一本。
     pub(in crate::app) fn restore_reader_tabs(
         &mut self,
@@ -16,52 +30,76 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for id in ids {
-            let Some(row) = self.materials.iter().find(|r| &r.material.id == id) else {
-                continue;
-            };
-            let page = self.reader.reading_positions.get(id).copied().unwrap_or(0);
-            self.reader.open(
-                ReaderTab {
-                    material_id: id.clone(),
-                    title: row.material.title.clone(),
-                    pages: row.pages,
-                    kind: row.material.material_type.clone(),
-                    blocks: row.blocks,
-                },
-                page,
-            );
-        }
-        if self.reader.tabs.is_empty() {
+        let tabs: Vec<ReaderTab> = ids
+            .iter()
+            .filter_map(|id| {
+                self.materials
+                    .iter()
+                    .find(|r| &r.material.id == id)
+                    .map(|row| ReaderTab {
+                        material_id: id.clone(),
+                        title: row.material.title.clone(),
+                        pages: row.pages,
+                        kind: row.material.material_type.clone(),
+                        blocks: row.blocks,
+                    })
+            })
+            .collect();
+        if tabs.is_empty() {
             return;
         }
-        let active = active.min(self.reader.tabs.len() - 1);
-        let page = self
-            .reader
-            .reading_positions
-            .get(&self.reader.tabs[active].material_id)
-            .copied()
-            .unwrap_or(0);
-        self.reader.activate(active, page);
-        self.jump_to_page(page, cx);
+        let why = self.reader_pane.update(cx, |pane, cx| {
+            for tab in tabs {
+                let page = pane
+                    .state
+                    .reading_positions
+                    .get(&tab.material_id)
+                    .copied()
+                    .unwrap_or(0);
+                pane.state.open(tab, page);
+            }
+            if pane.state.tabs.is_empty() {
+                return None;
+            }
+            let active = active.min(pane.state.tabs.len() - 1);
+            let page = pane
+                .state
+                .reading_positions
+                .get(&pane.state.tabs[active].material_id)
+                .copied()
+                .unwrap_or(0);
+            pane.state.activate(active, page);
+            pane.jump_to_page(page, cx)
+        });
+        if let Some(why) = why {
+            self.status = why.into();
+        }
     }
 
     /// 写回偏好用的页签列表。
-    pub(in crate::app) fn reader_tab_ids(&self) -> Vec<String> {
-        self.reader.tab_ids()
+    pub(in crate::app) fn reader_tab_ids(&self, cx: &Context<Self>) -> Vec<String> {
+        self.reader_pane.read(cx).state.tab_ids()
     }
 }
 
 impl WorkspaceView {
     /// 阅读宿主：切到第 `ix` 本，并落在它记住的那一页。
     pub(crate) fn activate_reader_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.reader.tabs.get(ix) else {
-            return;
-        };
-        let id = tab.material_id.clone();
-        let page = self.reader.reading_positions.get(&id).copied().unwrap_or(0);
-        self.reader.activate(ix, page);
-        self.jump_to_page(page, cx);
+        let pane = self.reader_pane.clone();
+        let why = pane.update(cx, |pane, cx| {
+            let tab = pane.state.tabs.get(ix)?;
+            let page = pane
+                .state
+                .reading_positions
+                .get(&tab.material_id)
+                .copied()
+                .unwrap_or(0);
+            pane.state.activate(ix, page);
+            pane.jump_to_page(page, cx)
+        });
+        if let Some(why) = why {
+            self.status = why.into();
+        }
         self.persist_ui(cx);
         cx.notify();
     }
@@ -73,11 +111,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ix >= self.reader.tabs.len() {
-            return;
-        }
-        let was_active = ix == self.reader.active;
-        let last = self.reader.close(ix);
+        let pane = self.reader_pane.clone();
+        let (last, was_active) = pane.update(cx, |pane, _| {
+            let was_active = ix == pane.state.active;
+            (pane.close_tab(ix), was_active)
+        });
         if last {
             self.persist_ui(cx);
             if self.is_secondary_window {
@@ -87,25 +125,33 @@ impl WorkspaceView {
             return;
         }
         if was_active {
-            self.activate_reader_tab(self.reader.active, cx);
+            let active = self.reader_pane.read(cx).state.active;
+            self.activate_reader_tab(active, cx);
         }
         self.persist_ui(cx);
         cx.notify();
     }
 
     pub(crate) fn close_other_reader_tabs(&mut self, keep: usize, cx: &mut Context<Self>) {
-        if keep >= self.reader.tabs.len() {
-            return;
+        let kept = self.reader_pane.update(cx, |pane, _| {
+            if keep >= pane.state.tabs.len() {
+                return false;
+            }
+            let kept = pane.state.tabs.remove(keep);
+            pane.state.tabs = vec![kept];
+            pane.state.active = 0;
+            true
+        });
+        if kept {
+            self.activate_reader_tab(0, cx);
         }
-        let kept = self.reader.tabs.remove(keep);
-        self.reader.tabs = vec![kept];
-        self.reader.active = 0;
-        self.activate_reader_tab(0, cx);
     }
 
     pub(crate) fn close_all_reader_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reader.tabs.clear();
-        self.reader.active = 0;
+        self.reader_pane.update(cx, |pane, _| {
+            pane.state.tabs.clear();
+            pane.state.active = 0;
+        });
         self.persist_ui(cx);
         if self.is_secondary_window {
             window.remove_window();
@@ -116,6 +162,12 @@ impl WorkspaceView {
 }
 
 impl WorkspaceView {
+    fn chat_reader_pane(&self, session: &str) -> Option<Entity<ReaderPane>> {
+        self.chat_tabs
+            .get(session)
+            .map(|chat| chat.reader_pane.clone())
+    }
+
     /// 对话宿主：切到第 `ix` 本。
     pub(crate) fn activate_chat_reader_tab(
         &mut self,
@@ -123,20 +175,23 @@ impl WorkspaceView {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            let Some(tab) = view.reader.tabs.get(ix) else {
-                return;
-            };
-            let page = view
-                .reader
+        let Some(pane) = self.chat_reader_pane(session) else {
+            return;
+        };
+        let why = pane.update(cx, |pane, cx| {
+            let tab = pane.state.tabs.get(ix)?;
+            let page = pane
+                .state
                 .reading_positions
                 .get(&tab.material_id)
                 .copied()
                 .unwrap_or(0);
-            view.reader.activate(ix, page);
-            view.jump_to_page(page, cx);
+            pane.state.activate(ix, page);
+            pane.jump_to_page(page, cx)
         });
+        if let Some(why) = why {
+            self.status = why.into();
+        }
         self.persist_ui(cx);
         cx.notify();
     }
@@ -148,12 +203,11 @@ impl WorkspaceView {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            if ix >= view.reader.tabs.len() {
-                return;
-            }
-            view.reader.close(ix);
+        let Some(pane) = self.chat_reader_pane(session) else {
+            return;
+        };
+        pane.update(cx, |pane, _| {
+            pane.close_tab(ix);
         });
         self.persist_ui(cx);
         cx.notify();
@@ -165,24 +219,28 @@ impl WorkspaceView {
         keep: usize,
         cx: &mut Context<Self>,
     ) {
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            if keep >= view.reader.tabs.len() {
+        let Some(pane) = self.chat_reader_pane(session) else {
+            return;
+        };
+        pane.update(cx, |pane, _| {
+            if keep >= pane.state.tabs.len() {
                 return;
             }
-            let kept = view.reader.tabs.remove(keep);
-            view.reader.tabs = vec![kept];
-            view.reader.active = 0;
+            let kept = pane.state.tabs.remove(keep);
+            pane.state.tabs = vec![kept];
+            pane.state.active = 0;
         });
         self.persist_ui(cx);
         cx.notify();
     }
 
     pub(crate) fn close_all_chat_reader_tabs(&mut self, session: &str, cx: &mut Context<Self>) {
-        let host = crate::app::reader_state::ReaderHost::Chat(session.to_string());
-        self.with_reader(host, |view| {
-            view.reader.tabs.clear();
-            view.reader.active = 0;
+        let Some(pane) = self.chat_reader_pane(session) else {
+            return;
+        };
+        pane.update(cx, |pane, _| {
+            pane.state.tabs.clear();
+            pane.state.active = 0;
         });
         self.persist_ui(cx);
         cx.notify();
