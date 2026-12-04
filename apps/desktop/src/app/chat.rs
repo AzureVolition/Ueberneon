@@ -1479,16 +1479,27 @@ fn dock_trace(args: std::fmt::Arguments<'_>) {
 
 /// 调试横幅用的数字：看一眼就知道卡在哪。
 fn dock_numbers(view: &WorkspaceView) -> String {
-    let loaded: Vec<u32> = view
+    // 每页：(页号, 显示宽, 显示高, 光栅宽, 光栅高, 像素字节数)
+    let loaded: Vec<(u32, i32, i32, u32, u32, usize)> = view
         .reader
         .reader_pages
         .iter()
-        .map(|page| page.index)
+        .map(|page| {
+            let raster = page.raster();
+            (
+                page.index,
+                page.width.round() as i32,
+                page.height.round() as i32,
+                raster.width,
+                raster.height,
+                raster.bgra.len(),
+            )
+        })
         .collect();
     let bounds = view.reader.reader_scroll.bounds();
     let offset = view.reader.reader_scroll.offset();
     format!(
-        "tabs={} pages={} metrics={} mtr={:?} h0={:?} h3089={:?} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
+        "tabs={} pages={} metrics={} mtr={:?} imgs={} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
@@ -1497,8 +1508,7 @@ fn dock_numbers(view: &WorkspaceView) -> String {
             .rev()
             .take(6)
             .collect::<String>()),
-        view.reader.reader_metrics.first().map(|m| m.1),
-        view.reader.reader_metrics.get(3089).map(|m| m.1),
+        view.reader.reader_page_images.len(),
         loaded,
         view.reader.page_index,
         view.reader.requested_page,
