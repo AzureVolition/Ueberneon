@@ -197,7 +197,7 @@ impl WorkspaceView {
         v_flex()
             .size_full()
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_h(px(0.))
                     .relative()

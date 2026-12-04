@@ -1020,6 +1020,7 @@ impl WorkspaceView {
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
         v_flex()
             .size_full()
+            .min_h(gpui::px(0.))
             .child(reader)
             .child(strip)
             .child(self.chat_composer(&theme, cx))
@@ -1507,6 +1508,8 @@ fn render_reader_traced(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView
     eprintln!("[dock] render: {numbers}");
     let pane = crate::app::pages::materials::render_reader(view, cx);
     if std::env::var_os("PKOS_DEBUG_DOCK").is_none() {
+        // 阅读面板自己是列方向、靠 flex_1 长高；这里再套一层列容器没有意义，
+        // 直接返回即可（多套一层 row 容器会把高度压成内容高度）。
         return pane;
     }
     let theme = cx.theme().clone();
@@ -1524,6 +1527,6 @@ fn render_reader_traced(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView
                 .text_color(theme.background)
                 .child(format!("[docker] {numbers}")),
         )
-        .child(div().flex_1().min_h(gpui::px(0.)).child(pane))
+        .child(v_flex().flex_1().min_h(gpui::px(0.)).child(pane))
         .into_any_element()
 }

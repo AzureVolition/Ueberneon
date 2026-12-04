@@ -6220,3 +6220,46 @@ fn the_docked_reader_actually_renders() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 对话内阅读器要真的占满那块面积：页面槽不能只有几十像素高。
+///
+/// bug 形状：视口只有 40px 高时，页面上只能看到一条缝（其余是未加载页的深色
+/// 底），看起来就是"黑屏、没字"。
+#[test]
+fn the_docked_reader_pane_gets_its_height() {
+    let (mut cx, handle, dir) = ui("dock-height");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, Some(0), cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let bounds = visual
+        .debug_bounds("reader-page-0")
+        .expect("页面槽要带 debug_selector");
+    assert!(
+        f32::from(bounds.size.height) > 200.0,
+        "页面槽只有 {:.0}px 高 —— 阅读区没拿到高度，看到的会是一条缝",
+        f32::from(bounds.size.height)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
