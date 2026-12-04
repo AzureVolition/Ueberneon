@@ -32,6 +32,11 @@ pub(in crate::app) enum ReaderEvent {
         title: String,
         excerpt: Excerpt,
     },
+    /// 翻译选区：面板只管显示，模型配置与请求都在宿主那一侧
+    /// （读哪一档、有没有配，都是宿主的设置）。
+    Translate { source: String },
+    /// 按选区搜概念：搜索框、结果列表、跳页都在知识页上。
+    Lookup { query: String },
     /// 命中列表点到了**另一本书**：开材料是宿主的事。
     ///
     /// `status` 是跳转那句话（"跳转到第 7 页 · 第二章 · …"）。跟着事件一起走，
@@ -76,19 +81,6 @@ impl HitJump {
                     status: Some(status),
                 });
             }
-        }
-    }
-
-    /// 宿主自己落地（测试驱动面板时用）：不用发事件，直接做。
-    #[cfg(test)]
-    pub(in crate::app) fn into_open(self) -> Option<(String, u32, Option<String>)> {
-        match self {
-            HitJump::Done(_) => None,
-            HitJump::OpenMaterial {
-                material_id,
-                page,
-                status,
-            } => Some((material_id, page, Some(status))),
         }
     }
 }
@@ -184,11 +176,13 @@ impl ReaderPane {
 
     /// 把宿主叫回来做一件**不碰本面板**的事。
     ///
-    /// 三条纪律：
+    /// 三条纪律（这条缝踩过重入）：
     /// 1. 只允许在框架回调（监听器 / 异步完成）里调——那时宿主没有被借用；
     ///    从宿主自己的方法里调会重入同一个借用（`RefCell` 直接 panic）。
-    /// 2. 回调里**不许**再碰本面板的字段：那同样是重入。
-    /// 3. 要动本面板状态的事（换书、跳页）走 [`ReaderEvent`]，别借宿主的手。
+    /// 2. 回调里**不许**再碰本面板的字段：那同样是重入。所以这条通道只有两个用途：
+    ///    **状态栏文字**与**失败记录**（都只改宿主的标量/列表）。
+    /// 3. 其他一切需要宿主动手的事（换书、引用、落偏好、翻译、查知识）走
+    ///    [`ReaderEvent`]：它延迟到帧末，那时本面板的借用已经放开。
     pub(in crate::app) fn shell<R>(
         &self,
         cx: &mut Context<Self>,

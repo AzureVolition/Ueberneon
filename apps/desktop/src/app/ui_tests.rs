@@ -1925,8 +1925,7 @@ fn translation_without_a_translation_model_reports_it() {
     handle
         .update(&mut cx, |view, _, cx| {
             view.llm_path = Some(path.clone());
-            view.reader_state_mut(cx).state.selection_text = "Hello world".into();
-            view.translate_selection(cx);
+            view.translate_selection("Hello world".into(), cx);
             assert!(!view.reader_state(cx).translating, "没配置就不该发请求");
             assert!(
                 view.status.contains("翻译模型"),
@@ -6364,6 +6363,34 @@ fn the_reader_state_is_owned_by_the_pane() {
             );
         }
     }
+}
+
+/// 面板回调宿主只有一条窄缝：**状态栏与失败记录**，别的一律走事件。
+///
+/// 为什么要有这条守卫：从面板的监听器里同步回调宿主，宿主再回头碰面板就是重入
+/// 同一个借用（`RefCell` 直接 panic，`progress_falls_back_to_the_visible_page…`
+/// 第一次接线时就是这么挂的）。要宿主动手的事（换书 / 引用 / 落偏好 / 翻译 /
+/// 查知识）都发 `ReaderEvent`，它延迟到帧末，那时面板的借用已经放开。
+#[test]
+fn the_pane_talks_to_its_host_through_events_only() {
+    for (name, src) in [
+        ("reading/view.rs", include_str!("reading/view.rs")),
+        ("reading/search.rs", include_str!("reading/search.rs")),
+        ("reading/load.rs", include_str!("reading/load.rs")),
+        ("reading/selection.rs", include_str!("reading/selection.rs")),
+    ] {
+        assert!(
+            !src.contains("self.shell("),
+            "{name} 里直接回调了宿主：这条缝只留给状态栏与失败记录，其余走 ReaderEvent"
+        );
+    }
+    // 面板自己的文件里，`self.shell(` 只出现在 `set_status` 与 `record_failure` 里。
+    let pane = include_str!("reader_pane.rs");
+    assert_eq!(
+        pane.matches("self.shell(").count(),
+        2,
+        "`self.shell(` 只允许在 set_status / record_failure 里出现"
+    );
 }
 
 /// 两个宿主画的是**同一块面板**：同一个 `ReaderPane` 实体，不是两份实现。

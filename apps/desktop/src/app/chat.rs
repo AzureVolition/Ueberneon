@@ -1373,12 +1373,19 @@ impl WorkspaceView {
         &mut self,
         pane: Entity<crate::app::reader_pane::ReaderPane>,
         event: &crate::app::reader_pane::ReaderEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use crate::app::reader_pane::ReaderEvent;
         match event {
             ReaderEvent::PersistPrefs => self.persist_ui(cx),
+            ReaderEvent::Translate { source } => {
+                self.translate_selection(source.clone(), cx);
+                cx.notify();
+            }
+            ReaderEvent::Lookup { query } => {
+                self.lookup_selection_in_knowledge(query.clone(), window, cx);
+            }
             ReaderEvent::ReadingPosition { page } => {
                 // 材料文档页签记住"读到哪一页"（与原来的时机一致：落进度时顺带记一笔）。
                 let active = self.active_tab;

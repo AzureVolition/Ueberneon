@@ -511,9 +511,7 @@ impl ReaderPane {
                             .small()
                             .outline()
                             .label("在知识中查找")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.lookup_through_host(window, cx)
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
                     )
                     .child(
                         Button::new("clear-selection")
@@ -737,13 +735,13 @@ impl ReaderPane {
                     .outline()
                     .label(label)
                     .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_selection_menu(cx);
                         match id {
                             "menu-copy" => this.copy_selection(cx),
                             "menu-formula" => this.recognize_formula(cx),
                             "menu-translate" => this.translate_through_host(cx),
-                            _ => this.lookup_through_host(window, cx),
+                            _ => this.lookup_through_host(cx),
                         }
                     })),
             );
@@ -822,20 +820,26 @@ impl ReaderPane {
     }
 
     /// 翻译读的是宿主的模型配置（哪一档、有没有配）：面板只把选中的字交出去。
+    ///
+    /// 走事件而不是直接回调宿主：宿主落地时会写面板的 `translating` / `translation`，
+    /// 同步回调就是重入（面板此刻正被监听器借着）。
     fn translate_through_host(&mut self, cx: &mut Context<Self>) {
-        if self.state.selection_text.trim().is_empty() {
+        let source = self.state.selection_text.clone();
+        if source.trim().is_empty() {
             self.set_status("先拖选一段文字", cx);
             return;
         }
-        self.shell(cx, |view, cx| view.translate_selection(cx));
+        cx.emit(ReaderEvent::Translate { source });
     }
 
     /// 按选区搜概念：`search` / `rows` / 跳页都是知识页的，宿主做。
-    fn lookup_through_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn lookup_through_host(&mut self, cx: &mut Context<Self>) {
         let query = self.state.selection_text.clone();
-        self.shell(cx, |view, cx| {
-            view.lookup_selection_in_knowledge(query, window, cx)
-        });
+        if query.trim().is_empty() {
+            self.set_status("先拖选一段文字", cx);
+            return;
+        }
+        cx.emit(ReaderEvent::Lookup { query });
     }
 }
 

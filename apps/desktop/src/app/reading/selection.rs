@@ -274,14 +274,8 @@ impl WorkspaceView {
     /// 这是**宿主的动作**：读哪一档模型、有没有配，都是宿主的配置；面板只提供
     /// "选中了哪段字"（`Excerpt` 之外的第二件事：翻译要的是原文，不是引用）。
     /// 结果就地显示在选区条下方（不做覆盖层）：用户刚选完就在看结果，少一次关闭动作。
-    pub(crate) fn translate_selection(&mut self, cx: &mut Context<Self>) {
-        let source = self
-            .reader_pane
-            .read(cx)
-            .state
-            .selection_text
-            .trim()
-            .to_string();
+    pub(crate) fn translate_selection(&mut self, source: String, cx: &mut Context<Self>) {
+        let source = source.trim().to_string();
         if source.is_empty() {
             self.status = "先拖选一段文字".into();
             cx.notify();
