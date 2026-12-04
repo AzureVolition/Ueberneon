@@ -56,32 +56,36 @@
 | 1 | 本文件 | `docs(scope): 外壳重构` |
 | 2 | 删概览页：`WorkspacePage::Overview`、`TabKind::Overview`、`pages/overview.rs`、命令面板条目 | `refactor(desktop): 删概览页` |
 | 3 | 删 Agent 面板：`agent_panel.rs`、`agent_visible` / `agent_width` 偏好、⌘⇧A、命令面板条目 | `refactor(desktop): 删右栏 Agent 面板` |
-| 4 | 导航收成 4 项 + 设置沉底；提案移进知识页子页 | `refactor(desktop): 导航四项` |
+| 4 | 删提案：页面、`TabKind::Proposals`、`ProposalSub`、store 的审批/撤销、Agent 的 `NewProposal` | `refactor: 删提案` |
+| 4b | 导航收成 4 项 + 设置沉底 | `refactor(desktop): 导航四项` |
 | 5 | 材料库三栏：分组树从 `materials_pane` 搬进左栏，详情栏常驻 252 | `refactor(desktop): 材料库三栏` |
-| 6 | 启动落材料库；`the_app_lands_on_a_chat_tab` 改成 `_on_the_library` | `refactor(desktop): 启动落材料库` |
+| 6 | 启动保持落对话页签（契约不动） | —— |
 | 7 | 顶栏：品牌 + 搜索 + 「新对话」+ 导入；状态栏去掉页面名（导航已经说了） | `refactor(desktop): 顶栏与状态栏` |
 
-## 5. 四个需要拍板的点
+## 5. 已拍板（2026-12-04）
 
-1. **提案放哪。** 现在它是独立页（导航「系统 → 提案」）。收成 4 项之后：
-   **(a)** 进知识页子页（概念 / 关系审核 / 提案），**(b)** 留在顶栏一个按钮，
-   **(c)** 并进关系审核变成"待处理"一页。
-2. **概览页那四块内容的下场。** 删页之后：**(a)** 全丢（用户本地单机、材料库本身就是首页），
-   **(b)** 「需要你处理」搬进状态栏红灯，**(c)** 「最近打开」变成材料库的排序选项。
-3. **启动落点。** 改成材料库会改掉一条既有契约（`the_app_lands_on_a_chat_tab`）。
-   要确认这是有意的。
-4. **对话入口。** 取消侧栏后只剩：顶栏「新对话」按钮 + ⌘T + 命令面板。
-   要不要再给一个"上次的对话"直入方式（顶栏按钮长按/右键）？
+1. **提案整个不要了。** 不是"从导航里去掉"，是把 `change_proposals`、审批流、撤销、
+   Agent 的 `NewProposal` 工具一起删掉。概念在对话里诞生，那一刻它就是「修改中」；
+   人点保存才「已保存」。
+2. **Agent 改已保存的知识要先退回「修改中」**（`AGENTS.md §2.1` 跟着改）。
+3. **启动落在对话页签**，有上次会话就进去——和现在的 `the_app_lands_on_a_chat_tab`
+   一致，不用改那条契约。
+4. **概览页删掉**，它的三块内容（最近活动 / 需要你处理 / 最近打开）以后放进空对话，
+   本次不做。
+5. **提案页 1173 行 + store 135 处 + Agent 9 处**是这一条的实际代价；
+   旧数据不需要保留（用户：现在只有两条测试数据）。
+6. **对话入口**：顶栏「新对话」+ ⌘T + 命令面板，够了。
 
 ## 6. 风险与回滚
 
 | 风险 | 处理 |
 |---|---|
-| 删概览页会丢掉"最近活动"这条线索 | §5.2 的 (b)/(c) 任选一条兜住；否则在文档里记成有意放弃 |
-| 删 Agent 面板后，划词提问没有落点 | 这是 ADR 0007 已记的"未做"（跨窗口投递）；本次不新开，只在文档里写清 |
-| 材料库详情栏常驻会挤压封面墙 | 详情固定 252，封面墙 flex；窄窗时详情可折叠（保留现有开关） |
-| 偏好里的 `agent_visible` / `agent_width` 残留 | `#[serde(default)]` 未知字段自动忽略，不写迁移 |
-| 26 处 `WorkspacePage::Overview` / `TabKind::Overview` 引用 | 编译期全暴露；ui_tests 里涉及概览的断言一并删 |
+| 删提案后「Agent 不能写已保存知识」没有了承载物 | 承载物换成「已保存」这个状态本身：Agent 只能改「修改中」的，`AGENTS.md §2.1` 与 ADR 写清楚 |
+| `change_proposals` 表删掉不可逆 | 迁移里留 `change_proposals_backup` 一代快照 |
+| 删概览页丢掉"最近活动"这条线索 | 有意为之，记在 §5.4；空对话那张票接手 |
+| 删 Agent 面板后划词提问没有落点 | ADR 0007 已记的"未做"，本次不动 |
+| 材料库详情常驻挤压封面墙 | 详情固定 252，封面墙 flex，窄窗时详情可折叠（保留现有开关） |
+| 偏好里的残留字段 | `#[serde(default)]` 未知字段自动忽略，不写迁移 |
 
 ## 7. 验证命令
 
@@ -93,7 +97,7 @@ cargo test  --workspace
 cargo test  -p ueberneon-desktop --test docs_hygiene
 cargo test  -p ueberneon-desktop --test capabilities_evidence
 
-rg -n "Overview|agent_panel|agent_visible" apps/desktop/src --type rust
+rg -n "Overview|agent_panel|agent_visible|Proposal" apps/desktop/src crates --type rust
 ```
 
 人工验收：
