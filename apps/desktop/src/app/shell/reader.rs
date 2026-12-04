@@ -61,10 +61,12 @@ pub(crate) fn render(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let menu_at = view.selection_menu;
+    // 外壳的底色跟主窗口一致（画布），纸张交给内容区自己铺——
+    // 否则页签条（外壳）会浮在一块纸色的底上，两个窗口的边框对不上。
     let mut root = v_flex()
         .size_full()
         .relative()
-        .bg(theme.paper())
+        .bg(theme.background)
         .text_color(theme.foreground)
         .child(material_tabs(view, cx))
         .child(super::super::pages::materials::render_reader(view, cx))

@@ -143,6 +143,8 @@ pub(in crate::app) fn render_reader(
         .flex_1()
         .min_h(px(0.))
         .w_full()
+        // 阅读窗口的内容区铺纸色：页面位图是画在纸上的，四周不该是外壳的夜色。
+        .bg(theme.paper())
         .child(toolbar(
             view,
             &title,

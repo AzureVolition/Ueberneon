@@ -23,16 +23,21 @@ pub(super) struct TabStripMode {
     pub tear_off: bool,
     /// 页签可拖动重排（阅读窗口还是只点选，别顺手多给它一个能力）。
     pub drag: bool,
+    /// 页签条高度。主窗口与顶栏共用一条 34px 的带子；阅读窗口没有顶栏，
+    /// 页签条就顶替顶栏的位置，取 APP_BAR 的高度——两个窗口的上边缘才对得齐。
+    pub height: f32,
 }
 
 impl TabStripMode {
     pub(super) const MAIN: Self = Self {
         tear_off: true,
         drag: true,
+        height: 34.,
     };
     pub(super) const READER: Self = Self {
         tear_off: false,
         drag: false,
+        height: crate::app::geometry::APP_BAR,
     };
 }
 
@@ -69,9 +74,9 @@ pub(super) fn workspace_tabs(
     h_flex()
         .id("workspace-tabs")
         .w_full()
-        .h(px(34.))
+        .h(px(mode.height))
         .flex_none()
-        .bg(theme.background)
+        .bg(theme.title_bar)
         .border_b_1()
         .border_color(theme.border)
         .child(

@@ -3,13 +3,11 @@
 //! 搜索框是全局入口：回车把关键词交给知识空间的概念搜索并跳转过去。
 //! 没有结果的搜索会留在原页面并给出提示，而不是假装成功。
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, input::Input, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, input::Input};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{WorkspacePage, WorkspaceView};
-use crate::app::theme::DesignTokens as _;
+use super::WorkspaceView;
 
 /// 小号图标按钮。`Button` 的图标字体依赖资源，这里用字符按钮保证离线可用。
 pub(super) fn shell_icon_button(id: impl Into<ElementId>, label: &'static str) -> Button {
@@ -22,10 +20,6 @@ pub(super) fn app_bar(
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let workspace = std::path::Path::new(&view.workspace_root)
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "本地工作区".to_string());
 
     let jobs = [
         (view.importing, "导入中"),
@@ -43,31 +37,13 @@ pub(super) fn app_bar(
         .h(crate::app::geometry::app_bar_height())
         .flex_none()
         .px_3()
-        .gap_3()
-        .bg(theme.sidebar)
+        .gap_2()
+        .bg(theme.title_bar)
         .border_b_1()
         .border_color(theme.border)
-        .child(
-            h_flex()
-                .gap_2()
-                .flex_none()
-                .child(div().text_color(theme.accent).child("◈"))
-                .child(
-                    v_flex()
-                        .gap_0()
-                        .child(div().text_sm().font_semibold().child("UeberNeon")),
-                )
-                .child(
-                    div()
-                        .ml_2()
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .bg(theme.surface_secondary())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(workspace),
-                ),
-        )
+        // 顶栏只放"现在要用的"：搜索、新对话、导入。
+        // 品牌与工作区名挪进侧栏（它们是"我在哪"，不是"我要做什么"）；
+        // 布局开关只在命令面板里；设置走侧栏底部——同一个入口不出两个地方。
         .child(
             div()
                 .flex_1()
@@ -75,63 +51,41 @@ pub(super) fn app_bar(
                 .min_w(px(160.))
                 .child(Input::new(&view.global_search).small()),
         )
-        .child(
-            shell_icon_button("command-palette", "⌘K")
-                .tooltip("命令面板")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_palette(window, cx);
-                })),
-        )
-        .child(
-            h_flex()
-                .gap_1()
-                .flex_none()
-                .text_xs()
-                .text_color(if !view.failures.is_empty() {
-                    theme.danger
-                } else if running.is_empty() {
-                    theme.text_muted()
-                } else {
-                    theme.warning
-                })
-                .child(if !view.failures.is_empty() {
-                    format!("● {} 个任务失败", view.failures.len())
-                } else if running.is_empty() {
-                    "● 空闲".to_string()
-                } else {
-                    format!("● {}", running.join(" · "))
-                }),
-        )
+        // 后台任务只在忙的时候占位；空闲时整块消失，顶栏就少一个元素。
+        .when(!running.is_empty() || !view.failures.is_empty(), |this| {
+            this.child(
+                h_flex()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(if !view.failures.is_empty() {
+                        theme.danger
+                    } else {
+                        theme.warning
+                    })
+                    .child(if !view.failures.is_empty() {
+                        format!("● {} 个任务失败", view.failures.len())
+                    } else {
+                        format!("● {}", running.join(" · "))
+                    }),
+            )
+        })
         .child(
             h_flex()
                 .ml_auto()
                 .gap_1()
                 .flex_none()
                 .child(
-                    shell_icon_button("toggle-nav", if view.nav_visible { "◧" } else { "▢" })
-                        .tooltip(if view.nav_visible {
-                            "隐藏导航"
-                        } else {
-                            "显示导航"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_nav_visible(!this.nav_visible, cx);
-                        })),
+                    Button::new("app-new-chat")
+                        .small()
+                        .outline()
+                        .label("新对话")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
                 )
                 .child(
-                    shell_icon_button("focus-mode", "⛶")
-                        .tooltip("专注模式")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.focus_mode = !this.focus_mode;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    shell_icon_button("app-settings", "⚙")
-                        .tooltip("设置")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.go_to(WorkspacePage::Settings, window, cx)
-                        })),
+                    Button::new("app-import")
+                        .small()
+                        .label("导入材料")
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_and_import(cx))),
                 ),
         )
 }

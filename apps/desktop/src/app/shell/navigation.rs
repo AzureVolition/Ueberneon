@@ -71,12 +71,19 @@ pub(super) fn navigation(
                 .pt_3()
                 .pb_2()
                 .gap_0p5()
-                .child(div().text_sm().font_semibold().child("UeberNeon"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_color(theme.accent).child("◈"))
+                        .child(div().text_sm().font_semibold().child("UeberNeon")),
+                )
+                // 工作区名从顶栏搬到这里：它是"我在哪"，不是"我要做什么"。
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.text_muted())
-                        .child("个人知识工作台"),
+                        .child(workspace_label(view)),
                 ),
         )
         .child(
@@ -337,6 +344,14 @@ fn nav_tree(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyEle
         out.push(nav_item(view, &item, None, cx).into_any_element());
     }
     out
+}
+
+/// 工作区名：取根目录名，取不到就说「本地工作区」。
+fn workspace_label(view: &WorkspaceView) -> String {
+    std::path::Path::new(&view.workspace_root)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "本地工作区".to_string())
 }
 
 fn nav_item(
