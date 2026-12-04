@@ -733,22 +733,13 @@ fn opening_the_materials_page_does_not_pop_a_reader_window() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 左右分工不能含糊：库页只给知识上下文，阅读窗口只给材料详情。
+/// 库页右侧常驻材料详情，阅读窗口右侧只给详情、不给知识上下文。
 ///
-/// 这条是产品口径（`docs/decisions/0007-reading-window.md`）。曾经的形状是两边都画
-/// `detail_panel`，于是「目录」同时出现在库页右栏和阅读器大纲里——两处维护同一件事。
+/// 2026-12-04 改口径：库页不再画「知识上下文」（那属于知识页），
+/// 右栏常驻材料详情——选材料时它每分钟都要看。
 #[test]
-fn library_shows_context_only_and_the_reader_shows_detail_only() {
-    use crate::app::pages::materials::{library_side, reader_side};
-    assert_eq!(
-        library_side(MaterialPanel::Detail),
-        None,
-        "库页不画材料详情"
-    );
-    assert_eq!(
-        library_side(MaterialPanel::Context),
-        Some(MaterialPanel::Context)
-    );
+fn the_library_keeps_detail_on_the_right_and_the_reader_has_no_context() {
+    use crate::app::pages::materials::reader_side;
     assert_eq!(
         reader_side(MaterialPanel::Detail),
         Some(MaterialPanel::Detail)
