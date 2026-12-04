@@ -57,8 +57,6 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-k", app::ToggleCommandPalette, None),
                 KeyBinding::new("ctrl-k", app::ToggleCommandPalette, None),
-                KeyBinding::new("cmd-shift-a", app::ToggleAgentPanelAction, None),
-                KeyBinding::new("ctrl-shift-a", app::ToggleAgentPanelAction, None),
                 KeyBinding::new("cmd-shift-f", app::ToggleFocusAction, None),
                 KeyBinding::new("ctrl-shift-f", app::ToggleFocusAction, None),
             ]);

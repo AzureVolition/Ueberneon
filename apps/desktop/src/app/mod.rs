@@ -25,7 +25,7 @@ use gpui_kit::*;
 use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, SourceKind};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
 use ueberneon_agent_loop::model::{StreamSegment, ToolCallStatus};
-use ueberneon_domain::{Concept, LearnerStatus, ProposalStatus, WikiPage};
+use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
 use ueberneon_knowledge::{KnowledgeService, SqliteKnowledgeService};
 use ueberneon_learner::{LearnerService, SqliteLearnerService};
 use ueberneon_material::MaterialService;
@@ -37,26 +37,19 @@ use crate::app::theme::DesignTokens as _;
 use crate::reader::{self, Pos, Selection};
 use services::run_with_llm;
 
-actions!(
-    ueberneon,
-    [
-        ToggleCommandPalette,
-        ToggleAgentPanelAction,
-        ToggleFocusAction
-    ]
-);
+actions!(ueberneon, [ToggleCommandPalette, ToggleFocusAction]);
 
 pub mod agent_loop;
 pub mod chat;
 pub mod chat_tabs;
 pub(in crate::app) mod geometry;
 pub mod knowledge;
+pub mod knowledge_actions;
 pub mod learning;
 pub mod library;
 pub mod model;
 pub mod pages;
 pub mod prefs;
-pub mod proposals;
 pub mod reading;
 pub mod services;
 pub mod settings;
@@ -64,7 +57,7 @@ pub mod shell;
 pub mod theme;
 pub mod websearch;
 
-use shell::{AgentPanelTab, WorkspacePage};
+use shell::WorkspacePage;
 
 impl CenterPane {
     /// 持久化用的稳定字符串。
@@ -75,7 +68,6 @@ impl CenterPane {
             Self::Material => "material",
             Self::Chat => "chat",
             Self::Learner => "learner",
-            Self::Proposals => "proposals",
             Self::Learning => "learning",
         }
     }
@@ -88,7 +80,6 @@ pub enum CenterPane {
     Relations,
     Chat,
     Learner,
-    Proposals,
     Learning,
 }
 
@@ -101,7 +92,6 @@ pub enum CenterPane {
 /// 独立；概览/学习者/Agent/提案/设置是工作区级页面，各只有一个。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TabKind {
-    Overview,
     Knowledge {
         concept_id: Option<String>,
     },
@@ -116,24 +106,21 @@ pub enum TabKind {
     Chat {
         session_id: String,
     },
-    Proposals,
     Settings,
 }
 
 impl TabKind {
     pub fn pinned(&self) -> bool {
-        matches!(self, Self::Overview)
+        false
     }
 
     pub fn page(&self) -> WorkspacePage {
         match self {
-            Self::Overview => WorkspacePage::Overview,
             Self::Knowledge { .. } => WorkspacePage::Knowledge,
             Self::Material { .. } => WorkspacePage::Materials,
             Self::Learning { .. } => WorkspacePage::Learning,
             Self::Learner => WorkspacePage::Learner,
             Self::Chat { .. } => WorkspacePage::Chat,
-            Self::Proposals => WorkspacePage::Proposals,
             Self::Settings => WorkspacePage::Settings,
         }
     }
@@ -160,8 +147,6 @@ pub struct DocTab {
     pub sub: CenterPane,
     /// 学习计划标签正在看哪个上下文子页。
     pub plan_sub: PlanSub,
-    /// 提案中心标签正在看哪一类状态。
-    pub proposal_sub: ProposalSub,
     pub page_index: u32,
     pub draft: Option<String>,
     pub dirty: bool,
@@ -174,7 +159,6 @@ impl DocTab {
             title: title.into(),
             sub: CenterPane::Wiki,
             plan_sub: PlanSub::default(),
-            proposal_sub: ProposalSub::default(),
             page_index: 0,
             draft: None,
             dirty: false,
@@ -183,13 +167,11 @@ impl DocTab {
 
     pub fn pref(&self) -> prefs::TabPref {
         let (kind, id) = match &self.kind {
-            TabKind::Overview => ("overview", None),
             TabKind::Knowledge { concept_id } => ("knowledge", concept_id.clone()),
             TabKind::Material { material_id } => ("material", material_id.clone()),
             TabKind::Learning { plan_id } => ("learning", plan_id.clone()),
             TabKind::Learner => ("learner", None),
             TabKind::Chat { session_id } => ("chat", Some(session_id.clone())),
-            TabKind::Proposals => ("proposals", None),
             TabKind::Settings => ("settings", None),
         };
         prefs::TabPref {
@@ -199,7 +181,6 @@ impl DocTab {
             sub: match &self.kind {
                 TabKind::Knowledge { .. } => Some(self.sub.id().to_string()),
                 TabKind::Learning { .. } => Some(self.plan_sub.id().to_string()),
-                TabKind::Proposals => Some(self.proposal_sub.id().to_string()),
                 _ => None,
             },
         }
@@ -251,66 +232,6 @@ impl PlanSub {
             PlanSub::Materials => "材料",
             PlanSub::Notes => "笔记",
             PlanSub::Sessions => "会话",
-        }
-    }
-}
-
-/// 提案中心的状态筛选。
-///
-/// `Approved` 不设页签：没有任何代码写这个状态（`apply_proposal` 直接从
-/// pending 走到 applied），放上去只会是一个永远空的页签。`Conflict` 把
-/// 冲突与撤销并在一起：两者都是「这条提案已经作废」的终局。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProposalSub {
-    #[default]
-    Pending,
-    Applied,
-    Rejected,
-    Conflict,
-}
-
-impl ProposalSub {
-    pub const ALL: [ProposalSub; 4] = [
-        ProposalSub::Pending,
-        ProposalSub::Applied,
-        ProposalSub::Rejected,
-        ProposalSub::Conflict,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            ProposalSub::Pending => "pending",
-            ProposalSub::Applied => "applied",
-            ProposalSub::Rejected => "rejected",
-            ProposalSub::Conflict => "conflict",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        match id {
-            "applied" => ProposalSub::Applied,
-            "rejected" => ProposalSub::Rejected,
-            "conflict" => ProposalSub::Conflict,
-            _ => ProposalSub::Pending,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ProposalSub::Pending => "待审",
-            ProposalSub::Applied => "已应用",
-            ProposalSub::Rejected => "已拒绝",
-            ProposalSub::Conflict => "冲突·回退",
-        }
-    }
-
-    pub fn matches(self, status: ueberneon_domain::ProposalStatus) -> bool {
-        use ueberneon_domain::ProposalStatus as S;
-        match self {
-            ProposalSub::Pending => status == S::Pending,
-            ProposalSub::Applied => status == S::Applied,
-            ProposalSub::Rejected => status == S::Rejected,
-            ProposalSub::Conflict => matches!(status, S::Conflict | S::Reverted),
         }
     }
 }
@@ -702,8 +623,13 @@ impl ChatPane {
 /// Agent 面板的「活动」页签和概览的「需要处理」都读这份记录。
 #[derive(Clone, Debug)]
 pub struct JobFailure {
+    // 三格只有界面测试读（状态栏只报条数）：留着是为了失败记录本身完整，
+    // 以后「空对话里显示需要处理」要用到它们。
+    #[allow(dead_code)]
     pub scope: &'static str,
+    #[allow(dead_code)]
     pub message: String,
+    #[allow(dead_code)]
     pub at: chrono::DateTime<chrono::Local>,
 }
 
@@ -1044,21 +970,6 @@ pub struct WorkspaceView {
     recognizing: bool,
     ocr_task: Option<gpui::Task<()>>,
 
-    /// Agent change proposals awaiting review.
-    proposals: Vec<ueberneon_storage::store::ProposalRow>,
-    /// True while a Level 3 run is in flight.
-    /// Body of the proposal currently expanded for inspection.
-    open_proposal: Option<String>,
-    /// 提案中心的证据栏是否展开（默认收起，把宽度留给 diff）。
-    proposal_context: bool,
-    /// 提案中心看哪一类状态的提案。
-    proposal_sub: ProposalSub,
-    /// 已展开步骤的推导，键是 `{proposal_id}#{推导下标}`。
-    proposal_steps: std::collections::HashSet<String>,
-    /// Line diff per pending proposal: current page body vs what it would become.
-    /// Computed on reload, not per frame — a diff costs O(lines²).
-    proposal_diffs: std::collections::HashMap<String, Vec<ueberneon_knowledge::diff::DiffLine>>,
-
     /// Optional algebraic verifier. Absent when SymPy is not installed — the app
     /// keeps working, derivations simply stay unverified.
     verifier: Arc<std::sync::Mutex<Box<dyn Verifier>>>,
@@ -1236,9 +1147,7 @@ pub struct WorkspaceView {
     tabs: Vec<DocTab>,
     active_tab: usize,
     nav_visible: bool,
-    agent_visible: bool,
     focus_mode: bool,
-    agent_tab: AgentPanelTab,
     /// 知识空间右侧的属性检查器默认收起，把宽度留给正文。
     knowledge_inspector: bool,
     /// Global search in the app bar. Enter hands the query to the concept search.
@@ -1247,7 +1156,6 @@ pub struct WorkspaceView {
     failures: Vec<JobFailure>,
     /// 三栏的当前宽度。拖拽结束后写回偏好。
     nav_width: f32,
-    agent_width: f32,
     /// 三栏的拖拽状态。
     shell_state: Entity<gpui_kit::component::ResizableState>,
     // ── 命令面板 / 导入对话框 ──
@@ -1457,11 +1365,6 @@ impl WorkspaceView {
             formula_latex: None,
             recognizing: false,
             ocr_task: None,
-            proposals: Vec::new(),
-            open_proposal: None,
-            proposal_sub: ProposalSub::default(),
-            proposal_steps: std::collections::HashSet::new(),
-            proposal_diffs: std::collections::HashMap::new(),
             verifier: verifier_handle,
             verifier_label,
             math: math_handle,
@@ -1560,19 +1463,16 @@ impl WorkspaceView {
             },
             // 打开就在对话里（2026-11-24 用户拍板）：概览不再是默认落点。
             page: WorkspacePage::Chat,
-            tabs: vec![DocTab::new(TabKind::Overview, "概览")],
+            // 启动页签由 `restore_tabs` / `ensure_chat_tab` 决定；这里留空。
+            tabs: Vec::new(),
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
-            proposal_context: ui_prefs.proposal_context,
             nav_visible: ui_prefs.nav_visible,
-            agent_visible: ui_prefs.agent_visible,
             focus_mode: false,
-            agent_tab: AgentPanelTab::Chat,
             knowledge_inspector: false,
             global_search,
             failures: Vec::new(),
             nav_width: ui_prefs.nav_width,
-            agent_width: ui_prefs.agent_width,
             shell_state,
             palette_open: false,
             palette_selected: 0,
@@ -1737,7 +1637,6 @@ impl WorkspaceView {
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
         // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
-        view.reload_proposals(cx);
         view.restore_tabs(&ui_prefs, window, cx);
         // 恢复完页签后仍然落在对话：有对话页签就切过去，没有就开一个。
         view.ensure_chat_tab(window, cx);
@@ -2083,6 +1982,7 @@ impl WorkspaceView {
         self.failures.truncate(20);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn clear_failures(&mut self) {
         self.failures.clear();
         self.status = "已清除失败记录".into();
@@ -2095,15 +1995,12 @@ impl WorkspaceView {
         if self.is_secondary_window {
             let mut p = prefs::load(&self.workspace_root);
             p.nav_visible = self.nav_visible;
-            p.agent_visible = self.agent_visible;
             p.plan_context = self.plan_context;
-            p.proposal_context = self.proposal_context;
             p.reading = match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
             };
             p.nav_width = self.nav_width;
-            p.agent_width = self.agent_width;
             // 页签是界面状态：关窗后再开，还是那几本。
             p.reader_tabs = self.reader_tab_ids();
             p.reader_active = self.active_tab;
@@ -2112,15 +2009,12 @@ impl WorkspaceView {
         }
         let prefs = prefs::UiPrefs {
             nav_visible: self.nav_visible,
-            agent_visible: self.agent_visible,
             plan_context: self.plan_context,
-            proposal_context: self.proposal_context,
             reading: match self.page_mode {
                 PageMode::Read => prefs::ReadingMode::Read,
                 PageMode::Edit => prefs::ReadingMode::Edit,
             },
             nav_width: self.nav_width,
-            agent_width: self.agent_width,
             tabs: self.tabs.iter().map(DocTab::pref).collect(),
             active_tab: self.active_tab,
             // 页码已经搬进 `material_progress`：偏好文件不再写它，两个窗口同时开
@@ -2132,20 +2026,10 @@ impl WorkspaceView {
         prefs::save(&self.workspace_root, &prefs);
     }
 
-    /// 把拖拽后的宽度记到视图状态，顺序取决于当前显示了哪几栏。
+    /// 把拖拽后的宽度记到视图状态。现在只有左栏一条可以拖。
     fn capture_widths(&mut self, sizes: &[gpui::Pixels]) {
-        match (self.nav_visible, self.agent_visible) {
-            (true, true) if sizes.len() >= 3 => {
-                self.nav_width = sizes[0].as_f32();
-                self.agent_width = sizes[2].as_f32();
-            }
-            (true, false) if sizes.len() >= 2 => {
-                self.nav_width = sizes[0].as_f32();
-            }
-            (false, true) if sizes.len() >= 2 => {
-                self.agent_width = sizes[1].as_f32();
-            }
-            _ => {}
+        if self.nav_visible && sizes.len() >= 2 {
+            self.nav_width = sizes[0].as_f32();
         }
     }
 
@@ -2154,15 +2038,6 @@ impl WorkspaceView {
             return;
         }
         self.nav_visible = visible;
-        self.persist_ui(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn set_agent_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.agent_visible == visible {
-            return;
-        }
-        self.agent_visible = visible;
         self.persist_ui(cx);
         cx.notify();
     }

@@ -35,23 +35,6 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
             &t,
         ),
         row(
-            "Agent 面板",
-            if view.agent_visible {
-                "显示"
-            } else {
-                "隐藏"
-            },
-            toggle(
-                "toggle-agent-settings",
-                view.agent_visible,
-                "显示面板",
-                "隐藏面板",
-                cx,
-                |this, cx| this.set_agent_visible(!this.agent_visible, cx),
-            ),
-            &t,
-        ),
-        row(
             "专注模式",
             if view.focus_mode {
                 "已开启：只保留主工作区"
@@ -80,10 +63,8 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
                 .label("恢复")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_nav_visible(true, cx);
-                    this.set_agent_visible(true, cx);
                     this.focus_mode = false;
                     this.nav_width = 232.0;
-                    this.agent_width = 340.0;
                     this.shell_state.update(cx, |state, _| state.clear());
                     this.status = "布局已恢复默认".into();
                     cx.notify();
@@ -137,29 +118,7 @@ pub(in crate::app) fn render(view: &WorkspaceView, cx: &mut Context<WorkspaceVie
         ),
     ];
 
-    let ai = vec![
-        model_panel(view, cx),
-        row(
-            "提案",
-            format!(
-                "{} 条待审核 · {} 条关系待确认",
-                view.proposals
-                    .iter()
-                    .filter(|p| p.status == ueberneon_domain::ProposalStatus::Pending)
-                    .count(),
-                view.pending_relations.len()
-            ),
-            Button::new("settings-open-proposals")
-                .small()
-                .outline()
-                .label("去审核")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.go_to(WorkspacePage::Proposals, window, cx)
-                }))
-                .into_any_element(),
-            &t,
-        ),
-    ];
+    let ai = vec![model_panel(view, cx)];
 
     let reading = vec![row(
         "打开 Wiki 的默认模式",

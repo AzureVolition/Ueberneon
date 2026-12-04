@@ -119,17 +119,6 @@ pub(super) fn app_bar(
                         })),
                 )
                 .child(
-                    shell_icon_button("toggle-agent", "✳")
-                        .tooltip(if view.agent_visible {
-                            "隐藏 Agent"
-                        } else {
-                            "显示 Agent"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_agent_visible(!this.agent_visible, cx);
-                        })),
-                )
-                .child(
                     shell_icon_button("focus-mode", "⛶")
                         .tooltip("专注模式")
                         .on_click(cx.listener(|this, _, _, cx| {

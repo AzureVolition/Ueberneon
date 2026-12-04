@@ -40,18 +40,12 @@ pub struct TabPref {
 pub struct UiPrefs {
     /// 左侧导航是否显示。
     pub nav_visible: bool,
-    /// 右侧 Agent 面板是否显示。
-    pub agent_visible: bool,
     /// 学习计划页的上下文栏是否展开（默认收起）。
     pub plan_context: bool,
-    /// 提案中心页的依据栏是否展开（默认收起）。
-    pub proposal_context: bool,
     /// 打开 Wiki 的默认模式。
     pub reading: ReadingMode,
     /// 左导航宽度（像素）。
     pub nav_width: f32,
-    /// Agent 面板宽度（像素）。
-    pub agent_width: f32,
     /// 打开的标签与当前激活项。空表示首次运行。
     pub tabs: Vec<TabPref>,
     pub active_tab: usize,
@@ -70,12 +64,9 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             nav_visible: true,
-            agent_visible: true,
             plan_context: false,
-            proposal_context: false,
             reading: ReadingMode::Read,
             nav_width: crate::app::geometry::NAV_WIDTH,
-            agent_width: 340.0,
             tabs: Vec::new(),
             active_tab: 0,
             positions: HashMap::new(),
@@ -160,12 +151,9 @@ mod tests {
         let root = dir.to_str().unwrap();
         let prefs = UiPrefs {
             nav_visible: false,
-            agent_visible: false,
             plan_context: true,
-            proposal_context: true,
             reading: ReadingMode::Edit,
             nav_width: 260.0,
-            agent_width: 380.0,
             tabs: vec![TabPref {
                 kind: "knowledge".into(),
                 id: Some("c1".into()),
@@ -194,10 +182,9 @@ mod tests {
         // 缺字段按默认值补齐，而不是整份丢弃。
         // `dark` 是已删除的旧字段：旧文件里还写着它，必须能照常读进来—
         // `#[serde(default)]` 没有 `deny_unknown_fields`，未知字段自动忽略。
-        std::fs::write(path(root), r#"{"dark":true,"agent_visible":false}"#).unwrap();
+        std::fs::write(path(root), r#"{"dark":true,"nav_visible":false}"#).unwrap();
         let prefs = load(root);
-        assert!(!prefs.agent_visible);
-        assert!(prefs.nav_visible);
+        assert!(!prefs.nav_visible);
         assert_eq!(prefs.reading, ReadingMode::Read);
         assert_eq!(prefs.nav_width, crate::app::geometry::NAV_WIDTH);
         let _ = std::fs::remove_dir_all(&dir);

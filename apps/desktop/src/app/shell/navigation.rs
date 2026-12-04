@@ -60,11 +60,6 @@ pub(super) fn navigation(
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let pending_proposals = view
-        .proposals
-        .iter()
-        .filter(|p| p.status == ueberneon_domain::ProposalStatus::Pending)
-        .count();
 
     v_flex()
         .size_full()
@@ -184,7 +179,7 @@ pub(super) fn navigation(
                 .overflow_y_scroll()
                 .px_2()
                 .pb_3()
-                .children(nav_tree(view, pending_proposals, cx)),
+                .children(nav_tree(view, cx)),
         )
         .into_any_element()
 }
@@ -309,102 +304,45 @@ pub(super) fn session_menu_overlay(
     )
 }
 
-/// 分组 + 条目。单独拉出来是因为 `children` 需要一次性拿到所有节点。
-fn nav_tree(
-    view: &WorkspaceView,
-    pending_proposals: usize,
-    cx: &mut Context<WorkspaceView>,
-) -> Vec<AnyElement> {
-    let groups: [(&str, &[NavItem]); 5] = [
-        (
-            "工作区",
-            &[NavItem {
-                page: WorkspacePage::Overview,
-                icon: "◈",
-                focus: None,
-            }],
-        ),
-        (
-            // 概念是「世界」，候选与关系是「待处理的世界」，学习者单独一屏。
-            "知识",
-            &[
-                NavItem {
-                    page: WorkspacePage::Knowledge,
-                    icon: "◇",
-                    // 概念 = 知识页的正文子页。写死 Wiki，否则在候选/关系子页时
-                    // 这一行也会亮。
-                    focus: Some(CenterPane::Wiki),
-                },
-                NavItem {
-                    page: WorkspacePage::Knowledge,
-                    icon: "⇄",
-                    focus: Some(CenterPane::Relations),
-                },
-                NavItem {
-                    page: WorkspacePage::Learner,
-                    icon: "◎",
-                    focus: None,
-                },
-            ],
-        ),
-        (
-            "资源",
-            &[NavItem {
-                page: WorkspacePage::Materials,
-                icon: "▤",
-                focus: None,
-            }],
-        ),
-        (
-            "学习",
-            &[NavItem {
-                page: WorkspacePage::Learning,
-                icon: "◷",
-                focus: None,
-            }],
-        ),
-        (
-            "系统",
-            &[
-                NavItem {
-                    page: WorkspacePage::Proposals,
-                    icon: "⇄",
-                    focus: None,
-                },
-                NavItem {
-                    page: WorkspacePage::Settings,
-                    icon: "⚙",
-                    focus: None,
-                },
-            ],
-        ),
+/// 四个条目，一组，没有分组标题。
+///
+/// 2026-12-04：导航从"5 组 8 项"收成 4 项——概览页删了、提案删了、候选知识删了，
+/// 剩下的四样是**四个空间**，它们同级，不该有一层分组标题横在中间。
+fn nav_tree(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
+    let items: [NavItem; 4] = [
+        NavItem {
+            page: WorkspacePage::Materials,
+            icon: "▤",
+            focus: None,
+        },
+        NavItem {
+            page: WorkspacePage::Knowledge,
+            icon: "◇",
+            focus: Some(CenterPane::Wiki),
+        },
+        NavItem {
+            page: WorkspacePage::Knowledge,
+            icon: "⇄",
+            focus: Some(CenterPane::Relations),
+        },
+        NavItem {
+            page: WorkspacePage::Learner,
+            icon: "◎",
+            focus: None,
+        },
     ];
 
     let mut out = Vec::new();
-    for (label, items) in groups {
-        out.push(
-            div()
-                .px_2()
-                .pt_3()
-                .pb_1()
-                .text_size(px(10.))
-                .font_semibold()
-                .text_color(cx.theme().text_muted())
-                .child(label)
-                .into_any_element(),
-        );
-        for item in items {
-            let badge = match (item.page, item.focus) {
-                (WorkspacePage::Proposals, _) if pending_proposals > 0 => Some(pending_proposals),
-                (WorkspacePage::Knowledge, Some(CenterPane::Relations))
-                    if !view.pending_relations.is_empty() =>
-                {
-                    Some(view.pending_relations.len())
-                }
-                _ => None,
-            };
-            out.push(nav_item(view, item, badge, cx).into_any_element());
-        }
+    for item in items {
+        let badge = match (item.page, item.focus) {
+            (WorkspacePage::Knowledge, Some(CenterPane::Relations))
+                if !view.pending_relations.is_empty() =>
+            {
+                Some(view.pending_relations.len())
+            }
+            _ => None,
+        };
+        out.push(nav_item(view, &item, badge, cx).into_any_element());
     }
     out
 }

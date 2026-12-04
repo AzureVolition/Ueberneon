@@ -106,8 +106,8 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 半通 | | `apps/desktop/src/app/pages/proposals.rs`；`apps/desktop/src/app/mod.rs::ProposalSub` | |
-| 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 今天只有 Agent 的 payload 与批准拒绝两种动作 | `crates/storage/src/store.rs::apply_proposal` | |
+| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 不存在 | 被有意删掉：提案整个不要了，概念在对话里诞生、人点保存即定稿（`docs/decisions/0009`） | 无 | |
+| 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 提案体系已删，不再有这三种来源 | 无 | |
 | 关系审核：只有接受的关系进图谱 | 半通 | | `accept_puts_the_relation_into_the_learning_path`；`reject_keeps_the_row_but_excludes_it_from_the_graph`；`knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 不存在 | 被有意删掉：知识只从对话里长出来（`docs/decisions/0009`） | 无 | |
 | Agent 读材料（按页读 / 搜材料 / 记引用；几何拿不到只降级不高亮） | 半通 | | `crates/agent/src/tools/material.rs::ReadMaterial`；`crates/agent/src/tools/material.rs::SearchMaterial`；`crates/agent/src/tools/material.rs::CiteMaterial`；`crates/material/src/lib.rs::map_span_to_lines`；`apps/desktop/src/app/agent_loop.rs::ask`；`reading_a_page_carries_its_coverage_and_the_block_id`；`search_hands_out_a_span_that_cite_accepts`；`citing_outside_the_block_or_another_material_is_an_error`；`a_cite_call_is_the_citation`；`a_citation_without_lines_still_lands`；`a_citation_on_stale_lines_keeps_the_reference` | |

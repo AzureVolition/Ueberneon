@@ -7,6 +7,4 @@ pub mod knowledge;
 pub mod learner;
 pub mod learning;
 pub mod materials;
-pub mod overview;
-pub mod proposals;
 pub mod settings;

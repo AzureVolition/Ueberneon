@@ -17,7 +17,6 @@ use crate::app::theme::DesignTokens as _;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaletteCmd {
     Page(WorkspacePage),
-    ToggleAgent,
     ToggleFocus,
     NewConcept,
     ImportMaterial,
@@ -31,7 +30,6 @@ impl PaletteCmd {
     fn label(self) -> String {
         match self {
             Self::Page(page) => format!("打开 {}", page.label()),
-            Self::ToggleAgent => "显示 / 隐藏 Agent 面板".into(),
             Self::ToggleFocus => "切换专注模式".into(),
             Self::NewConcept => "新建知识概念".into(),
             Self::ImportMaterial => "导入材料".into(),
@@ -42,15 +40,13 @@ impl PaletteCmd {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Page(WorkspacePage::Overview) => "工作区",
             Self::Page(WorkspacePage::Knowledge) => "知识",
             Self::Page(WorkspacePage::Learner) => "知识",
             Self::Page(WorkspacePage::Materials) => "资源",
             Self::Page(WorkspacePage::Learning) => "学习",
             Self::Page(WorkspacePage::Chat) => "对话",
-            Self::Page(WorkspacePage::Proposals) => "系统",
             Self::Page(WorkspacePage::Settings) => "系统",
-            Self::ToggleAgent | Self::ToggleFocus => "界面",
+            Self::ToggleFocus => "界面",
             Self::NewConcept => "知识",
             Self::ImportMaterial => "资源",
             Self::NewChat => "对话",
@@ -60,15 +56,12 @@ impl PaletteCmd {
 
     fn keywords(self) -> &'static str {
         match self {
-            Self::Page(WorkspacePage::Overview) => "overview 概览 首页",
             Self::Page(WorkspacePage::Knowledge) => "knowledge 知识 概念 wiki",
             Self::Page(WorkspacePage::Learner) => "learner 学习者 能力 证据",
             Self::Page(WorkspacePage::Materials) => "materials 材料 pdf 书",
             Self::Page(WorkspacePage::Learning) => "learning 学习 计划 任务",
             Self::Page(WorkspacePage::Chat) => "chat 对话 问答",
-            Self::Page(WorkspacePage::Proposals) => "proposals 提案 审核 变更",
             Self::Page(WorkspacePage::Settings) => "settings 设置 偏好 主题",
-            Self::ToggleAgent => "agent panel 面板 收起",
             Self::ToggleFocus => "focus 专注 阅读",
             Self::NewConcept => "new concept 新建 概念",
             Self::ImportMaterial => "import 导入 pdf",
@@ -78,17 +71,14 @@ impl PaletteCmd {
     }
 }
 
-const COMMANDS: [PaletteCmd; 13] = [
-    PaletteCmd::Page(WorkspacePage::Overview),
+const COMMANDS: [PaletteCmd; 10] = [
     PaletteCmd::Page(WorkspacePage::Knowledge),
     PaletteCmd::Page(WorkspacePage::Learner),
     PaletteCmd::Page(WorkspacePage::Materials),
     PaletteCmd::Page(WorkspacePage::Learning),
     PaletteCmd::NewChat,
     PaletteCmd::Relations,
-    PaletteCmd::Page(WorkspacePage::Proposals),
     PaletteCmd::Page(WorkspacePage::Settings),
-    PaletteCmd::ToggleAgent,
     PaletteCmd::ToggleFocus,
     PaletteCmd::NewConcept,
     PaletteCmd::ImportMaterial,
@@ -288,9 +278,6 @@ impl WorkspaceView {
             PaletteCmd::Page(page) => self.go_to(page, window, cx),
             PaletteCmd::NewChat => self.new_chat_tab(window, cx),
             PaletteCmd::Relations => self.show_center(CenterPane::Relations, window, cx),
-            PaletteCmd::ToggleAgent => {
-                self.set_agent_visible(!self.agent_visible, cx);
-            }
             PaletteCmd::ToggleFocus => {
                 self.focus_mode = !self.focus_mode;
             }

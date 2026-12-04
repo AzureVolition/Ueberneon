@@ -10,7 +10,6 @@ use gpui_kit::*;
 use super::WorkspaceView;
 use super::theme::DesignTokens as _;
 
-pub mod agent_panel;
 pub mod app_bar;
 pub mod command_palette;
 pub mod import_dialog;
@@ -24,7 +23,6 @@ pub mod tabs;
 /// 这里描述的是左侧导航能到达的「空间」。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WorkspacePage {
-    Overview,
     Knowledge,
     Learner,
     Materials,
@@ -32,20 +30,17 @@ pub enum WorkspacePage {
     /// 对话。它不是一个"空间"，只是你开的那几张纸里的某一张（见
     /// `docs/decisions/0004-chat-as-tabs.md`）。
     Chat,
-    Proposals,
     Settings,
 }
 
 impl WorkspacePage {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "概览",
             Self::Knowledge => "知识空间",
             Self::Learner => "学习者空间",
             Self::Materials => "材料",
             Self::Learning => "学习计划",
             Self::Chat => "对话",
-            Self::Proposals => "提案审核",
             Self::Settings => "设置",
         }
     }
@@ -53,13 +48,11 @@ impl WorkspacePage {
     /// 标签页与状态栏共用的稳定 id。
     pub fn id(self) -> &'static str {
         match self {
-            Self::Overview => "overview",
             Self::Knowledge => "knowledge",
             Self::Learner => "learner",
             Self::Materials => "materials",
             Self::Learning => "learning",
             Self::Chat => "chat",
-            Self::Proposals => "proposals",
             Self::Settings => "settings",
         }
     }
@@ -71,24 +64,6 @@ impl WorkspacePage {
 pub(super) struct TabDrag(pub(super) usize);
 
 /// Agent 侧栏的四个页签。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AgentPanelTab {
-    Chat,
-    Analysis,
-    Proposals,
-    Activity,
-}
-
-impl AgentPanelTab {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Chat => "对话",
-            Self::Analysis => "分析",
-            Self::Proposals => "提案",
-            Self::Activity => "活动",
-        }
-    }
-}
 
 impl WorkspaceView {
     /// 切到某个工作区：能定位到具体文档就开文档标签，否则开工作区标签。
@@ -140,15 +115,11 @@ impl WorkspaceView {
                     );
                 }
             }
-            WorkspacePage::Overview => self.open_kind(super::TabKind::Overview, "概览", window, cx),
             WorkspacePage::Learner => {
                 self.open_kind(super::TabKind::Learner, "学习者空间", window, cx)
             }
             // 没有「Agent 工作区」这个页面：选「对话」= 新开一个对话页签。
             WorkspacePage::Chat => self.new_chat_tab(window, cx),
-            WorkspacePage::Proposals => {
-                self.open_kind(super::TabKind::Proposals, "提案审核", window, cx)
-            }
             WorkspacePage::Settings => self.open_kind(super::TabKind::Settings, "设置", window, cx),
         }
     }
@@ -253,7 +224,6 @@ impl WorkspaceView {
         for p in &prefs.tabs {
             let kind = p.kind.as_str();
             let tab = match kind {
-                "overview" => Some(super::DocTab::new(super::TabKind::Overview, "概览")),
                 "knowledge" => match &p.id {
                     Some(id) => self.rows.iter().find(|r| r.concept.id == *id).map(|r| {
                         super::DocTab::new(
@@ -318,7 +288,6 @@ impl WorkspaceView {
                     .id
                     .clone()
                     .map(|id| super::DocTab::new(super::TabKind::Chat { session_id: id }, "对话")),
-                "proposals" => Some(super::DocTab::new(super::TabKind::Proposals, "提案审核")),
                 "settings" => Some(super::DocTab::new(super::TabKind::Settings, "设置")),
                 _ => None,
             };
@@ -334,9 +303,6 @@ impl WorkspaceView {
             if matches!(tab.kind, super::TabKind::Learning { .. }) {
                 tab.plan_sub = super::PlanSub::from_id(p.sub.as_deref().unwrap_or(""));
             }
-            if matches!(tab.kind, super::TabKind::Proposals) {
-                tab.proposal_sub = super::ProposalSub::from_id(p.sub.as_deref().unwrap_or(""));
-            }
             if tabs.iter().any(|t| t.kind == tab.kind) {
                 continue;
             }
@@ -344,9 +310,6 @@ impl WorkspaceView {
         }
         if tabs.is_empty() {
             return;
-        }
-        if !tabs.iter().any(|t| t.kind.pinned()) {
-            tabs.insert(0, super::DocTab::new(super::TabKind::Overview, "概览"));
         }
         self.tabs = tabs;
         self.active_tab = prefs.active_tab.min(self.tabs.len() - 1);
@@ -415,11 +378,9 @@ impl WorkspaceView {
             return;
         }
         self.tabs.retain(|t| t.kind.pinned());
-        // 副窗口（阅读窗口）没有「概览」这一页：补一个关不掉的概览页签，正文却还是原书
-        // （`apply_tab(Overview)` 不动 `current_material`），页签条与正文会互相矛盾。
+        // 关掉全部之后不留空窗口：落在对话上（首页就是对话，见 ADR 0004/0009）。
         if self.tabs.is_empty() && !self.is_secondary_window {
-            self.tabs
-                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            self.ensure_chat_tab(window, cx);
         }
         self.active_tab = 0;
         self.apply_tab(0, window, cx);
@@ -459,8 +420,7 @@ impl WorkspaceView {
                 let was_active = ix == self.active_tab;
                 self.tabs.remove(ix);
                 if self.tabs.is_empty() {
-                    self.tabs
-                        .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+                    self.ensure_chat_tab(window, cx);
                     self.active_tab = 0;
                 } else if was_active {
                     self.active_tab = ix.min(self.tabs.len() - 1);
@@ -858,7 +818,6 @@ impl WorkspaceView {
                 }
             }
             super::TabKind::Learning { .. } => tab.plan_sub = self.plan_sub,
-            super::TabKind::Proposals => tab.proposal_sub = self.proposal_sub,
             _ => {}
         }
     }
@@ -879,11 +838,9 @@ impl WorkspaceView {
         let draft = tab.draft.clone();
         let dirty = tab.dirty;
         let plan_sub = tab.plan_sub;
-        let proposal_sub = tab.proposal_sub;
         self.page = kind.page();
 
         match kind {
-            super::TabKind::Overview => {}
             // 进设置页就重新读一次配置：手改过 llm.json 或多窗口保存过，
             // 这里是唯一能回填输入框的时机（回填需要 `&mut Window`）。
             super::TabKind::Settings => self.refresh_model_form(window, cx),
@@ -957,12 +914,6 @@ impl WorkspaceView {
                 let session_id = session_id.clone();
                 self.open_chat(&session_id, window, cx);
             }
-            super::TabKind::Proposals => {
-                self.center = super::CenterPane::Proposals;
-                self.proposal_sub = proposal_sub;
-                // 切回提案标签时，选中项要落在该标签记着的筛选里。
-                self.ensure_proposal_selection();
-            }
         }
     }
 
@@ -1009,7 +960,6 @@ impl WorkspaceView {
             super::CenterPane::Material => self.go_to(WorkspacePage::Materials, window, cx),
             super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),
             super::CenterPane::Learner => self.go_to(WorkspacePage::Learner, window, cx),
-            super::CenterPane::Proposals => self.go_to(WorkspacePage::Proposals, window, cx),
             // 「跳到对话区」不等于「开一个新对话」：有就切过去，没有才开。
             super::CenterPane::Chat => self.ensure_chat_tab(window, cx),
         }
@@ -1040,9 +990,11 @@ impl WorkspaceView {
                 window.remove_window();
                 return;
             }
-            self.tabs
-                .push(super::DocTab::new(super::TabKind::Overview, "概览"));
+            // 页签全关了就留空：不自动补一个（对话页签是用户开的，不是系统开的）。
             self.active_tab = 0;
+            self.persist_ui(cx);
+            cx.notify();
+            return;
         } else if was_active {
             self.active_tab = ix.min(self.tabs.len() - 1);
         } else if self.active_tab > ix {
@@ -1089,25 +1041,8 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let shell_state = self.shell_state.clone();
         let body = if self.focus_mode {
-            // 专注模式：只留主工作区，导航与 Agent 都不占宽度。
+            // 专注模式：只留主工作区。
             self.main_workspace(cx)
-        } else if self.nav_visible && self.agent_visible {
-            h_resizable("shell")
-                .with_state(&shell_state)
-                .child(
-                    resizable_panel()
-                        .size(px(self.nav_width))
-                        .size_range(px(180.)..px(320.))
-                        .child(self.navigation(cx)),
-                )
-                .child(resizable_panel().child(self.main_workspace(cx)))
-                .child(
-                    resizable_panel()
-                        .size(px(self.agent_width))
-                        .size_range(px(280.)..px(520.))
-                        .child(self.agent_panel(cx)),
-                )
-                .into_any_element()
         } else if self.nav_visible {
             h_resizable("shell")
                 .with_state(&shell_state)
@@ -1118,17 +1053,6 @@ impl WorkspaceView {
                         .child(self.navigation(cx)),
                 )
                 .child(resizable_panel().child(self.main_workspace(cx)))
-                .into_any_element()
-        } else if self.agent_visible {
-            h_resizable("shell")
-                .with_state(&shell_state)
-                .child(resizable_panel().child(self.main_workspace(cx)))
-                .child(
-                    resizable_panel()
-                        .size(px(self.agent_width))
-                        .size_range(px(280.)..px(520.))
-                        .child(self.agent_panel(cx)),
-                )
                 .into_any_element()
         } else {
             self.main_workspace(cx)
@@ -1171,11 +1095,6 @@ impl WorkspaceView {
             .on_action(
                 cx.listener(|this, _: &super::ToggleCommandPalette, window, cx| {
                     this.toggle_palette(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &super::ToggleAgentPanelAction, _window, cx| {
-                    this.set_agent_visible(!this.agent_visible, cx);
                 }),
             )
             .on_action(
@@ -1232,12 +1151,10 @@ impl WorkspaceView {
     /// 页面分发。每个分支返回整块内容，页面内部不再关心外壳。
     fn page_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
-            WorkspacePage::Overview => super::pages::overview::render(self, cx),
             WorkspacePage::Knowledge => super::pages::knowledge::render(self, cx),
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
             WorkspacePage::Learner => super::pages::learner::render(self, cx),
             WorkspacePage::Learning => super::pages::learning::render(self, cx),
-            WorkspacePage::Proposals => super::pages::proposals::render(self, cx),
             WorkspacePage::Chat => self.chat_view(cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),
         }
@@ -1258,10 +1175,6 @@ impl WorkspaceView {
 
     pub(super) fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         tabs::workspace_tabs(self, tabs::TabStripMode::MAIN, cx)
-    }
-
-    pub(super) fn agent_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        agent_panel::agent_panel(self, cx)
     }
 
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
