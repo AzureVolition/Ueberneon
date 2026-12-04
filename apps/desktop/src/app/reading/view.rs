@@ -179,6 +179,11 @@ impl WorkspaceView {
             };
 
         let list_id = format!("reader-pages-{}", self.reader.host_tag());
+        // 列表项是在 **prepaint** 阶段生成的，那时 `with_reader` 早就把宿主的
+        // 阅读状态换回去了。不在这里再进一次宿主，`reader_page_slot` 拿到的是
+        // 窗口那份空状态（`metrics.get(index)` 为 None），于是整块什么都不画——
+        // 正是"黑屏、没字、连调试边框都看不到"的成因。
+        let host = self.reader.host.clone();
         let list = gpui_kit::component::v_virtual_list(
             cx.entity(),
             list_id,
@@ -187,7 +192,10 @@ impl WorkspaceView {
             // 这里写任何状态都会被 `measure_item` 的假范围污染。
             move |this, range: std::ops::Range<usize>, _window, cx| {
                 range
-                    .map(|index| this.reader_page_slot(index, cx))
+                    .map(|index| {
+                        this.with_reader(host.clone(), |this| this.reader_page_slot(index, cx))
+                            .unwrap_or_else(|| div().into_any_element())
+                    })
                     .collect::<Vec<_>>()
             },
         )
