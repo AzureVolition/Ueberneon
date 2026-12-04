@@ -1498,8 +1498,28 @@ fn dock_numbers(view: &WorkspaceView) -> String {
         .collect();
     let bounds = view.reader.reader_scroll.bounds();
     let offset = view.reader.reader_scroll.offset();
+    // 与 material_view 同一口径算一遍可视区间，看列表是否被喂了空区间。
+    let zoom = view.reader.reader_zoom;
+    let viewport_h = bounds.size.height.as_f32();
+    let vis = if viewport_h > 0.0 {
+        let (first, last) = crate::app::reading::geometry::visible_pages(
+            &view.reader.reader_metrics,
+            (-offset.y).max(gpui::px(0.)).as_f32(),
+            viewport_h,
+            zoom,
+        );
+        format!("{first}..{last}")
+    } else {
+        "-".to_string()
+    };
+    let total_h: f32 = view
+        .reader
+        .reader_metrics
+        .iter()
+        .map(|m| m.1 * zoom + 16.0)
+        .sum();
     format!(
-        "tabs={} pages={} metrics={} mtr={:?} imgs={} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
+        "tabs={} pages={} metrics={} mtr={:?} imgs={} vis={} total_h={:.0} rows={:?} page_index={} req={:?} offset=({:.0},{:.0}) bounds=({:.0}x{:.0}) zoom={:.2} loading={} err={:?}",
         view.reader.tabs.len(),
         view.reader.active_pages(),
         view.reader.reader_metrics.len(),
@@ -1509,6 +1529,8 @@ fn dock_numbers(view: &WorkspaceView) -> String {
             .take(6)
             .collect::<String>()),
         view.reader.reader_page_images.len(),
+        vis,
+        total_h,
         loaded,
         view.reader.page_index,
         view.reader.requested_page,
