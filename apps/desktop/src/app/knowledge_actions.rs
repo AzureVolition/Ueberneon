@@ -14,7 +14,7 @@ impl WorkspaceView {
     ) {
         // 阅读在主窗口之外：这里只负责把阅读窗口带到那一页。
         self.open_material_at(material_id, page, cx);
-        if self.reader_window.is_some() || self.chrome == ViewChrome::Reader {
+        if self.reader_window.is_some() || self.in_reader_window() {
             self.status = format!("跳转到第 {page} 页");
         }
         cx.notify();

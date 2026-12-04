@@ -199,3 +199,93 @@ impl ReaderState {
         }
     }
 }
+
+/// 一个宿主"要哪几项"。**两处阅读能力不对等的唯一声明处**。
+///
+/// 只决定入口可见性；标注的领域层（表、工具、权限）与它无关，谁都不许把两件事
+/// 混在一起。`annotate` 这次不实现任何东西——留格子是为了让"将来只在独立窗口"
+/// 这句话在代码里有落点（`docs/changes/2026-12-04-chat-reader-dock.md` §9.1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReaderCapabilities {
+    /// 大纲侧栏。
+    pub outline: bool,
+    /// 页级检索条。
+    pub search: bool,
+    /// 材料详情侧栏。
+    pub detail: bool,
+    /// PDF 标注（本次不实现）。
+    pub annotate: bool,
+    /// 右键菜单里的「引用到对话」。
+    pub quote: bool,
+    /// 页码 / 进度 / 缩放那条底栏。
+    pub page_bar: bool,
+}
+
+impl ReaderCapabilities {
+    /// 独立窗口：读长书，能对着书做标注，但不跟模型说话。
+    pub(crate) const WINDOW: Self = Self {
+        outline: true,
+        search: true,
+        detail: true,
+        annotate: true,
+        quote: false,
+        page_bar: true,
+    };
+    /// 对话内：边读边问，宽度让给对话，所以没有详情与标注。
+    pub(crate) const DOCK: Self = Self {
+        outline: true,
+        search: true,
+        detail: false,
+        annotate: false,
+        quote: true,
+        page_bar: true,
+    };
+}
+
+impl WorkspaceView {
+    /// 这个窗口是阅读宿主吗（独立阅读窗口）。
+    ///
+    /// 与能力表分开：能力表回答"要哪几项"，这个回答"我在哪种壳里"。
+    /// 两处散落的 `chrome == Reader` 都走这里，将来加宿主只改这一处。
+    pub(in crate::app) fn in_reader_window(&self) -> bool {
+        self.chrome == ViewChrome::Reader
+    }
+
+    /// 当前宿主的能力表。对话内阅读器接进来之前，主窗口按 `DOCK` 算。
+    pub(in crate::app) fn reader_caps(&self) -> ReaderCapabilities {
+        if self.in_reader_window() {
+            ReaderCapabilities::WINDOW
+        } else {
+            ReaderCapabilities::DOCK
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 不写 `use super::*;`：会连带把 gpui 的 `test` 宏带进来，`#[test]` 递归展开。
+    use super::ReaderCapabilities;
+
+    /// 对话内不给详情与标注：这两样是"对着书做"的工具，不是"跟模型说话"的工具。
+    #[test]
+    fn the_dock_has_no_detail_and_no_annotation() {
+        assert!(!ReaderCapabilities::DOCK.detail);
+        assert!(!ReaderCapabilities::DOCK.annotate);
+    }
+
+    /// 大纲与页级检索两处都要：读一本书就要能翻目录、能搜。
+    #[test]
+    fn both_hosts_can_read_the_outline_and_search() {
+        for caps in [ReaderCapabilities::WINDOW, ReaderCapabilities::DOCK] {
+            assert!(caps.outline);
+            assert!(caps.search);
+        }
+    }
+
+    /// 「引用到对话」只属于对话宿主。
+    #[test]
+    fn only_the_dock_quotes_into_a_conversation() {
+        assert!(ReaderCapabilities::DOCK.quote);
+        assert!(!ReaderCapabilities::WINDOW.quote);
+    }
+}

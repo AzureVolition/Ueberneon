@@ -578,7 +578,7 @@ impl WorkspaceView {
         let title = row.material.title.clone();
 
         // 已经在阅读窗口里：就地开页签，别再开一个窗口（证据跳转走的就是这条）。
-        if self.chrome == super::ViewChrome::Reader {
+        if self.in_reader_window() {
             let target = page.unwrap_or_else(|| self.saved_page(material_id));
             self.open_material_tab_at(material_id, target + 1, cx);
             return;

@@ -119,6 +119,8 @@ pub(in crate::app) fn render_reader(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    // 能力表：宿主声明要哪几项，这里只按表裁剪，不自己判断"我在哪个窗口"。
+    let caps = view.reader_caps();
     let current = view.current_material.and_then(|ix| view.materials.get(ix));
     let title = current
         .map(|m| m.material.title.clone())
@@ -129,15 +131,19 @@ pub(in crate::app) fn render_reader(
         == Some(Some(ueberneon_material::ViewerKind::Text));
     let blocks = current.map(|m| m.blocks).unwrap_or(0);
 
-    let outline = if view.reader.reader_outline {
+    let outline = if caps.outline && view.reader.reader_outline {
         Some(outline_panel(view, cx))
     } else {
         None
     };
     // 阅读窗口只看「材料详情」：知识上下文讲的是"你在学的概念"，属于主窗口。
-    let side = match reader_side(view.reader.material_panel) {
-        Some(MaterialPanel::Detail) => Some(detail_panel(view, cx)),
-        _ => None,
+    let side = if caps.detail {
+        match reader_side(view.reader.material_panel) {
+            Some(MaterialPanel::Detail) => Some(detail_panel(view, cx)),
+            _ => None,
+        }
+    } else {
+        None
     };
 
     v_flex()
