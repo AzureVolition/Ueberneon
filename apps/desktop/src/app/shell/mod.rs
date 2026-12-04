@@ -925,37 +925,34 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match center {
-            super::CenterPane::Wiki => self.go_to(WorkspacePage::Knowledge, window, cx),
-            super::CenterPane::Relations => {
+            // 知识页的两个子页走同一条路：复用（或新开）知识页签，再把子页切过去。
+            //
+            // 以前 `Wiki` 走的是 `go_to`，而 `go_to` 只会激活已有的知识页签、
+            // 再按页签记着的 `sub` 恢复——页签记着"关系审核"时点「知识空间」
+            // 就停在关系审核上，看起来像点不进去（用户 2026-12-04 报的）。
+            super::CenterPane::Wiki | super::CenterPane::Relations => {
                 let on_knowledge = matches!(
                     self.tabs.get(self.active_tab).map(|t| &t.kind),
                     Some(super::TabKind::Knowledge { .. })
                 );
-                if on_knowledge {
-                    self.center = center;
-                    self.reload_pending_relations(cx);
-                    let active = self.active_tab;
-                    if let Some(tab) = self.tabs.get_mut(active) {
-                        tab.sub = center;
-                    }
-                    self.persist_ui(cx);
-                    cx.notify();
-                } else {
+                if !on_knowledge {
                     self.open_kind(
                         super::TabKind::Knowledge { concept_id: None },
                         "知识空间",
                         window,
                         cx,
                     );
-                    self.center = center;
-                    self.reload_pending_relations(cx);
-                    let active = self.active_tab;
-                    if let Some(tab) = self.tabs.get_mut(active) {
-                        tab.sub = center;
-                    }
-                    self.persist_ui(cx);
-                    cx.notify();
                 }
+                self.center = center;
+                if center == super::CenterPane::Relations {
+                    self.reload_pending_relations(cx);
+                }
+                let active = self.active_tab;
+                if let Some(tab) = self.tabs.get_mut(active) {
+                    tab.sub = center;
+                }
+                self.persist_ui(cx);
+                cx.notify();
             }
             super::CenterPane::Material => self.go_to(WorkspacePage::Materials, window, cx),
             super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),

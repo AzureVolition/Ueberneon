@@ -5890,3 +5890,28 @@ fn closing_the_last_reader_tab_closes_the_reader_window() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 知识页签记着「关系审核」时，点「知识空间」必须真的回到概念页。
+///
+/// bug 形状：`show_center(Wiki)` 走的是 `go_to(Knowledge)`，而 `go_to` 只激活已有的
+/// 知识页签、再按页签记着的 `sub` 恢复子页——于是点了没反应，看起来像"点不进去"
+/// （用户 2026-12-04 报的）。两个子页现在走同一条路：切 sub，再切 center。
+#[test]
+fn clicking_the_concept_item_leaves_the_relations_sub_page() {
+    let (mut cx, handle, dir) = ui("nav-knowledge-sub");
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.show_center(CenterPane::Relations, window, cx);
+            assert_eq!(view.center, CenterPane::Relations, "先进关系审核");
+
+            view.show_center(CenterPane::Wiki, window, cx);
+            assert_eq!(view.center, CenterPane::Wiki, "点知识空间要回到概念页");
+            assert_eq!(view.page, WorkspacePage::Knowledge);
+            let tab = view.tabs.get(view.active_tab).expect("知识页签");
+            assert_eq!(tab.sub, CenterPane::Wiki, "页签记的子页也要跟着切");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
