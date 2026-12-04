@@ -46,8 +46,7 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 .child("●")
                 .child(div().text_color(theme.muted_foreground).child("本地工作区")),
         )
-        .child("·")
-        .child(div().child(view.page.label()))
+        // 当前页面由导航的高亮表示，状态栏不再重复一遍。
         .child("·")
         .child(if jobs.is_empty() {
             "无后台任务".to_string()
