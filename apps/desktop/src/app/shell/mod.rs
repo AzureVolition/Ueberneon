@@ -1051,7 +1051,7 @@ impl WorkspaceView {
         let shell_state = self.shell_state.clone();
         let body = if self.focus_mode {
             // 专注模式：只留主工作区。
-            self.main_workspace(cx)
+            self.main_workspace(window, cx)
         } else if self.nav_visible {
             h_resizable("shell")
                 .with_state(&shell_state)
@@ -1061,10 +1061,10 @@ impl WorkspaceView {
                         .size_range(px(180.)..px(320.))
                         .child(self.navigation(cx)),
                 )
-                .child(resizable_panel().child(self.main_workspace(cx)))
+                .child(resizable_panel().child(self.main_workspace(window, cx)))
                 .into_any_element()
         } else {
-            self.main_workspace(cx)
+            self.main_workspace(window, cx)
         };
 
         let mut root = v_flex()
@@ -1139,7 +1139,7 @@ impl WorkspaceView {
     }
 
     /// 主工作区：标签栏 + 当前页面。
-    fn main_workspace(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn main_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
             .min_w(px(0.))
@@ -1153,19 +1153,19 @@ impl WorkspaceView {
                     .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
                         this.tear_off_tab(drag.0, window, cx);
                     }))
-                    .child(self.page_content(cx)),
+                    .child(self.page_content(window, cx)),
             )
             .into_any_element()
     }
 
     /// 页面分发。每个分支返回整块内容，页面内部不再关心外壳。
-    fn page_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
             WorkspacePage::Knowledge => super::pages::knowledge::render(self, cx),
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
             WorkspacePage::Learner => super::pages::learner::render(self, cx),
             WorkspacePage::Learning => super::pages::learning::render(self, cx),
-            WorkspacePage::Chat => self.chat_view(cx),
+            WorkspacePage::Chat => self.chat_view(window, cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),
         }
     }

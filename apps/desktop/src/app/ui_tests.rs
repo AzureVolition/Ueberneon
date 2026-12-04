@@ -6241,3 +6241,49 @@ fn reader_ui_listeners_go_through_the_host_state() {
         );
     }
 }
+
+/// 右键操作栏要在对话里真的画出来。
+///
+/// bug 形状：右键只把 `selection_menu` 写进状态，宿主没渲染那一层浮层 →
+/// 屏幕上什么都没出现（用户报过）。这里断言浮层元素进入了布局。
+#[test]
+fn the_selection_menu_renders_inside_the_conversation() {
+    let (mut cx, handle, dir) = ui("dock-menu");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, Some(0), cx);
+            // 打开浮层（等价于右键那一刻的状态）
+            view.with_reader(
+                crate::app::reader_state::ReaderHost::Chat(session.clone()),
+                |view| {
+                    view.reader.selection_menu = Some(gpui::point(gpui::px(40.), gpui::px(40.)));
+                },
+            );
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("reader-menu-quote").is_some(),
+        "右键菜单里的「引用到对话」没画出来 —— 对话宿主漏了浮层"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -55,6 +55,7 @@ impl WorkspaceView {
                 task: None,
                 reader,
                 quotes: Vec::new(),
+                dock_picker: false,
                 reader_collapsed: true,
                 preset: None,
                 live: None,
@@ -580,11 +581,15 @@ impl WorkspaceView {
     }
 
     /// Conversation view. Answers show citation chips that jump to the source.    /// Conversation view. Answers show citation chips that jump to the source.
-    pub(in crate::app) fn chat_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn chat_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         // 阅读时**盖住整个对话区**（含标题行）：消息列表与标题一起让位。
         if self.chat().is_some_and(|chat| !chat.reader_collapsed) {
-            return self.chat_reader_view(cx);
+            return self.chat_reader_view(window, cx);
         }
         // 没有激活对话时给一句「点左边新建」，而不是 panic 或空白。
         let Some(chat) = self.chat() else {
@@ -1009,7 +1014,7 @@ impl WorkspaceView {
     ///
     /// 阅读区与消息列表**互斥地占同一块面积**（不是分栏、不是浮层），
     /// 收起时整块消失（含大纲），消息列表回满高。
-    fn chat_reader_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_reader_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(session) = self.active_chat.clone() else {
             return div().into_any_element();
@@ -1020,13 +1025,133 @@ impl WorkspaceView {
                 |view| crate::app::pages::materials::render_reader(view, cx),
             )
             .unwrap_or_else(|| div().into_any_element());
+        // 右键操作栏挂在**窗口根**（窗口坐标）：它是浮层，得跟着面板一起画出来，
+        // 否则对话里的右键只会静默设置状态、屏幕上什么都不出现（用户报过）。
+        let menu = self
+            .with_reader(
+                crate::app::reader_state::ReaderHost::Chat(session.clone()),
+                |view| view.selection_menu_overlay(window, cx),
+            )
+            .unwrap_or_else(|| div().into_any_element());
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
+        let picker_open = self
+            .chat_tabs
+            .get(&session)
+            .is_some_and(|chat| chat.dock_picker);
         v_flex()
             .size_full()
             .min_h(gpui::px(0.))
+            .relative()
             .child(reader)
+            .child(menu)
             .child(strip)
+            .when(picker_open, |this| {
+                this.child(self.dock_material_picker(&session, &theme, cx))
+            })
             .child(self.chat_composer(&theme, cx))
+            .into_any_element()
+    }
+
+    /// 打开材料的小列表：本对话已经开着的排在前面，其余按标题。
+    ///
+    /// 做成列表而不是复用材料库，是因为这里要回答的问题只有一句：
+    /// "往这个对话里加哪本书"。
+    fn dock_material_picker(
+        &mut self,
+        session: &str,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open: Vec<String> = self
+            .chat_tabs
+            .get(session)
+            .map(|chat| chat.reader.tab_ids())
+            .unwrap_or_default();
+        let mut rows: Vec<(String, String, u32)> = self
+            .materials
+            .iter()
+            .map(|row| {
+                (
+                    row.material.id.clone(),
+                    row.material.title.clone(),
+                    row.pages,
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            let a_open = open.contains(&a.0);
+            let b_open = open.contains(&b.0);
+            b_open.cmp(&a_open).then_with(|| a.1.cmp(&b.1))
+        });
+        let total = rows.len();
+        let session_owned = session.to_string();
+        v_flex()
+            .w_full()
+            .max_h(gpui::px(240.))
+            .id("dock-material-picker")
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .text_xs()
+            .when(rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .p_3()
+                        .text_color(theme.muted_foreground)
+                        .child("材料库是空的：先在「材料」页导入一份。"),
+                )
+            })
+            .children(rows.into_iter().take(200).map(|(id, title, pages)| {
+                let is_open = open.contains(&id);
+                let session_for_click = session_owned.clone();
+                div()
+                    .id(SharedString::from(format!("dock-pick-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .text_color(if is_open {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .hover(|style| style.bg(theme.surface_hover()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(gpui::px(0.))
+                            .child(crate::app::theme::ellipsis_line().child(title)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.text_muted())
+                            .child(format!("{pages} 页")),
+                    )
+                    .when(is_open, |this| {
+                        this.child(div().flex_none().text_color(theme.accent).child("已打开"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(chat) = this.chat_tabs.get_mut(&session_for_click) {
+                            chat.dock_picker = false;
+                        }
+                        this.open_in_chat_reader(&session_for_click, &id, None, cx);
+                    }))
+            }))
+            .when(total > 200, |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(theme.text_muted())
+                        .child(format!(
+                            "只列出前 200 份（共 {total} 份），用材料库搜索找其余的"
+                        )),
+                )
+            })
             .into_any_element()
     }
 
