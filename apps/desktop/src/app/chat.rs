@@ -1479,20 +1479,27 @@ fn dock_trace(args: std::fmt::Arguments<'_>) {
 
 /// 调试横幅用的数字：看一眼就知道卡在哪。
 fn dock_numbers(view: &WorkspaceView) -> String {
-    // 每页：(页号, 显示宽, 显示高, 光栅宽, 光栅高, 像素字节数)
+    // 每页：(页号, 显示宽, 显示高, 光栅宽, 光栅高, 抽样非零字节数)
     let loaded: Vec<(u32, i32, i32, u32, u32, usize)> = view
         .reader
         .reader_pages
         .iter()
         .map(|page| {
             let raster = page.raster();
+            // 抽样数非零字节：全 0 = 透明黑（等于没画）。
+            let nz = raster
+                .bgra
+                .iter()
+                .step_by(997)
+                .filter(|byte| **byte != 0)
+                .count();
             (
                 page.index,
                 page.width.round() as i32,
                 page.height.round() as i32,
                 raster.width,
                 raster.height,
-                raster.bgra.len(),
+                nz,
             )
         })
         .collect();
