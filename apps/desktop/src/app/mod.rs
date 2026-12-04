@@ -2216,9 +2216,9 @@ fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> 
             }),
             "context" => entries.push(ContextEntry {
                 key: m.id.clone(),
-                label: "候选材料".into(),
+                label: "材料片段".into(),
                 preview: preview_line(&m.content),
-                // 候选材料是材料正文：原样围栏，不跑 markdown 也不跑公式。
+                // 材料片段是材料正文：原样围栏，不跑 markdown 也不跑公式。
                 body: fenced_markdown(&m.content),
                 with_math: false,
                 at,

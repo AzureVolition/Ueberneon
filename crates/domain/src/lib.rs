@@ -808,7 +808,8 @@ pub enum SessionEventType {
     Exercise,
     Derivation,
     /// 历史值：候选管线已删（ADR 0009），但旧库里有这类事件行，读回来要认得。
-    CandidateCreated,
+    /// 检索带上的材料片段（旧值叫 candidate_created，旧库里这么写着）。
+    SnippetCreated,
     /// 历史值：提案体系已删（2026-12-04），旧库里的事件行读回来要认得。
     ProposalCreated,
     EvidenceRecorded,
@@ -822,7 +823,7 @@ impl SessionEventType {
             SessionEventType::Explanation => "explanation",
             SessionEventType::Exercise => "exercise",
             SessionEventType::Derivation => "derivation",
-            SessionEventType::CandidateCreated => "candidate_created",
+            SessionEventType::SnippetCreated => "snippet_created",
             SessionEventType::ProposalCreated => "proposal_created",
             SessionEventType::EvidenceRecorded => "evidence_recorded",
         }
@@ -834,7 +835,7 @@ impl SessionEventType {
             "explanation" => SessionEventType::Explanation,
             "exercise" => SessionEventType::Exercise,
             "derivation" => SessionEventType::Derivation,
-            "candidate_created" => SessionEventType::CandidateCreated,
+            "snippet_created" | "candidate_created" => SessionEventType::SnippetCreated,
             "proposal_created" => SessionEventType::ProposalCreated,
             "evidence_recorded" => SessionEventType::EvidenceRecorded,
             _ => SessionEventType::Reading,
@@ -848,7 +849,7 @@ impl SessionEventType {
             SessionEventType::Explanation => "讲解",
             SessionEventType::Exercise => "练习",
             SessionEventType::Derivation => "推导",
-            SessionEventType::CandidateCreated => "候选",
+            SessionEventType::SnippetCreated => "材料片段",
             SessionEventType::ProposalCreated => "提案",
             SessionEventType::EvidenceRecorded => "证据",
         }

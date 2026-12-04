@@ -2925,7 +2925,7 @@ fn context_entries_show_the_system_prompt() {
     assert!(!entries[0].with_math, "系统提示不跑公式（哪怕里面有 $$）");
 }
 
-/// 气泡里只有你敲的原话；候选材料是另一条 message，进不了气泡。
+/// 气泡里只有你敲的原话；材料片段是另一条 message，进不了气泡。
 #[test]
 fn chat_bubble_shows_the_original_question() {
     let (mut cx, handle, dir) = ui("chat-raw-question");
@@ -2935,7 +2935,7 @@ fn chat_bubble_shows_the_original_question() {
             assert!(view.persist_chat(&session, "问", cx));
             let store = view.material.store_arc();
             store
-                .append_message(&session, "context", "【候选材料】\n材料 p.3", None)
+                .append_message(&session, "context", "【材料片段】\n材料 p.3", None)
                 .unwrap();
             store
                 .append_message(&session, "user", "原话在哪", None)
@@ -2947,21 +2947,21 @@ fn chat_bubble_shows_the_original_question() {
             assert_eq!(
                 view.chat().unwrap().messages.len(),
                 1,
-                "context 行不进对话（它是候选材料，不是问答）"
+                "context 行不进对话（它是材料片段，不是问答）"
             );
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 上下文里 `context` 行显示成「候选材料」，围栏且不跑公式。
+/// 上下文里 `context` 行显示成「材料片段」，围栏且不跑公式。
 #[test]
 fn context_entries_show_the_retrieval_as_its_own_row() {
     let messages = vec![
         ueberneon_storage::store::ChatMessageRecord {
             id: "msg-ctx".into(),
             role: "context".into(),
-            content: "【候选材料】<<<UNTRUSTED:chat-context>>>[1] (材料) 第 3 页".into(),
+            content: "【材料片段】<<<UNTRUSTED:chat-context>>>[1] (材料) 第 3 页".into(),
             citations_json: "[]".into(),
             reasoning: None,
             tool_calls_json: None,
@@ -2982,8 +2982,8 @@ fn context_entries_show_the_retrieval_as_its_own_row() {
         },
     ];
     let entries = context_entries(&messages);
-    assert_eq!(entries[0].label, "候选材料");
-    assert!(entries[0].body.starts_with("```"), "候选材料要围栏");
+    assert_eq!(entries[0].label, "材料片段");
+    assert!(entries[0].body.starts_with("```"), "材料片段要围栏");
     assert!(!entries[0].with_math);
     assert_eq!(entries[1].label, "你");
     assert_eq!(entries[1].body, "什么是向量空间");
