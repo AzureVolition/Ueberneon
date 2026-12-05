@@ -1167,7 +1167,6 @@ impl WorkspaceView {
         let session_for_plus = session.clone();
         v_flex()
             .w_full()
-            .when_some(picker, |this, picker| this.child(picker))
             .when(!quotes.is_empty(), |this| {
                 this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
                     quotes.into_iter().enumerate().map(|(ix, quote)| {
@@ -1211,6 +1210,8 @@ impl WorkspaceView {
                     }),
                 ))
             })
+            // 小列表贴着输入行（点的是这里那只 `+`），引用卡片在它上面。
+            .when_some(picker, |this, picker| this.child(picker))
             .child(
                 h_flex()
                     .p_2()
