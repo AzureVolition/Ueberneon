@@ -20,7 +20,7 @@
 | 编号 | 验收标准 |
 |---|---|
 | A1 | 对话页签里能打开材料。阅读时**盖住整个对话区**——连标题行（`对话 · 标题` 与 `对话｜上下文`）一起让位，不只是替换消息列表；正文吃满整块高度。页签条与输入框留在下方。|
-| A2 | 发送消息时阅读区**自动收起**：大纲 + 检索条 + 正文一起走，消息列表回满高（不许留 150px 的侧栏残骸）。**收起只留下一条页签条**——那个框就是对话阅读器最小化之后的样子（2026-12-04 用户定稿）；一本材料都没开、或关掉最后一本时，页签条也一起消失。收起后用户可点页签展开 / 再按 `▾` 收起（自动收起只发生在"发送"这一个时刻）。|
+| A2 | 发送消息时阅读区**自动收起**：大纲 + 检索条 + 正文一起走，消息列表回满高（不许留 150px 的侧栏残骸）。**收起只留下一条页签条**——那个框就是对话阅读器最小化之后的样子（2026-12-04 用户定稿）；一本材料都没开、或关掉最后一本时，页签条也一起消失。收起后用户可点页签展开 / 再按 `▾` 收起。**自动收起只发生两个时刻**：发送、以及「引用到对话」完成（后者是 S6 的设计：引用完就要在输入框里接着问；流式期间不再自动收起）。|
 | A3 | 页签是**会话级**：切到另一个对话，看到的是那个对话自己开着的书。~~重启后每个对话的页签、激活项、收起态各自恢复~~——2026-12-05 用户决定**不做持久化**（S9 撤销）：对话内阅读器是"边问边看"的临时阅读区，重开就该是干净的。 |
 | A4 | 选中文字右键 → 「引用到对话」→ 输入框上方出现引用卡片 → 发送时引用作为**一条独立的上下文条目**随请求送出，携带材料、页、**块 id 与字符区间**。回答里的 citation chip 点回来落在原页并高亮。 |
 | A5 | 独立阅读窗口**保留**，与对话内阅读器共用同一份阅读渲染代码、同一条页签栏、同一份选区与右键菜单实现。 |
@@ -75,7 +75,8 @@ A5–A8 是"架构"的验收，不是"没做坏"的验收。
    所以它今天只可能出现在独立窗口里。
 7. 菜单四项：复制 / 识别公式 / 翻译 / 按选区搜概念（`apps/desktop/src/app/shell/reader.rs:258-261`）。
 8. 对话输入区是一行（`apps/desktop/src/app/chat.rs:951`），页签条就插在它上面。
-9. `ChatState.preset` 是死字段：定义 `apps/desktop/src/app/mod.rs:590`，全仓库只有一处**清空**
+9. ~~`ChatState.preset` 是死字段~~（2026-12-05 **已删除**：字段、两处写、`chat_focus` 里那句读它
+   全删；`Focus.selection` 因此恒为 `None`，与删之前一致）。原文：定义 `apps/desktop/src/app/mod.rs:590`，全仓库只有一处**清空**
    （`apps/desktop/src/app/chat.rs:379`），没有一处赋值。
 10. 提问焦点现在取 `current_material`：`chat_focus`（`apps/desktop/src/app/chat_tabs.rs:31-56`）。
 11. 引用送到模型的形状已经存在：`ContextSource`（`crates/agent/src/chat.rs:52-66`）、
@@ -101,9 +102,9 @@ A5–A8 是"架构"的验收，不是"没做坏"的验收。
 | S1 | `refactor(desktop): 抽出 ReaderState` | 新建 `apps/desktop/src/app/reader_state.rs`：`ReaderState { tabs: Vec<ReaderTab>, active, page_index, zoom, outline, selection, selection_menu, page_bounds, 页缓存, scroll }`；`render_reader` 收 `&mut ReaderState`；`reading/*` 六个模块接线换成 `state` | 无 |
 | S2 | `refactor(desktop): 页签栏收一份列表` | `workspace_tabs` 不再读 `view.tabs`，改收 `TabSource`（窗口页签 / 阅读页签） | 无 |
 | S3 | `refactor(desktop): 右键菜单与选区条跟着阅读面板` | `selection_menu` 从 `shell/reader.rs` 搬进阅读面板渲染 | 无 |
-| S4 | `refactor(desktop): 能力表` | `ReaderCapabilities` + 两个常量 `WINDOW` / `DOCK`；把 `knowledge_actions.rs:17`、`shell/mod.rs:581` 的判断换成查表 | 无 |
+| S4 | `refactor(desktop): 能力表` | `ReaderCapabilities` + 两个常量 `WINDOW` / `DOCK`（`for_host` 是唯一映射）；渲染里按表裁剪。两处 `chrome == Reader` 收成一个 `in_reader_window()`。**`knowledge_actions.rs:17` 那条不换**：它问的是"我在哪种壳里"（要不要写状态栏），不是"要哪几项能力"——把壳的问题塞进能力表反而混淆两件事 | 无 |
 | S5 | `feat(desktop): 对话内阅读器盖住对话区` | `ChatState.reader` / `reader_collapsed`；阅读时整块盖住对话区（含标题行），收起时整块移除（含大纲）；页签条常驻输入框上方；`ask()` 里置收起 | 新界面 |
-| S6 | `feat(desktop): 引用到对话` | `Quote` + 引用条 + 菜单项；`chat_focus` 改读 `chat.reader` | 新动作 |
+| S6 | `feat(desktop): 引用到对话` | `Quote` + 引用卡片 + 菜单项。`chat_focus` **读窗口那侧的面板**（"我在材料页正看的那本"），不读对话面板：对话内那块是边问边看的临时阅读区，不是这一轮提问的焦点 | 新动作 |
 | S7 | `feat(agent): 引用作为一条独立上下文` | 引用 → `ContextSource`（`block_id` + 字符区间）；`rects` 只进库不进请求；超 6000 字截断并标注 | 请求形状 +1 条 |
 | S8 | `feat(desktop): 三处入口` | citation chip 就地打开；**输入区的 `+`** 打开材料小列表（原写"页签条 `⊕`"，2026-12-04 用户改口：与发送放一起，见 §11.2）；材料库双击保持开独立窗口 | 跳转不再跨窗口 |
 | ~~S9~~ | ~~`feat(desktop): 会话级持久化`~~ | **撤销**（2026-12-05 用户：S9 不需要持久化）。`ui.json` 不加 `chat_readers` / `chat_reader_active` / `chat_reader_collapsed` | 无 |
@@ -294,22 +295,28 @@ view.with_reader(ReaderHost::Chat(session), |view| render_reader(view, cx))
 
 ## 8. 验证命令与测试
 
-新契约的测试名（先定名，实现时补）：
+**先是计划名，后来落地的名字不一样——这张表按实际名字重写**（2026-12-05 核对，
+`code-review` 指出原清单里 12 个名字只有 1 个真的存在）：
 
-- `a_docked_reader_covers_the_conversation_area`
-- `collapsing_the_docked_reader_takes_the_outline_with_it`
-- `sending_a_message_collapses_the_docked_reader`
-- `a_collapsed_reader_can_be_reopened_while_the_answer_streams`
-- `each_conversation_keeps_its_own_reader_tabs`
-- `reopening_the_app_restores_each_conversations_tabs`
-- `quoting_a_selection_puts_a_chip_above_the_input`
-- `a_quote_travels_as_its_own_context_message_with_its_block_range`
-- `a_citation_chip_opens_in_the_conversation`
-- `the_reader_window_and_the_dock_render_the_same_panel`
-- `the_tab_strip_is_one_component_for_both_hosts`
-- `the_dock_has_an_outline_and_a_search_bar_but_no_detail_panel`
-- `palettes_match_the_specified_tokens`（S10 更新钉值）
-- `no_white_in_the_palette`（不变）
+| 计划里的名字 | 实际落地的测试 | 说明 |
+|---|---|---|
+| `each_conversation_keeps_its_own_reader_tabs` | 同名 ✅ | 两个对话各持一份面板 |
+| `collapsing_the_docked_reader_takes_the_outline_with_it` | `collapsing_the_dock_keeps_its_tabs` | 只断言了"页签还在、页面没了"；**大纲是否一起消失没有断言**（收起时整块不画，结构上成立） |
+| `quoting_a_selection_puts_a_chip_above_the_input` | `a_quote_chip_shows_while_the_reader_is_collapsed` | 更强：断言卡片矩形落在输入框矩形内 |
+| `a_quote_travels_as_its_own_context_message_with_its_block_range` | `a_quote_carries_its_block_range`（`chat_quotes.rs`） | 只测了转换，没测它并进请求 |
+| `a_citation_chip_opens_in_the_conversation` | `a_citation_opens_in_the_conversation` | |
+| `the_reader_window_and_the_dock_render_the_same_panel` | `both_hosts_render_the_same_panel` | 两边布局里都能找到 `reader-toolbar-outline` / `reader-page-0` |
+| `the_dock_has_an_outline_and_a_search_bar_but_no_detail_panel` | — | **未落地** |
+| `the_tab_strip_is_one_component_for_both_hosts` | — | **未落地**（结构上只有 `tab_strip` 一份，没有测试钉住） |
+| `a_docked_reader_covers_the_conversation_area` | `the_docked_reader_actually_renders` / `the_docked_reader_pane_gets_its_height` | 覆盖了"真的画出来 + 有高度"；"连标题行一起让位"没有单独断言 |
+| `sending_a_message_collapses_the_docked_reader` | — | **未落地**：`ask()` 在模型配置缺失时提前返回（`chat.rs:392-395`），离线跑不到"发送成功"那一支 |
+| `a_collapsed_reader_can_be_reopened_while_the_answer_streams` | — | **未落地**（同上，要真跑一轮流式） |
+| `reopening_the_app_restores_each_conversations_tabs` | — | **撤掉**：S9 决定不持久化（§11.2） |
+
+另外两条这次补的守卫（原清单里没有）：
+
+- `the_pane_talks_to_its_host_through_events_only`：面板回调宿主只留状态栏与失败记录；
+- `the_reader_state_is_owned_by_the_pane`：换状态的三件套不许回来。
 
 ```bash
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/chat-reader-dock
@@ -330,7 +337,7 @@ scripts/dev-desktop.sh
 | D1 | 引用字数上限**放宽到 6000**；请求里带块 id + 字符区间让 Agent 直接定位；行框坐标只给界面高亮用 |
 | D2 | 发送时收起；流式期间用户可自由展开 / 收起，不再自动收起（下一次发送才收） |
 | D3 | 一个对话能开几本不设上限，页签条横向滚动 + 溢出 `⋯` |
-| D4 | `+` 后的选择器 = 小列表（本对话已开的在上，其余按最近阅读），不做整页选择器。**`+` 在输入区**，不在页签条上（2026-12-04 用户改口，见 §11.2） |
+| D4 | `+` 后的选择器 = 小列表（本对话已开的在上，其余**按标题**——"按最近阅读"要时间戳，`reading_positions` 只有页码，没做），不做整页选择器。**`+` 在输入区**，不在页签条上（2026-12-04 用户改口，见 §11.2） |
 | D5 | 新写 ADR `0010-reader-in-conversation.md`；0007 加一行"第 2 条已由 0010 部分修正"；不 `git mv` |
 | D6 | 对话内：大纲**要**、搜索**要**、详情**不要**；标注将来只给独立窗口 |
 | D7 | 底色换成夜空：**夜蓝**（`canvas #0F141C`，全值见 §9.2） |
@@ -341,7 +348,6 @@ scripts/dev-desktop.sh
 pub struct ReaderCapabilities {
     pub outline: bool,    // 大纲侧栏
     pub search: bool,     // 页级检索
-    pub detail: bool,     // 材料详情侧栏
     pub annotate: bool,   // PDF 标注（本次不实现，只留格子）
     pub quote: bool,      // 「引用到对话」菜单项
     pub page_bar: bool,   // 页码 / 进度 / 缩放
@@ -349,15 +355,20 @@ pub struct ReaderCapabilities {
 
 impl ReaderCapabilities {
     /// 独立窗口：读长书，能对着书做标注，但不跟模型说话。
-    pub const WINDOW: Self = Self { outline: true,  search: true, detail: true,  annotate: true,  quote: false, page_bar: true };
-    /// 对话内：边读边问，宽度让给对话，所以没有详情与标注。
-    pub const DOCK:   Self = Self { outline: true,  search: true, detail: false, annotate: false, quote: true,  page_bar: true };
+    pub const WINDOW: Self = Self { outline: true, search: true, annotate: true,  quote: false, page_bar: true };
+    /// 对话内：边读边问，宽度让给对话，所以没有标注，也从来不给页码条。
+    pub const DOCK:   Self = Self { outline: true, search: true, annotate: false, quote: true,  page_bar: false };
 }
 ```
 
+> **`detail` 这一格没有了**（2026-12-05 核对）：材料详情是**库页**的动作，两个阅读宿主
+> 都不给——不是"对话内没有、独立窗口有"。能力表因此是 5 项，`page_bar` 的
+> `DOCK = false` 也是按事实写的（对话内从来没画过那条底栏）。
+
 - 能力表只决定**入口可见性**；标注的领域层（表、工具、权限）与它无关，谁都不许把两者混在一起。
 - `annotate: true` 这次不实现任何东西——留格子是为了让"将来只在独立窗口"这句话在代码里有落点。
-- 测试守两件事：DOCK 的 `detail`/`annotate` 必为 `false`；`quote` 只在 DOCK 上为 `true`。
+- 测试守两件事：DOCK 的 `annotate` 必为 `false`（`the_dock_has_no_annotation`）；`quote`
+  只在 DOCK 上为 `true`（`only_the_dock_quotes_into_a_conversation`）。
 
 ### 9.2 夜蓝底色的全值（S10 落地用）
 
