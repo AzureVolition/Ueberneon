@@ -430,6 +430,9 @@ impl ReaderCapabilities {
 - [x] **S10** 夜蓝底：`PALETTE` 12 个令牌 + 钉值测试 + 对比度重算，下限补成测试——`b537f48`，274 个测试全绿
 - [x] 平面归属：侧栏/状态栏改夜空一档（内容在前景）——`e4a6fdd`，274 个测试全绿
 - [x] **S9 撤销**（2026-12-05 用户：不需要持久化）；A3 只保留"会话级"那一半
+- [ ] **S11 文档**：ADR `0010-reader-in-conversation.md`、`GLOSSARY.md` 三个词、
+      `capabilities-spec.md` §2 一条 —— **未做**。这一轮只交付实现、§11 交接记录与
+      `capabilities.md` 证据；三条文档留作后续单独一刀（不阻塞本次合并）。
 
 ## 11. 交接：为什么先做 B（ReaderPane 实体）
 
