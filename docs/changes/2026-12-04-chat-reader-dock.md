@@ -430,9 +430,11 @@ impl ReaderCapabilities {
 - [x] **S10** 夜蓝底：`PALETTE` 12 个令牌 + 钉值测试 + 对比度重算，下限补成测试——`b537f48`，274 个测试全绿
 - [x] 平面归属：侧栏/状态栏改夜空一档（内容在前景）——`e4a6fdd`，274 个测试全绿
 - [x] **S9 撤销**（2026-12-05 用户：不需要持久化）；A3 只保留"会话级"那一半
-- [ ] **S11 文档**：ADR `0010-reader-in-conversation.md`、`GLOSSARY.md` 三个词、
-      `capabilities-spec.md` §2 一条 —— **未做**。这一轮只交付实现、§11 交接记录与
-      `capabilities.md` 证据；三条文档留作后续单独一刀（不阻塞本次合并）。
+- [x] **S11 文档**：`docs/decisions/0010-reader-in-conversation.md`（决定 6 条 / 为什么 /
+      代价 5 条 / 未决 3 条，并在 0007 加一行"第 2 条已由 0010 部分修正"）；
+      `GLOSSARY.md` 三个词（阅读面板 / 收起 / 引用到对话，各带 `_Avoid_`）；
+      `capabilities-spec.md` 新增 `2.8 对话内的阅读`。纯文档，`docs_hygiene` 与
+      `capabilities_evidence` 都过。
 
 ## 11. 交接：为什么先做 B（ReaderPane 实体）
 
