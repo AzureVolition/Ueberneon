@@ -77,7 +77,9 @@ const PALETTE: Palette = Palette {
     surface_hover: 0x1F2734,
     raised: 0x1D2531,
     sky: 0x090C12,
-    paper: 0x12171E,
+    // 阅读纸要比画布**亮一档**（L* 11.0 vs 6.2）：纸是"被照亮的那张面"，
+    // 和画布同色时阅读区就不像纸，而像一块空白（用户 2026-12-05）。
+    paper: 0x171E28,
     border: 0x2A3543,
     border_strong: 0x3A4757,
     text_primary: 0xE9EDF4,
@@ -316,7 +318,7 @@ mod tests {
         assert_eq!(PALETTE.surface_secondary, 0x11161E);
         assert_eq!(PALETTE.surface_hover, 0x1F2734);
         assert_eq!(PALETTE.raised, 0x1D2531);
-        assert_eq!(PALETTE.paper, 0x12171E);
+        assert_eq!(PALETTE.paper, 0x171E28);
         assert_eq!(PALETTE.border, 0x2A3543);
         assert_eq!(PALETTE.border_strong, 0x3A4757);
         assert_eq!(PALETTE.text_primary, 0xE9EDF4);
@@ -360,6 +362,12 @@ mod tests {
         // 阅读纸上也一样：纸比画布亮，正文不能塌下来。
         let on_paper = contrast(PALETTE.text_primary, PALETTE.paper);
         assert!(on_paper >= 12.0, "正文/纸只有 {on_paper:.1}，下限 12");
+        // 纸比画布亮，正文与**弱文字**都要在纸上读得清（页码、提示都直接印在纸上）。
+        let muted_on_paper = contrast(PALETTE.text_muted, PALETTE.paper);
+        assert!(
+            muted_on_paper >= 4.5,
+            "最弱一级文字/纸只有 {muted_on_paper:.1}，下限 4.5"
+        );
         // 侧栏与状态栏用的是最暗的那一层（`sky`）：弱文字在上面同样要过 4.5。
         let muted_on_sidebar = contrast(PALETTE.text_muted, PALETTE.sky);
         assert!(
