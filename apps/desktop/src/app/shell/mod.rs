@@ -453,31 +453,21 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let target = page.unwrap_or(0);
-        let pages = self
+        // 页签的字段全从材料库那一行来（`ReaderTab::from_row` 是唯一构造点）；
+        // 库里找不到这一行时用调用方给的标题兜底，页数留 0。
+        let mut tab = self
             .materials
             .iter()
             .find(|row| row.material.id == material_id)
-            .map(|row| row.pages)
-            .unwrap_or(0);
-        let kind = self
-            .materials
-            .iter()
-            .find(|row| row.material.id == material_id)
-            .map(|row| row.material.material_type.clone())
-            .unwrap_or_default();
-        let blocks = self
-            .materials
-            .iter()
-            .find(|row| row.material.id == material_id)
-            .map(|row| row.blocks)
-            .unwrap_or(0);
-        let tab = crate::app::reader_state::ReaderTab {
-            material_id: material_id.to_string(),
-            title: title.to_string(),
-            pages,
-            kind,
-            blocks,
-        };
+            .map(crate::app::reader_state::ReaderTab::from_row)
+            .unwrap_or_else(|| crate::app::reader_state::ReaderTab {
+                material_id: material_id.to_string(),
+                title: title.to_string(),
+                pages: 0,
+                kind: String::new(),
+                blocks: 0,
+            });
+        tab.title = title.to_string();
         let pane = self.reader_pane.clone();
         let why = pane.update(cx, |pane, cx| {
             pane.state.open(tab, target);

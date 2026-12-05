@@ -581,8 +581,6 @@ pub struct ChatState {
     pub asking: bool,
     /// 进行中的请求。关掉页签时随状态一起丢弃（GPUI 的 `Task` 一 drop 就取消）。
     pub task: Option<gpui::Task<()>>,
-    /// 从选区/材料带过来的预设提示；发出去就清空。
-    pub preset: Option<String>,
     /// 流式句柄：`asking` 期间有值，视图靠它边跑边看、也靠它停止。
     pub live: Option<std::sync::Arc<std::sync::Mutex<Option<agent_loop::LiveHandles>>>>,
     /// 这个对话自己的阅读面板。每个对话一套页签与页码，互不覆盖。

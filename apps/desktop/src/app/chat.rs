@@ -76,7 +76,6 @@ impl WorkspaceView {
                 quotes: Vec::new(),
                 dock_picker: false,
                 reader_collapsed: true,
-                preset: None,
                 live: None,
                 pane: ChatPane::Conversation,
                 context_open: std::collections::HashSet::new(),
@@ -414,7 +413,6 @@ impl WorkspaceView {
             chat.reader_collapsed = true;
             // 引用随这一条请求送出去，发完就清（它已经进了 context 条目）。
             chat.quotes.clear();
-            chat.preset = None;
             // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
             chat.messages.push(RenderedTurn {
                 id: String::new(),
@@ -1382,13 +1380,7 @@ impl WorkspaceView {
             cx.notify();
             return false;
         };
-        let tab = crate::app::reader_state::ReaderTab {
-            material_id: material_id.to_string(),
-            title: row.material.title.clone(),
-            pages: row.pages,
-            kind: row.material.material_type.clone(),
-            blocks: row.blocks,
-        };
+        let tab = crate::app::reader_state::ReaderTab::from_row(row);
         let page = page.unwrap_or_else(|| self.saved_page(material_id, cx));
         let Some(pane) = self.reader_pane_of(Some(session)) else {
             return false;

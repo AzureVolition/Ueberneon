@@ -40,11 +40,10 @@ impl WorkspaceView {
             material_id: material.map(|m| m.material.id.clone()),
             material_title: material.map(|m| m.material.title.clone()),
             page: on_material.then(|| pane.state.page_index + 1),
-            // A real selection, when there is one, beats "the whole page".
-            selection: self
-                .chat()
-                .and_then(|c| c.preset.clone())
-                .filter(|s| !s.trim().is_empty()),
+            // 选中原文**不再**从这里走：`ChatState.preset` 是死字段（从来没有赋值点），
+            // 已删除。现在"带一段原文去问"只走引用（`quotes` → `ContextSource`），
+            // 那条路带块 id 与字符区间，比一句裸文本更准。
+            selection: None,
             // Anchor the answer to the plan the user is studying, if any.
             learning_context: self.open_plan.and_then(|ix| self.plans.get(ix)).map(|row| {
                 let topic = row.plan.goal.topic.trim();

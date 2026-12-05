@@ -25,6 +25,21 @@ pub(crate) struct Excerpt {
 
 /// 一个材料页签。只带**展示与定位**需要的东西，不挂在材料库上：
 /// 阅读核心不持有 `Vec<MaterialRow>`，于是对话宿主也不必先有一份材料库。
+impl ReaderTab {
+    /// 从材料库的一行建页签。**四处构造点共用这一份**——以前同一个六字段字面量
+    /// 抄了四遍（`open_in_reader_state` / 对话里开材料 / 恢复页签 / 阅读窗口开页签），
+    /// 加一个字段要改四处。
+    pub(in crate::app) fn from_row(row: &MaterialRow) -> Self {
+        Self {
+            material_id: row.material.id.clone(),
+            title: row.material.title.clone(),
+            pages: row.pages,
+            kind: row.material.material_type.clone(),
+            blocks: row.blocks,
+        }
+    }
+}
+
 pub(crate) struct ReaderTab {
     pub material_id: String,
     pub title: String,
@@ -494,13 +509,7 @@ impl WorkspaceView {
         let Some(row) = self.materials.get(ix) else {
             return;
         };
-        let tab = ReaderTab {
-            material_id: row.material.id.clone(),
-            title: row.material.title.clone(),
-            pages: row.pages,
-            kind: row.material.material_type.clone(),
-            blocks: row.blocks,
-        };
+        let tab = ReaderTab::from_row(row);
         self.current_material = Some(ix);
         self.reader_pane
             .update(cx, |pane, _| pane.open_tab(tab, page));
