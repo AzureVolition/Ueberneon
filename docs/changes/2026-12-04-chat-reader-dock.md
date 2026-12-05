@@ -503,6 +503,11 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 | 收起 | **只剩页签条**（没有 `▾`）+ 输入区；点页签就展开回那本书 |
 | 一本都没开 / 关掉最后一本 | 页签条也不画——没有材料就没有阅读器 |
 
+再一条同日的定稿（`fc8de46`）：**引用卡片装在输入框里**。原来是"卡片一行 + 输入框
+一行"、两行各带边框，看着像框外的一条提示；现在一个框——卡片在框内顶部（`chat-composer-box`）、
+输入行在框内底部，输入控件本身去掉边框与底色（`.appearance(false).bordered(false)`，
+否则框里套框）。材料小列表仍在框外：它是下拉层。
+
 两个连带修的东西：右键浮层的夹取从"窗口视口"改成"**面板自己的矩形**"（浮层画在
 面板里，而页签条与输入区排在面板之后、画得更晚，靠窗口底边唤出的菜单会被它们盖住
 ——用户报的"操作栏可能被挡住"）；引用卡片底色从 `theme.background` 提到
@@ -510,7 +515,8 @@ impl Render for ReaderPane { … }        // 现有的 render_reader 链
 
 守卫：`the_plus_lives_in_the_composer_and_shows_before_any_book_is_open`（新对话一帧之后
 `+` 必须在、页签条必须不在；点开列表 → 挑一本 → 页签条与页面一起出现）、
-`a_quote_chip_shows_while_the_reader_is_collapsed`（引用完已收起，卡片仍要画得出）。
+`a_quote_chip_shows_while_the_reader_is_collapsed`（引用完已收起，卡片仍要画得出，
+且它的矩形落在输入框 `chat-composer-box` 的矩形里）。
 
 ## 11.1 B 的落地记录（`5e32b66` + `01dade9`）
 
