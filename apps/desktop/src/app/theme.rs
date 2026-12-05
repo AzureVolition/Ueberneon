@@ -16,7 +16,7 @@
 //!   两套调色板只让"这个色取哪一份"变成每次都要回答的问题。
 //! - **阅读纸是独立令牌**（`paper` / `reading_text`）：它和界面底色不是一回事，
 //!   界面是夜空，正文是纸。
-//! - **换底色要连带换中性面。** 画布偏蓝（`#0A0E12`）时，面板、卡片、边框都得
+//! - **换底色要连带换中性面。** 画布偏蓝（`#0F141C`）时，面板、卡片、边框都得
 //!   跟着偏蓝，否则那些偏白的点会读成灰。
 //!
 //! 装主题必须分两步：`Theme::change` 会先加载注册主题、把颜色覆盖回默认值，
@@ -69,18 +69,20 @@ struct Palette {
 }
 
 const PALETTE: Palette = Palette {
-    canvas: 0x0A0E12,
-    surface: 0x111822,
-    surface_secondary: 0x0E141C,
-    surface_hover: 0x1A2230,
-    raised: 0x19212C,
-    sky: 0x070A11,
-    paper: 0x15181D,
-    border: 0x232C38,
-    border_strong: 0x33404E,
-    text_primary: 0xE7EBF0,
-    text_secondary: 0xA1AAB8,
-    text_muted: 0x7E8897,
+    // 夜蓝（2026-12-05）：底色比旧的一档更亮、更蓝一点，中性面按同一色相重排。
+    // 换值必须连中性面一起换——只换画布会让面板看起来像浮在另一张纸上。
+    canvas: 0x0F141C,
+    surface: 0x151B25,
+    surface_secondary: 0x11161E,
+    surface_hover: 0x1F2734,
+    raised: 0x1D2531,
+    sky: 0x090C12,
+    paper: 0x12171E,
+    border: 0x2A3543,
+    border_strong: 0x3A4757,
+    text_primary: 0xE9EDF4,
+    text_secondary: 0xA6B1C0,
+    text_muted: 0x7F8B9B,
     starlight: 0x7FB0E8,
     starlight_strong: 0x5C9CFF,
     selection_fill: 0x3C4654,
@@ -305,19 +307,56 @@ mod tests {
 
     #[test]
     fn palettes_match_the_specified_tokens() {
-        assert_eq!(PALETTE.canvas, 0x0A0E12);
-        assert_eq!(PALETTE.sky, 0x070A11);
-        assert_eq!(PALETTE.surface, 0x111822);
-        assert_eq!(PALETTE.raised, 0x19212C);
-        assert_eq!(PALETTE.paper, 0x15181D);
-        assert_eq!(PALETTE.border, 0x232C38);
-        assert_eq!(PALETTE.text_primary, 0xE7EBF0);
-        assert_eq!(PALETTE.text_secondary, 0xA1AAB8);
-        assert_eq!(PALETTE.text_muted, 0x7E8897);
+        assert_eq!(PALETTE.canvas, 0x0F141C);
+        assert_eq!(PALETTE.sky, 0x090C12);
+        assert_eq!(PALETTE.surface, 0x151B25);
+        assert_eq!(PALETTE.surface_secondary, 0x11161E);
+        assert_eq!(PALETTE.surface_hover, 0x1F2734);
+        assert_eq!(PALETTE.raised, 0x1D2531);
+        assert_eq!(PALETTE.paper, 0x12171E);
+        assert_eq!(PALETTE.border, 0x2A3543);
+        assert_eq!(PALETTE.border_strong, 0x3A4757);
+        assert_eq!(PALETTE.text_primary, 0xE9EDF4);
+        assert_eq!(PALETTE.text_secondary, 0xA6B1C0);
+        assert_eq!(PALETTE.text_muted, 0x7F8B9B);
         assert_eq!(PALETTE.starlight, 0x7FB0E8);
         assert_eq!(PALETTE.starlight_strong, 0x5C9CFF);
         assert_eq!(PALETTE.selection_fill, 0x3C4654);
         assert_eq!(PALETTE.learner, 0xE9B268);
+    }
+
+    /// 正文与弱文字在画布上要读得清：这是换底色的**硬下限**。
+    ///
+    /// 目标（`docs/changes/2026-12-04-chat-reader-dock.md` §9.2）：正文 ≥ 12、
+    /// 最弱一级 ≥ 4.5。换底色时这条会挡住"好看但读不清"的值——对比度是实算的，
+    /// 不是看着差不多就行。
+    #[test]
+    fn palette_keeps_readable_contrast() {
+        fn channel(c: u32) -> f32 {
+            let c = c as f32 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(hex: u32) -> f32 {
+            0.2126 * channel((hex >> 16) & 0xFF)
+                + 0.7152 * channel((hex >> 8) & 0xFF)
+                + 0.0722 * channel(hex & 0xFF)
+        }
+        fn contrast(a: u32, b: u32) -> f32 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+
+        let body = contrast(PALETTE.text_primary, PALETTE.canvas);
+        assert!(body >= 12.0, "正文/画布只有 {body:.1}，下限 12");
+        let muted = contrast(PALETTE.text_muted, PALETTE.canvas);
+        assert!(muted >= 4.5, "最弱一级文字/画布只有 {muted:.1}，下限 4.5");
+        // 阅读纸上也一样：纸比画布亮，正文不能塌下来。
+        let on_paper = contrast(PALETTE.text_primary, PALETTE.paper);
+        assert!(on_paper >= 12.0, "正文/纸只有 {on_paper:.1}，下限 12");
     }
 
     /// 调色板里不许出现白色：最亮只到 `starlight_strong`。
