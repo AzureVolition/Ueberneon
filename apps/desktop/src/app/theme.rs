@@ -200,7 +200,10 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     c.link = starlight;
     c.link_hover = starlight_strong;
 
-    c.sidebar = hex(p.surface);
+    // 侧栏 / 状态栏 / 顶栏是**同一圈夜空**：比画布再暗一档，把内容推到前景。
+    // 反过来（侧栏比内容亮）也行，但那样相邻两块会读成两种材料（用户 2026-12-05：
+    // "侧边栏和对话背景不一样"）。侧栏与对话区之间靠 1px 边框分界。
+    c.sidebar = hex(p.sky);
     c.sidebar_foreground = hex(p.text_primary);
     c.sidebar_border = hex(p.border);
     c.sidebar_accent = selection_fill;
@@ -209,7 +212,7 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     c.sidebar_primary_foreground = on_starlight;
     c.title_bar = hex(p.sky);
     c.title_bar_border = hex(p.border);
-    c.status_bar = hex(p.surface);
+    c.status_bar = hex(p.sky);
     c.status_bar_border = hex(p.border);
     c.tab_bar = hex(p.canvas);
     c.tab_active = hex(p.surface);
@@ -357,6 +360,12 @@ mod tests {
         // 阅读纸上也一样：纸比画布亮，正文不能塌下来。
         let on_paper = contrast(PALETTE.text_primary, PALETTE.paper);
         assert!(on_paper >= 12.0, "正文/纸只有 {on_paper:.1}，下限 12");
+        // 侧栏与状态栏用的是最暗的那一层（`sky`）：弱文字在上面同样要过 4.5。
+        let muted_on_sidebar = contrast(PALETTE.text_muted, PALETTE.sky);
+        assert!(
+            muted_on_sidebar >= 4.5,
+            "最弱一级文字/侧栏只有 {muted_on_sidebar:.1}，下限 4.5"
+        );
     }
 
     /// 调色板里不许出现白色：最亮只到 `starlight_strong`。
@@ -398,7 +407,9 @@ mod tests {
         assert_eq!(c.background, hex(PALETTE.canvas));
         assert_eq!(c.foreground, hex(PALETTE.text_primary));
         assert_eq!(c.border, hex(PALETTE.border));
-        assert_eq!(c.sidebar, hex(PALETTE.surface));
+        // 侧栏与顶栏同一圈夜空（内容在前景），不是 `surface`。
+        assert_eq!(c.sidebar, hex(PALETTE.sky));
+        assert_eq!(c.status_bar, hex(PALETTE.sky));
         assert_eq!(c.title_bar, hex(PALETTE.sky));
         assert_eq!(c.group_box, hex(PALETTE.raised));
         assert_eq!(c.list_hover, hex(PALETTE.surface_hover));
