@@ -6641,9 +6641,18 @@ fn a_quote_chip_shows_while_the_reader_is_collapsed() {
     paint(handle, &mut cx);
 
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let chip = visual
+        .debug_bounds("chat-quote-0")
+        .expect("引用卡片没画出来：它只长在展开那条分支里？");
+    // 卡片要在**输入框里面**（用户：要的是"这次要发出去的内容"，不是框外的一行提示）。
+    let boxed = visual
+        .debug_bounds("chat-composer-box")
+        .expect("输入框本体没找到");
     assert!(
-        visual.debug_bounds("chat-quote-0").is_some(),
-        "引用卡片没画出来：它只长在展开那条分支里？"
+        chip.origin.y >= boxed.origin.y
+            && chip.origin.y + chip.size.height <= boxed.origin.y + boxed.size.height
+            && chip.origin.x >= boxed.origin.x,
+        "引用卡片跑到输入框外面了：卡片 {chip:?} / 输入框 {boxed:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

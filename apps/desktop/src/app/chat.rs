@@ -1173,97 +1173,116 @@ impl WorkspaceView {
         let session_for_plus = session.clone();
         v_flex()
             .w_full()
-            .when(!quotes.is_empty(), |this| {
-                this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
-                    quotes.into_iter().enumerate().map(|(ix, quote)| {
-                        let label = format!(
-                            "「{}」{} P{}",
-                            truncate(&quote.text, 18),
-                            truncate(&quote.title, 10),
-                            quote.page
-                        );
-                        div()
-                            .id(("chat-quote", ix))
-                            .debug_selector(move || format!("chat-quote-{ix}"))
-                            .flex()
+            // 小列表在框外（它是下拉层），贴着框的上沿。
+            .when_some(picker, |this, picker| this.child(picker))
+            // 引用卡片在**框里**、输入行也在框里：它们都是"这次要发出去的内容"，
+            // 摆成两条会让人以为卡片是框外的一行提示。
+            .child(
+                v_flex()
+                    .w_full()
+                    .m_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .debug_selector(|| "chat-composer-box".to_string())
+                    .when(!quotes.is_empty(), |this| {
+                        this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
+                            quotes.into_iter().enumerate().map(|(ix, quote)| {
+                                let label = format!(
+                                    "「{}」{} P{}",
+                                    truncate(&quote.text, 18),
+                                    truncate(&quote.title, 10),
+                                    quote.page
+                                );
+                                div()
+                                    .id(("chat-quote", ix))
+                                    .debug_selector(move || format!("chat-quote-{ix}"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    // 底色比输入框亮一档：卡片要像"贴在输入框里的一枚标签"。
+                                    .bg(theme.muted)
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(label)
+                                    .child(
+                                        div()
+                                            .id(("chat-quote-remove", ix))
+                                            .px_1()
+                                            .cursor_pointer()
+                                            .text_color(theme.muted_foreground)
+                                            .child("×")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(chat) = this.chat_mut() {
+                                                    if ix < chat.quotes.len() {
+                                                        chat.quotes.remove(ix);
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                            }),
+                        ))
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .p_2()
+                            .gap_2()
                             .items_center()
-                            .gap_1()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(theme.border)
-                            // 底色要比输入区亮一档：和周围同色时，这张卡片看起来
-                            // 只是一行小字，用户会以为"引用没显示"。
-                            .bg(theme.muted)
-                            .text_xs()
-                            .text_color(theme.foreground)
-                            .child(label)
+                            // 输入控件自己的边框去掉：框由外面这一层给，
+                            // 否则框里再套一个框，看起来像两个控件。
+                            .child(div().flex_1().child(
+                                Input::new(&input).small().appearance(false).bordered(false),
+                            ))
                             .child(
                                 div()
-                                    .id(("chat-quote-remove", ix))
-                                    .px_1()
+                                    .id("chat-dock-open")
+                                    .debug_selector(|| "chat-dock-open".to_string())
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.))
+                                    .text_xs()
+                                    .text_color(picker_theme.muted_foreground)
                                     .cursor_pointer()
-                                    .text_color(theme.muted_foreground)
-                                    .child("×")
+                                    .hover({
+                                        let theme = picker_theme.clone();
+                                        move |style| style.bg(theme.surface_hover())
+                                    })
+                                    .child("+")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(chat) = this.chat_mut() {
-                                            if ix < chat.quotes.len() {
-                                                chat.quotes.remove(ix);
-                                            }
+                                        if let Some(chat) =
+                                            this.chat_tabs.get_mut(&session_for_plus)
+                                        {
+                                            chat.dock_picker = !chat.dock_picker;
                                         }
                                         cx.notify();
                                     })),
                             )
-                    }),
-                ))
-            })
-            // 小列表贴着输入行（点的是这里那只 `+`），引用卡片在它上面。
-            .when_some(picker, |this, picker| this.child(picker))
-            .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().child(Input::new(&input).small()))
-                    .child(
-                        div()
-                            .id("chat-dock-open")
-                            .debug_selector(|| "chat-dock-open".to_string())
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.))
-                            .text_xs()
-                            .text_color(picker_theme.muted_foreground)
-                            .cursor_pointer()
-                            .hover({
-                                let theme = picker_theme.clone();
-                                move |style| style.bg(theme.surface_hover())
-                            })
-                            .child("+")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(chat) = this.chat_tabs.get_mut(&session_for_plus) {
-                                    chat.dock_picker = !chat.dock_picker;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(if asking {
-                        // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
-                        Button::new("chat-stop")
-                            .small()
-                            .outline()
-                            .label("停止")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
-                            .into_any_element()
-                    } else {
-                        Button::new("send")
-                            .small()
-                            .label("发送")
-                            .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
-                            .into_any_element()
-                    }),
+                            .child(if asking {
+                                // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
+                                Button::new("chat-stop")
+                                    .small()
+                                    .outline()
+                                    .label("停止")
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
+                                    .into_any_element()
+                            } else {
+                                Button::new("send")
+                                    .small()
+                                    .label("发送")
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.ask(window, cx)),
+                                    )
+                                    .into_any_element()
+                            }),
+                    ),
             )
             .into_any_element()
     }
