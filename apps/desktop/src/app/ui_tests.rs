@@ -6393,6 +6393,153 @@ fn the_pane_talks_to_its_host_through_events_only() {
     );
 }
 
+/// 「+」在**输入区**里，而且新对话就看得见——它是把第一本书开进对话的入口。
+///
+/// bug 形状（用户 2026-12-04 实机报的）：`+` 原本挂在页签条右端，而页签条只在
+/// 阅读区**展开**时才画；新对话默认收起 → 屏幕上没有 `+`，第一本书也就开不进来
+/// （鸡生蛋）。现在 `+` 与引用卡片跟着输入区走，收起态一样在。
+#[test]
+fn the_plus_lives_in_the_composer_and_shows_before_any_book_is_open() {
+    let (mut cx, handle, dir) = ui("composer-plus");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let session = handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            // 让主栏真的画对话（与其它对话内测试同一套准备）。
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("有对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("启动就有一个对话");
+            assert!(
+                view.chat().is_some_and(|chat| chat.reader_collapsed),
+                "新对话的阅读区是收起的"
+            );
+            session
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("chat-dock-open").is_some(),
+            "输入区里没有「+」：第一本书根本开不进对话"
+        );
+        assert!(
+            visual.debug_bounds("chat-dock-collapse").is_none(),
+            "收起态不该有页签条（阅读区整块消失）"
+        );
+        assert!(
+            visual.debug_bounds("dock-material-picker").is_none(),
+            "小列表默认是收着的"
+        );
+    }
+
+    // 点「+」= 展开小列表。
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.chat_mut().expect("对话").dock_picker = true;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("dock-material-picker").is_some(),
+            "「+」没把小列表打开"
+        );
+    }
+
+    // 从列表里挑一本 = 调 `open_in_chat_reader`：阅读区展开，页签条与页面一起出来。
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, Some(0), cx);
+        })
+        .unwrap();
+    for _ in 0..4 {
+        paint(handle, &mut cx);
+        cx.run_until_parked();
+    }
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-dock-collapse").is_some(),
+        "挑完书页签条该出现"
+    );
+    assert!(
+        visual.debug_bounds("reader-page-0").is_some(),
+        "挑完书页面该上屏"
+    );
+    assert!(
+        visual.debug_bounds("chat-dock-open").is_some(),
+        "「+」属于输入区，展开阅读区之后仍然在"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 引用卡片在**收起态**也画得出来。
+///
+/// 引用完阅读区会自动收起（接着要在输入框里问），卡片挂在输入区上方——
+/// 所以它不能只在"阅读区展开"那条分支里渲染。
+#[test]
+fn a_quote_chip_shows_while_the_reader_is_collapsed() {
+    let (mut cx, handle, dir) = ui("quote-chip-collapsed");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            let title = view.materials[0].material.title.clone();
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("有对话页签");
+            view.activate_tab(pos, window, cx);
+            view.quote_excerpt_into_chat(
+                &session,
+                id,
+                title,
+                crate::app::reader_state::Excerpt {
+                    text: "样张里的一段话".into(),
+                    page: 1,
+                    rects: Vec::new(),
+                },
+                cx,
+            );
+            assert!(
+                view.chat().is_some_and(|chat| chat.reader_collapsed),
+                "引用完阅读区要收起"
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-quote-0").is_some(),
+        "引用卡片没画出来：它只长在展开那条分支里？"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 两个宿主画的是**同一块面板**：同一个 `ReaderPane` 实体，不是两份实现。
 ///
 /// 证据取面板自己的两个元素：工具栏（`reader-toolbar-outline`）与页面槽

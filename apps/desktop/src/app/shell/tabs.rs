@@ -389,11 +389,13 @@ fn menu_action(
 /// 对话内页签条：页签 + 右端「收起」。
 ///
 /// 与两个窗口共用 `tab_strip`；这里只是把"列表从哪来"和"收起按钮"接上。
+/// **「打开材料」不在这一条上**：它属于输入区（`chat_composer`），回答的是
+/// "这一次要把什么带上去"，和"翻哪一本"是两件事。
 pub(crate) fn chat_dock_tabs(
     view: &WorkspaceView,
     session: &str,
     cx: &mut Context<WorkspaceView>,
-) -> impl IntoElement {
+) -> AnyElement {
     let theme = cx.theme().clone();
     let strip = tab_strip(
         view.chat_tabs
@@ -417,57 +419,24 @@ pub(crate) fn chat_dock_tabs(
         .border_color(theme.border)
         .child(div().flex_1().min_w_0().child(strip))
         .child(
-            h_flex()
-                .flex_none()
-                .items_center()
-                .px_1()
-                .gap_1()
-                // 打开材料：先只认材料库里选中的那一份（完整选择器是 S7 的事）。
-                .child(
-                    div()
-                        .id("chat-dock-open")
-                        .debug_selector(|| "chat-dock-open".to_string())
-                        .px_2()
-                        .rounded(px(4.))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface_hover()))
-                        .child("+")
-                        .on_click(cx.listener({
-                            let session = session.to_string();
-                            move |this, _, _, cx| {
-                                let Some(ix) = this.current_material else {
-                                    this.status = "先在材料库里选一份材料".into();
-                                    cx.notify();
-                                    return;
-                                };
-                                let Some(id) =
-                                    this.materials.get(ix).map(|row| row.material.id.clone())
-                                else {
-                                    return;
-                                };
-                                this.open_in_chat_reader(&session, &id, None, cx);
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("chat-dock-collapse")
-                        .debug_selector(|| "chat-dock-collapse".to_string())
-                        .px_2()
-                        .rounded(px(4.))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface_hover()))
-                        .child("▾")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
-                                chat.reader_collapsed = true;
-                            }
-                            cx.notify();
-                        })),
-                ),
+            h_flex().flex_none().items_center().px_1().gap_1().child(
+                div()
+                    .id("chat-dock-collapse")
+                    .debug_selector(|| "chat-dock-collapse".to_string())
+                    .px_2()
+                    .rounded(px(4.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_hover()))
+                    .child("▾")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
+                            chat.reader_collapsed = true;
+                        }
+                        cx.notify();
+                    })),
+            ),
         )
+        .into_any_element()
 }

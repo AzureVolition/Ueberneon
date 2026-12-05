@@ -631,7 +631,6 @@ impl WorkspaceView {
                 )
                 .into_any_element();
         };
-        let input = chat.input.clone();
         let messages = chat.messages.clone();
         let asking = chat.asking;
         let pane = chat.pane;
@@ -645,6 +644,10 @@ impl WorkspaceView {
             .then(|| chat.live.clone())
             .flatten()
             .map(|slot| self.live_block(&live_key, &slot, &theme, &math_color));
+        // 输入区与上下文视图都先建好：它们各自要 `&mut self` / `&self`，
+        // 塞进同一条 builder 链里会和上面 `chat` 的借用打架。
+        let composer = self.chat_composer(&theme, cx);
+        let context_view = self.chat_context_view(&theme, cx);
 
         v_flex()
             .size_full()
@@ -998,33 +1001,10 @@ impl WorkspaceView {
                 )
             })
             .when(pane == ChatPane::Conversation, |this| {
-                this.child(
-                    h_flex()
-                        .p_2()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(div().flex_1().child(Input::new(&input).small()))
-                        .child(if asking {
-                            // 流式期间给它一个出口：停止 = 取消令牌，循环会把
-                            // 已收到的内容落库，然后正常收尾。
-                            Button::new("chat-stop")
-                                .small()
-                                .outline()
-                                .label("停止")
-                                .on_click(cx.listener(|this, _, _, cx| this.stop_chat(cx)))
-                                .into_any_element()
-                        } else {
-                            Button::new("send")
-                                .small()
-                                .label("发送")
-                                .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx)))
-                                .into_any_element()
-                        }),
-                )
+                this.child(composer)
             })
             .when(pane == ChatPane::Context, |this| {
-                this.child(self.chat_context_view(&theme, cx))
+                this.child(context_view)
             })
             .into_any_element()
     }
@@ -1044,20 +1024,14 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
-        let picker_open = self
-            .chat_tabs
-            .get(&session)
-            .is_some_and(|chat| chat.dock_picker);
+        let composer = self.chat_composer(&theme, cx);
         v_flex()
             .size_full()
             .min_h(gpui::px(0.))
             .relative()
             .child(pane)
             .child(strip)
-            .when(picker_open, |this| {
-                this.child(self.dock_material_picker(&session, &theme, cx))
-            })
-            .child(self.chat_composer(&theme, cx))
+            .child(composer)
             .into_any_element()
     }
 
@@ -1098,6 +1072,7 @@ impl WorkspaceView {
             .w_full()
             .max_h(gpui::px(240.))
             .id("dock-material-picker")
+            .debug_selector(|| "dock-material-picker".to_string())
             .overflow_y_scroll()
             .border_t_1()
             .border_color(theme.border)
@@ -1165,19 +1140,34 @@ impl WorkspaceView {
     }
 
     /// 输入条。阅读与对话两个视图共用同一条（不是两份）。
+    /// 输入区（**只有这一份**）：引用卡片 + 「+」打开的材料小列表 + 输入行。
+    ///
+    /// 阅读区展开与收起画的是同一个块，所以「+」与引用条在两个状态下都在
+    /// ——收起时阅读区整块消失，但这块是**输入**，它一直在。
     fn chat_composer(
-        &self,
+        &mut self,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(chat) = self.chat() else {
+        let Some(session) = self.active_chat.clone() else {
+            return div().into_any_element();
+        };
+        let Some(chat) = self.chat_tabs.get(&session) else {
             return div().into_any_element();
         };
         let input = chat.input.clone();
         let asking = chat.asking;
         let quotes = chat.quotes.clone();
+        let picker_open = chat.dock_picker;
+        // 「+」：打开材料小列表。列表里点一份就在这个对话里打开它（`open_in_chat_reader`
+        // 会顺手展开阅读区）。放在发送那一块，是因为它回答的问题和发送一样：
+        // "这一次要把什么带上去"。
+        let picker = picker_open.then(|| self.dock_material_picker(&session, theme, cx));
+        let picker_theme = theme.clone();
+        let session_for_plus = session.clone();
         v_flex()
             .w_full()
+            .when_some(picker, |this, picker| this.child(picker))
             .when(!quotes.is_empty(), |this| {
                 this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
                     quotes.into_iter().enumerate().map(|(ix, quote)| {
@@ -1189,6 +1179,7 @@ impl WorkspaceView {
                         );
                         div()
                             .id(("chat-quote", ix))
+                            .debug_selector(move || format!("chat-quote-{ix}"))
                             .flex()
                             .items_center()
                             .gap_1()
@@ -1227,6 +1218,28 @@ impl WorkspaceView {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(div().flex_1().child(Input::new(&input).small()))
+                    .child(
+                        div()
+                            .id("chat-dock-open")
+                            .debug_selector(|| "chat-dock-open".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_xs()
+                            .text_color(picker_theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover({
+                                let theme = picker_theme.clone();
+                                move |style| style.bg(theme.surface_hover())
+                            })
+                            .child("+")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(chat) = this.chat_tabs.get_mut(&session_for_plus) {
+                                    chat.dock_picker = !chat.dock_picker;
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(if asking {
                         // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
                         Button::new("chat-stop")
