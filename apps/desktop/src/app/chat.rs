@@ -648,6 +648,11 @@ impl WorkspaceView {
         // 塞进同一条 builder 链里会和上面 `chat` 的借用打架。
         let composer = self.chat_composer(&theme, cx);
         let context_view = self.chat_context_view(&theme, cx);
+        // 阅读器收起之后**只剩页签条**：它就是这块阅读区最小化后的样子。
+        // 一本都没开（或全关了）就整条都不画——没有材料就没有阅读器。
+        let session_for_strip = self.active_chat.clone().unwrap_or_default();
+        let strip = (self.dock_tab_count(&session_for_strip, cx) > 0)
+            .then(|| super::shell::tabs::chat_dock_tabs(self, &session_for_strip, true, cx));
 
         v_flex()
             .size_full()
@@ -1000,6 +1005,7 @@ impl WorkspaceView {
                         }),
                 )
             })
+            .when_some(strip, |this, strip| this.child(strip))
             .when(pane == ChatPane::Conversation, |this| {
                 this.child(composer)
             })
@@ -1023,7 +1029,7 @@ impl WorkspaceView {
         let Some(pane) = self.reader_pane_of(Some(&session)) else {
             return div().into_any_element();
         };
-        let strip = super::shell::tabs::chat_dock_tabs(self, &session, cx);
+        let strip = super::shell::tabs::chat_dock_tabs(self, &session, false, cx);
         let composer = self.chat_composer(&theme, cx);
         v_flex()
             .size_full()
@@ -1187,7 +1193,9 @@ impl WorkspaceView {
                             .rounded(px(4.))
                             .border_1()
                             .border_color(theme.border)
-                            .bg(theme.background)
+                            // 底色要比输入区亮一档：和周围同色时，这张卡片看起来
+                            // 只是一行小字，用户会以为"引用没显示"。
+                            .bg(theme.muted)
                             .text_xs()
                             .text_color(theme.foreground)
                             .child(label)

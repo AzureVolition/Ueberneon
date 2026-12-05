@@ -776,11 +776,15 @@ impl ReaderPane {
         let Some(at) = self.state.selection_menu else {
             return div().into_any_element();
         };
-        let origin = menu_origin(at, window.viewport_size());
-        let origin = match *self.pane_origin.borrow() {
-            Some(pane) => gpui::point(origin.x - pane.x, origin.y - pane.y),
-            // 还没画过（第一帧）：面板与窗口同原点，直接用窗口坐标。
-            None => origin,
+        // 菜单在面板里画，坐标与夹取都换成面板自己的：夹到窗口的话，靠窗口底边
+        // 唤出的菜单会伸进页签条/输入区底下（它们画得更晚，把菜单盖住）。
+        let origin = match *self.pane_bounds.borrow() {
+            Some(pane) => menu_origin(
+                gpui::point(at.x - pane.origin.x, at.y - pane.origin.y),
+                pane.size,
+            ),
+            // 还没画过（第一帧）：面板与窗口同原点，退回窗口坐标。
+            None => menu_origin(at, window.viewport_size()),
         };
         div()
             .absolute()

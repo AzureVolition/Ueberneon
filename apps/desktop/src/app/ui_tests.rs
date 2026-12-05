@@ -6085,31 +6085,71 @@ fn collapsing_the_dock_keeps_its_tabs() {
         .unwrap();
     cx.run_until_parked();
 
-    handle
+    let (session, id) = handle
         .update(&mut cx, |view, window, cx| {
             view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
             let session = view.active_chat.clone().expect("对话");
             let id = view.materials[0].material.id.clone();
             view.open_in_chat_reader(&session, &id, None, cx);
+            (session, id)
+        })
+        .unwrap();
 
-            // 发送时的动作：收起。
-            view.chat_mut().unwrap().reader_collapsed = true;
-            assert_eq!(
-                view.chat_tabs
-                    .get(&session)
-                    .unwrap()
-                    .reader_pane
-                    .read(cx)
-                    .state
-                    .tabs
-                    .len(),
-                1,
-                "收起不等于关页签"
-            );
+    // ① 展开态：阅读区 + 页签条 + 「▾」
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("chat-dock-strip").is_some(),
+            "展开态要有页签条"
+        );
+        assert!(
+            visual.debug_bounds("chat-dock-collapse").is_some(),
+            "展开态要能收起"
+        );
+    }
 
-            // 点页签再展开：还是那一本。
+    // ② 收起（= 发送时的动作）：阅读区没了，页签条**还在**——它就是最小化后的样子。
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.chat_mut().expect("对话").reader_collapsed = true;
+            assert_eq!(view.dock_tab_count(&session, cx), 1, "收起不等于关页签");
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("chat-dock-strip").is_some(),
+            "收起之后页签条要留着（收起到只剩页签条）"
+        );
+        assert!(
+            visual.debug_bounds("reader-page-0").is_none(),
+            "收起之后不该还画着页面"
+        );
+        assert!(
+            visual.debug_bounds("chat-dock-collapse").is_none(),
+            "收起态没有可收起的东西"
+        );
+    }
+
+    // ③ 点页签 = 回到那本书：阅读区重新展开，还是同一本。
+    handle
+        .update(&mut cx, |view, _window, cx| {
             view.activate_chat_reader_tab(&session, 0, cx);
-            view.chat_tabs.get_mut(&session).unwrap().reader_collapsed = false;
+            assert!(
+                !view.chat_mut().expect("对话").reader_collapsed,
+                "点页签要把阅读区打开"
+            );
             assert_eq!(
                 view.chat_tabs
                     .get(&session)
@@ -6120,9 +6160,77 @@ fn collapsing_the_dock_keeps_its_tabs() {
                     .active_material_id(),
                 Some(id.as_str())
             );
-            let _ = window;
         })
         .unwrap();
+    for _ in 0..4 {
+        paint(handle, &mut cx);
+        cx.run_until_parked();
+    }
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("reader-page-0").is_some(),
+        "点页签之后页面该回来"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 关掉最后一本 = 没有阅读器：页签条与阅读区一起消失。
+///
+/// 用户 2026-12-04：「如果关闭的材料是最后一个，这个框也消失」——这个框（页签条）
+/// 就是阅读器最小化后的样子，没有材料就没有它。
+#[test]
+fn closing_the_last_material_takes_the_whole_dock_away() {
+    let (mut cx, handle, dir) = ui("dock-close-last-material");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let session = handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+            // 收起 = 只剩页签条
+            view.chat_mut().expect("对话").reader_collapsed = true;
+            session
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("chat-dock-strip").is_some(),
+            "有书的时候页签条要在"
+        );
+    }
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.close_chat_reader_tab(&session, 0, cx);
+            assert_eq!(view.dock_tab_count(&session, cx), 0);
+            assert!(
+                view.chat().is_some_and(|chat| chat.reader_collapsed),
+                "没有材料就不该还摆着一块阅读区"
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-dock-strip").is_none(),
+        "最后一本关掉之后，页签条这块也要消失"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6434,8 +6542,8 @@ fn the_plus_lives_in_the_composer_and_shows_before_any_book_is_open() {
             "输入区里没有「+」：第一本书根本开不进对话"
         );
         assert!(
-            visual.debug_bounds("chat-dock-collapse").is_none(),
-            "收起态不该有页签条（阅读区整块消失）"
+            visual.debug_bounds("chat-dock-strip").is_none(),
+            "一本材料都没开时不该有页签条（没有阅读器）"
         );
         assert!(
             visual.debug_bounds("dock-material-picker").is_none(),

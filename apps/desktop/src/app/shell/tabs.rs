@@ -394,6 +394,7 @@ fn menu_action(
 pub(crate) fn chat_dock_tabs(
     view: &WorkspaceView,
     session: &str,
+    collapsed: bool,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -415,28 +416,32 @@ pub(crate) fn chat_dock_tabs(
     h_flex()
         .w_full()
         .flex_none()
+        .debug_selector(|| "chat-dock-strip".to_string())
         .border_t_1()
         .border_color(theme.border)
         .child(div().flex_1().min_w_0().child(strip))
-        .child(
-            h_flex().flex_none().items_center().px_1().gap_1().child(
-                div()
-                    .id("chat-dock-collapse")
-                    .debug_selector(|| "chat-dock-collapse".to_string())
-                    .px_2()
-                    .rounded(px(4.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover()))
-                    .child("▾")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
-                            chat.reader_collapsed = true;
-                        }
-                        cx.notify();
-                    })),
-            ),
-        )
+        // 收起态没有「可收起的东西」：这条页签条本身已经是阅读器的全部。
+        .when(!collapsed, |this| {
+            this.child(
+                h_flex().flex_none().items_center().px_1().gap_1().child(
+                    div()
+                        .id("chat-dock-collapse")
+                        .debug_selector(|| "chat-dock-collapse".to_string())
+                        .px_2()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child("▾")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
+                                chat.reader_collapsed = true;
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+        })
         .into_any_element()
 }

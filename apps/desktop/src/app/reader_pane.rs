@@ -100,12 +100,14 @@ pub(crate) struct ReaderPane {
     /// "这本还在库里吗 / 几页"，由宿主在 `reload_materials` 时刷新
     /// （`WorkspaceView::sync_reader_library`）。空表 = 还没同步过。
     pub(in crate::app) library: std::collections::HashMap<String, u32>,
-    /// 面板自己在窗口里的原点（prepaint 记下，只取原点）。
+    /// 面板自己在窗口里的矩形（prepaint 记下）。
     ///
-    /// 右键浮层用窗口坐标定位，而它现在是面板自己画的：面板内坐标 = 窗口坐标 −
-    /// 这个原点。挂到窗口根的写法能省掉这一步，但那就回到"宿主忘了画浮层"的老毛病。
-    pub(in crate::app) pane_origin:
-        std::rc::Rc<std::cell::RefCell<Option<gpui::Point<gpui::Pixels>>>>,
+    /// 右键浮层是面板自己画的，用面板内坐标：窗口坐标 − 这个原点。**夹取也按面板
+    /// 自己的大小**——按窗口夹的话，靠窗口底边唤出的菜单会伸到页签条与输入区
+    /// 底下，而它们排在面板后面、画得更晚，菜单就被盖住了（用户：「操作栏可能
+    /// 被挡住」）。
+    pub(in crate::app) pane_bounds:
+        std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// 页面缓存与 PDF 打开都落在这个工作区目录下。
     pub(in crate::app) workspace_root: String,
 }
@@ -167,7 +169,7 @@ impl ReaderPane {
             hits: Vec::new(),
             active_hit: None,
             library: std::collections::HashMap::new(),
-            pane_origin: Default::default(),
+            pane_bounds: Default::default(),
             workspace_root,
         }
     }
@@ -279,8 +281,8 @@ impl ReaderPane {
             (caps.page_bar && has_tabs).then(|| self.page_bar(is_snapshot, blocks, &theme, cx));
         let menu = self.selection_menu_overlay(window, cx);
 
-        // 面板自己的原点：零尺寸画布只取 `bounds.origin`（不影响布局）。
-        let origin = self.pane_origin.clone();
+        // 面板自己的矩形：零尺寸画布只读 `bounds`（不影响布局）。
+        let pane_bounds = self.pane_bounds.clone();
 
         v_flex()
             .flex_1()
@@ -291,7 +293,7 @@ impl ReaderPane {
             .bg(theme.paper())
             .child(canvas(
                 move |bounds, _, _| {
-                    *origin.borrow_mut() = Some(bounds.origin);
+                    *pane_bounds.borrow_mut() = Some(bounds);
                 },
                 |_, _, _, _| {},
             ))

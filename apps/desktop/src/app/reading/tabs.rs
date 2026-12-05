@@ -22,6 +22,14 @@ impl WorkspaceView {
         }
     }
 
+    /// 这个对话的阅读器现在开着几本。0 = 没有阅读区（页签条也不画）。
+    pub(in crate::app) fn dock_tab_count(&self, session: &str, cx: &Context<Self>) -> usize {
+        self.chat_tabs
+            .get(session)
+            .map(|chat| chat.reader_pane.read(cx).state.tabs.len())
+            .unwrap_or(0)
+    }
+
     /// 按偏好恢复页签，并落到 `active` 那一本。
     pub(in crate::app) fn restore_reader_tabs(
         &mut self,
@@ -192,6 +200,10 @@ impl WorkspaceView {
         if let Some(why) = why {
             self.status = why.into();
         }
+        // 点页签 = 回到那本书：收起态下点它就把阅读区展开。
+        if let Some(chat) = self.chat_tabs.get_mut(session) {
+            chat.reader_collapsed = false;
+        }
         self.persist_ui(cx);
         cx.notify();
     }
@@ -206,9 +218,13 @@ impl WorkspaceView {
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
-        pane.update(cx, |pane, _| {
-            pane.close_tab(ix);
-        });
+        let last = pane.update(cx, |pane, _| pane.close_tab(ix));
+        if last {
+            // 最后一本没了 = 没有阅读器了：整块（含页签条）都消失。
+            if let Some(chat) = self.chat_tabs.get_mut(session) {
+                chat.reader_collapsed = true;
+            }
+        }
         self.persist_ui(cx);
         cx.notify();
     }
@@ -238,10 +254,17 @@ impl WorkspaceView {
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
-        pane.update(cx, |pane, _| {
+        let empty = pane.update(cx, |pane, _| {
             pane.state.tabs.clear();
             pane.state.active = 0;
+            pane.state.tabs.is_empty()
         });
+        if empty {
+            // 全关了 = 没有阅读器：整块（含页签条）都收起。
+            if let Some(chat) = self.chat_tabs.get_mut(session) {
+                chat.reader_collapsed = true;
+            }
+        }
         self.persist_ui(cx);
         cx.notify();
     }
