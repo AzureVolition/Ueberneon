@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UeberNeon 界面原型</title>
+<style>
+:root{
+  /* 夜空 */
+  --sky-top:#05070D; --sky-mid:#0A0E17; --sky-low:#0D1224; --sky-horizon:#1A122B;
+  /* 面 */
+  --paper:#111827; --surface:#141C2C; --sunken:#0C121E; --input:#101725;
+  --sel:#1B2438; --sel-hover:#2A3550;
+  /* 描边 */
+  --b1:#1A2334; --b2:#1E2940; --b3:#243049; --b4:#2C3A55; --b5:#33415F;
+  /* 文字 */
+  --t1:#F2F5FB; --t2:#D5DCEA; --t3:#A7B3C6; --t4:#6F7C92; --t5:#55627A; --t6:#445069;
+  /* 语义 */
+  --star:#8FC2FF; --star-strong:#B9D8FF; --learner:#F2B56B;
+  /* 霓虹只留一个色：青绿 #2EE6B8。往绿偏是为了和星光蓝 #8FC2FF 拉开色相。全文件无渐变。 */
+  --neon:#2EE6B8;
+  --white:#FFFFFF;
+  --ok:#57D9A3; --danger:#FF8A8A;
+  --serif:"Noto Serif SC","Songti SC","STSong","Source Han Serif SC",serif;
+  --sans:"Noto Sans SC","PingFang SC","Hiragino Sans GB",-apple-system,BlinkMacSystemFont,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#020308;font-family:var(--sans);color:var(--t2);
+  display:flex;flex-direction:column;align-items:center;padding:18px 20px 30px;gap:14px}
+
+/* ── 外部切换条 ── */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.tab{height:32px;padding:0 14px;border-radius:9px;border:1px solid #1A2334;background:#0B1019;
+  color:#A7B3C6;font:400 12.5px/32px var(--sans);cursor:pointer;transition:.15s}
+.tab:hover{border-color:#2C3A55;color:#D5DCEA}
+.tab.on{background:#1B2438;border-color:#8FC2FF;color:#F2F5FB}
+.hint{font:400 12px/1.6 var(--sans);color:#55627A;text-align:center;max-width:900px}
+
+/* ── 窗口 ── */
+.stage{transform-origin:top center}
+.window{width:1440px;height:900px;position:relative;overflow:hidden;border-radius:14px;
+  background:linear-gradient(180deg,var(--sky-top) 0%,var(--sky-mid) 50%,var(--sky-low) 86%,var(--sky-horizon) 100%);
+  display:flex;flex-direction:column;box-shadow:0 40px 120px rgba(0,0,0,.7)}
+/* 地平线：单色霓虹，两端淡出。辉光保留。 */
+.glow{position:absolute;left:0;right:0;bottom:0;height:140px;pointer-events:none;z-index:1;
+  background:linear-gradient(0deg,rgba(46,230,184,.10) 0%,rgba(46,230,184,.03) 40%,rgba(46,230,184,0) 100%)}
+.horizon{position:absolute;left:0;right:0;bottom:0;height:2px;z-index:3;pointer-events:none;
+  background:linear-gradient(90deg,rgba(46,230,184,0) 0%,rgba(46,230,184,.9) 28%,rgba(46,230,184,.9) 72%,rgba(46,230,184,0) 100%);
+  box-shadow:0 -1px 22px rgba(46,230,184,.5)}
+
+/* ── 顶栏 ── */
+.topbar{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px;position:relative;z-index:2}
+.lights{display:flex;gap:8px;width:120px}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.crumb{display:flex;align-items:center;gap:10px;font-size:13px;white-space:nowrap}
+.crumb .dim{color:var(--t4)} .crumb .sep{color:var(--t6)} .crumb .cur{color:var(--t1);font-weight:500}
+.tools{display:flex;align-items:center;gap:12px;min-width:120px;justify-content:flex-end}
+.searchbox{width:260px;height:28px;border-radius:8px;background:var(--input);border:1px solid #232E42;
+  display:flex;align-items:center;gap:8px;padding:0 10px;font-size:12.5px;color:var(--t5)}
+.searchbox kbd{margin-left:auto;font:400 11px var(--mono);color:var(--t6)}
+
+/* ── 按钮 ── */
+.btn{height:30px;padding:0 14px;border-radius:8px;border:1px solid transparent;display:inline-flex;
+  align-items:center;gap:6px;font:400 12.5px var(--sans);cursor:pointer;white-space:nowrap;transition:.15s}
+.btn.primary{background:var(--star);color:#0A0E17;font-weight:500}
+.btn.primary:hover{background:var(--star-strong)}
+.btn.ghost{border-color:var(--b5);color:var(--t2)}
+.btn.ghost:hover{background:#1B2438;color:var(--t1)}
+.btn.agent{background:var(--neon);color:#06140F;font-weight:500}
+.btn.agent:hover{background:#5CF0CC}
+.btn.disabled{background:var(--surface);color:var(--t6);cursor:not-allowed}
+.btn.sm{height:26px;padding:0 11px;font-size:12px}
+
+/* ── 主体 ── */
+.body{flex:1;min-height:0;display:flex;position:relative;z-index:2}
+.rail{width:56px;flex:none;border-right:1px solid var(--b1);display:flex;flex-direction:column;
+  align-items:center;gap:6px;padding:14px 0}
+.rail .logo{margin-bottom:14px}
+.nav{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;cursor:pointer;
+  border:1px solid transparent;transition:.15s}
+.nav:hover{background:#141C2C}
+.nav.on{background:var(--sel);border-color:var(--star)}
+.nav.on.warm{background:#2A2118;border-color:var(--learner)}
+.rail .sp{flex:1}
+.panel{border-right:1px solid var(--b1);padding:18px 14px 18px 16px;display:flex;flex-direction:column;overflow:hidden}
+.panel.r{border-right:0;border-left:1px solid var(--b1);padding:18px;width:320px;flex:none}
+.label{font:500 11px var(--sans);letter-spacing:1.2px;color:var(--t5);margin-bottom:12px}
+.gap{height:10px} .gap.s{height:6px} .gap.l{height:20px} .gap.xl{height:26px}
+
+/* ── 大纲 ── */
+.ol{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:8px;
+  font-size:13px;color:var(--t3);cursor:pointer}
+.ol:hover{background:#141C2C}
+.ol .n{font:400 11px var(--mono);color:var(--t6);width:18px}
+.ol.on{background:var(--sel);border:1px solid var(--b4);color:var(--t1);font-weight:500}
+.ol.on .n{color:var(--star);font-weight:500}
+.ol.sub{height:30px;padding-left:30px;font-size:12.5px;color:var(--t4)}
+.ol.sub.on{background:none;border:0;color:var(--t1);font-weight:500}
+.ol .mark{width:2px;height:14px;border-radius:1px;background:var(--neon)}
+
+/* ── 阅读纸 ── */
+.stagewrap{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;padding:28px 32px 40px;overflow:hidden}
+.paper{width:700px;background:var(--paper);border:1px solid var(--b2);border-radius:16px;
+  padding:48px 68px 44px;box-shadow:0 18px 40px -12px rgba(0,0,0,.45)}
+.kicker{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.kicker .k{font:500 12px var(--mono);letter-spacing:1px;color:var(--star)}
+.paper h1{font:600 34px/46px var(--serif);color:var(--t1);margin-bottom:28px}
+.paper p{font:400 17px/34px var(--serif);color:var(--t2);margin-bottom:20px;cursor:text;
+  border-radius:6px;transition:background .15s}
+.paper p:hover{background:rgba(143,194,255,.04)}
+.paper p.sel{background:rgba(143,194,255,.14);outline:1px solid #5C8FD6;outline-offset:6px;padding:8px 10px;margin:0 -10px 20px}
+.formula{background:var(--sunken);border-radius:12px;padding:26px 28px;
+  display:flex;flex-direction:column;align-items:center;gap:10px;margin:8px 0 28px}
+.formula .eq{font:400 23px/1.6 var(--serif);color:var(--t1)}
+.formula .eq sup{font-size:13px;color:var(--star)}
+.formula .no{font:400 11px var(--mono);color:var(--t6)}
+
+/* 选区操作栏 */
+.selbar{display:inline-flex;align-items:center;gap:2px;padding:5px;border-radius:12px;
+  background:#1C2538;border:1px solid var(--b5);margin:0 0 24px;
+  box-shadow:0 10px 24px -4px rgba(0,0,0,.55),0 0 16px rgba(143,194,255,.12)}
+.selbar button{height:34px;padding:0 12px;border-radius:8px;border:0;background:none;
+  color:var(--t2);font:400 13px var(--sans);cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+.selbar button:hover{background:#222C40}
+.selbar button.cur{background:var(--sel-hover);color:var(--t1);font-weight:500}
+.selbar button.acc{color:var(--star)}
+.selbar .v{width:1px;height:20px;background:var(--b5);margin:0 2px}
+
+/* ── 概念条目：分隔线分组，不套框 ── */
+.card{display:flex;flex-direction:column;gap:8px;padding:14px 2px;
+  border-top:1px solid var(--b1)}
+.card:first-of-type{border-top:0;padding-top:2px}
+.card .hd{display:flex;align-items:center;gap:8px}
+.card .nm{font:500 14px var(--sans);color:var(--t1);flex:1}
+.card .ev{font:400 11px var(--mono);color:var(--star)}
+.card .ev.dim{color:var(--t4)}
+.card .ds{font:400 12.5px/21px var(--sans);color:var(--t3)}
+.star{border-radius:50%;flex:none}
+.star.s1{width:4px;height:4px;background:var(--t4)}
+.star.s3{width:7px;height:7px;background:var(--star)}
+.star.s6{width:10px;height:10px;background:var(--star-strong);box-shadow:0 0 10px rgba(143,194,255,.9)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 8px;border-radius:10px;
+  font:400 11px var(--sans);white-space:nowrap}
+.pill.saved{background:var(--sel);border:1px solid var(--b5);color:var(--star)}
+.pill.editing{background:#2A2118;color:var(--learner)}
+.pill.none{background:var(--surface);color:var(--t4)}
+.pill.ocr{background:#2A1A1C;color:var(--danger)}
+.pill.wait{background:var(--sel);color:var(--star)}
+.pill.live{background:#2A2118;color:var(--learner)}
+
+/* 掌握度 */
+.mrow{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
+.mrow .nm{font-size:12.5px;color:var(--t2)}
+.mrow .sc{font:500 12px var(--mono);color:var(--learner)}
+.mrow .sc.none{color:var(--t5);font-family:var(--sans);font-weight:400}
+.bar{height:4px;border-radius:2px;background:var(--sel);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:2px;background:var(--learner)}
+.bar i.cold{background:var(--star)}
+
+/* ── 状态栏 ── */
+.statusbar{position:absolute;left:0;right:0;bottom:0;height:32px;z-index:4;
+  background:rgba(5,8,15,.85);display:flex;align-items:center;justify-content:space-between;
+  padding:0 16px;font-size:11.5px;color:var(--t3)}
+.statusbar .g{display:flex;align-items:center;gap:18px}
+.statusbar .mono{font-family:var(--mono)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--neon);box-shadow:0 0 8px rgba(46,230,184,.9)}
+.prog{display:flex;align-items:center;gap:8px}
+.prog .tr{width:120px;height:3px;border-radius:2px;background:var(--sel);overflow:hidden}
+.prog .tr i{display:block;height:100%;background:var(--neon)}
+
+/* ── 知识空间 ── */
+.list{width:300px;flex:none}
+.chips{display:flex;gap:6px;margin-bottom:16px}
+.chip{height:26px;padding:0 11px;border-radius:13px;border:1px solid #232E42;
+  font-size:12px;color:var(--t4);display:inline-flex;align-items:center;cursor:pointer}
+.chip.on{background:var(--sel);border-color:var(--star);color:var(--t1);font-weight:500}
+.chip.warm{color:var(--learner)}
+.crow{padding:11px 12px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;gap:6px;
+  margin:0 -12px}
+.crow:hover{background:#141C2C}
+.crow.on{background:var(--sel)}
+.crow .hd{display:flex;align-items:center;gap:8px}
+.crow .nm{font-size:14px;color:var(--t2);flex:1}
+.crow.on .nm{color:var(--t1);font-weight:500}
+.crow .ev{font:400 11.5px var(--mono);color:var(--t4)}
+.crow.on .ev{color:var(--star)}
+.crow .ds{font-size:12px;color:var(--t4)}
+.main{flex:1;min-width:0;padding:26px 40px 40px;overflow:hidden;display:flex;flex-direction:column}
+.hrow{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+.hrow h2{font:600 30px var(--serif);color:var(--t1)}
+.meta{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--t4)}
+.meta .m{font-family:var(--mono)}
+.meta i{width:3px;height:3px;border-radius:50%;background:var(--b5)}
+.main p{font:400 17px/34px var(--serif);color:var(--t2);margin-bottom:20px}
+.evrow{display:flex;align-items:center;gap:14px;padding:16px 2px;
+  border-top:1px solid var(--b1)}
+.evrow:first-of-type{border-top:0}
+.evrow .src{width:200px;flex:none}
+.evrow .src b{display:block;font:500 12.5px var(--sans);color:var(--t2);margin-bottom:4px}
+.evrow .src span{font:400 11.5px var(--mono);color:var(--t4)}
+.evrow .q{flex:1;font:400 14px/24px var(--serif);color:var(--t3)}
+.evrow .go{width:28px;height:28px;border-radius:8px;border:1px solid var(--b5);display:grid;place-items:center;
+  cursor:pointer;flex:none}
+.evrow .go:hover{background:var(--sel)}
+.starmap{height:200px;display:grid;place-items:center}
+.scorecard{display:flex;flex-direction:column;gap:12px}
+.scorecard .big{font:500 26px var(--mono);color:var(--learner)}
+.scorecard .sub{font-size:12px;color:var(--t4)}
+.warmbtn{width:100%;height:36px;border-radius:9px;background:none;border:1px solid #4A3A22;
+  color:var(--learner);font:500 13px var(--sans);display:flex;align-items:center;justify-content:center;
+  gap:8px;cursor:pointer;margin-top:14px}
+.warmbtn:hover{background:#2A2118}
+
+/* ── 材料库 ── */
+.shelf{flex:1;min-width:0;padding:26px 36px 40px;overflow:hidden}
+.cont{display:flex;align-items:center;gap:20px;border-left:2px solid var(--neon);
+  padding:4px 0 4px 20px;margin-bottom:34px}
+.cover{border-radius:8px;box-shadow:0 10px 20px -6px rgba(0,0,0,.5)}
+.cont .info{flex:1;display:flex;flex-direction:column;gap:7px}
+.cont .tag{font:500 11px var(--sans);letter-spacing:1.2px;color:var(--neon)}
+.cont h3{font:600 18px var(--serif);color:var(--t1)}
+.cont .pos{font-size:12.5px;color:var(--t3)}
+.cont .go{height:38px;padding:0 18px;border-radius:10px;background:var(--star);color:#0A0E17;
+  font:500 13.5px var(--sans);border:0;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(5,160px);gap:20px}
+.book{display:flex;flex-direction:column;gap:10px;cursor:pointer}
+.book .cv{width:160px;height:214px;border-radius:8px;box-shadow:0 10px 20px -6px rgba(0,0,0,.5);
+  transition:transform .18s}
+.book:hover .cv{transform:translateY(-4px)}
+.book .t{font:500 13.5px var(--sans);color:var(--t1)}
+.book .s{font:400 11.5px var(--mono);color:var(--t4)}
+.book .s.done{color:var(--ok)} .book .s.new{font-family:var(--sans);color:var(--t5)}
+.addbox{width:160px;height:214px;border-radius:8px;border:1px dashed var(--b4);display:flex;
+  flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--t4);font-size:12.5px;cursor:pointer}
+.addbox:hover{border-color:var(--star);color:var(--star)}
+.stats{display:flex;gap:26px;margin:20px 0 24px}
+.stat{display:flex;flex-direction:column;gap:4px}
+.stat b{font:500 19px var(--mono);color:var(--t1)}
+.stat span{font-size:11.5px;color:var(--t4)}
+.stat.c b{color:var(--star)} .stat.w b{color:var(--learner)}
+.finfo{border-top:1px solid var(--b1);padding-top:14px;
+  display:flex;flex-direction:column;gap:8px;font-size:11.5px;color:var(--t3)}
+.finfo .warn{color:var(--learner)}
+
+/* ── 学习者 ── */
+.lmain{flex:1;min-width:0;padding:26px 36px 40px;overflow:hidden}
+.lmain h2{font:600 26px var(--serif);color:var(--t1);margin-bottom:8px}
+.lmain .sub{font-size:13px;color:var(--t4);margin-bottom:26px}
+/* 能力：不套框，靠纵向分隔线分组 */
+.caps{display:grid;grid-template-columns:repeat(4,1fr);margin-bottom:36px}
+.cap{display:flex;flex-direction:column;gap:14px;padding:2px 22px;border-left:1px solid var(--b1)}
+.cap:first-child{padding-left:2px;border-left:0}
+.cap.empty .nm{color:var(--t4)}
+.cap .nm{font:500 13px var(--sans);color:var(--t3)}
+.cap .v{font:500 32px var(--mono);color:var(--learner)}
+.cap.empty .v{font:400 22px var(--sans);color:var(--t5)}
+.cap .e{font-size:11.5px;color:var(--t4)}
+.cap.empty .e{color:var(--t5)}
+/* 任务：分隔线分组 */
+.task{display:flex;align-items:center;gap:14px;padding:16px 2px;border-top:1px solid var(--b1)}
+.task:first-of-type{border-top:0}
+.ck{width:18px;height:18px;border-radius:5px;border:1.5px solid #4A5A78;flex:none;cursor:pointer;
+  display:grid;place-items:center}
+.ck.done{background:var(--learner);border-color:var(--learner)}
+.task .b{flex:1;display:flex;flex-direction:column;gap:5px}
+.task .t{font:500 14.5px var(--sans);color:var(--t1)}
+.task.done .t{font-weight:400;color:var(--t4)}
+.task .s{font-size:12px;color:var(--t4)}
+.task.done .s{color:var(--t5)}
+
+/* ── 对话 ── */
+.sessions{width:248px;flex:none}
+.newchat{height:36px;border-radius:9px;border:1px solid var(--b4);display:flex;align-items:center;
+  justify-content:center;gap:8px;font-size:13px;color:var(--t2);cursor:pointer;margin-bottom:18px}
+.newchat:hover{background:var(--surface);color:var(--t1)}
+.sess{padding:10px;border-radius:9px;cursor:pointer;margin-bottom:4px;border:1px solid transparent}
+.sess:hover{background:#141C2C}
+.sess.on{background:var(--sel);border-color:var(--star)}
+.sess .t{font-size:13px;color:var(--t3);margin-bottom:4px}
+.sess.on .t{color:var(--t1);font-weight:500}
+.sess .s{font-size:11.5px;color:var(--t5)}
+.chat{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;padding:26px 24px}
+.col{width:100%;max-width:680px;flex:1;display:flex;flex-direction:column;gap:22px;min-height:0}
+.umsg{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.quote{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--b3);
+  border-radius:8px;padding:9px 14px 9px 12px}
+.quote i{width:2px;height:26px;border-radius:1px;background:var(--star);flex:none}
+.quote span{font:400 12.5px var(--serif);color:var(--t3)}
+.bubble{background:#222C40;border-radius:14px;padding:14px;max-width:488px}
+.bubble p{font:400 15px/25px var(--sans);color:var(--t1)}
+.amsg{display:flex;flex-direction:column;gap:12px}
+.ahead{display:flex;align-items:center;gap:8px}
+.ahead b{font:500 12.5px var(--sans);color:var(--t1)}
+.ahead span{font:400 11.5px var(--mono);color:var(--t5)}
+.amsg .txt{font:400 15px/28px var(--serif);color:var(--t2)}
+.cite{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--star)}
+.draft{display:flex;align-items:center;gap:12px;border-left:2px solid var(--learner);
+  padding:4px 0 4px 16px}
+.draft .b{flex:1}
+.draft .t{font:500 13px var(--sans);color:var(--t1);margin-bottom:3px}
+.draft .s{font-size:11.5px;color:var(--learner)}
+/* ── 嵌入阅读器（对话页右侧，可折叠） ── */
+.embed{width:520px;flex:none;display:flex;flex-direction:column;
+  border-left:1px solid var(--b1);transition:width .22s cubic-bezier(.4,0,.2,1)}
+.embed.collapsed{width:40px}
+/* 折叠态：竖排的书脊 */
+.embed .spine{display:none;flex-direction:column;align-items:center;gap:14px;padding:16px 0;
+  height:100%;cursor:pointer}
+.embed .spine:hover{background:#101725}
+.embed.collapsed .spine{display:flex}
+.embed.collapsed .full{display:none}
+.embed .spine .vt{writing-mode:vertical-rl;font:400 12px var(--sans);color:var(--t4);
+  letter-spacing:.5px;white-space:nowrap}
+.embed .spine .pg{font:400 10.5px var(--mono);color:var(--t5);margin-top:auto}
+/* 展开态 */
+.embed .full{flex:1;min-height:0;display:flex;flex-direction:column}
+.embed .ehead{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;
+  border-bottom:1px solid var(--b1)}
+.embed .ehead .ti{flex:1;min-width:0;font:500 12.5px var(--sans);color:var(--t2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.embed .ehead .pg{font:400 11px var(--mono);color:var(--t5);flex:none}
+.embed .ehead button{width:26px;height:26px;border-radius:7px;border:0;background:none;
+  display:grid;place-items:center;cursor:pointer;flex:none}
+.embed .ehead button:hover{background:#1B2438}
+.embed .ebody{flex:1;min-height:0;overflow:hidden;padding:18px 18px 24px;
+  display:flex;flex-direction:column;align-items:center}
+.embed .epaper{width:100%;background:var(--paper);border-radius:12px;padding:26px 28px 28px}
+/* 嵌入态的纸更窄，字号相应降一档 */
+.embed .epaper p{font:400 15px/29px var(--serif);color:var(--t2);margin-bottom:14px;cursor:text;
+  border-radius:5px}
+.embed .epaper p:last-child{margin-bottom:0}
+.embed .epaper p:hover{background:rgba(143,194,255,.05)}
+.embed .epaper p.sel{background:rgba(143,194,255,.14);outline:1px solid #5C8FD6;
+  outline-offset:5px;padding:6px 8px;margin:0 -8px 14px}
+.embed .epaper .kicker{margin-bottom:2px}
+.embed .epaper h4{font:600 20px/30px var(--serif);color:var(--t1);margin-bottom:16px}
+/* 引用高亮：Agent 回答指向的那一句 */
+.embed .epaper p.cited{background:rgba(46,230,184,.09);
+  box-shadow:inset 2px 0 0 var(--neon);padding-left:12px;margin-left:-12px}
+.embed .efoot{flex:none;height:34px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 14px;border-top:1px solid var(--b1);font-size:11.5px;color:var(--t4)}
+.embed .efoot .pgbtn{display:flex;gap:4px}
+.embed .efoot button{width:24px;height:24px;border-radius:6px;border:1px solid var(--b2);
+  background:none;color:var(--t3);display:grid;place-items:center;cursor:pointer}
+.embed .efoot button:hover{background:#1B2438;color:var(--t1)}
+/* 嵌入态的选区操作栏更紧凑 */
+.embed .selbar{margin:0 0 14px;transform-origin:left center}
+.embed .selbar button{height:30px;padding:0 10px;font-size:12px}
+
+.composer{background:var(--surface);border:1px solid var(--b5);border-radius:14px;padding:14px;
+  display:flex;flex-direction:column;gap:10px;box-shadow:0 0 18px rgba(46,230,184,.10);margin-top:auto}
+.composer textarea{background:none;border:0;outline:0;resize:none;color:var(--t1);
+  font:400 14.5px/22px var(--sans);min-height:24px;height:24px}
+.composer textarea::placeholder{color:var(--t5)}
+.crow2{display:flex;align-items:center;gap:8px}
+.crow2 .sp{flex:1}
+
+/* ── 规范板 ── */
+.spec{flex:1;padding:40px 56px;display:flex;flex-direction:column;gap:28px;overflow:hidden}
+.spec h2{font:600 26px var(--serif);color:var(--t1);margin-bottom:8px}
+.spec .sub{font-size:13px;color:var(--t4)}
+.srow{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.scard{background:#0E1420;border:1px solid var(--b2);border-radius:14px;padding:20px;
+  display:flex;flex-direction:column;gap:16px}
+.swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.sw{display:flex;flex-direction:column;gap:6px}
+.sw i{height:40px;border-radius:8px;display:block;border:1px solid var(--b2)}
+.sw b{font:400 11px var(--sans);color:var(--t3)}
+.sw span{font:400 10px var(--mono);color:var(--t5)}
+.ty{display:flex;flex-direction:column;gap:5px}
+.ty b{font:600 19px var(--serif);color:var(--t1)}
+.ty .ui{font:500 15px var(--sans)}
+.ty .mn{font:500 15px var(--mono);color:var(--star)}
+.ty span{font:400 11px var(--mono);color:var(--t5)}
+.btns{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.starrow{display:flex;align-items:center;gap:26px}
+.starrow div{display:flex;flex-direction:column;align-items:center;gap:8px}
+.starrow span{font:400 11px var(--mono);color:var(--t4)}
+.geom{display:grid;grid-template-columns:repeat(6,1fr);gap:20px}
+.geom div{display:flex;flex-direction:column;gap:3px}
+.geom b{font:500 20px var(--mono);color:var(--t1)}
+.geom span{font-size:11px;color:var(--t4)}
+.note{display:flex;gap:20px;align-items:flex-start;background:#0E1420;border:1px solid var(--b3);
+  border-radius:14px;padding:18px}
+.note .b{flex:1;display:flex;flex-direction:column;gap:6px}
+.note h4{font:500 13px var(--sans);color:var(--t1)}
+.note p{font-size:12px;line-height:20px;color:var(--t3)}
+.inp{height:34px;border-radius:9px;background:var(--input);border:1px solid #232E42;display:flex;
+  align-items:center;padding:0 12px;font-size:13px;color:var(--t5)}
+.inp.focus{border:1.5px solid var(--star);color:var(--t1);box-shadow:0 0 10px rgba(143,194,255,.25)}
+.selrow{height:38px;border-radius:9px;background:var(--sel);border:1px solid var(--star);display:flex;
+  align-items:center;gap:8px;padding:0 12px;font:500 12.5px var(--sans);color:var(--t1)}
+
+.screen{display:none;flex:1;min-height:0}
+.screen.on{display:flex}
+svg{display:block}
+</style>
+</head>
+<body>
+
+<div class="tabs" id="tabs">
+  <button class="tab on" data-s="reader">01 阅读器</button>
+  <button class="tab" data-s="knowledge">02 知识空间</button>
+  <button class="tab" data-s="library">03 材料库</button>
+  <button class="tab" data-s="learner">04 学习者</button>
+  <button class="tab" data-s="chat">05 Agent 对话</button>
+  <button class="tab" data-s="spec">06 组件规范</button>
+</div>
+<div class="hint" id="hint">点导航轨切换空间 · 在阅读器里点任意一段正文试试</div>
+
+<div class="stage" id="stage">
+<div class="window">
+  <div class="glow"></div><div class="horizon"></div>
+
+  <!-- ═══ 01 阅读器 ═══ -->
+  <section class="screen on" id="s-reader" style="flex-direction:column">
+    <div class="topbar">
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="crumb"><span class="cur">线性代数应该这样学</span><span class="sep">/</span><span class="dim">第三章 特征值与特征向量</span></div>
+      <div class="tools">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="#A7B3C6" stroke-width="1.5"/><path d="M13.3 13.3L17 17" stroke="#A7B3C6" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <div style="display:flex;gap:2px;padding:2px;border-radius:8px;background:#101725;border:1px solid #232E42">
+          <span style="height:22px;padding:0 10px;border-radius:6px;background:#222C40;color:#EAEFF8;font:500 12px/22px var(--sans)">纸</span>
+          <span style="height:22px;padding:0 10px;color:#6F7C92;font:400 12px/22px var(--sans);cursor:pointer" onclick="hint('「星」模式：把纸换成夜空，正文变暗、星点亮起——待实现')">星</span>
+        </div>
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5" stroke="#A7B3C6" stroke-width="1.5"/><path d="M12.5 3.5V16.5" stroke="#A7B3C6" stroke-width="1.5"/></svg>
+      </div>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M4 23.5H24" stroke="#2EE6B8" stroke-width="1.6" stroke-linecap="round"/><path d="M14 4.5L15.6 9.4L20.5 11L15.6 12.6L14 17.5L12.4 12.6L7.5 11L12.4 9.4L14 4.5Z" fill="#EAEFF8"/><circle cx="7" cy="7" r="1" fill="#8FC2FF"/><circle cx="21.5" cy="6.5" r=".9" fill="#8FC2FF"/><circle cx="22" cy="15" r=".7" fill="#8FC2FF" fill-opacity=".7"/></svg></div>
+        <div class="nav on" data-go="reader" title="阅读"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="knowledge" title="知识"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="learner" title="学习者"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="6.5" r="3.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M3.8 16.5C4.4 13.8 6.9 12.2 10 12.2C13.1 12.2 15.6 13.8 16.2 16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <div class="nav" data-go="library" title="材料库"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><rect x="8.5" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M14 4.4L17.2 5.3L15.4 16.3L12.2 15.4L14 4.4Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="sp"></div>
+        <div class="nav" data-go="spec" title="规范"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5H16.5M3.5 13.5H16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/><circle cx="7.5" cy="6.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/><circle cx="12.5" cy="13.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/></svg></div>
+      </nav>
+      <aside class="panel" style="width:248px;flex:none">
+        <div class="label">章节</div>
+        <div class="ol"><span class="n">01</span>向量空间</div>
+        <div class="ol"><span class="n">02</span>有限维向量空间</div>
+        <div class="ol on"><span class="n">03</span>特征值与特征向量</div>
+        <div class="ol sub">3.1 不变子空间</div>
+        <div class="ol sub on"><span class="mark"></span>3.2 谱定理</div>
+        <div class="ol sub">3.3 特征多项式</div>
+      </aside>
+      <div class="stagewrap">
+        <div class="paper">
+          <div class="kicker"><span class="star s3"></span><span class="k">3.2</span></div>
+          <h1>谱定理</h1>
+          <p>设 V 是有限维复向量空间，T 是 V 上的线性算子。那么 T 可以对角化，当且仅当 V 有一组由 T 的特征向量组成的基。此时 T 的矩阵在这样一组基下是对角矩阵，对角元正是 T 的全部特征值。</p>
+          <p>这条定理的用处在于：一旦确认 T 可对角化，幂、指数、多项式这类函数就都能拆成对角元上的逐项运算，原本需要处理整个算子的计算，变成了对每个特征值分别处理。</p>
+          <div class="formula">
+            <div class="eq">T = Q Λ Q<sup>−1</sup>,&nbsp;&nbsp; Λ = diag(λ<sub>1</sub>, λ<sub>2</sub>, …, λ<sub>n</sub>)</div>
+            <div class="no">式 3.2.1</div>
+          </div>
+          <p>反过来，若 V 上存在一组基使得 T 的矩阵是对角的，那么这组基的每一个向量都是 T 的特征向量——对角性本身就是「每个方向只被拉伸、不被旋转」的另一种说法。</p>
+          <p>谱定理因此给出了一条判据：只需检查特征向量是否足够多——代数重数与几何重数是否处处相等——而不必真的去构造那组基。</p>
+        </div>
+      </div>
+      <aside class="panel r">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+          <b style="font:500 13px var(--sans);color:#EAEFF8">这一页的星</b>
+          <span style="font:400 11px var(--mono);color:#55627A">4 个概念</span>
+        </div>
+        <div class="card">
+          <div class="hd"><span class="star s6"></span><span class="nm">对角化</span><span class="ev">6 处依据</span></div>
+          <div class="ds">存在一组由特征向量组成的基，使算子的矩阵成为对角矩阵。</div>
+          <div><span class="pill saved">已保存</span></div>
+        </div>
+        <div class="card">
+          <div class="hd"><span class="star s3"></span><span class="nm">特征向量</span><span class="ev dim">4 处依据</span></div>
+          <div class="ds">算子作用后方向不变、只被缩放的非零向量。</div>
+          <div><span class="pill editing">修改中 · Agent 起草</span></div>
+        </div>
+        <div class="card">
+          <div class="hd"><span class="star s1"></span><span class="nm">谱定理</span><span class="ev dim">2 处依据</span></div>
+          <div class="ds">实对称矩阵可正交对角化；本节讨论的是它的复数版本。</div>
+        </div>
+        <div class="gap xl"></div>
+        <div class="label">你在这里</div>
+        <div style="margin-bottom:12px">
+          <div class="mrow"><span class="nm">对角化</span><span class="sc">0.62</span></div>
+          <div class="bar"><i style="width:62%"></i></div>
+        </div>
+        <div style="margin-bottom:12px">
+          <div class="mrow"><span class="nm">特征向量</span><span class="sc">0.88</span></div>
+          <div class="bar"><i style="width:88%"></i></div>
+        </div>
+        <div>
+          <div class="mrow"><span class="nm">谱定理</span><span class="sc none">无证据</span></div>
+          <div class="bar"></div>
+        </div>
+      </aside>
+    </div>
+    <div class="statusbar">
+      <div class="g"><span class="mono">第 87 / 214 页</span>
+        <div class="prog"><div class="tr"><i style="width:41%"></i></div><span class="mono" style="color:#6F7C92">41%</span></div></div>
+      <div class="g"><span style="display:flex;align-items:center;gap:7px"><span class="dot"></span>Agent 待命</span>
+        <span class="mono" style="color:#6F7C92">L2 · Advanced</span><span style="color:#6F7C92">本地 · 已同步</span></div>
+    </div>
+  </section>
+
+  <!-- ═══ 02 知识空间 ═══ -->
+  <section class="screen" id="s-knowledge" style="flex-direction:column">
+    <div class="topbar">
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="crumb"><span class="dim">知识</span><span class="sep">/</span><span class="cur">概念</span></div>
+      <div class="tools">
+        <div class="searchbox">搜概念、别名、依据<kbd>⌘K</kbd></div>
+        <button class="btn primary sm" onclick="hint('新建概念：会落在「修改中」，需要你点一次保存才定稿')">＋ 新建概念</button>
+      </div>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M4 23.5H24" stroke="#2EE6B8" stroke-width="1.6" stroke-linecap="round"/><path d="M14 4.5L15.6 9.4L20.5 11L15.6 12.6L14 17.5L12.4 12.6L7.5 11L12.4 9.4L14 4.5Z" fill="#EAEFF8"/><circle cx="7" cy="7" r="1" fill="#8FC2FF"/><circle cx="21.5" cy="6.5" r=".9" fill="#8FC2FF"/><circle cx="22" cy="15" r=".7" fill="#8FC2FF" fill-opacity=".7"/></svg></div>
+        <div class="nav" data-go="reader"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav on" data-go="knowledge"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="learner"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="6.5" r="3.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M3.8 16.5C4.4 13.8 6.9 12.2 10 12.2C13.1 12.2 15.6 13.8 16.2 16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <div class="nav" data-go="library"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><rect x="8.5" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M14 4.4L17.2 5.3L15.4 16.3L12.2 15.4L14 4.4Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="sp"></div>
+        <div class="nav" data-go="spec"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5H16.5M3.5 13.5H16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/><circle cx="7.5" cy="6.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/><circle cx="12.5" cy="13.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/></svg></div>
+      </nav>
+      <aside class="panel list">
+        <div class="chips"><span class="chip on">全部 128</span><span class="chip warm">修改中 7</span><span class="chip">已保存 121</span></div>
+        <div id="clist"></div>
+      </aside>
+      <div class="main">
+        <div class="hrow">
+          <span class="star s6"></span><h2 id="cname">对角化</h2>
+          <span class="pill saved" id="cstate">已保存</span>
+          <span style="flex:1"></span>
+          <button class="btn ghost">编辑</button>
+          <button class="btn ghost" onclick="go('chat')">问 Agent</button>
+        </div>
+        <div class="meta"><span id="calias">别名：可对角化 · diagonalization</span><i></i><span class="m" id="cver">正文 v4 · 2 天前改</span></div>
+        <div class="gap xl"></div>
+        <p id="cbody1"></p>
+        <p id="cbody2"></p>
+        <div class="label" style="margin-bottom:14px" id="cevhead">依据 · 6 处</div>
+        <div id="cevs"></div>
+      </div>
+      <aside class="panel r">
+        <div class="label">关联概念</div>
+        <div class="starmap"><svg width="284" height="220" viewBox="0 0 284 220" fill="none">
+          <path d="M142 110L70 56M142 110L218 60M142 110L62 168M142 110L214 172" stroke="#2C3A55"/>
+          <circle cx="70" cy="56" r="3.5" fill="#8FC2FF"/><circle cx="218" cy="60" r="2.5" fill="#6F7C92"/>
+          <circle cx="62" cy="168" r="4" fill="#8FC2FF"/><circle cx="214" cy="172" r="2.5" fill="#6F7C92"/>
+          <circle cx="142" cy="110" r="7" fill="#B9D8FF"/><circle cx="142" cy="110" r="13" stroke="#8FC2FF" stroke-opacity=".35"/>
+          <circle cx="118" cy="30" r="1" fill="#6F7C92" fill-opacity=".6"/><circle cx="250" cy="112" r="1" fill="#6F7C92" fill-opacity=".5"/>
+          <circle cx="30" cy="112" r="1" fill="#6F7C92" fill-opacity=".5"/><circle cx="170" cy="198" r="1" fill="#6F7C92" fill-opacity=".6"/>
+        </svg></div>
+        <div class="gap xl"></div>
+        <div class="label">你的掌握</div>
+        <div class="scorecard">
+          <div style="display:flex;align-items:baseline;justify-content:space-between">
+            <b class="big" id="cscore">0.62</b><span class="sub" id="cevcount">有 3 条证据</span></div>
+          <div class="bar"><i id="cbar" style="width:62%"></i></div>
+        </div>
+        <div class="warmbtn" onclick="hint('Agent 会出两道题；答题结果只写学习证据，不直接改知识')">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2L9.4 6.6L14 8L9.4 9.4L8 14L6.6 9.4L2 8L6.6 6.6L8 2Z" fill="#F2B56B"/></svg>让 Agent 出两道题</div>
+      </aside>
+    </div>
+    <div class="statusbar">
+      <div class="g"><span>128 个概念 · 7 个修改中</span></div>
+      <div class="g"><span class="mono" style="color:#6F7C92">L2 · Advanced</span><span style="color:#6F7C92">本地 · 已同步</span></div>
+    </div>
+  </section>
+
+  <!-- ═══ 03 材料库 ═══ -->
+  <section class="screen" id="s-library" style="flex-direction:column">
+    <div class="topbar">
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="crumb"><span class="cur">材料库</span><span class="sep">/</span><span class="dim">全部材料 · 24</span></div>
+      <div class="tools"><button class="btn primary sm" onclick="hint('导入：原件落盘，文字层与章节树是派生；原件永远是权威')">导入材料</button></div>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M4 23.5H24" stroke="#2EE6B8" stroke-width="1.6" stroke-linecap="round"/><path d="M14 4.5L15.6 9.4L20.5 11L15.6 12.6L14 17.5L12.4 12.6L7.5 11L12.4 9.4L14 4.5Z" fill="#EAEFF8"/><circle cx="7" cy="7" r="1" fill="#8FC2FF"/><circle cx="21.5" cy="6.5" r=".9" fill="#8FC2FF"/><circle cx="22" cy="15" r=".7" fill="#8FC2FF" fill-opacity=".7"/></svg></div>
+        <div class="nav" data-go="reader"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="knowledge"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="learner"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="6.5" r="3.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M3.8 16.5C4.4 13.8 6.9 12.2 10 12.2C13.1 12.2 15.6 13.8 16.2 16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <div class="nav on" data-go="library"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="4" height="13" rx="1.2" stroke="#8FC2FF" stroke-width="1.5"/><rect x="8.5" y="3.5" width="4" height="13" rx="1.2" stroke="#8FC2FF" stroke-width="1.5"/><path d="M14 4.4L17.2 5.3L15.4 16.3L12.2 15.4L14 4.4Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="sp"></div>
+        <div class="nav" data-go="spec"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5H16.5M3.5 13.5H16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/><circle cx="7.5" cy="6.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/><circle cx="12.5" cy="13.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/></svg></div>
+      </nav>
+      <div class="shelf">
+        <div class="cont">
+          <div class="cover" style="width:56px;height:76px;background:linear-gradient(135deg,#1A2947,#3D336B)"></div>
+          <div class="info"><span class="tag">继续阅读</span><h3>线性代数应该这样学</h3>
+            <span class="pos">第 87 / 214 页 · 第三章 特征值与特征向量 · 41%</span></div>
+          <button class="go" onclick="go('reader')">接着读 <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8L6 12.5" stroke="#0A0E17" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <div class="grid">
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#14334D,#295270)"></div><span class="t">矩阵分析与应用</span><span class="s">读到 12%</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#472442,#70385C)"></div><span class="t">泛函分析导论</span><span class="s new">未开始</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#1A3838,#295752)"></div><span class="t">概率论与数理统计</span><span class="s done">读完 · 100%</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#382E1F,#5C4729)"></div><span class="t">凸优化</span><span class="s">读到 68%</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#24244D,#3D3875)"></div><span class="t">微分方程与动力系统</span><span class="s">读到 5%</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#421F29,#6B2E3D)"></div><span class="t">统计学习方法</span><span class="s new">未开始</span></div>
+          <div class="book"><div class="cv" style="background:linear-gradient(135deg,#1A3342,#2E5266)"></div><span class="t">数值分析</span><span class="s">读到 33%</span></div>
+          <div class="addbox" onclick="hint('导入：PDF 原件落盘，文字层 / 章节树 / 封面都是派生')"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 5V19M5 12H19" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>导入材料</div>
+        </div>
+      </div>
+      <aside class="panel r">
+        <b style="font:600 17px/26px var(--serif);color:#F2F5FB">线性代数应该这样学</b>
+        <span style="font-size:12.5px;color:#6F7C92;margin-top:4px">Sheldon Axler</span>
+        <div class="stats">
+          <div class="stat"><b>214</b><span>页</span></div>
+          <div class="stat c"><b>37</b><span>个概念</span></div>
+          <div class="stat w"><b>12</b><span>条引用</span></div>
+        </div>
+        <div class="label">章节</div>
+        <div class="ol"><span class="n">01</span>向量空间</div>
+        <div class="ol"><span class="n">02</span>有限维向量空间</div>
+        <div class="ol on"><span class="n">03</span>特征值与特征向量</div>
+        <div class="ol"><span class="n">04</span>多项式</div>
+        <div class="gap xl"></div>
+        <div class="finfo"><span style="font-family:var(--mono)">原件 · PDF · 4.2 MB</span><span class="warn">文字层已抽取 · 3 页需 OCR</span></div>
+      </aside>
+    </div>
+    <div class="statusbar">
+      <div class="g"><span>24 份材料 · 3 本在读</span></div>
+      <div class="g"><span style="color:#6F7C92">本地 · 已同步</span></div>
+    </div>
+  </section>
+
+  <!-- ═══ 04 学习者 ═══ -->
+  <section class="screen" id="s-learner" style="flex-direction:column">
+    <div class="topbar">
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="crumb"><span class="cur">学习者</span><span class="sep">/</span><span class="dim">能力与证据</span></div>
+      <div class="tools" style="min-width:120px"></div>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M4 23.5H24" stroke="#2EE6B8" stroke-width="1.6" stroke-linecap="round"/><path d="M14 4.5L15.6 9.4L20.5 11L15.6 12.6L14 17.5L12.4 12.6L7.5 11L12.4 9.4L14 4.5Z" fill="#EAEFF8"/><circle cx="7" cy="7" r="1" fill="#8FC2FF"/><circle cx="21.5" cy="6.5" r=".9" fill="#8FC2FF"/><circle cx="22" cy="15" r=".7" fill="#8FC2FF" fill-opacity=".7"/></svg></div>
+        <div class="nav" data-go="reader"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="knowledge"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav on warm" data-go="learner"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="6.5" r="3.2" stroke="#F2B56B" stroke-width="1.5"/><path d="M3.8 16.5C4.4 13.8 6.9 12.2 10 12.2C13.1 12.2 15.6 13.8 16.2 16.5" stroke="#F2B56B" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <div class="nav" data-go="library"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><rect x="8.5" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M14 4.4L17.2 5.3L15.4 16.3L12.2 15.4L14 4.4Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="sp"></div>
+        <div class="nav" data-go="spec"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5H16.5M3.5 13.5H16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/><circle cx="7.5" cy="6.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/><circle cx="12.5" cy="13.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/></svg></div>
+      </nav>
+      <div class="lmain">
+        <h2>你在这片星空里的位置</h2>
+        <div class="sub">五项能力按证据打分；没有证据就是「无证据」，与 0 分不同。</div>
+        <div class="caps">
+          <div class="cap"><span class="nm">线性代数</span><span class="v">0.71</span><div class="bar"><i style="width:71%"></i></div><span class="e">14 条证据</span></div>
+          <div class="cap"><span class="nm">数学分析</span><span class="v">0.48</span><div class="bar"><i style="width:48%"></i></div><span class="e">6 条证据</span></div>
+          <div class="cap empty"><span class="nm">概率统计</span><span class="v">无证据</span><div class="bar"></div><span class="e">还没读过相关材料</span></div>
+          <div class="cap"><span class="nm">数值计算</span><span class="v">0.22</span><div class="bar"><i style="width:22%"></i></div><span class="e">2 条证据</span></div>
+        </div>
+        <div class="label">学习计划</div>
+        <div class="task"><div class="ck"></div><div class="b"><span class="t">读完《线性代数应该这样学》第三章</span><span class="s">还剩 127 页 · 预计 3 天</span></div><span class="pill live">进行中</span></div>
+        <div class="task done"><div class="ck done"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="#0A0E17" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="b"><span class="t">整理「特征值」这一簇的 4 个概念</span><span class="s">3 天前完成 · Agent 起草了 2 条</span></div></div>
+        <div class="task"><div class="ck"></div><div class="b"><span class="t">补「谱定理」的依据：还差 2 处</span><span class="s">依赖：读完第三章 · 之后才能开始</span></div><span class="pill wait">等待中</span></div>
+      </div>
+    </div>
+    <div class="statusbar">
+      <div class="g"><span>22 条证据 · 3 项任务</span></div>
+      <div class="g"><span style="color:#6F7C92">本地 · 已同步</span></div>
+    </div>
+  </section>
+
+  <!-- ═══ 05 Agent 对话 ═══ -->
+  <section class="screen" id="s-chat" style="flex-direction:column">
+    <div class="topbar">
+      <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+      <div class="crumb"><span class="cur">关于谱定理的疑问</span><span class="sep">·</span><span class="dim">绑定《线性代数应该这样学》</span></div>
+      <div class="tools" style="min-width:120px"></div>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="logo"><svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M4 23.5H24" stroke="#2EE6B8" stroke-width="1.6" stroke-linecap="round"/><path d="M14 4.5L15.6 9.4L20.5 11L15.6 12.6L14 17.5L12.4 12.6L7.5 11L12.4 9.4L14 4.5Z" fill="#EAEFF8"/><circle cx="7" cy="7" r="1" fill="#8FC2FF"/><circle cx="21.5" cy="6.5" r=".9" fill="#8FC2FF"/><circle cx="22" cy="15" r=".7" fill="#8FC2FF" fill-opacity=".7"/></svg></div>
+        <div class="nav on" data-go="reader"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="knowledge"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="nav" data-go="learner"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="6.5" r="3.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M3.8 16.5C4.4 13.8 6.9 12.2 10 12.2C13.1 12.2 15.6 13.8 16.2 16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+        <div class="nav" data-go="library"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><rect x="8.5" y="3.5" width="4" height="13" rx="1.2" stroke="#6F7C92" stroke-width="1.5"/><path d="M14 4.4L17.2 5.3L15.4 16.3L12.2 15.4L14 4.4Z" stroke="#6F7C92" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+        <div class="sp"></div>
+        <div class="nav" data-go="spec"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5H16.5M3.5 13.5H16.5" stroke="#6F7C92" stroke-width="1.5" stroke-linecap="round"/><circle cx="7.5" cy="6.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/><circle cx="12.5" cy="13.5" r="2.2" fill="#0A0E17" stroke="#6F7C92" stroke-width="1.5"/></svg></div>
+      </nav>
+      <aside class="panel sessions">
+        <div class="newchat" onclick="hint('新建对话：不绑定材料也能问，Agent 只能读你给它的东西')"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3V13M3 8H13" stroke="#D5DCEA" stroke-width="1.5" stroke-linecap="round"/></svg>新建对话</div>
+        <div class="label">今天</div>
+        <div class="sess on"><div class="t">关于谱定理的疑问</div><div class="s">3 条消息 · 线性代数</div></div>
+        <div class="sess"><div class="t">特征向量为什么要求非零</div><div class="s">5 条消息 · 线性代数</div></div>
+        <div class="gap l"></div>
+        <div class="label">本周</div>
+        <div class="sess"><div class="t">帮我梳理凸优化的知识结构</div><div class="s">11 条消息 · 凸优化</div></div>
+        <div class="sess"><div class="t">概率论里条件期望的直觉</div><div class="s">8 条消息 · 概率统计</div></div>
+      </aside>
+      <div class="chat">
+        <div class="col">
+          <div id="msgs" style="display:flex;flex-direction:column;gap:22px">
+            <div class="umsg">
+              <div class="quote"><i></i><span>对角性本身就是「每个方向只被拉伸、不被旋转」的另一种说法。</span></div>
+              <div class="bubble"><p>为什么谱定理只对复数域成立？如果换成实数域会怎样？</p></div>
+            </div>
+            <div class="amsg">
+              <div class="ahead"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1.5L9.5 6.5L14.5 8L9.5 9.5L8 14.5L6.5 9.5L1.5 8L6.5 6.5L8 1.5Z" fill="#2EE6B8"/></svg><b>Agent</b><span>读了第 87–92 页 · 2.1 秒</span></div>
+              <div class="txt">关键在代数基本定理：复数域上任何 n 次多项式都有 n 个根（计重数），所以 n 维复空间上的算子一定有完整的特征值谱。实数域上这个保证没有了——例如平面上旋转 90° 的算子，特征多项式 x² + 1 没有实根，于是整个空间里找不到任何特征向量，自然谈不上对角化。</div>
+              <div class="cite"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M4 2.5H12V13.5H4V2.5Z" stroke="#8FC2FF" stroke-width="1.4" stroke-linejoin="round"/><path d="M6.5 5.5H9.5M6.5 8H9.5" stroke="#8FC2FF" stroke-width="1.4" stroke-linecap="round"/></svg>§3.2 第 88 页 · 《线性代数应该这样学》</div>
+              <div class="draft">
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M10 2.5L11.7 8.3L17.5 10L11.7 11.7L10 17.5L8.3 11.7L2.5 10L8.3 8.3L10 2.5Z" stroke="#F2B56B" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                <div class="b"><div class="t">起草了概念「实数域上不可对角化」</div><div class="s">落在「修改中」· 由你决定是否保存</div></div>
+                <button class="btn ghost sm" onclick="go('knowledge')">查看</button>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea id="ta" rows="1" placeholder="继续问，或选中正文后引用…"></textarea>
+            <div class="crow2">
+              <span class="btn ghost sm" onclick="quoteFromEmbed()">＋ 引用本页</span>
+              <span class="sp"></span>
+              <button class="btn agent" onclick="send()">发送</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 嵌入阅读器：对话时手边就有原文，可折叠 -->
+      <aside class="embed" id="embed">
+        <!-- 折叠态：书脊 -->
+        <div class="spine" onclick="toggleEmbed()" title="展开阅读器">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span class="vt">线性代数应该这样学 · 3.2 谱定理</span>
+          <span class="pg">87</span>
+        </div>
+
+        <!-- 展开态 -->
+        <div class="full">
+          <div class="ehead">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" style="flex:none"><path d="M3 4.5C3 3.95 3.45 3.5 4 3.5H8.2C9.2 3.5 10 4.3 10 5.3V16.5C9.4 16 8.6 15.8 7.8 15.8H4C3.45 15.8 3 15.35 3 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 4.5C17 3.95 16.55 3.5 16 3.5H11.8C10.8 3.5 10 4.3 10 5.3V16.5C10.6 16 11.4 15.8 12.2 15.8H16C16.55 15.8 17 15.35 17 14.8V4.5Z" stroke="#8FC2FF" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            <span class="ti">线性代数应该这样学 · 3.2 谱定理</span>
+            <span class="pg" id="epg">第 87 页</span>
+            <button onclick="toggleEmbed()" title="折叠阅读器"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8L6 12.5" stroke="#A7B3C6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="ebody">
+            <div class="epaper">
+              <div class="kicker"><span class="star s3"></span><span class="k" style="font:500 11px var(--mono);letter-spacing:1px;color:var(--star)">3.2</span></div>
+              <h4>谱定理</h4>
+              <p>设 V 是有限维复向量空间，T 是 V 上的线性算子。那么 T 可以对角化，当且仅当 V 有一组由 T 的特征向量组成的基。</p>
+              <p class="cited" id="cited">反过来，若 V 上存在一组基使得 T 的矩阵是对角的，那么这组基的每一个向量都是 T 的特征向量——对角性本身就是「每个方向只被拉伸、不被旋转」的另一种说法。</p>
+              <p>谱定理因此给出了一条判据：只需检查特征向量是否足够多——代数重数与几何重数是否处处相等——而不必真的去构造那组基。</p>
+            </div>
+          </div>
+          <div class="efoot">
+            <span>原文 · 只读</span>
+            <div class="pgbtn">
+              <button onclick="hint('上一页')" title="上一页"><svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+              <button onclick="hint('下一页')" title="下一页"><svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <div class="statusbar">
+      <div class="g"><span style="display:flex;align-items:center;gap:7px"><span class="dot"></span>Agent 待命</span></div>
+      <div class="g"><span class="mono" style="color:#6F7C92">L2 · Advanced</span><span style="color:#6F7C92">本地 · 已同步</span></div>
+    </div>
+  </section>
+
+  <!-- ═══ 06 组件规范 ═══ -->
+  <section class="screen" id="s-spec" style="flex-direction:column">
+    <div class="spec">
+      <div><h2>组件与色板</h2><div class="sub">霓虹只出现在「正在发生的动作」上，且只有一个色；列表用分隔线分组，不套框。</div></div>
+      <div class="srow">
+        <div class="scard">
+          <div class="label" style="margin:0">色板</div>
+          <div class="swatches">
+            <div class="sw"><i style="background:#05070D"></i><b>夜空顶</b><span>#05070D</span></div>
+            <div class="sw"><i style="background:#111827"></i><b>阅读纸</b><span>#111827</span></div>
+            <div class="sw"><i style="background:#8FC2FF"></i><b>星光 · 知识</b><span>#8FC2FF</span></div>
+            <div class="sw"><i style="background:#F2B56B"></i><b>暖光 · 学习者</b><span>#F2B56B</span></div>
+            <div class="sw"><i style="background:#2EE6B8"></i><b>霓虹 · 青绿</b><span>#2EE6B8</span></div>
+            <div class="sw"><i style="background:#D5DCEA"></i><b>正文</b><span>#D5DCEA</span></div>
+            <div class="sw"><i style="background:#6F7C92"></i><b>弱文字</b><span>#6F7C92</span></div>
+            <div class="sw"><i style="background:#243049"></i><b>描边</b><span>#243049</span></div>
+            <div class="sw"><i style="background:#FFFFFF"></i><b>纯白 · 霓虹上的字</b><span>#FFFFFF</span></div>
+            <div class="sw"><i style="background:#141C2C"></i><b>卡片</b><span>#141C2C</span></div>
+          </div>
+        </div>
+        <div class="scard">
+          <div class="label" style="margin:0">字体分工</div>
+          <div class="ty"><b>读书的地方用衬线</b><span>Noto Serif SC · 正文 17 / 行高 34</span></div>
+          <div class="ty"><b class="ui">界面一律无衬线</b><span>Noto Sans SC · 界面 12–15</span></div>
+          <div class="ty"><b class="mn">0.71 · 214 · 41% · §3.2</b><span>JetBrains Mono · 数字与页码</span></div>
+        </div>
+      </div>
+      <div class="srow">
+        <div class="scard">
+          <div class="label" style="margin:0">按钮与操作栏</div>
+          <div class="btns">
+            <span class="btn primary">主操作</span><span class="btn ghost">次操作</span>
+            <span class="btn agent">交给 Agent</span><span class="btn disabled">不可用</span>
+          </div>
+          <div class="selbar" style="margin:0">
+            <button class="cur">翻译</button><button>问 Agent</button><button>引用</button>
+            <span class="v"></span><button class="acc">存为概念</button>
+          </div>
+        </div>
+        <div class="scard">
+          <div class="label" style="margin:0">星点 = 依据数</div>
+          <div class="starrow">
+            <div><span class="star s1"></span><span>1–2 处</span></div>
+            <div><span class="star s3"></span><span>3–4 处</span></div>
+            <div><span class="star s6"></span><span>≥5 处</span></div>
+          </div>
+          <div style="font-size:12px;line-height:20px;color:#6F7C92">亮度只表示依据多少，不表示选中；选中永远是「整块被填住 + 一圈描边」。</div>
+          <div class="btns"><span class="pill saved">已保存</span><span class="pill editing">修改中</span><span class="pill none">无证据</span><span class="pill ocr">需 OCR</span></div>
+        </div>
+      </div>
+      <div class="srow">
+        <div class="scard">
+          <div class="label" style="margin:0">输入与选中</div>
+          <div class="inp">搜概念、别名、依据</div>
+          <div class="inp focus">对角化</div>
+          <div class="selrow"><span class="star s3"></span>被选中的行：整块填住 + 一圈描边</div>
+        </div>
+        <div class="scard">
+          <div class="label" style="margin:0">几何契约</div>
+          <div class="geom">
+            <div><b>44</b><span>顶栏高</span></div><div><b>56</b><span>导航轨宽</span></div>
+            <div><b>32</b><span>状态栏高</span></div><div><b>700</b><span>阅读纸宽</span></div>
+            <div><b>34</b><span>正文行高</span></div><div><b>14</b><span>卡片圆角</span></div>
+          </div>
+          <div style="font-size:12px;line-height:20px;color:#6F7C92">地平线：窗口最底一条 2px 单色霓虹 + 上方 140px 辉光，是唯一允许出现霓虹的结构；阅读纸内不出现。全文件不使用渐变。</div>
+        </div>
+      </div>
+      <div class="note">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" style="flex:none;margin-top:2px"><circle cx="10" cy="10" r="7.5" stroke="#F2B56B" stroke-width="1.5"/><path d="M10 6.5V10.5M10 13.2V13.4" stroke="#F2B56B" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <div class="b">
+          <h4>本次推翻的两条旧规则</h4>
+          <p>白色可以入调色板：但霓虹色块上不行——霓虹太亮，白字只有 1.6:1。按钮改用深字 #06140F（12:1）。白色目前无处可用。</p>
+          <p>链接可以用星光蓝：依据出处是「可点的」语义，与数据色不同；正文内链接仍走文字色 + 下划线。</p>
+          <p>界面不使用渐变：霓虹收敛为单色 #2EE6B8，标志也用它。列表类内容用分隔线分组，只有浮层才留框。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</div>
+
+<script>
+const TABS=['reader','knowledge','library','learner','chat','spec'];
+function go(id){
+  TABS.forEach(s=>document.getElementById('s-'+s).classList.toggle('on',s===id));
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.s===id));
+  document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('on',n.dataset.go===id));
+  hint(HINTS[id]);
+  fit();
+}
+const HINTS={
+  reader:'点任意一段正文试试：选区操作栏会出现在下方',
+  knowledge:'点左侧概念行切换详情 · 「修改中」是状态不是进度',
+  library:'点「接着读」或封面进入阅读器',
+  learner:'「无证据」是空槽，与 0 分严格区分',
+  chat:'右侧是嵌入的阅读器，可折叠 · 点选原文可引用或直接问 Agent',
+  spec:'规范板：色板 / 字体 / 组件 / 几何 / 推翻的旧规则'
+};
+function hint(t){document.getElementById('hint').textContent=t}
+document.getElementById('tabs').addEventListener('click',e=>{
+  const t=e.target.closest('.tab'); if(t) go(t.dataset.s);
+});
+document.querySelectorAll('.nav').forEach(n=>n.addEventListener('click',()=>go(n.dataset.go)));
+
+/* 选区操作栏 */
+function selbar(){
+  const d=document.createElement('div'); d.className='selbar';
+  d.innerHTML='<button class="cur">翻译</button><button onclick="go(\'chat\')">问 Agent</button>'
+    +'<button>引用</button><button>查概念</button><span class="v"></span>'
+    +'<button class="acc" onclick="hint(\'存为概念：Agent 写完落在「修改中」，要你点一次才定稿\')">存为概念</button>';
+  return d;
+}
+document.querySelectorAll('#s-reader .paper p').forEach(p=>{
+  p.addEventListener('click',()=>{
+    const was=p.classList.contains('sel');
+    document.querySelectorAll('#s-reader .paper p.sel').forEach(x=>{
+      x.classList.remove('sel');
+      const nx=x.nextElementSibling; if(nx&&nx.classList.contains('selbar')) nx.remove();
+    });
+    if(!was){p.classList.add('sel');p.after(selbar());hint('选区操作栏出现了 · 再点一次取消');}
+  });
+});
+
+/* 概念切换 */
+const CONCEPTS=[
+ {n:'对角化',ev:6,st:'saved',al:'别名：可对角化 · diagonalization',v:'正文 v4 · 2 天前改',
+  b1:'设 V 是有限维向量空间，T 是 V 上的线性算子。若存在 V 的一组基 v₁, …, vₙ，使得每个 vᵢ 都是 T 的特征向量，则称 T 可对角化。此时 T 关于这组基的矩阵是对角矩阵 diag(λ₁, …, λₙ)，其中 λᵢ 是 vᵢ 对应的特征值。',
+  b2:'等价刻画：T 可对角化当且仅当 V 有一组由特征向量组成的基；也当且仅当每个特征值的代数重数等于几何重数。',
+  sc:'0.62',ce:'有 3 条证据',w:62,
+  evs:[['线性代数应该这样学','§3.2 · 第 87 页','「T 可以对角化，当且仅当 V 有一组由 T 的特征向量组成的基。」'],
+       ['矩阵分析与应用','§5.1 · 第 203 页','「代数重数与几何重数处处相等，是可对角化的充要条件。」']]},
+ {n:'特征向量',ev:4,st:'editing',al:'别名：eigenvector',v:'正文 v2 · Agent 起草于 1 天前',
+  b1:'设 T 是向量空间 V 上的线性算子。若存在非零向量 v 与标量 λ，使得 T v = λ v，则称 v 是 T 的特征向量，λ 是对应的特征值。要求 v 非零，否则任何 λ 都能让等式成立，特征值就失去意义。',
+  b2:'特征向量张成的子空间在 T 下不变；同一个特征值的所有特征向量加上零向量构成一个子空间，称为该特征值的特征空间。',
+  sc:'0.88',ce:'有 7 条证据',w:88,
+  evs:[['线性代数应该这样学','§3.1 · 第 79 页','「v 是 T 的特征向量，当且仅当 T v 是 v 的标量倍。」'],
+       ['矩阵分析与应用','§5.1 · 第 198 页','「特征空间是 T 的不变子空间。」']]},
+ {n:'谱定理',ev:2,st:'saved',al:'别名：spectral theorem',v:'正文 v1 · 5 天前改',
+  b1:'实对称矩阵一定可以正交对角化：存在正交矩阵 Q 与实对角矩阵 Λ，使得 A = Q Λ Qᵀ。这比一般的可对角化更强——Q 的列向量两两正交。',
+  b2:'本节讨论的是它的复数版本：有限维复空间上的算子可对角化，当且仅当有一组由特征向量组成的基。',
+  sc:null,ce:'无证据',w:0,
+  evs:[['线性代数应该这样学','§3.2 · 第 88 页','「实对称矩阵可正交对角化。」']]}
+];
+function renderConcept(i){
+  const c=CONCEPTS[i];
+  document.getElementById('cname').textContent=c.n;
+  const st=document.getElementById('cstate');
+  st.className='pill '+(c.st==='saved'?'saved':'editing');
+  st.textContent=c.st==='saved'?'已保存':'修改中 · Agent 起草';
+  document.getElementById('calias').textContent=c.al;
+  document.getElementById('cver').textContent=c.v;
+  document.getElementById('cbody1').textContent=c.b1;
+  document.getElementById('cbody2').textContent=c.b2;
+  document.getElementById('cevhead').textContent='依据 · '+c.ev+' 处';
+  document.getElementById('cevs').innerHTML=c.evs.map(e=>
+    '<div class="evrow"><div class="src"><b>'+e[0]+'</b><span>'+e[1]+'</span></div>'
+    +'<div class="q">'+e[2]+'</div>'
+    +'<div class="go" onclick="hint(\'跳到 '+e[1]+'\')"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8L6 12.5" stroke="#8FC2FF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div></div>').join('');
+  const sc=document.getElementById('cscore');
+  sc.textContent=c.sc===null?'无证据':c.sc;
+  sc.style.font=c.sc===null?'400 20px var(--sans)':'500 26px var(--mono)';
+  sc.style.color=c.sc===null?'#55627A':'#F2B56B';
+  document.getElementById('cevcount').textContent=c.ce;
+  document.getElementById('cbar').style.width=c.w+'%';
+  document.getElementById('clist').innerHTML=CONCEPTS.map((k,j)=>
+    '<div class="crow'+(j===i?' on':'')+'" data-i="'+j+'">'
+    +'<div class="hd"><span class="star '+(k.ev>=5?'s6':k.ev>=3?'s3':'s1')+'"></span>'
+    +'<span class="nm">'+k.n+'</span><span class="ev">'+k.ev+'</span></div>'
+    +'<div class="ds">'+k.b1.slice(0,15)+'…</div>'
+    +(k.st==='editing'?'<div><span class="pill editing">修改中</span></div>':'')+'</div>').join('');
+  document.querySelectorAll('#clist .crow').forEach(r=>
+    r.addEventListener('click',()=>renderConcept(+r.dataset.i)));
+}
+renderConcept(0);
+
+/* 嵌入阅读器：折叠 / 展开 */
+function toggleEmbed(){
+  const e=document.getElementById('embed');
+  const c=e.classList.toggle('collapsed');
+  hint(c?'阅读器已折叠成书脊 · 点它展开':'阅读器已展开 · 点右上角箭头可折叠');
+}
+
+/* 嵌入阅读器里的选区 */
+function embedSelbar(){
+  const d=document.createElement('div'); d.className='selbar';
+  d.innerHTML='<button class="cur">翻译</button><button onclick="askFromEmbed()">问 Agent</button>'
+    +'<button onclick="quoteFromEmbed()">引用</button><span class="v"></span>'
+    +'<button class="acc" onclick="hint(\'存为概念：Agent 写完落在「修改中」，要你点一次才定稿\')">存为概念</button>';
+  return d;
+}
+document.querySelectorAll('#embed .epaper p').forEach(p=>{
+  p.addEventListener('click',ev=>{
+    ev.stopPropagation();
+    const was=p.classList.contains('sel');
+    document.querySelectorAll('#embed .epaper p.sel').forEach(x=>{
+      x.classList.remove('sel');
+      const nx=x.nextElementSibling; if(nx&&nx.classList.contains('selbar')) nx.remove();
+    });
+    if(!was){p.classList.add('sel');p.after(embedSelbar());hint('嵌入阅读器里也能选中 · 引用会带上页码进对话');}
+  });
+});
+function currentEmbedQuote(){
+  const s=document.querySelector('#embed .epaper p.sel');
+  return s?s.textContent.trim():null;
+}
+function quoteFromEmbed(){
+  const q=currentEmbedQuote();
+  if(!q){hint('先在右侧阅读器里点选一段正文，再引用');return;}
+  const m=document.getElementById('msgs');
+  const u=document.createElement('div'); u.className='umsg';
+  u.innerHTML='<div class="quote"><i></i><span></span></div>'
+    +'<div class="bubble"><p></p></div>';
+  u.querySelector('.quote span').textContent=q.slice(0,34)+(q.length>34?'…':'');
+  u.querySelector('.bubble p').textContent='（引用自第 87 页）';
+  m.appendChild(u);
+  hint('已引用到对话 · 引用块带页码，Agent 回答时会指回原文');
+}
+function askFromEmbed(){
+  const q=currentEmbedQuote();
+  if(!q){hint('先在右侧阅读器里点选一段正文');return;}
+  const ta=document.getElementById('ta');
+  ta.value='关于这一段：'+q.slice(0,18)+'…';
+  ta.focus();
+  hint('已把选区填进输入框 · 回车发送');
+}
+
+/* 对话 */
+function send(){
+  const ta=document.getElementById('ta'); const t=ta.value.trim(); if(!t) return;
+  const m=document.getElementById('msgs');
+  const u=document.createElement('div'); u.className='umsg';
+  u.innerHTML='<div class="bubble"><p></p></div>';
+  u.querySelector('p').textContent=t; m.appendChild(u); ta.value='';
+  const a=document.createElement('div'); a.className='amsg';
+  a.innerHTML='<div class="ahead"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1.5L9.5 6.5L14.5 8L9.5 9.5L8 14.5L6.5 9.5L1.5 8L6.5 6.5L8 1.5Z" fill="#2EE6B8"/></svg><b>Agent</b><span>正在读材料…</span></div><div class="txt"></div>';
+  m.appendChild(a);
+  setTimeout(()=>{
+    a.querySelector('span').textContent='读了第 89–91 页 · 1.4 秒';
+    a.querySelector('.txt').textContent='（原型演示）真实回答要等接入模型。这里展示的是消息结构：Agent 头 + 正文 + 出处 + 可能附带的动作条。';
+  },700);
+  hint('消息结构：引用块 / 用户气泡 / Agent 头 + 正文 + 出处 / 动作条');
+}
+document.getElementById('ta').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}
+});
+document.getElementById('ta').addEventListener('input',e=>{
+  e.target.style.height='24px'; e.target.style.height=e.target.scrollHeight+'px';
+});
+
+/* 自适应缩放 */
+function fit(){
+  const s=Math.min((innerWidth-44)/1440,(innerHeight-120)/900,1);
+  const st=document.getElementById('stage');
+  st.style.transform='scale('+s+')';
+  st.style.height=(900*s)+'px';
+}
+addEventListener('resize',fit); fit();
+</script>
+</body>
+</html>
