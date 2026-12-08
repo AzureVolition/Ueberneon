@@ -202,8 +202,8 @@ scripts/dev-desktop.sh
 |---|---|---|---|
 | S0 规格入库 | 完成 | `de39977` | `docs/design/{prototype.html,ui-design-spec.md}` |
 | S1 令牌换天空与霓虹 | 完成 | — | 见下 |
-| S2 几何常量 | 未开始 | | |
-| S3 夜空渐变 + 地平线 | 未开始 | | |
+| S2 几何常量 | 完成 | 见下 | 状态栏 30→32、侧栏 206→248、新增 RAIL_WIDTH 56、圆角 7/9→8/14 |
+| S3 夜空渐变 + 地平线 | 完成 | 见下 | `shell/backdrop.rs`；顶栏/状态栏/导航改成透明 |
 | S4 导航拆图标轨 | 未开始 | | |
 | S5 顶栏 / 状态栏重排 | 未开始 | | |
 | S6 列表去框 | 未开始 | | |
@@ -222,3 +222,20 @@ scripts/dev-desktop.sh
   （`capabilities_evidence` 会红）。
 - **已知警告**：`ON_NEON`、`neon()`、`on_neon()`、`sky_horizon()` 暂未使用（S3/S5 消费），
   编译有 3 条 `dead_code` 警告，不是失败。
+
+### S2 记录
+
+- `STATUS_BAR` 30 → 32、`NAV_WIDTH` 206 → 248、`RADIUS_CONTROL` 7 → 8、`RADIUS_CARD` 9 → 14。
+- 新增 `RAIL_WIDTH = 56`（S4 才接上，先带 `#[allow(dead_code)]`）。
+- 新增 `geometry_matches_the_design_spec`：把六个数对着规格 §5 钉住。
+
+### S3 记录
+
+- 新增 `apps/desktop/src/app/shell/backdrop.rs`：夜空三段拼四段 + 140px 辉光 + 2px 地平线（两端 28% 淡出）。
+  用 `canvas` + `window.paint_quad` 自绘——GPUI 的 `Background` 只有两个色标，四段必须拆。
+- `render_shell` 根节点第一个孩子改成 `backdrop::night_sky()`（`absolute` 铺满、不参与布局）；
+  `.bg(theme.background)` 保留作兜底。
+- 顶栏、状态栏、导航的**不透明底去掉**，否则渐变被它们盖住看不见。页面主体仍保留自己的底色，S6 再处理。
+- **偏差**：状态栏原本用 `rgba(5,8,15,.85)` 的近黑覆盖，现在先不给色，等 S5 定。
+- **已知警告**：`white` / `ON_NEON` / `on_neon()` 仍未被生产代码读取（S5/S7 接「交给 Agent」按钮），
+  带 `#[allow(dead_code)]` + 注释。
