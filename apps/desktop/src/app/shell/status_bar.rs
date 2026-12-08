@@ -7,6 +7,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::app::theme::DesignTokens as _;
+
 use super::WorkspaceView;
 
 pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
@@ -41,8 +43,21 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
         .child(
             h_flex()
                 .gap_1()
-                .text_color(theme.success)
-                .child("●")
+                .items_center()
+                // 霓虹只出现在「正在发生的动作」上：有任务时这 6px 才亮，
+                // 空闲时是灰的（原型 §6.10 的 Agent 活动点）。旧版这里是常亮绿点，
+                // 等于一个不表示任何事的装饰。
+                .child(
+                    div()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(if jobs.is_empty() {
+                            theme.text_muted()
+                        } else {
+                            theme.neon()
+                        }),
+                )
                 .child(div().text_color(theme.muted_foreground).child("本地工作区")),
         )
         // 当前页面由导航的高亮表示，状态栏不再重复一遍。
@@ -64,11 +79,28 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
             h_flex()
                 .ml_auto()
                 .gap_3()
-                .child(format!("{} 个概念", view.rows.len()))
-                .child(format!("{} 份材料", view.materials.len()))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(mono(view.rows.len()))
+                        .child("个概念"),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(mono(view.materials.len()))
+                        .child("份材料"),
+                )
                 .when_some(context, |this, context| {
                     this.child("·").child(format!("当前：{context}"))
                 }),
         )
         .into_any_element()
+}
+
+/// 状态栏里的数字：等宽，位数不会跟着内容左右跳。
+fn mono(value: usize) -> impl IntoElement {
+    div()
+        .font_family(crate::app::theme::MONO_FONT)
+        .child(value.to_string())
 }

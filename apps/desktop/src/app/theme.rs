@@ -355,6 +355,13 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
 /// 不是填表单。中文优先宋体，缺字体时退回系统衬线。
 pub(crate) const READING_FONT: &str = "Songti SC";
 
+/// 数字、页码、快捷键用的等宽字体。
+///
+/// 规格（`docs/design/ui-design-spec.md` §4）写的是 JetBrains Mono，但仓库还没
+/// 打包字体，写了也就是回落。先用系统等宽保证「数字是对齐的」这件事成立；
+/// 字体资源落地后只改这一行。
+pub(crate) const MONO_FONT: &str = "Menlo";
+
 /// 应用主题。先换模式，再写颜色——`Theme::change` 会把颜色覆盖回默认值。
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);

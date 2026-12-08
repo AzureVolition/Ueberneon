@@ -3,7 +3,10 @@
 //! 搜索框是全局入口：回车把关键词交给知识空间的概念搜索并跳转过去。
 //! 没有结果的搜索会留在原页面并给出提示，而不是假装成功。
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, input::Input};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, button::Button, button::ButtonVariants as _, h_flex,
+    input::Input,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -80,8 +83,11 @@ pub(super) fn app_bar(
                         .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
                 )
                 .child(
+                    // 顶栏唯一的主动作：填充星光色，和另外两个描边按钮分开
+                    // （原型 §6.3 主操作）。
                     Button::new("app-import")
                         .small()
+                        .primary()
                         .label("导入材料")
                         .on_click(cx.listener(|this, _, _, cx| this.pick_and_import(cx))),
                 ),
