@@ -208,7 +208,7 @@ scripts/dev-desktop.sh
 | S5 顶栏 / 状态栏重排 | 完成 | `0204acc` | 霓虹活动点、等宽数字、顶栏主动作 |
 | S6 列表去框 / 星点 | 完成 | `beed23b` | 侧栏底色去掉、概念行星点接上 |
 | S6b 列表与依据条 | 完成 | `976c55a` | `list_block` 去框、来源列表改成依据条；能力卡与封面墙未做 |
-| S7 选区操作栏 | **部分完成** | `4739e42` | 改成横排胶囊、新增「问 Agent」；「存为概念」未做 |
+| S7 选区操作栏 | 完成 | `4739e42`+`21d9ab4`+本次 | 横排胶囊；「问 Agent」试用后撤掉；「存为概念」未做 |
 | S9 收尾 | 完成 | 见下 | `docs/capabilities.md` 证据列同步 |
 
 ### S1 记录
@@ -301,12 +301,11 @@ scripts/dev-desktop.sh
 - 选区常驻条从"整条通栏"改成**一条横排胶囊**（`self_start` + padding 5 + 圆角 12 +
   `overlay_fill` 底 + 1px 描边 + 投影），不再压住正文、不再把版式往下顶。
 - 新增令牌 `overlay_fill = #1C2538`（浮层容器的底），进 `palettes_match_the_specified_tokens`。
-- 条目：复制 / 翻译 / **问 Agent** / 查知识 /（公式时）识别公式 — 分隔线 — **引用**（主行动，填充星光）+ ×。
-- 「问 Agent」是新行为：新增 `ReaderEvent::Ask`，面板只交出去，宿主
-  `chat::draft_question_from_selection` 把它填进输入框（`关于这一段：…`，截 40 个字符）。
-  **不直接发送**——填进去还能改，回车才是同意。截断逻辑抽成
-  `chat::question_from_selection`，三条测试覆盖短句/长句/空白。
-- 右键菜单同步加了「问 Agent」。
+- 条目：复制 / 翻译 / 查知识 /（公式时）识别公式 — 分隔线 — **引用**（星光色文字）+ ×。
+- **「问 Agent」做了又撤了**：它需要新增 `ReaderEvent::Ask` + 宿主填输入框，
+  实现完用户试用后判定不需要（2026-12-08：「问agent 不需要，去了」），
+  连同 `ReaderEvent::Ask`、`chat::question_from_selection` 与三条测试一起删掉。
+  右键菜单里也没有留。
 
 **未做**：
 1. **「存为概念」**——从选区起草一条概念要接知识层的 `CreateConcept`（写到「修改中」），

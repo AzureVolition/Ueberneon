@@ -93,7 +93,7 @@ impl WorkspaceView {
 
     /// 确保有一个对话页签并切过去；已经有就切过去，不新开会话。
     ///
-    /// 启动落点、以及「选区 → 问 Agent」这类旁路入口用它，避免点一次生一个空会话。
+    /// 启动落点、以及「引用到对话」这类旁路入口用它，避免点一次生一个空会话。
     pub(crate) fn ensure_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 已经站在某个对话页签上：只要中间区还在对话。
         let on_active_chat = self.tabs.iter().any(|tab| {

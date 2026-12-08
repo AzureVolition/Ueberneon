@@ -488,10 +488,6 @@ impl ReaderPane {
                     .on_click(cx.listener(|this, _, _, cx| this.translate_through_host(cx))),
                 )
                 .child(
-                    bar_item(&theme, "ask-selection", "问 Agent")
-                        .on_click(cx.listener(|this, _, _, cx| this.ask_through_host(cx))),
-                )
-                .child(
                     bar_item(&theme, "lookup-selection", "查知识")
                         .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
                 )
@@ -756,7 +752,6 @@ impl ReaderPane {
             ("menu-copy", "复制", has_text),
             ("menu-formula", "识别公式", has_text),
             ("menu-translate", "翻译", has_text),
-            ("menu-ask", "问 Agent", has_text),
             ("menu-search", "按选区搜概念", has_text),
         ] {
             panel = panel.child(
@@ -771,7 +766,6 @@ impl ReaderPane {
                             "menu-copy" => this.copy_selection(cx),
                             "menu-formula" => this.recognize_formula(cx),
                             "menu-translate" => this.translate_through_host(cx),
-                            "menu-ask" => this.ask_through_host(cx),
                             _ => this.lookup_through_host(cx),
                         }
                     })),
@@ -865,22 +859,6 @@ impl ReaderPane {
             return;
         }
         cx.emit(ReaderEvent::Translate { source });
-    }
-
-    /// 「问 Agent」：面板把选中的那段交出去，宿主负责填进对话输入框。
-    ///
-    /// **不直接发送**：填进去之后还能改，回车才是同意（原型 §6.4 的「问 Agent」）。
-    fn ask_through_host(&mut self, cx: &mut Context<Self>) {
-        if let ReaderHost::Window = self.state.host {
-            self.set_status("「问 Agent」只在对话内的阅读器里可用", cx);
-            return;
-        }
-        let source = self.state.selection_text.clone();
-        if source.trim().is_empty() {
-            self.set_status("先拖选一段文字", cx);
-            return;
-        }
-        cx.emit(ReaderEvent::Ask { source });
     }
 
     /// 按选区搜概念：`search` / `rows` / 跳页都是知识页的，宿主做。
