@@ -27,7 +27,6 @@ impl WorkspaceView {
 
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
             .child(
@@ -89,6 +88,10 @@ impl WorkspaceView {
                                     .text_sm()
                                     .cursor_pointer()
                                     .when(selected, |this| this.bg(theme.muted))
+                                    .child(
+                                        // 星点 = 依据数：亮的是"依据多"，不是"我选中了它"。
+                                        crate::app::theme::star_dot(evidence),
+                                    )
                                     .child(
                                         v_flex()
                                             .min_w(px(0.))
@@ -169,7 +172,6 @@ impl WorkspaceView {
         let Some(row) = self.selected_row() else {
             return v_flex()
                 .size_full()
-                .bg(theme.sidebar)
                 .border_l_1()
                 .border_color(theme.border)
                 .into_any_element();
@@ -196,7 +198,6 @@ impl WorkspaceView {
 
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
             .border_l_1()
             .border_color(theme.border)
             .child(

@@ -173,7 +173,6 @@ pub(in crate::app) fn outline_panel(pane: &ReaderPane, cx: &mut Context<ReaderPa
         .w(px(200.))
         .h_full()
         .flex_none()
-        .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.border)
         .child(
@@ -420,7 +419,6 @@ fn side_shell(title: &'static str, cx: &mut Context<WorkspaceView>) -> gpui::Div
         .w(px(252.))
         .h_full()
         .flex_none()
-        .bg(theme.sidebar)
         .border_l_1()
         .border_color(theme.border)
         .child(

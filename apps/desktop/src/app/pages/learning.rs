@@ -65,7 +65,6 @@ fn plan_pane(
 ) -> AnyElement {
     v_flex()
         .size_full()
-        .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.border)
         .child(
@@ -745,7 +744,6 @@ fn context_rail(
         .w(px(300.))
         .h_full()
         .flex_none()
-        .bg(theme.sidebar)
         .border_l_1()
         .border_color(theme.border)
         .child(
