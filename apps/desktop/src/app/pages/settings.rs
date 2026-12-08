@@ -999,7 +999,8 @@ pub(in crate::app) fn select_overlay(
         .p_3()
         .gap_1()
         .rounded(px(12.))
-        .bg(theme.background)
+        // 浮层卡片：必须不透明，否则会透出下面的设置项。
+        .bg(theme.background) // visual-lint: allow —— 下拉卡片要挡住正文
         .border_1()
         .border_color(theme.border)
         .child(

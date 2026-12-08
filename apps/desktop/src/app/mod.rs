@@ -2242,6 +2242,8 @@ pub fn build(
 
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod visual_lints;
 
 /// 帧耗时埋点：`PKOS_FRAME_TRACE=1` 时每 60 帧打一行。
 ///
