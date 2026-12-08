@@ -1131,7 +1131,7 @@ impl WorkspaceView {
         let mut root = v_flex()
             .size_full()
             .relative()
-            // 兜底：渐变画不出来时仍是夜空的中段色，不会闪白。
+            // 兜底底色：渐变层画不出来时不会闪白。
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(backdrop::night_sky())
@@ -1178,6 +1178,8 @@ impl WorkspaceView {
 
         root.child(div().flex_1().min_h(px(0.)).child(body))
             .child(self.status_bar(cx))
+            // 地平线最后画：它要盖在状态栏上面，否则永远躲在底部 32px 背后。
+            .child(backdrop::horizon())
             .child(self.command_palette(window, cx))
             .child(self.import_dialog(window, cx))
             // 模型编辑器用视图内覆盖层（视觉上是 modal）：OS 级 dialog 需要窗口根是

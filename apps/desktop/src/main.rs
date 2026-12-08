@@ -64,8 +64,19 @@ fn main() {
             let services = services;
             gpui_kit::open_window(
                 WindowOptions {
+                    // 显式给一个默认窗口尺寸。不给的话，从终端直接跑
+                    // （`scripts/dev-desktop.sh`）窗口只有 107×131——GPUI 让窗口
+                    // 去量内容，而根视图没有固有尺寸。1440×900 是设计稿的基准。
+                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds {
+                        origin: gpui::point(gpui::px(60.), gpui::px(60.)),
+                        size: gpui::size(gpui::px(1440.), gpui::px(900.)),
+                    })),
                     titlebar: Some(gpui::TitlebarOptions {
                         title: Some("UeberNeon".into()),
+                        // 隐藏系统标题栏：原型里窗口是整块夜空，没有那条浅色横条。
+                        // 三个红绿灯仍由系统画在左上角，顶栏左侧要给它们留位置。
+                        appears_transparent: true,
+                        traffic_light_position: Some(gpui::point(gpui::px(16.), gpui::px(18.))),
                         ..Default::default()
                     }),
                     ..Default::default()

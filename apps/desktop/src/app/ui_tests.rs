@@ -6897,3 +6897,14 @@ fn the_session_list_only_shows_on_the_chat_page() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+#[test]
+fn dump_backdrop() {
+    let (mut cx, handle, dir) = ui("dump-backdrop");
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    println!("BD night-sky = {:?}", visual.debug_bounds("night-sky"));
+    println!("BD app-bar   = {:?}", visual.debug_bounds("app-bar"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

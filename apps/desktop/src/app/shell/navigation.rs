@@ -241,7 +241,7 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
         rail_button(
             &theme,
             "rail-settings",
-            "设置",
+            "⚙",
             "设置",
             view.page == WorkspacePage::Settings,
             false,
