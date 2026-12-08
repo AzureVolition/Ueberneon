@@ -62,7 +62,7 @@ pub(super) fn navigation(
 
     v_flex()
         .size_full()
-        .bg(theme.sidebar)
+        // 透明：导航直接坐在夜空上，靠 1px 右边线分界（2026-12-08）。
         .border_r_1()
         .border_color(theme.border)
         .child(

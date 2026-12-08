@@ -35,9 +35,8 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
         .px_3()
         .gap_3()
         .text_xs()
-        .bg(theme.sidebar)
-        .border_t_1()
-        .border_color(theme.border)
+        // 透明：地平线的辉光要能从状态栏这层透上来（原型用 rgba(5,8,15,.85) 的
+        // 近黑覆盖，这里先不给色，等 S5 重排时再定。
         .text_color(theme.muted_foreground)
         .child(
             h_flex()

@@ -78,6 +78,10 @@ struct Palette {
     /// 霓虹。**全应用只有这一个色**，只给「正在发生的动作」。
     neon: u32,
     /// 白。入调色板是为了记录"它在这里但不可用"——压在霓虹上只有 1.60:1。
+    ///
+    /// 现在只有契约测试读它（`white_is_in_the_palette_but_unusable_on_neon`），
+    /// 生产代码里一处都不该用，所以允许 dead_code。
+    #[allow(dead_code)]
     white: u32,
     success: u32,
     warning: u32,
@@ -119,6 +123,9 @@ const PALETTE: Palette = Palette {
 /// 压在霓虹上的字。
 ///
 /// 不用 `white`：白 / 霓虹 = 1.60:1，读不了。这个深绿字是 11.78:1。
+///
+/// 消费方是「交给 Agent」按钮，S5/S7 才接上；在那之前只有契约测试读它。
+#[allow(dead_code)]
 pub(crate) const ON_NEON: u32 = 0x06140F;
 
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 覆盖了大部分；
@@ -141,9 +148,12 @@ pub trait DesignTokens {
     /// 霓虹：**只给「正在发生的动作」**。全应用只有一个霓虹色。
     fn neon(&self) -> Hsla;
     /// 压在霓虹上的字。不要用 `white`。
+    ///
+    /// S5/S7 的「交给 Agent」按钮是它唯一的消费方。
+    #[allow(dead_code)]
     fn on_neon(&self) -> Hsla;
-    /// 夜空最底那一段：地平线辉光压在这一段上。
-    fn sky_horizon(&self) -> Hsla;
+    /// 夜空四段，自上而下：顶、中、下、地平线。窗口背景按这四个点铺一条渐变。
+    fn sky_stops(&self) -> [Hsla; 4];
     /// 遮罩：叠在内容之上的那一层黑。不透明度由调用处给。
     fn scrim(&self, opacity: f32) -> Hsla;
 }
@@ -185,8 +195,13 @@ impl DesignTokens for Theme {
         hex(ON_NEON)
     }
 
-    fn sky_horizon(&self) -> Hsla {
-        hex(PALETTE.sky_horizon)
+    fn sky_stops(&self) -> [Hsla; 4] {
+        [
+            hex(PALETTE.sky),
+            hex(PALETTE.canvas),
+            hex(PALETTE.sky_low),
+            hex(PALETTE.sky_horizon),
+        ]
     }
 
     fn scrim(&self, opacity: f32) -> Hsla {

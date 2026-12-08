@@ -11,6 +11,7 @@ use super::WorkspaceView;
 use super::theme::DesignTokens as _;
 
 pub mod app_bar;
+pub mod backdrop;
 pub mod command_palette;
 pub mod import_dialog;
 pub mod navigation;
@@ -1098,8 +1099,10 @@ impl WorkspaceView {
         let mut root = v_flex()
             .size_full()
             .relative()
+            // 兜底：渐变画不出来时仍是夜空的中段色，不会闪白。
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(backdrop::night_sky())
             .child(self.app_bar(window, cx));
 
         if self.focus_mode {
