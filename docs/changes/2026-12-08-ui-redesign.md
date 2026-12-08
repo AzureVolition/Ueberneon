@@ -204,7 +204,7 @@ scripts/dev-desktop.sh
 | S1 令牌换天空与霓虹 | 完成 | — | 见下 |
 | S2 几何常量 | 完成 | 见下 | 状态栏 30→32、侧栏 206→248、新增 RAIL_WIDTH 56、圆角 7/9→8/14 |
 | S3 夜空渐变 + 地平线 | 完成 | 见下 | `shell/backdrop.rs`；顶栏/状态栏/导航改成透明 |
-| S4 导航拆图标轨 | 未开始 | | |
+| S4 导航拆图标轨 | 完成 | 见下 | 56px 图标轨 + 可拖副面板；新增「对话」轨入口 |
 | S5 顶栏 / 状态栏重排 | 未开始 | | |
 | S6 列表去框 | 未开始 | | |
 | S7 选区操作栏五项 | 未开始 | | |
@@ -239,3 +239,20 @@ scripts/dev-desktop.sh
 - **偏差**：状态栏原本用 `rgba(5,8,15,.85)` 的近黑覆盖，现在先不给色，等 S5 定。
 - **已知警告**：`white` / `ON_NEON` / `on_neon()` 仍未被生产代码读取（S5/S7 接「交给 Agent」按钮），
   带 `#[allow(dead_code)]` + 注释。
+
+### S4 记录
+
+- 新增 `navigation::rail()`：56px、`RAIL_WIDTH` 宽、不可拖，四个空间图标 + 底部设置。
+  选中 = 填 `selection_fill` + 1px `accent` 描边；学习者页用暖光（`learner` 12% 面 + `learner` 边）。
+  图标用字符（▤ ◇ ◎ ◐）不用图标字体，理由同 `app_bar::shell_icon_button`；条目标签挂在悬停提示上。
+- `navigation()` 变回**副面板**：只剩工作区名、新建对话、会话列表、材料分组树；
+  原来那列文字导航（`nav_tree` / `NavItem`）删掉，元素 id 前缀从 `nav-*` 变成 `rail-*`。
+- `render_shell`：`h_flex { rail, v_flex(flex_1, min_w 0) { h_resizable { panel, main } } }`。
+  中间那层能收窄的容器是必须的——不加，可拖面板按内容撑，会被 56px 轨道顶出窗口
+  （实测 `⋯` 菜单按钮跑到 x=1948，窗口宽 1920，`the_tab_menu_button_stays_inside_the_window` 抓到）。
+- **偏差（要记住）**：
+  1. **会话列表仍常驻副面板**。原型把它放在「对话」页自己的 248 列里；`chat.rs::chat_view`
+     目前没有会话列，搬过去要动 1797 行的对话页，单独一步。
+  2. **材料分组树仍在副面板**，跟原型 03 屏（材料库无左栏、树在书架区）不同，S6 再议。
+  3. 新增「对话」轨入口：原来对话只能从会话列表点进去，拆轨后不给图标就够不着。
+- 删除 `NavItem` 的旧测试，新增 `rail_lists_each_space_once`、`learner_is_the_only_warm_space`。

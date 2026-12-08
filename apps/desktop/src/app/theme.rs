@@ -135,7 +135,11 @@ pub trait DesignTokens {
     fn canvas(&self) -> Hsla;
     /// 阅读纸底。
     fn paper(&self) -> Hsla;
-    /// 次级面板背景（侧栏里的筛选项、代码块底色）。
+    /// 次级面板背景（公式块、星图底）。
+    ///
+    /// 2026-12-08 拆导航时它的旧消费方（导航条目的角标）没了；S6 的
+    /// 列表分组会把它用回来，先留着。
+    #[allow(dead_code)]
     fn surface_secondary(&self) -> Hsla;
     /// 悬停背景。比 `surface_secondary` 深一档，用于列表行。
     fn surface_hover(&self) -> Hsla;

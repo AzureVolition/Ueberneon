@@ -15,49 +15,7 @@ use super::{WorkspacePage, WorkspaceView};
 use crate::app::CenterPane;
 use crate::app::theme::DesignTokens as _;
 
-/// 一个导航条目。
-///
-/// `focus` 让"同一个页面里的不同子页"也能各占一行：概念 / 候选知识 / 关系审核
-/// 都是知识页，但它们是三件事，导航上应该分得开。
-struct NavItem {
-    page: WorkspacePage,
-    icon: &'static str,
-    focus: Option<CenterPane>,
-}
-
-impl NavItem {
-    /// 选中与否：页面 + 子页一起看。
-    ///
-    /// 光看页面会让「概念 / 候选知识 / 关系审核」三行同时亮——它们本来就是同一页。
-    /// `focus: None` 只用于"这一页没有子页可区分"的条目（材料、计划、设置……）。
-    fn on(&self, page: WorkspacePage, center: CenterPane) -> bool {
-        page == self.page
-            && match self.focus {
-                None => true,
-                Some(focus) => center == focus,
-            }
-    }
-
-    /// 条目名：有 focus 的时候不能用页面名（三个条目会都叫「知识空间」）。
-    fn label(&self) -> &'static str {
-        match self.focus {
-            _ => self.page.label(),
-        }
-    }
-
-    /// 元素 id：同一页面里的多个条目必须区分。
-    fn id(&self) -> String {
-        match self.focus {
-            Some(center) => format!("nav-{}-{}", self.page.id(), center.id()),
-            None => format!("nav-{}", self.page.id()),
-        }
-    }
-}
-
-pub(super) fn navigation(
-    view: &WorkspaceView,
-    cx: &mut Context<WorkspaceView>,
-) -> impl IntoElement {
+pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
 
     v_flex()
@@ -185,15 +143,141 @@ pub(super) fn navigation(
                 .overflow_y_scroll()
                 .px_2()
                 .pb_3()
-                .children(nav_tree(view, cx))
                 // 材料库的分组树就在导航下面：选「材料库」时它才出现，不再是
                 // 内容区里的第二列（2026-12-04 原型：左栏 = 导航 + 分组）。
                 .when(view.page == WorkspacePage::Materials, |this| {
-                    this.child(div().h(px(1.)).bg(theme.border).my_2())
-                        .child(div().h(px(260.)).flex_none().child(view.materials_pane(cx)))
+                    this.child(div().h(px(260.)).flex_none().child(view.materials_pane(cx)))
                 }),
         )
         .into_any_element()
+}
+
+/// 轨道上的条目：`(元素 id, 图标, 名称, 目标空间, 子页)`。
+///
+/// 顺序就是导航顺序：材料库 → 知识 → 学习者 → 对话，设置单独放在最底。
+/// 图标用字符而不是图标字体——仓库里没有打包图标资源，字符按钮离线可用
+/// （`app_bar.rs::shell_icon_button` 同一套理由）。
+const RAIL_ENTRIES: [(&str, &str, &str, WorkspacePage, Option<CenterPane>); 4] = [
+    (
+        "rail-materials",
+        "▤",
+        "材料库",
+        WorkspacePage::Materials,
+        None,
+    ),
+    (
+        "rail-knowledge",
+        "◇",
+        "知识",
+        WorkspacePage::Knowledge,
+        Some(CenterPane::Wiki),
+    ),
+    ("rail-learner", "◎", "学习者", WorkspacePage::Learner, None),
+    ("rail-chat", "◐", "对话", WorkspacePage::Chat, None),
+];
+
+/// 导航图标轨：56px 宽、不可拖，只放「哪个空间」与设置。
+///
+/// 原型把导航拆成两件东西（`docs/design/ui-design-spec.md` §6.2）：
+/// **图标轨**回答"我在哪个空间"，紧挨着的副面板回答"这个空间里有什么"。
+/// 这一条就是前者。它比原来那一列文字条目窄得多，所以条目名改挂悬停提示。
+///
+/// 对话不是"空间"而是一张纸，但它没有别的入口——会话列表在这一轨右边的面板里，
+/// 不给一个图标就够不着。
+pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
+    let theme = cx.theme().clone();
+
+    let mut col = v_flex()
+        .w(px(crate::app::geometry::RAIL_WIDTH))
+        .h_full()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .py(px(14.))
+        .border_r_1()
+        .border_color(theme.border)
+        // 标志：地平线的青绿。原型里标志就是这条霓虹的唯一静态用法。
+        .child(
+            div()
+                .mb(px(14.))
+                .text_lg()
+                .text_color(theme.neon())
+                .child("◈"),
+        );
+
+    for (id, glyph, label, page, focus) in RAIL_ENTRIES {
+        let selected = page == view.page;
+        // 学习者页是暖色域：选中用暖光描边，不用星光。
+        let warm = page == WorkspacePage::Learner;
+        col = col.child(
+            rail_button(&theme, id, glyph, label, selected, warm).on_click(cx.listener(
+                move |this, _, window, cx| match focus {
+                    Some(center) => this.show_center(center, window, cx),
+                    None => this.go_to(page, window, cx),
+                },
+            )),
+        );
+    }
+
+    col = col.child(div().flex_1());
+    col.child(
+        rail_button(
+            &theme,
+            "rail-settings",
+            "设置",
+            "设置",
+            view.page == WorkspacePage::Settings,
+            false,
+        )
+        .on_click(
+            cx.listener(|this, _, window, cx| this.go_to(WorkspacePage::Settings, window, cx)),
+        ),
+    )
+}
+
+/// 轨道上的一个图标按钮：40×40、圆角 10。选中 = 填住 + 一圈描边，不靠变亮。
+///
+/// 图标用字符而不是图标字体：仓库里没有打包图标资源，字符按钮离线可用
+/// （`app_bar.rs::shell_icon_button` 同一套理由）。
+fn rail_button(
+    theme: &gpui_kit::component::Theme,
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    selected: bool,
+    warm: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || format!("{id}-button"))
+        .size(px(40.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.))
+        .text_base()
+        .cursor_pointer()
+        .tooltip(crate::app::theme::title_tooltip(label.to_string()))
+        .text_color(if selected {
+            if warm { theme.learner() } else { theme.accent }
+        } else {
+            theme.text_muted()
+        })
+        .when(selected, |this| {
+            // 选中永远靠「整块填住 + 一圈描边」。学习者页是暖色域。
+            let face = if warm {
+                theme.learner().opacity(0.12)
+            } else {
+                theme.selection_fill()
+            };
+            let edge = if warm { theme.learner() } else { theme.accent };
+            this.bg(face).border_1().border_color(edge)
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(theme.surface_hover()))
+        })
+        .child(glyph)
 }
 
 /// 会话行菜单的**顶层浮层**：删除对话 / 从这里分叉。
@@ -316,133 +400,12 @@ pub(super) fn session_menu_overlay(
     )
 }
 
-/// 四个条目，一组，没有分组标题。
-///
-/// 2026-12-04：导航从"5 组 8 项"收成 4 项——概览页删了、提案删了、候选知识删了，
-/// 剩下的四样是**四个空间**，它们同级，不该有一层分组标题横在中间。
-fn nav_tree(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyElement> {
-    let items: [NavItem; 3] = [
-        NavItem {
-            page: WorkspacePage::Materials,
-            icon: "▤",
-            focus: None,
-        },
-        NavItem {
-            page: WorkspacePage::Knowledge,
-            icon: "◇",
-            focus: Some(CenterPane::Wiki),
-        },
-        NavItem {
-            page: WorkspacePage::Learner,
-            icon: "◎",
-            focus: None,
-        },
-    ];
-
-    let mut out = Vec::new();
-    for item in items {
-        out.push(nav_item(view, &item, None, cx).into_any_element());
-    }
-    out
-}
-
 /// 工作区名：取根目录名，取不到就说「本地工作区」。
 fn workspace_label(view: &WorkspaceView) -> String {
     std::path::Path::new(&view.workspace_root)
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "本地工作区".to_string())
-}
-
-fn nav_item(
-    view: &WorkspaceView,
-    item: &NavItem,
-    badge: Option<usize>,
-    cx: &mut Context<WorkspaceView>,
-) -> impl IntoElement {
-    let theme = cx.theme().clone();
-    let selected = item.on(view.page, view.center);
-    let page = item.page;
-    let focus = item.focus;
-    let icon = item.icon;
-    let label = item.label();
-    let id = item.id();
-
-    h_flex()
-        .id(ElementId::Name(id.into()))
-        .w_full()
-        .h(px(32.))
-        .px_2()
-        .gap_2()
-        .rounded(px(5.))
-        .cursor_pointer()
-        .text_sm()
-        .text_color(if selected {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        })
-        .when(selected, |this| {
-            this.bg(theme.selection_fill()).font_semibold()
-        })
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(theme.surface_hover()))
-        })
-        .child(
-            div()
-                .w(px(16.))
-                .flex_none()
-                .text_center()
-                .text_color(if selected {
-                    theme.accent
-                } else {
-                    theme.text_muted()
-                })
-                .child(icon),
-        )
-        .child(div().flex_1().min_w(px(0.)).child(label))
-        .when_some(badge, |this, count| {
-            this.child(
-                div()
-                    .px_1p5()
-                    .rounded(px(4.))
-                    .bg(theme.surface_secondary())
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(count.to_string()),
-            )
-        })
-        .on_click(cx.listener(move |this, _, window, cx| match focus {
-            // 同一个页面里的子页：走 `show_center`，它会复用当前知识页签
-            // （没有才新开），再把子页切过去。
-            Some(center) => this.show_center(center, window, cx),
-            None => this.go_to(page, window, cx),
-        }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 这两个文件都 `use gpui_kit::*;`，它带来的 `test` 宏会盖住内建的
-    // `#[test]`（无限展开）。显式 import 优先级高于 glob，于是 `#[test]` 又是真的。
-    use std::prelude::v1::test;
-
-    fn item(page: WorkspacePage, focus: Option<CenterPane>) -> NavItem {
-        NavItem {
-            page,
-            icon: "·",
-            focus,
-        }
-    }
-
-    /// 别的页面走普通条目，不受子页影响。
-    #[test]
-    fn a_plain_item_ignores_the_sub_page() {
-        let materials = item(WorkspacePage::Materials, None);
-        assert!(materials.on(WorkspacePage::Materials, CenterPane::Material));
-        assert!(!materials.on(WorkspacePage::Knowledge, CenterPane::Wiki));
-    }
 }
 
 /// 导航里的标题截断：汉字按字算，够用就行。
@@ -452,4 +415,36 @@ fn truncate_label(text: &str, max: usize) -> String {
         return text.to_string();
     }
     format!("{}…", chars[..max].iter().collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    // `gpui_kit::*` 把 GPUI 的 `test` 过程宏带进了作用域；显式导入优先于 glob，
+    // 于是 `#[test]` 又是内置那个了（`theme.rs` 里同一个坑）。
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    /// 每个空间只出现一次，id 不重复——重复的 id 会让 `debug_bounds` 拿到别人的矩形。
+    #[test]
+    fn rail_lists_each_space_once() {
+        let mut ids = std::collections::HashSet::new();
+        let mut pages = std::collections::HashSet::new();
+        for (id, _, label, page, _) in RAIL_ENTRIES {
+            assert!(ids.insert(id), "轨道元素 id 重复：{id}");
+            assert!(pages.insert(page.label()), "空间重复：{label}");
+        }
+        assert_eq!(RAIL_ENTRIES.len(), 4);
+    }
+
+    /// 学习者是暖色域：它在轨道上要用暖光描边，不能跟另外三个一样用星光。
+    #[test]
+    fn learner_is_the_only_warm_space() {
+        let warm: Vec<&str> = RAIL_ENTRIES
+            .iter()
+            .filter(|(_, _, _, page, _)| *page == WorkspacePage::Learner)
+            .map(|(_, _, label, _, _)| *label)
+            .collect();
+        assert_eq!(warm, vec!["学习者"]);
+    }
 }

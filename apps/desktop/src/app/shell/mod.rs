@@ -47,6 +47,10 @@ impl WorkspacePage {
     }
 
     /// 标签页与状态栏共用的稳定 id。
+    ///
+    /// 2026-12-08 导航拆成图标轨后，导航条目不再靠它拼元素 id；等页面内的
+    /// 副面板（S6 的列表分组）接上来会再用到，先留着。
+    #[allow(dead_code)]
     pub fn id(self) -> &'static str {
         match self {
             Self::Knowledge => "knowledge",
@@ -1082,15 +1086,27 @@ impl WorkspaceView {
             // 专注模式：只留主工作区。
             self.main_workspace(window, cx)
         } else if self.nav_visible {
-            h_resizable("shell")
-                .with_state(&shell_state)
+            // 导航拆成两件：56px 图标轨（固定、不可拖）回答"我在哪个空间"，
+            // 紧挨着的副面板（可拖）回答"这个空间里有什么"。见
+            // `docs/design/ui-design-spec.md` §6.2。
+            h_flex()
+                .size_full()
+                .child(navigation::rail(self, cx))
                 .child(
-                    resizable_panel()
-                        .size(px(self.nav_width))
-                        .size_range(px(180.)..px(320.))
-                        .child(self.navigation(cx)),
+                    // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
+                    // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
+                    div().flex_1().min_w(px(0.)).h_full().child(
+                        h_resizable("shell")
+                            .with_state(&shell_state)
+                            .child(
+                                resizable_panel()
+                                    .size(px(self.nav_width))
+                                    .size_range(px(180.)..px(320.))
+                                    .child(self.navigation(cx)),
+                            )
+                            .child(resizable_panel().child(self.main_workspace(window, cx))),
+                    ),
                 )
-                .child(resizable_panel().child(self.main_workspace(window, cx)))
                 .into_any_element()
         } else {
             self.main_workspace(window, cx)
