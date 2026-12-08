@@ -159,8 +159,6 @@ pub trait DesignTokens {
     /// S5/S7 的「交给 Agent」按钮是它唯一的消费方。
     #[allow(dead_code)]
     fn on_neon(&self) -> Hsla;
-    /// 夜空四段，自上而下：顶、中、下、地平线。窗口背景按这四个点铺一条渐变。
-    fn sky_stops(&self) -> [Hsla; 4];
     /// 浮层容器的底：选区操作栏、右键菜单。
     fn overlay_fill(&self) -> Hsla;
     /// 浮层与控件的强边（`b5` #33415F）。压在自己那层底上的分隔线必须用它，
@@ -205,15 +203,6 @@ impl DesignTokens for Theme {
 
     fn on_neon(&self) -> Hsla {
         hex(ON_NEON)
-    }
-
-    fn sky_stops(&self) -> [Hsla; 4] {
-        [
-            hex(PALETTE.sky),
-            hex(PALETTE.canvas),
-            hex(PALETTE.sky_low),
-            hex(PALETTE.sky_horizon),
-        ]
     }
 
     fn overlay_fill(&self) -> Hsla {
@@ -578,6 +567,16 @@ mod tests {
             "选区 alpha={alpha}，半透明才能看清被选中的字"
         );
     }
+}
+
+/// 夜空四段（不依赖 `Theme` 句柄）。背景层是纯 div 拼的，拿不到 `cx.theme()`。
+pub(crate) fn sky_stops_static() -> [Hsla; 4] {
+    [
+        hex(PALETTE.sky),
+        hex(PALETTE.canvas),
+        hex(PALETTE.sky_low),
+        hex(PALETTE.sky_horizon),
+    ]
 }
 
 /// 星点直径：**由依据数决定，与选中无关**。

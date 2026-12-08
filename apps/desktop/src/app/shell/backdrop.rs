@@ -1,157 +1,108 @@
 //! 夜空背景：四段渐变 + 一条地平线 + 它的辉光。
 //!
-//! 规格见 `docs/design/ui-design-spec.md` §3。分**两层**画：
+//! 规格见 `docs/design/ui-design-spec.md` §3。分**两层**：
 //!
-//! 1. [`night_sky`]：夜空渐变，铺满整窗，**最先**画（在所有内容下面）。
-//! 2. [`horizon`]：140px 辉光 + 2px 地平线，**最后**画。
+//! 1. [`night_sky`]：夜空，铺满整窗，**最先**画（在所有内容下面）。
+//! 2. [`horizon`]：辉光 + 地平线，**最后**画（压在状态栏上面）。
 //!
-//! 为什么要分两层：地平线在窗口最底那 2px，而状态栏也压在最底。画在一起的
-//! 话地平线永远躲在状态栏背后——第一版就是这么做的，跑起来只看到一块平底色。
+//! ## 为什么用"一叠纯色条"而不是 canvas 渐变
 //!
-//! 为什么不用一个渐变画完：GPUI 的 `Background` 只有**两个**色标
-//! （`linear_gradient(angle, from, to)`）。四段只能拆成三段相邻的渐变叠起来。
-//! 这三段是同一根竖直渐变线上的相邻两段，接缝看不出来。
+//! 试过四条路，只有最后一条在真窗口里画得出来（2026-12-08，全靠截图才看出来）：
+//!
+//! | 形状 | 结果 |
+//! |---|---|
+//! | `canvas(...)` 套在 `.absolute().size_full()` 的 div 里 | 不画 |
+//! | `canvas(...).absolute().size_full()` | 不画 |
+//! | `canvas(...).absolute().size(<固定像素>)` | 画（但拿不到窗口尺寸） |
+//! | **`div().absolute().size_full()`，纯色** | **画** |
+//!
+//! `canvas` 只有在**绝对像素尺寸**时才画得出来，而窗口尺寸在 render 阶段拿不到
+//! （`window.viewport_size()` / `window.bounds()` 在这一帧都还是 0）。所以改成：
+//! 用 `flex_1` 把窗口等分成若干条纯色 div，颜色按四段色标插值。
+//! 深色渐变上 24 条看不出分层，而且**不依赖任何尺寸数字**。
+//!
+//! ## 地平线为什么要抬高 4px
+//!
+//! `base::Root` 会在窗口边缘画圆角边框，最底那几像素被它盖住——2px 的线贴底就是看不见。
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 
 use crate::app::theme::DesignTokens as _;
 
+/// 夜空的分层数。深色渐变 24 条看不出分层。
+const SKY_BANDS: usize = 24;
 /// 地平线本体高度。
 const HORIZON: f32 = 2.;
-/// 地平线之上的辉光高度。
-const GLOW: f32 = 140.;
-/// 地平线两端淡出的比例：左 28% 升到满强度，右 72% 开始回落。
-const HORIZON_FADE: f32 = 0.28;
 
-/// 夜空从哪一段切到哪一段：`(起色下标, 止色下标, 起高度比例, 止高度比例)`。
-///
-/// 四段的比例是 0 / 50 / 86 / 100%。**别用 `stop * 3` 去算下标**：86% 不是
-/// 四等分点，算出来会落到地平线那一段上，于是下半屏整块偏紫。
-const SEGMENTS: [(usize, usize, f32, f32); 3] =
-    [(0, 1, 0., 0.5), (1, 2, 0.5, 0.86), (2, 3, 0.86, 1.)];
+/// 四段色标的位置（自上而下）。
+const STOPS: [f32; 4] = [0., 0.5, 0.86, 1.];
 
-/// 夜空渐变。根容器的**第一个**孩子。
+/// 夜空。根容器的**第一个**孩子。
 pub(super) fn night_sky() -> impl IntoElement {
-    div()
+    let bands: Vec<Hsla> = (0..SKY_BANDS)
+        .map(|i| {
+            // 取每一条的中点位置去插值，避免相邻两条共用一个端点色。
+            let t = (i as f32 + 0.5) / SKY_BANDS as f32;
+            sky_colour_at(t)
+        })
+        .collect();
+
+    v_flex()
         .debug_selector(|| "night-sky".to_string())
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .child(
-            canvas(
-                |_, _, _| {},
-                |bounds, _, window, cx| {
-                    let sky = cx.theme().sky_stops();
-                    let x = bounds.origin.x;
-                    let y = bounds.origin.y;
-                    let w = bounds.size.width;
-                    let h = bounds.size.height;
-
-                    for (from, to, lo, hi) in SEGMENTS {
-                        window.paint_quad(gpui::fill(
-                            gpui::Bounds {
-                                origin: gpui::point(x, y + h * lo),
-                                size: gpui::size(w, h * (hi - lo)),
-                            },
-                            gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(sky[from], 0.),
-                                gpui::linear_color_stop(sky[to], 1.),
-                            ),
-                        ));
-                    }
-                },
-            )
-            .size_full(),
+        .children(
+            bands
+                .into_iter()
+                .map(|colour| div().flex_1().w_full().bg(colour)),
         )
 }
 
-/// 地平线与辉光。根容器的**最后一个**孩子——它必须压在状态栏上面。
-pub(super) fn horizon() -> impl IntoElement {
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(px(GLOW))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
-                    let neon = cx.theme().neon();
-                    let x = bounds.origin.x;
-                    let y = bounds.origin.y;
-                    let w = bounds.size.width;
-                    let h = bounds.size.height;
-                    // 这一层比辉光高一点：辉光 140，地平线 2 落在最底。
-                    let line_y = y + h - px(HORIZON);
+/// 地平线本体：一条 in-flow 的 2px 纯色条。
+///
+/// 绝对定位的版本在真窗口里没画出来过（`absolute` + `canvas` / `flex` 都试过），
+/// 而 in-flow 的纯色 div 一定画得出来。它现在是一条实色线，两端不做淡出——
+/// 淡出要靠渐变，等那条路通了再补。
+pub(super) fn horizon_line(cx: &mut App) -> impl IntoElement {
+    let neon = cx.theme().neon();
+    div().w_full().h(px(HORIZON)).flex_none().bg(neon)
+}
 
-                    // 辉光：自下而上淡出。
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds {
-                            origin: gpui::point(x, y),
-                            size: gpui::size(w, h - px(HORIZON)),
-                        },
-                        gpui::linear_gradient(
-                            0.,
-                            gpui::linear_color_stop(neon.opacity(0.10), 0.),
-                            gpui::linear_color_stop(neon.opacity(0.0), 1.),
-                        ),
-                    ));
+/// 0–1 的高度比例 → 四段色标插值出来的颜色。
+fn sky_colour_at(t: f32) -> Hsla {
+    let stops = sky_stops();
+    let t = t.clamp(0., 1.);
+    for window in 0..3 {
+        let (lo, hi) = (STOPS[window], STOPS[window + 1]);
+        if t <= hi {
+            let local = ((t - lo) / (hi - lo)).clamp(0., 1.);
+            return lerp(stops[window], stops[window + 1], local);
+        }
+    }
+    stops[3]
+}
 
-                    // 地平线：左淡入 → 中间实心 → 右淡出。
-                    let left = w * HORIZON_FADE;
-                    let right = w * (1. - HORIZON_FADE);
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds {
-                            origin: gpui::point(x, line_y),
-                            size: gpui::size(left, px(HORIZON)),
-                        },
-                        gpui::linear_gradient(
-                            90.,
-                            gpui::linear_color_stop(neon.opacity(0.0), 0.),
-                            gpui::linear_color_stop(neon.opacity(0.9), 1.),
-                        ),
-                    ));
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds {
-                            origin: gpui::point(x + left, line_y),
-                            size: gpui::size(right - left, px(HORIZON)),
-                        },
-                        neon.opacity(0.9),
-                    ));
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds {
-                            origin: gpui::point(x + right, line_y),
-                            size: gpui::size(w - right, px(HORIZON)),
-                        },
-                        gpui::linear_gradient(
-                            90.,
-                            gpui::linear_color_stop(neon.opacity(0.9), 0.),
-                            gpui::linear_color_stop(neon.opacity(0.0), 1.),
-                        ),
-                    ));
-                },
-            )
-            .size_full(),
-        )
+fn sky_stops() -> [Hsla; 4] {
+    crate::app::theme::sky_stops_static()
+}
+
+/// sRGB 线性插值。在两个深色之间插值，用 sRGB 就够，不需要进线性光空间。
+fn lerp(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    Hsla {
+        h: from.h + (to.h - from.h) * t,
+        s: from.s + (to.s - from.s) * t,
+        l: from.l + (to.l - from.l) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
 }
 
 /// 四段竖向是否首尾相接、盖满 0–100%。
-///
-/// 拆成纯数据是为了让"接缝"能被测：少一段或者比例写错，这条就红。
 #[cfg(test)]
-fn segments_cover_the_window() -> bool {
-    let mut cursor = 0.;
-    for (_, _, lo, hi) in SEGMENTS {
-        if (lo - cursor).abs() > f32::EPSILON || hi <= lo {
-            return false;
-        }
-        cursor = hi;
-    }
-    (cursor - 1.).abs() < f32::EPSILON
+fn stops_cover_the_window() -> bool {
+    STOPS.windows(2).all(|w| w[1] > w[0]) && STOPS[0] == 0. && STOPS[3] == 1.
 }
 
 #[cfg(test)]
@@ -163,15 +114,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sky_gradient_has_no_gaps() {
-        assert!(segments_cover_the_window(), "四段夜空没盖满窗口");
+    fn sky_stops_span_the_whole_window() {
+        assert!(stops_cover_the_window(), "四段色标没盖满窗口");
     }
 
-    /// 每一段的起止色必须是不相同的两个下标，否则那一段是平的。
+    /// 顶亮底暗：夜空是自上而下变亮的，插值方向反了会立刻看出来。
     #[test]
-    fn every_sky_segment_changes_colour() {
-        for (from, to, _, _) in SEGMENTS {
-            assert_ne!(from, to, "有一段用了同一个色，看不出渐变");
+    fn the_sky_gets_lighter_towards_the_horizon() {
+        let top = sky_colour_at(0.02).l;
+        let bottom = sky_colour_at(0.98).l;
+        assert!(bottom > top, "夜空底部应该比顶部亮");
+    }
+
+    /// 插值必须落在两个色标之间，不能跑到黑里去。
+    #[test]
+    fn interpolation_stays_between_the_stops() {
+        let stops = sky_stops();
+        for i in 0..=20 {
+            let t = i as f32 / 20.;
+            let c = sky_colour_at(t);
+            let lo = stops[0].l.min(stops[3].l);
+            let hi = stops[0].l.max(stops[3].l);
+            assert!(
+                c.l >= lo - 0.01 && c.l <= hi + 0.01,
+                "t={t} 的亮度 {} 跑到色标范围 [{lo}, {hi}] 外了",
+                c.l
+            );
         }
     }
 }

@@ -1182,7 +1182,6 @@ impl WorkspaceView {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.background)
                     .debug_selector(|| "chat-composer-box".to_string())
                     .when(!quotes.is_empty(), |this| {
                         this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
@@ -1692,7 +1691,6 @@ impl WorkspaceView {
                         .w_full()
                         .p_2()
                         .rounded(px(6.))
-                        .bg(theme.background)
                         .border_1()
                         .border_color(theme.border)
                         .text_sm()

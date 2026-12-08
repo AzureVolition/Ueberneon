@@ -1131,8 +1131,7 @@ impl WorkspaceView {
         let mut root = v_flex()
             .size_full()
             .relative()
-            // 兜底底色：渐变层画不出来时不会闪白。
-            .bg(theme.background)
+            // 探针 D2：根容器不铺底，看绝对定位的夜空层是否被它盖住。
             .text_color(theme.foreground)
             .child(backdrop::night_sky())
             .child(self.app_bar(window, cx));
@@ -1177,9 +1176,11 @@ impl WorkspaceView {
             );
 
         root.child(div().flex_1().min_h(px(0.)).child(body))
+            // 地平线：**in-flow** 的 2px 条，压在状态栏上面一行。
+            // 绝对定位的那一版在真窗口里画不出来（见 `backdrop.rs` 模块注释），
+            // 而 in-flow 的纯色 div 一定画得出来——这是实测过的。
+            .child(backdrop::horizon_line(cx))
             .child(self.status_bar(cx))
-            // 地平线最后画：它要盖在状态栏上面，否则永远躲在底部 32px 背后。
-            .child(backdrop::horizon())
             .child(self.command_palette(window, cx))
             .child(self.import_dialog(window, cx))
             // 模型编辑器用视图内覆盖层（视觉上是 modal）：OS 级 dialog 需要窗口根是

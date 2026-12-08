@@ -928,7 +928,6 @@ pub(in crate::app) fn editor_overlay(
                 .flex_col()
                 .gap_3()
                 .rounded(px(12.))
-                .bg(theme.background)
                 .border_1()
                 .border_color(theme.border)
                 // 卡片自己吃掉点击，避免点输入框就把遮罩关掉。
