@@ -471,60 +471,37 @@ impl ReaderPane {
                 )
             })
             .when(count > 0, |this| {
-                this.child(
-                    bar_item(&theme, "copy-selection", "复制")
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
-                )
-                .child(
-                    bar_item(
-                        &theme,
-                        "translate-selection",
-                        if self.state.translating {
-                            "翻译中…"
-                        } else {
-                            "翻译"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.translate_through_host(cx))),
-                )
-                .child(
-                    bar_item(&theme, "lookup-selection", "查知识")
-                        .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
-                )
-                .when(
-                    reader::looks_like_formula(&self.state.selection_text),
-                    |this| {
-                        this.child(
-                            bar_item(
-                                &theme,
-                                "formula-ocr",
-                                if self.state.recognizing {
-                                    "识别中…"
-                                } else {
-                                    "识别公式"
-                                },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.recognize_formula(cx))),
-                        )
-                    },
-                )
-                // 分隔线之后是「强调项」：原型把最后一格留给了主行动。
-                // 分隔线用强边：`border` #1A2334 压在 #1C2538 上几乎同色，像一条黑缝。
-                .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(20.))
-                        .mx(px(4.))
-                        .bg(theme.border_strong()),
-                )
-                .child(
-                    bar_item(&theme, "quote-selection", "引用")
-                        .debug_selector(|| "reader-bar-quote".to_string())
-                        .text_color(theme.accent)
-                        .font_semibold()
-                        .on_click(cx.listener(|this, _, _, cx| this.quote_selection(cx))),
-                )
-                .child(
+                let formula = reader::looks_like_formula(&self.state.selection_text);
+                let mut bar = this;
+                for (id, label, _) in selection_actions(true, formula, true) {
+                    if id == "quote-selection" {
+                        // 分隔线之后是「强调项」：原型把最后一格留给主行动。
+                        bar = bar.child(
+                            div()
+                                .w(px(1.))
+                                .h(px(20.))
+                                .mx(px(4.))
+                                .bg(theme.border_strong()),
+                        );
+                    }
+                    let text = match id {
+                        "translate-selection" if self.state.translating => "翻译中…",
+                        "formula-ocr" if self.state.recognizing => "识别中…",
+                        _ => label,
+                    };
+                    let mut item =
+                        bar_item(&theme, id, text).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_selection_action(id, cx);
+                        }));
+                    if id == "quote-selection" {
+                        item = item
+                            .debug_selector(|| "reader-bar-quote".to_string())
+                            .text_color(theme.accent)
+                            .font_semibold();
+                    }
+                    bar = bar.child(item);
+                }
+                bar.child(
                     bar_item(&theme, "clear-selection", "×")
                         .text_color(theme.muted_foreground)
                         .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
@@ -695,6 +672,30 @@ pub(in crate::app) fn menu_origin(
     )
 }
 
+/// 选区能做的动作：常驻条与右键菜单**共用这一份清单**。
+///
+/// 以前两处各写一遍（连「已选 N 字」都两份，同一件事还起了两个名字：
+/// 「查知识」/「按选区搜概念」）。改一个动作要记得改两处，正是评审点出来的
+/// Duplicated Code。现在清单只有一个来源，两种外形各自渲染。
+fn selection_actions(
+    has_text: bool,
+    formula: bool,
+    can_quote: bool,
+) -> Vec<(&'static str, &'static str, bool)> {
+    let mut out = vec![
+        ("copy-selection", "复制", has_text),
+        ("translate-selection", "翻译", has_text),
+        ("lookup-selection", "查知识", has_text),
+    ];
+    if formula {
+        out.push(("formula-ocr", "识别公式", has_text));
+    }
+    if can_quote {
+        out.push(("quote-selection", "引用", has_text));
+    }
+    out
+}
+
 /// 选区条上的一格：**纯文字**，只有悬停时才浮出一块底色。
 ///
 /// 不能用 `Button`：组件库的按钮自带底色/描边，一排下来就是"一堆方块"，
@@ -754,41 +755,26 @@ impl ReaderPane {
                     "这一行没有文字".to_string()
                 }),
         );
-        let caps = self.caps();
-        for (id, label, enabled) in [
-            ("menu-copy", "复制", has_text),
-            ("menu-formula", "识别公式", has_text),
-            ("menu-translate", "翻译", has_text),
-            ("menu-search", "按选区搜概念", has_text),
-        ] {
+        let formula = reader::looks_like_formula(&self.state.selection_text);
+        for (id, label, enabled) in selection_actions(has_text, formula, self.caps().quote) {
+            let quote = id == "quote-selection";
             panel = panel.child(
                 Button::new(id)
+                    .debug_selector(move || {
+                        // 测试要量「引用」那一项的位置，保留它的选择器。
+                        if quote {
+                            "reader-menu-quote".to_string()
+                        } else {
+                            format!("reader-menu-{id}")
+                        }
+                    })
                     .xsmall()
                     .outline()
-                    .label(label)
+                    .label(if quote { "引用到对话" } else { label })
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_selection_menu(cx);
-                        match id {
-                            "menu-copy" => this.copy_selection(cx),
-                            "menu-formula" => this.recognize_formula(cx),
-                            "menu-translate" => this.translate_through_host(cx),
-                            _ => this.lookup_through_host(cx),
-                        }
-                    })),
-            );
-        }
-        if caps.quote {
-            panel = panel.child(
-                Button::new("menu-quote")
-                    .debug_selector(|| "reader-menu-quote".to_string())
-                    .xsmall()
-                    .outline()
-                    .label("引用到对话")
-                    .disabled(!has_text)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_selection_menu(cx);
-                        this.quote_selection(cx);
+                        this.run_selection_action(id, cx);
                     })),
             );
         }
@@ -866,6 +852,18 @@ impl ReaderPane {
             return;
         }
         cx.emit(ReaderEvent::Translate { source });
+    }
+
+    /// 执行一个选区动作。id 来自 [`selection_actions`]，两种外形共用。
+    fn run_selection_action(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        match id {
+            "copy-selection" => self.copy_selection(cx),
+            "translate-selection" => self.translate_through_host(cx),
+            "lookup-selection" => self.lookup_through_host(cx),
+            "formula-ocr" => self.recognize_formula(cx),
+            "quote-selection" => self.quote_selection(cx),
+            _ => {}
+        }
     }
 
     /// 按选区搜概念：`search` / `rows` / 跳页都是知识页的，宿主做。
