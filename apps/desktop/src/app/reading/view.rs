@@ -424,7 +424,11 @@ impl ReaderPane {
             .into_any_element()
     }
 
-    /// 选区常驻条（浮层里的那一行）：选了多少、能做什么。
+    /// 选区常驻条：原型 §6.4 的那条浮层。
+    ///
+    /// 形状是**一条横排的胶囊**，不是一整条通栏：通栏会把正文压下去一截，
+    /// 而它出现与消失都在选区内完成，不该改变布局。填充用 `overlay_fill`
+    /// （比卡片浅一档，因为它压着正文），强调项在分隔线后面。
     pub(in crate::app) fn selection_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = self.state.selection_text.chars().count();
@@ -437,88 +441,88 @@ impl ReaderPane {
             .is_some_and(|p| !crate::reader::page_has_text(p));
 
         h_flex()
-            .w_full()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .rounded(px(8.))
+            .self_start()
+            .items_center()
+            .gap(px(2.))
+            .p(px(5.))
+            .rounded(px(12.))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.sidebar)
+            .bg(theme.overlay_fill())
             .shadow_lg()
             .text_xs()
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.))
+                    .px(px(8.))
                     .text_color(theme.muted_foreground)
                     .child(if count == 0 {
                         "拖动可跨页选择文字".to_string()
                     } else {
-                        format!(
-                            "已选 {count} 字：{}",
-                            truncate(&self.state.selection_text, 60)
-                        )
+                        format!("已选 {count} 字")
                     }),
             )
             .when(scanned_page, |this| {
                 this.child(
                     div()
+                        .px(px(6.))
                         .text_color(theme.warning)
-                        .child("本页没有文字层（扫描页），无法选中或引用。"),
+                        .child("本页没有文字层，无法选中或引用"),
                 )
             })
             .when(count > 0, |this| {
-                this.child(div().ml_auto())
-                    .child(
-                        Button::new("copy-selection")
-                            .small()
-                            .label("复制")
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
-                    )
-                    .when(
-                        reader::looks_like_formula(&self.state.selection_text),
-                        |this| {
-                            this.child(
-                                Button::new("formula-ocr")
-                                    .small()
-                                    .label(if self.state.recognizing {
-                                        "识别中…"
-                                    } else {
-                                        "识别公式"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.recognize_formula(cx);
-                                    })),
-                            )
+                this.child(
+                    bar_button("copy-selection", "复制")
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
+                )
+                .child(
+                    bar_button(
+                        "translate-selection",
+                        if self.state.translating {
+                            "翻译中…"
+                        } else {
+                            "翻译"
                         },
                     )
-                    .child(
-                        Button::new("translate-selection")
-                            .small()
-                            .outline()
-                            .label(if self.state.translating {
-                                "翻译中…"
-                            } else {
-                                "翻译"
-                            })
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.translate_through_host(cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("lookup-selection")
-                            .small()
-                            .outline()
-                            .label("在知识中查找")
-                            .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
-                    )
-                    .child(
-                        Button::new("clear-selection")
-                            .small()
-                            .label("清除")
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
-                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.translate_through_host(cx))),
+                )
+                .child(
+                    bar_button("ask-selection", "问 Agent")
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_through_host(cx))),
+                )
+                .child(
+                    bar_button("lookup-selection", "查知识")
+                        .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
+                )
+                .when(
+                    reader::looks_like_formula(&self.state.selection_text),
+                    |this| {
+                        this.child(
+                            bar_button(
+                                "formula-ocr",
+                                if self.state.recognizing {
+                                    "识别中…"
+                                } else {
+                                    "识别公式"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.recognize_formula(cx))),
+                        )
+                    },
+                )
+                // 分隔线之后是「强调项」：原型把最后一格留给了主行动。
+                .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(theme.border))
+                .child(
+                    Button::new("quote-selection")
+                        .debug_selector(|| "reader-bar-quote".to_string())
+                        .small()
+                        .primary()
+                        .label("引用")
+                        .on_click(cx.listener(|this, _, _, cx| this.quote_selection(cx))),
+                )
+                .child(
+                    bar_button("clear-selection", "×")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                )
             })
     }
 
@@ -685,6 +689,11 @@ pub(in crate::app) fn menu_origin(
     )
 }
 
+/// 选区条上的一格：高 34、圆角 8，只有描边没有底色（原型 §6.4 的 `.selbar button`）。
+fn bar_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id).small().ghost().label(label)
+}
+
 /// 右键操作栏。动作与常驻选区条同一组，只是出现在指针旁边。
 impl ReaderPane {
     pub(in crate::app) fn selection_menu(
@@ -727,6 +736,7 @@ impl ReaderPane {
             ("menu-copy", "复制", has_text),
             ("menu-formula", "识别公式", has_text),
             ("menu-translate", "翻译", has_text),
+            ("menu-ask", "问 Agent", has_text),
             ("menu-search", "按选区搜概念", has_text),
         ] {
             panel = panel.child(
@@ -741,6 +751,7 @@ impl ReaderPane {
                             "menu-copy" => this.copy_selection(cx),
                             "menu-formula" => this.recognize_formula(cx),
                             "menu-translate" => this.translate_through_host(cx),
+                            "menu-ask" => this.ask_through_host(cx),
                             _ => this.lookup_through_host(cx),
                         }
                     })),
@@ -834,6 +845,22 @@ impl ReaderPane {
             return;
         }
         cx.emit(ReaderEvent::Translate { source });
+    }
+
+    /// 「问 Agent」：面板把选中的那段交出去，宿主负责填进对话输入框。
+    ///
+    /// **不直接发送**：填进去之后还能改，回车才是同意（原型 §6.4 的「问 Agent」）。
+    fn ask_through_host(&mut self, cx: &mut Context<Self>) {
+        if let ReaderHost::Window = self.state.host {
+            self.set_status("「问 Agent」只在对话内的阅读器里可用", cx);
+            return;
+        }
+        let source = self.state.selection_text.clone();
+        if source.trim().is_empty() {
+            self.set_status("先拖选一段文字", cx);
+            return;
+        }
+        cx.emit(ReaderEvent::Ask { source });
     }
 
     /// 按选区搜概念：`search` / `rows` / 跳页都是知识页的，宿主做。

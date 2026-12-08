@@ -49,6 +49,8 @@ struct Palette {
     surface_hover: u32,
     /// 卡片、浮层。
     raised: u32,
+    /// 浮层容器的底（选区操作栏、右键菜单）。比卡片浅一档，因为它压着正文。
+    overlay_fill: u32,
     /// 夜空最顶，也是侧栏 / 顶栏 / 状态栏的那一档。比 `canvas` 更暗。
     sky: u32,
     /// 夜空的倒数第二段（渐变 86% 处）。
@@ -99,6 +101,7 @@ const PALETTE: Palette = Palette {
     surface_secondary: 0x0C121E,
     surface_hover: 0x2A3550,
     raised: 0x141C2C,
+    overlay_fill: 0x1C2538,
     // 阅读纸独立于夜空：它是**实心面**，观感上的"亮一档"来自画布是渐变 + 地平线
     // 打光，不是数值比画布大（L* 8.30，比夜空最底的 7.47 只高一点）。
     paper: 0x111827,
@@ -158,6 +161,8 @@ pub trait DesignTokens {
     fn on_neon(&self) -> Hsla;
     /// 夜空四段，自上而下：顶、中、下、地平线。窗口背景按这四个点铺一条渐变。
     fn sky_stops(&self) -> [Hsla; 4];
+    /// 浮层容器的底：选区操作栏、右键菜单。
+    fn overlay_fill(&self) -> Hsla;
     /// 遮罩：叠在内容之上的那一层黑。不透明度由调用处给。
     fn scrim(&self, opacity: f32) -> Hsla;
 }
@@ -206,6 +211,10 @@ impl DesignTokens for Theme {
             hex(PALETTE.sky_low),
             hex(PALETTE.sky_horizon),
         ]
+    }
+
+    fn overlay_fill(&self) -> Hsla {
+        hex(PALETTE.overlay_fill)
     }
 
     fn scrim(&self, opacity: f32) -> Hsla {
@@ -392,6 +401,7 @@ mod tests {
         assert_eq!(PALETTE.surface_secondary, 0x0C121E);
         assert_eq!(PALETTE.surface_hover, 0x2A3550);
         assert_eq!(PALETTE.raised, 0x141C2C);
+        assert_eq!(PALETTE.overlay_fill, 0x1C2538);
         assert_eq!(PALETTE.paper, 0x111827);
         assert_eq!(PALETTE.border, 0x1A2334);
         assert_eq!(PALETTE.border_strong, 0x33415F);

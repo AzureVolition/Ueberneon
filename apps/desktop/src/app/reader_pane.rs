@@ -37,6 +37,8 @@ pub(in crate::app) enum ReaderEvent {
     Translate { source: String },
     /// 按选区搜概念：搜索框、结果列表、跳页都在知识页上。
     Lookup { query: String },
+    /// 「问 Agent」：把选中的那段填进对话输入框，发不发由人按回车决定。
+    Ask { source: String },
     /// 命中列表点到了**另一本书**：开材料是宿主的事。
     ///
     /// `status` 是跳转那句话（"跳转到第 7 页 · 第二章 · …"）。跟着事件一起走，

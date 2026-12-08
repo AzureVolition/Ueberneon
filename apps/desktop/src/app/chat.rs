@@ -362,6 +362,27 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 「问 Agent」：把选中的原文填进输入框，光标落在后面。
+    ///
+    /// **不直接发送**——填进去还能改，回车才是同意。这也解释了为什么它跟
+    /// 「引用到对话」并存：引用是带着出处问，这条只是把字拿过来改写。
+    pub(in crate::app) fn draft_question_from_selection(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = question_from_selection(&source);
+        let Some(chat) = self.chat_mut() else {
+            self.status = "先开一个对话，再把问题填进来".into();
+            cx.notify();
+            return;
+        };
+        chat.input
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        cx.notify();
+    }
+
     /// 清空对话输入框。**只在确定要发出去之后**调。
     ///
     /// 读值与清空分开，是因为模型配置检查夹在中间：配置缺失时提前返回，
@@ -1419,6 +1440,9 @@ impl WorkspaceView {
             ReaderEvent::Lookup { query } => {
                 self.lookup_selection_in_knowledge(query.clone(), window, cx);
             }
+            ReaderEvent::Ask { source } => {
+                self.draft_question_from_selection(source.clone(), window, cx);
+            }
             ReaderEvent::ReadingPosition { page } => {
                 // 材料文档页签记住"读到哪一页"（与原来的时机一致：落进度时顺带记一笔）。
                 let active = self.active_tab;
@@ -1793,5 +1817,53 @@ impl WorkspaceView {
                     .bg(theme.background)
                     .child(item)
             }))
+    }
+}
+
+/// 「问 Agent」把选区变成的那句话。
+///
+/// 只做一件事：截一段预览挂到「关于这一段：」后面。**不发出去**——填进输入框
+/// 之后人还能改，回车才是同意。截断按字符数而不是字节，否则中文会被切成半个。
+pub(crate) fn question_from_selection(source: &str) -> String {
+    const PREVIEW: usize = 40;
+    let trimmed = source.trim();
+    let head: String = trimmed.chars().take(PREVIEW).collect();
+    let ellipsis = if trimmed.chars().count() > PREVIEW {
+        "…"
+    } else {
+        ""
+    };
+    format!("关于这一段：{head}{ellipsis}")
+}
+
+#[cfg(test)]
+mod question_tests {
+    // `gpui_kit::*` 把 GPUI 的 `test` 宏带进了作用域；显式导入优先于 glob。
+    use std::prelude::v1::test;
+
+    use super::question_from_selection;
+
+    /// 短句原样带上，不加省略号。
+    #[test]
+    fn a_short_selection_keeps_its_whole_text() {
+        let q = question_from_selection("  对角化当且仅当有一组特征向量基  ");
+        assert_eq!(q, "关于这一段：对角化当且仅当有一组特征向量基");
+        assert!(!q.contains('…'));
+    }
+
+    /// 长句只留 40 个**字符**：中文不能被切成半个（字节截断会切坏 utf-8）。
+    #[test]
+    fn a_long_selection_is_cut_at_forty_chars_not_bytes() {
+        let long: String = "特征向量".repeat(20); // 80 个汉字，240 字节
+        let q = question_from_selection(&long);
+        let body = q.strip_prefix("关于这一段：").expect("前缀要留着");
+        assert_eq!(body.chars().count(), 41, "40 个字 + 一个省略号");
+        assert!(body.ends_with('…'));
+    }
+
+    /// 输入是空白时给一句能看懂的话，而不是一个只有前缀的空串。
+    #[test]
+    fn a_blank_selection_still_produces_a_readable_prompt() {
+        assert_eq!(question_from_selection("   "), "关于这一段：");
     }
 }
