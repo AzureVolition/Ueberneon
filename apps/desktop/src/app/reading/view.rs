@@ -441,6 +441,7 @@ impl ReaderPane {
             .is_some_and(|p| !crate::reader::page_has_text(p));
 
         h_flex()
+            .debug_selector(|| "reader-selection-bar".to_string())
             .self_start()
             .items_center()
             .gap(px(2.))
@@ -471,11 +472,12 @@ impl ReaderPane {
             })
             .when(count > 0, |this| {
                 this.child(
-                    bar_button("copy-selection", "复制")
+                    bar_item(&theme, "copy-selection", "复制")
                         .on_click(cx.listener(|this, _, _, cx| this.copy_selection(cx))),
                 )
                 .child(
-                    bar_button(
+                    bar_item(
+                        &theme,
                         "translate-selection",
                         if self.state.translating {
                             "翻译中…"
@@ -486,18 +488,19 @@ impl ReaderPane {
                     .on_click(cx.listener(|this, _, _, cx| this.translate_through_host(cx))),
                 )
                 .child(
-                    bar_button("ask-selection", "问 Agent")
+                    bar_item(&theme, "ask-selection", "问 Agent")
                         .on_click(cx.listener(|this, _, _, cx| this.ask_through_host(cx))),
                 )
                 .child(
-                    bar_button("lookup-selection", "查知识")
+                    bar_item(&theme, "lookup-selection", "查知识")
                         .on_click(cx.listener(|this, _, _, cx| this.lookup_through_host(cx))),
                 )
                 .when(
                     reader::looks_like_formula(&self.state.selection_text),
                     |this| {
                         this.child(
-                            bar_button(
+                            bar_item(
+                                &theme,
                                 "formula-ocr",
                                 if self.state.recognizing {
                                     "识别中…"
@@ -512,15 +515,15 @@ impl ReaderPane {
                 // 分隔线之后是「强调项」：原型把最后一格留给了主行动。
                 .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(theme.border))
                 .child(
-                    Button::new("quote-selection")
+                    bar_item(&theme, "quote-selection", "引用")
                         .debug_selector(|| "reader-bar-quote".to_string())
-                        .small()
-                        .primary()
-                        .label("引用")
+                        .text_color(theme.accent)
+                        .font_semibold()
                         .on_click(cx.listener(|this, _, _, cx| this.quote_selection(cx))),
                 )
                 .child(
-                    bar_button("clear-selection", "×")
+                    bar_item(&theme, "clear-selection", "×")
+                        .text_color(theme.muted_foreground)
                         .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
                 )
             })
@@ -689,9 +692,26 @@ pub(in crate::app) fn menu_origin(
     )
 }
 
-/// 选区条上的一格：高 34、圆角 8，只有描边没有底色（原型 §6.4 的 `.selbar button`）。
-fn bar_button(id: &'static str, label: &'static str) -> Button {
-    Button::new(id).small().ghost().label(label)
+/// 选区条上的一格：**纯文字**，只有悬停时才浮出一块底色。
+///
+/// 不能用 `Button`：组件库的按钮自带底色/描边，一排下来就是"一堆方块"，
+/// 而原型这里是一行安静的菜单项（§6.4 的 `.selbar button`）。
+fn bar_item(
+    theme: &gpui_kit::component::Theme,
+    id: &'static str,
+    label: &'static str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_color(theme.foreground)
+        .hover(|style| style.bg(theme.selection_fill()))
+        .child(label)
 }
 
 /// 右键操作栏。动作与常驻选区条同一组，只是出现在指针旁边。

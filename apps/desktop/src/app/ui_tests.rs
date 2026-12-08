@@ -6771,3 +6771,63 @@ fn the_selection_menu_renders_inside_the_conversation() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 选区操作栏是**内容宽的一条**，不是撑满 680 的通栏。
+///
+/// 用户 2026-12-08 看到的是"一排方块"。两个原因叠在一起：条目用了 `Button`
+/// （自带底色与描边，一排下来像一串按钮），容器又被父级 `v_flex` 拉到 680 上限。
+/// 这条量的是**后一半**：`self_start` 有没有生效。
+///
+/// 反向验过：去掉 `self_start` 之后宽度从 463 顶到 680，这条立刻红。
+/// **它抓不到前一半**——把条目换回 `Button::small()`、`self_start` 留着，
+/// 宽度只从 463 变 469，照样绿。按钮的底色是画出来的，`debug_bounds` 看不见；
+/// 那一半只能靠人眼，见 change doc §12 的 S7 记录。
+#[test]
+fn the_selection_bar_is_a_pill_not_a_full_width_block() {
+    let (mut cx, handle, dir) = ui("selection-bar-pill");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.reload_materials(cx);
+            view.chrome = ViewChrome::Reader;
+            view.test_open_reader_material(0, cx);
+            view.reader_state_mut(cx).state.page_task = None;
+            view.reader_state_mut(cx).state.page_loading = false;
+            view.reader_state_mut(cx).state.reader_loading_range = None;
+            view.reader_state_mut(cx).state.reader_zoom = 1.0;
+            view.reader_state_mut(cx).state.reader_metrics = vec![(612.0, 792.0)];
+            let id = view.materials[0].material.id.clone();
+            view.reader_state_mut(cx).state.reader_metrics_material = Some(id.clone());
+            view.reader_state_mut(cx).state.reader_pages_material = Some(id);
+            view.reader_state_mut(cx).state.reader_pages = vec![fake_page(0)];
+            view.reader_state_mut(cx).state.selection_text = "一段被选中的正文".into();
+        })
+        .unwrap();
+    // 第一帧量视口，第二帧才有真实布局。
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let viewport = visual.update(|window, _| window.viewport_size());
+    let bounds = visual
+        .debug_bounds("reader-selection-bar")
+        .expect("选区条要带 debug_selector");
+
+    assert!(
+        bounds.size.width.as_f32() < 560.,
+        "选区条被撑到 {:?}：`self_start` 没生效，它整条铺满了 680 的容器",
+        bounds.size
+    );
+    assert!(
+        bounds.size.height.as_f32() <= 60.,
+        "选区条超过一行高了：{:?}",
+        bounds
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
