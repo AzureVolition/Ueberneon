@@ -110,13 +110,14 @@ impl WorkspaceView {
                                             ),
                                     )
                                     .when(editing, |this| {
+                                        // 规格 §6.7：`修改中` = 暖色浅底 + 暖光字。
                                         this.child(
                                             div()
                                                 .text_xs()
                                                 .px_1p5()
                                                 .rounded(px(4.))
-                                                .bg(theme.text_muted())
-                                                .text_color(theme.background)
+                                                .bg(theme.learner_soft())
+                                                .text_color(theme.learner())
                                                 .child("修改中"),
                                         )
                                     })

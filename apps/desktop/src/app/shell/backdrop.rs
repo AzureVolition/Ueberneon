@@ -25,15 +25,22 @@
 //!
 //! `base::Root` 会在窗口边缘画圆角边框，最底那几像素被它盖住——2px 的线贴底就是看不见。
 
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::theme::DesignTokens as _;
 
 /// 夜空的分层数。深色渐变 24 条看不出分层。
 const SKY_BANDS: usize = 24;
+/// 辉光的分层数。
+const GLOW_BANDS: usize = 12;
+/// 辉光高度。
+const GLOW: f32 = 140.;
 /// 地平线本体高度。
 const HORIZON: f32 = 2.;
+/// 地平线两端淡出分几格、每格多宽。
+const FADE_STEPS: usize = 4;
+const FADE_STEP_W: f32 = 20.;
 
 /// 四段色标的位置（自上而下）。
 const STOPS: [f32; 4] = [0., 0.5, 0.86, 1.];
@@ -61,14 +68,48 @@ pub(super) fn night_sky() -> impl IntoElement {
         )
 }
 
-/// 地平线本体：一条 in-flow 的 2px 纯色条。
+/// 地平线本体：in-flow 的 2px 条，左淡入 → 中间实心 → 右淡出。
 ///
-/// 绝对定位的版本在真窗口里没画出来过（`absolute` + `canvas` / `flex` 都试过），
-/// 而 in-flow 的纯色 div 一定画得出来。它现在是一条实色线，两端不做淡出——
-/// 淡出要靠渐变，等那条路通了再补。
+/// 用**纯色 div 分段**模拟渐变：`canvas` 在相对尺寸下不出像素（见模块注释），
+/// 而纯色 div 一定画得出。淡出段固定 20px 一格，窗口多宽都成立。
 pub(super) fn horizon_line(cx: &mut App) -> impl IntoElement {
     let neon = cx.theme().neon();
-    div().w_full().h(px(HORIZON)).flex_none().bg(neon)
+    h_flex()
+        .w_full()
+        .h(px(HORIZON))
+        .flex_none()
+        .children((1..=FADE_STEPS).map(move |step| {
+            div()
+                .h_full()
+                .w(px(FADE_STEP_W))
+                .bg(neon.opacity(0.9 * step as f32 / FADE_STEPS as f32))
+        }))
+        .child(div().h_full().flex_1().bg(neon.opacity(0.9)))
+        .children((1..=FADE_STEPS).rev().map(move |step| {
+            div()
+                .h_full()
+                .w(px(FADE_STEP_W))
+                .bg(neon.opacity(0.9 * step as f32 / FADE_STEPS as f32))
+        }))
+}
+
+/// 地平线之上的 140px 辉光：自下而上淡出。
+///
+/// 绝对定位的**纯色 div** 能画（这是实测过的），只有 `canvas` 不行。
+/// 所以辉光也是一叠 div，不是渐变。
+pub(super) fn horizon_glow(cx: &mut App) -> impl IntoElement {
+    let neon = cx.theme().neon();
+    v_flex()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(HORIZON + 4.))
+        .h(px(GLOW))
+        .children((0..GLOW_BANDS).map(move |i| {
+            // 从上往下排：越靠近地平线越亮。
+            let t = (i as f32 + 0.5) / GLOW_BANDS as f32;
+            div().w_full().flex_1().bg(neon.opacity(0.10 * t))
+        }))
 }
 
 /// 0–1 的高度比例 → 四段色标插值出来的颜色。

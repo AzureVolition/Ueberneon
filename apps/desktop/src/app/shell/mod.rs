@@ -1179,6 +1179,7 @@ impl WorkspaceView {
             // 地平线：**in-flow** 的 2px 条，压在状态栏上面一行。
             // 绝对定位的那一版在真窗口里画不出来（见 `backdrop.rs` 模块注释），
             // 而 in-flow 的纯色 div 一定画得出来——这是实测过的。
+            .child(backdrop::horizon_glow(cx))
             .child(backdrop::horizon_line(cx))
             .child(self.status_bar(cx))
             .child(self.command_palette(window, cx))

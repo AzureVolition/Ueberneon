@@ -284,7 +284,8 @@ fn rail_button(
         .when(selected, |this| {
             // 选中永远靠「整块填住 + 一圈描边」。学习者页是暖色域。
             let face = if warm {
-                theme.learner().opacity(0.12)
+                // 规格 §6.2：学习者选中用 `#2A2118` 那块浅底。
+                theme.learner_soft()
             } else {
                 theme.selection_fill()
             };

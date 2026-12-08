@@ -59,16 +59,40 @@ struct Palette {
     sky_horizon: u32,
     /// 阅读纸。**独立于画布**，不与 `canvas` 共用。
     paper: u32,
-    /// 分割线。
+    /// 分割线（`b1`）。
     border: u32,
-    /// 需要勾轮廓时的边（选中框、输入框边界）。
+    /// 阅读纸描边、浮层底框（`b2`）。
+    /// 规格 §2 要求 5 档边；纸描边/浮层底框用它。
+    #[cfg_attr(not(test), allow(dead_code))]
+    border_subtle: u32,
+    /// 引用块描边（`b3`）。
+    /// 规格 §2 要求 5 档边；引用块用它。
+    #[cfg_attr(not(test), allow(dead_code))]
+    border_soft: u32,
+    /// 大纲选中项、导入虚线、星图连线（`b4`）。
+    /// 规格 §2 要求 5 档边；大纲选中/导入虚线用它。
+    #[cfg_attr(not(test), allow(dead_code))]
+    border_hover: u32,
+    /// 控件与浮层的强边（`b5`）。
     border_strong: u32,
-    /// 正文。
+    /// 标题（`t1`）。
     text_primary: u32,
-    /// 次要。
+    /// 正文（`t2`）。
+    /// 规格 §2 要求 6 档文字；列表项/引文用它。
+    #[cfg_attr(not(test), allow(dead_code))]
+    text_body: u32,
+    /// 次要（`t3`）：列表项、引文。
     text_secondary: u32,
-    /// 最弱一级：时间戳、提示。
+    /// 最弱一级（`t4`）：时间戳、提示。
     text_muted: u32,
+    /// 占位（`t5`）。
+    /// 规格 §2 要求 6 档文字；占位用。
+    #[cfg_attr(not(test), allow(dead_code))]
+    text_faint: u32,
+    /// 不可用（`t6`）。
+    /// 规格 §2 要求 6 档文字；不可用控件用。
+    #[cfg_attr(not(test), allow(dead_code))]
+    text_disabled: u32,
     /// 数据：概念、关系线、进度。**只陈述事实，不表示状态。**
     starlight: u32,
     /// 依据 ≥4 时的浓度。只给 6px 那一档，不下沉到小点。
@@ -77,6 +101,12 @@ struct Palette {
     selection_fill: u32,
     /// 学习者侧：标记、分数、证据。
     learner: u32,
+    /// 学习者侧的浅底：`修改中` 标签、暖色选中。
+    learner_soft: u32,
+    /// 危险的浅底：`需 OCR` 标签。
+    /// 规格 §6.7 的 `需 OCR` 标签底。
+    #[cfg_attr(not(test), allow(dead_code))]
+    danger_soft: u32,
     /// 霓虹。**全应用只有这一个色**，只给「正在发生的动作」。
     neon: u32,
     /// 白。入调色板是为了记录"它在这里但不可用"——压在霓虹上只有 1.60:1。
@@ -106,9 +136,15 @@ const PALETTE: Palette = Palette {
     // 打光，不是数值比画布大（L* 8.30，比夜空最底的 7.47 只高一点）。
     paper: 0x111827,
     border: 0x1A2334,
+    border_subtle: 0x1E2940,
+    border_soft: 0x243049,
+    border_hover: 0x2C3A55,
     border_strong: 0x33415F,
     text_primary: 0xF2F5FB,
+    text_body: 0xD5DCEA,
     text_secondary: 0xA7B3C6,
+    text_faint: 0x55627A,
+    text_disabled: 0x445069,
     // 规格值 #6F7C92。它在纸上只有 4.20:1——**用户 2026-12-08 拍板接受**，
     // 见 `docs/changes/2026-12-08-ui-redesign.md` D2。别"顺手修好"它。
     text_muted: 0x6F7C92,
@@ -116,6 +152,8 @@ const PALETTE: Palette = Palette {
     starlight_strong: 0xB9D8FF,
     selection_fill: 0x1B2438,
     learner: 0xF2B56B,
+    learner_soft: 0x2A2118,
+    danger_soft: 0x2A1A1C,
     neon: 0x2EE6B8,
     white: 0xFFFFFF,
     success: 0x57D9A3,
@@ -138,12 +176,38 @@ pub trait DesignTokens {
     fn canvas(&self) -> Hsla;
     /// 阅读纸底。
     fn paper(&self) -> Hsla;
-    /// 次级面板背景（公式块、星图底）。
-    ///
-    /// 2026-12-08 拆导航时它的旧消费方（导航条目的角标）没了；S6 的
-    /// 列表分组会把它用回来，先留着。
-    #[allow(dead_code)]
-    fn surface_secondary(&self) -> Hsla;
+    /// 正文（`t2`）。列表项、引文用这一档。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn text_body(&self) -> Hsla;
+    /// 占位（`t5`）。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn text_faint(&self) -> Hsla;
+    /// 不可用（`t6`）。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn text_disabled(&self) -> Hsla;
+    /// 阅读纸描边（`b2`）。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn border_subtle(&self) -> Hsla;
+    /// 引用块描边（`b3`）。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn border_soft(&self) -> Hsla;
+    /// 大纲选中、导入虚线（`b4`）。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn border_hover(&self) -> Hsla;
+    /// 学习者侧的浅底：`修改中` 标签、暖色选中。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn learner_soft(&self) -> Hsla;
+    /// 危险的浅底：`需 OCR` 标签。
+    /// 见调色板同名令牌。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn danger_soft(&self) -> Hsla;
     /// 悬停背景。比 `surface_secondary` 深一档，用于列表行。
     fn surface_hover(&self) -> Hsla;
     /// 最弱一级文字：时间戳、提示。
@@ -177,8 +241,36 @@ impl DesignTokens for Theme {
         hex(PALETTE.paper)
     }
 
-    fn surface_secondary(&self) -> Hsla {
-        hex(PALETTE.surface_secondary)
+    fn text_body(&self) -> Hsla {
+        hex(PALETTE.text_body)
+    }
+
+    fn text_faint(&self) -> Hsla {
+        hex(PALETTE.text_faint)
+    }
+
+    fn text_disabled(&self) -> Hsla {
+        hex(PALETTE.text_disabled)
+    }
+
+    fn border_subtle(&self) -> Hsla {
+        hex(PALETTE.border_subtle)
+    }
+
+    fn border_soft(&self) -> Hsla {
+        hex(PALETTE.border_soft)
+    }
+
+    fn border_hover(&self) -> Hsla {
+        hex(PALETTE.border_hover)
+    }
+
+    fn learner_soft(&self) -> Hsla {
+        hex(PALETTE.learner_soft)
+    }
+
+    fn danger_soft(&self) -> Hsla {
+        hex(PALETTE.danger_soft)
     }
 
     fn surface_hover(&self) -> Hsla {
@@ -399,11 +491,20 @@ mod tests {
         assert_eq!(PALETTE.raised, 0x141C2C);
         assert_eq!(PALETTE.overlay_fill, 0x1C2538);
         assert_eq!(PALETTE.paper, 0x111827);
+        // 5 档边、6 档文字：规格 §2 逐项。
         assert_eq!(PALETTE.border, 0x1A2334);
+        assert_eq!(PALETTE.border_subtle, 0x1E2940);
+        assert_eq!(PALETTE.border_soft, 0x243049);
+        assert_eq!(PALETTE.border_hover, 0x2C3A55);
         assert_eq!(PALETTE.border_strong, 0x33415F);
         assert_eq!(PALETTE.text_primary, 0xF2F5FB);
+        assert_eq!(PALETTE.text_body, 0xD5DCEA);
         assert_eq!(PALETTE.text_secondary, 0xA7B3C6);
         assert_eq!(PALETTE.text_muted, 0x6F7C92);
+        assert_eq!(PALETTE.text_faint, 0x55627A);
+        assert_eq!(PALETTE.text_disabled, 0x445069);
+        assert_eq!(PALETTE.learner_soft, 0x2A2118);
+        assert_eq!(PALETTE.danger_soft, 0x2A1A1C);
         assert_eq!(PALETTE.starlight, 0x8FC2FF);
         assert_eq!(PALETTE.starlight_strong, 0xB9D8FF);
         assert_eq!(PALETTE.selection_fill, 0x1B2438);
@@ -541,6 +642,26 @@ mod tests {
         assert_eq!(c.link, hex(PALETTE.starlight));
         // 主按钮上压的是画布色（深字），不是白。
         assert_eq!(c.button_primary_foreground, hex(PALETTE.canvas));
+    }
+
+    /// 阅读纸必须是**独立令牌**：不能和夜空四段里的任何一段同值。
+    ///
+    /// 同值了会发生什么：纸看起来"就是画布"，正文区不再像被照亮的一张面，
+    /// 而是"一块空白"——2026-12-05 用户报过一模一样的问题。
+    #[test]
+    fn paper_is_its_own_token() {
+        let sky = [
+            PALETTE.sky,
+            PALETTE.canvas,
+            PALETTE.sky_low,
+            PALETTE.sky_horizon,
+        ];
+        assert!(
+            !sky.contains(&PALETTE.paper),
+            "阅读纸 {:#08X} 和夜空某一段同值了——纸要独立于画布",
+            PALETTE.paper
+        );
+        assert_ne!(PALETTE.paper, PALETTE.surface, "纸也不该等于卡片面");
     }
 
     /// 星点只有三档，且 0 依据也要占一格（空槽，不是没画）。
