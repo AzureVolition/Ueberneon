@@ -161,12 +161,12 @@ const PALETTE: Palette = Palette {
     danger: 0xFF8A8A,
 };
 
-/// 压在霓虹上的字。
+/// 压在霓虹上的墨色。
 ///
-/// 不用 `white`：白 / 霓虹 = 1.60:1，读不了。这个深绿字是 11.78:1。
-///
-/// 消费方是「交给 Agent」按钮，S5/S7 才接上；在那之前只有契约测试读它。
-#[allow(dead_code)]
+/// 不用 `white`：白 / 霓虹 = 1.60:1，读不了；这个深绿字是 11.78:1。
+/// 规格 §6.3 的「交给 Agent」按钮就是它——那个按钮还没做（见变更文档的未做清单），
+/// 所以这里只在契约测试里用得上。
+#[cfg(test)]
 pub(crate) const ON_NEON: u32 = 0x06140F;
 
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 覆盖了大部分；
@@ -218,11 +218,6 @@ pub trait DesignTokens {
     fn learner(&self) -> Hsla;
     /// 霓虹：**只给「正在发生的动作」**。全应用只有一个霓虹色。
     fn neon(&self) -> Hsla;
-    /// 压在霓虹上的字。不要用 `white`。
-    ///
-    /// S5/S7 的「交给 Agent」按钮是它唯一的消费方。
-    #[allow(dead_code)]
-    fn on_neon(&self) -> Hsla;
     /// 浮层容器的底：选区操作栏、右键菜单。
     fn overlay_fill(&self) -> Hsla;
     /// 浮层与控件的强边（`b5` #33415F）。压在自己那层底上的分隔线必须用它，
@@ -291,10 +286,6 @@ impl DesignTokens for Theme {
 
     fn neon(&self) -> Hsla {
         hex(PALETTE.neon)
-    }
-
-    fn on_neon(&self) -> Hsla {
-        hex(ON_NEON)
     }
 
     fn overlay_fill(&self) -> Hsla {

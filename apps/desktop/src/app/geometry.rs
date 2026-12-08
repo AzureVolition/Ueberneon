@@ -25,6 +25,26 @@ pub(crate) const NAV_WIDTH: f32 = 248.;
 #[allow(dead_code)]
 pub(crate) const RAIL_WIDTH: f32 = 56.;
 
+/// 导航轨上的图标按钮：边长与圆角。
+pub(crate) const RAIL_BUTTON: f32 = 40.;
+pub(crate) const RAIL_BUTTON_RADIUS: f32 = 10.;
+
+/// 状态栏里的阅读进度条：宽、高。
+pub(crate) const STATUS_PROGRESS_W: f32 = 120.;
+pub(crate) const STATUS_PROGRESS_H: f32 = 3.;
+
+/// 选区操作栏：容器内边距与圆角、每格的高/圆角/左右内边距。
+pub(crate) const SELBAR_PAD: f32 = 5.;
+pub(crate) const SELBAR_RADIUS: f32 = 12.;
+pub(crate) const SELBAR_ITEM_H: f32 = 28.;
+pub(crate) const SELBAR_ITEM_RADIUS: f32 = 8.;
+pub(crate) const SELBAR_ITEM_PAD: f32 = 10.;
+
+/// 依据条：左栏（书名 + 页码）宽度、右跳转按钮边长与圆角。
+pub(crate) const EVIDENCE_SOURCE_W: f32 = 200.;
+pub(crate) const EVIDENCE_JUMP: f32 = 28.;
+pub(crate) const EVIDENCE_JUMP_RADIUS: f32 = 8.;
+
 /// 圆角：控件（按钮、输入框、页签）。
 pub(crate) const RADIUS_CONTROL: f32 = 8.;
 /// 圆角：卡片、列表行、封面。
@@ -53,6 +73,14 @@ mod tests {
         assert_eq!(NAV_WIDTH, 248.);
         assert_eq!(RADIUS_CONTROL, 8.);
         assert_eq!(RADIUS_CARD, 14.);
+        assert_eq!(RAIL_BUTTON, 40.);
+        assert_eq!(RAIL_BUTTON_RADIUS, 10.);
+        assert_eq!(STATUS_PROGRESS_W, 120.);
+        assert_eq!(STATUS_PROGRESS_H, 3.);
+        assert_eq!(SELBAR_RADIUS, 12.);
+        assert_eq!(SELBAR_ITEM_H, 28.);
+        assert_eq!(EVIDENCE_SOURCE_W, 200.);
+        assert_eq!(EVIDENCE_JUMP, 28.);
     }
 
     /// 偏好里的默认侧栏宽度必须跟这里一致。

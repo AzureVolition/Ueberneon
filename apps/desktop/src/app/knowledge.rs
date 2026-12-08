@@ -273,7 +273,7 @@ impl WorkspaceView {
                                 .child("没有记录原文来源。手动建立的关系不会凭空产生页码。"),
                         )
                     })
-                    // 依据条（原型 §6.5）：上边线分组，左来源 150px、右跳转按钮 28×28。
+                    // 依据条（原型 §6.5）：上边线分组，左来源 200px、右跳转按钮 28×28、边用 `b5`。
                     // 不再是一条填色圆角行——那让它读成"可点的按钮"，而它是一条证据。
                     .children(
                         sources
@@ -294,7 +294,7 @@ impl WorkspaceView {
                                     })
                                     .child(
                                         v_flex()
-                                            .w(px(150.))
+                                            .w(px(crate::app::geometry::EVIDENCE_SOURCE_W))
                                             .flex_none()
                                             .child(div().text_sm().child(title.clone()))
                                             .child(
@@ -308,14 +308,14 @@ impl WorkspaceView {
                                     .child(div().flex_1())
                                     .child(
                                         div()
-                                            .size(px(28.))
+                                            .size(px(crate::app::geometry::EVIDENCE_JUMP))
                                             .flex_none()
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .rounded(px(8.))
+                                            .rounded(px(crate::app::geometry::EVIDENCE_JUMP_RADIUS))
                                             .border_1()
-                                            .border_color(theme.border)
+                                            .border_color(theme.border_strong())
                                             .text_color(theme.accent)
                                             .child("›"),
                                     )

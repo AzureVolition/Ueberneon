@@ -80,8 +80,8 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 .child("页")
                 .child(
                     div()
-                        .w(px(120.))
-                        .h(px(3.))
+                        .w(px(crate::app::geometry::STATUS_PROGRESS_W))
+                        .h(px(crate::app::geometry::STATUS_PROGRESS_H))
                         .flex_none()
                         .rounded(px(2.))
                         .bg(theme.selection_fill())
@@ -90,7 +90,8 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                                 .h_full()
                                 .rounded(px(2.))
                                 .bg(theme.neon())
-                                .w(px(120. * page_no as f32 / pages as f32)),
+                                .w(px(crate::app::geometry::STATUS_PROGRESS_W * page_no as f32
+                                    / pages as f32)),
                         ),
                 )
                 .child(mono(pct as usize))
