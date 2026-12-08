@@ -204,6 +204,7 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
     let theme = cx.theme().clone();
 
     let mut col = v_flex()
+        .debug_selector(|| "nav-rail".to_string())
         .w(px(crate::app::geometry::RAIL_WIDTH))
         .h_full()
         .flex_none()

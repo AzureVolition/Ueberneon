@@ -143,10 +143,12 @@ fn tab_strip(
     // 否则标签一多，菜单就被推到窗口外面去（`the_tab_menu_button_stays_inside_the_window`）。
     h_flex()
         .id("workspace-tabs")
+        .debug_selector(|| "tab-strip".to_string())
         .w_full()
         .h(px(mode.height))
         .flex_none()
-        .bg(theme.title_bar)
+        // 页签条透明：它是夜空的一部分，不是又一块深色板（原型里根本没有页签条，
+        // 我们保留功能但不给它单独的底色）。
         .border_b_1()
         .border_color(theme.border)
         .child(

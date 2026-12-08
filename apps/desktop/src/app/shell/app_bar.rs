@@ -36,6 +36,7 @@ pub(super) fn app_bar(
         .collect();
 
     h_flex()
+        .debug_selector(|| "app-bar".to_string())
         .w_full()
         .h(crate::app::geometry::app_bar_height())
         .flex_none()

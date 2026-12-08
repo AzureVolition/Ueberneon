@@ -24,6 +24,15 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
     .map(|(_, label)| *label)
     .collect();
 
+    // 正在读的这本书：页码与总页数。页签上带着总页数，不必回查材料库。
+    let (page_no, pages) = {
+        let state = &view.reader_pane.read(cx).state;
+        match state.tabs.get(state.active) {
+            Some(tab) if tab.pages > 0 => (state.page_index + 1, tab.pages),
+            _ => (0, 0),
+        }
+    };
+
     // 「当前」说的是**你正在看的那个东西**，不是你库里恰好排第一的东西。
     // 早先这里是 plan → material → concept 一路兜底，而 `current_material`
     // 在启动时被设成 `Some(0)`，于是在对话页也会显示第一份材料的标题
@@ -31,6 +40,7 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
     let context = view.status_context();
 
     h_flex()
+        .debug_selector(|| "status-bar".to_string())
         .w_full()
         .h(crate::app::geometry::status_bar_height())
         .flex_none()
@@ -60,6 +70,32 @@ pub(super) fn status_bar(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 )
                 .child(div().text_color(theme.muted_foreground).child("本地工作区")),
         )
+        // 正在读的这本书：页码 + 进度（原型 §6.10 左边那一组）。
+        // 没在读就不画——状态栏不显示"空进度"。
+        .when(pages > 0, |this| {
+            let pct = (page_no as f32 / pages as f32 * 100.).round() as u32;
+            this.child("·")
+                .child(h_flex().gap_1().child(mono(page_no as usize)).child("/"))
+                .child(mono(pages as usize))
+                .child("页")
+                .child(
+                    div()
+                        .w(px(120.))
+                        .h(px(3.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(theme.selection_fill())
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded(px(2.))
+                                .bg(theme.neon())
+                                .w(px(120. * page_no as f32 / pages as f32)),
+                        ),
+                )
+                .child(mono(pct as usize))
+                .child("%")
+        })
         // 当前页面由导航的高亮表示，状态栏不再重复一遍。
         .child("·")
         .child(if jobs.is_empty() {
