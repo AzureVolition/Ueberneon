@@ -1808,13 +1808,15 @@ impl WorkspaceView {
                         .child(empty),
                 )
             })
-            .children(items.into_iter().map(|item| {
+            // 列表用**上边线分组**，不套框（`docs/design/ui-design-spec.md` §6.5）。
+            // 原来每条是一块填色圆角行，几条并排就像一排按钮；改成线之后它们才读成
+            // 「同一个列表里的几条」。
+            .children(items.into_iter().enumerate().map(|(ix, item)| {
                 div()
                     .text_sm()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.))
-                    .bg(theme.background)
+                    .px_1()
+                    .py_1p5()
+                    .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
                     .child(item)
             }))
     }

@@ -271,31 +271,57 @@ impl WorkspaceView {
                                 .child("没有记录原文来源。手动建立的关系不会凭空产生页码。"),
                         )
                     })
-                    .children(sources.iter().map(|(material_id, title, page)| {
-                        let material_id = material_id.clone();
-                        let page = *page;
-                        h_flex()
-                            .id(format!("source-{material_id}-{page}"))
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .gap_2()
-                            .justify_between()
-                            .rounded(px(4.))
-                            .bg(theme.background)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.muted))
-                            .child(div().text_sm().child(title.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("第 {page} 页")),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_evidence(&material_id, page, cx);
-                            }))
-                    }))
+                    // 依据条（原型 §6.5）：上边线分组，左来源 150px、右跳转按钮 28×28。
+                    // 不再是一条填色圆角行——那让它读成"可点的按钮"，而它是一条证据。
+                    .children(
+                        sources
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, (material_id, title, page))| {
+                                let material_id = material_id.clone();
+                                let page = *page;
+                                h_flex()
+                                    .id(format!("source-{material_id}-{page}"))
+                                    .w_full()
+                                    .py_2()
+                                    .gap_3()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .when(ix > 0, |this| {
+                                        this.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(
+                                        v_flex()
+                                            .w(px(150.))
+                                            .flex_none()
+                                            .child(div().text_sm().child(title.clone()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_family(crate::app::theme::MONO_FONT)
+                                                    .text_color(theme.text_muted())
+                                                    .child(format!("p.{page}")),
+                                            ),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .size(px(28.))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_color(theme.accent)
+                                            .child("›"),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_evidence(&material_id, page, cx);
+                                    }))
+                            }),
+                    )
                     .child(self.section_title("学习证据", cx))
                     .child(self.list_block(
                         evidence.iter().map(|e| truncate(&e.content, 40)).collect(),
