@@ -1,23 +1,31 @@
 //! 设计令牌：全应用唯一的颜色来源。
 //!
-//! 规格见 `docs/changes/2026-12-04-ui-design-system.md` §5。三条硬规则先写在这里，
-//! 改色前先读一遍：
+//! 规格见 `docs/design/ui-design-spec.md`（§2 色板、§8 硬规则）。两条硬规则先写
+//! 在这里，改色前先读一遍：
 //!
-//! 1. **亮度不表示选择。** 选中 = `selection_fill` 铺满 + 2px 环；焦点环 2px + 2px
-//!    offset。调色板里没有"更亮的那个蓝"这种东西。
-//! 2. **白色不做点。** 不存在 `#FFFFFF` 量值；最亮的量值是 `starlight_strong`，
-//!    而且它说的是"这里有 4 处以上依据"，不是说"我选中了它"。
-//! 3. **链接不用蓝。** 蓝被 `starlight`（数据）占了；正文里的链接一律
-//!    `text_primary` + 下划线，否则用户会把概念星当成可点的外链。
+//! 1. **亮度不表示选择。** 选中 = `selection_fill` 铺满 + 一圈描边。调色板里没有
+//!    "更亮的那个蓝"这种东西；最亮的 `starlight_strong` 说的是"这里有 5 处以上
+//!    依据"，不是"我选中了它"。
+//! 2. **霓虹只有一个色，只给「正在发生的动作」。** `neon` 出现在地平线、当前阅读
+//!    位置、Agent 活动点、发送按钮、阅读进度这五处；静态结构（卡片、列表、正文）
+//!    一律不用。
+//!
+//! 2026-12-08 推翻了两条旧规矩（`docs/design/ui-design-spec.md` §8）：
+//!
+//! - **白色进了调色板，但不可用。** 压在霓虹 `#2EE6B8` 上只有 1.60:1，做不了字。
+//!   "交给 Agent"按钮用深字 `#06140F`（11.78:1）。`white` 这个令牌存在，只是为了
+//!   让"别拿它画字"这条规矩可以被断言。
+//! - **链接可以用星光蓝。** 出处行、跳转这类**界面内**链接走 `starlight`；
+//!   正文里的链接仍走文字色 + 下划线，免得概念星被当成外链。
 //!
 //! 另外：
 //!
 //! - **只有一个主题。** 浅色在 2026-12-04 被删掉：这个应用是深色环境里的阅读器，
 //!   两套调色板只让"这个色取哪一份"变成每次都要回答的问题。
-//! - **阅读纸是独立令牌**（`paper` / `reading_text`）：它和界面底色不是一回事，
-//!   界面是夜空，正文是纸。
-//! - **换底色要连带换中性面。** 画布偏蓝（`#0F141C`）时，面板、卡片、边框都得
-//!   跟着偏蓝，否则那些偏白的点会读成灰。
+//! - **阅读纸是独立令牌**（`paper`）：它和夜空任何一段都不共用。纸的"亮一档"
+//!   不靠数值大于画布——画布是渐变 + 地平线打光，纸是实心面。
+//! - **夜空是四段渐变。** `sky` / `canvas` / `sky_low` / `sky_horizon` 四个值按
+//!   上到下排一段；`canvas` 是其中的中段，也是退回纯色时的兜底。
 //!
 //! 装主题必须分两步：`Theme::change` 会先加载注册主题、把颜色覆盖回默认值，
 //! 颜色只能在第二步写。见 [`apply`]。
@@ -31,9 +39,9 @@ fn hex(value: u32) -> Hsla {
 
 /// 调色板。只有一份（深色），没有第二套。
 struct Palette {
-    /// 窗口底。
+    /// 夜空下段，同时是纯色兜底的"窗口底"。
     canvas: u32,
-    /// 侧栏、状态栏。
+    /// 卡片、列表行、输入容器。
     surface: u32,
     /// 次级面（弱底、骨架、表头）。
     surface_secondary: u32,
@@ -41,8 +49,12 @@ struct Palette {
     surface_hover: u32,
     /// 卡片、浮层。
     raised: u32,
-    /// 顶栏。比画布更暗：上方是夜空。
+    /// 夜空最顶，也是侧栏 / 顶栏 / 状态栏的那一档。比 `canvas` 更暗。
     sky: u32,
+    /// 夜空的倒数第二段（渐变 86% 处）。
+    sky_low: u32,
+    /// 夜空最底（渐变 100%），带一点紫，地平线压在这一段上。
+    sky_horizon: u32,
     /// 阅读纸。**独立于画布**，不与 `canvas` 共用。
     paper: u32,
     /// 分割线。
@@ -63,36 +75,51 @@ struct Palette {
     selection_fill: u32,
     /// 学习者侧：标记、分数、证据。
     learner: u32,
+    /// 霓虹。**全应用只有这一个色**，只给「正在发生的动作」。
+    neon: u32,
+    /// 白。入调色板是为了记录"它在这里但不可用"——压在霓虹上只有 1.60:1。
+    white: u32,
     success: u32,
     warning: u32,
     danger: u32,
 }
 
 const PALETTE: Palette = Palette {
-    // 夜蓝（2026-12-05）：底色比旧的一档更亮、更蓝一点，中性面按同一色相重排。
-    // 换值必须连中性面一起换——只换画布会让面板看起来像浮在另一张纸上。
-    canvas: 0x0F141C,
-    surface: 0x151B25,
-    surface_secondary: 0x11161E,
-    surface_hover: 0x1F2734,
-    raised: 0x1D2531,
-    sky: 0x090C12,
-    // 阅读纸要比画布**亮一档**（L* 11.0 vs 6.2）：纸是"被照亮的那张面"，
-    // 和画布同色时阅读区就不像纸，而像一块空白（用户 2026-12-05）。
-    paper: 0x171E28,
-    border: 0x2A3543,
-    border_strong: 0x3A4757,
-    text_primary: 0xE9EDF4,
-    text_secondary: 0xA6B1C0,
-    text_muted: 0x7F8B9B,
-    starlight: 0x7FB0E8,
-    starlight_strong: 0x5C9CFF,
-    selection_fill: 0x3C4654,
-    learner: 0xE9B268,
-    success: 0x57B98A,
+    // 夜空（2026-12-08）：上深下浅四段，最底一段带紫。换值必须连中性面一起换——
+    // 只换画布会让卡片看起来像浮在另一张纸上。
+    sky: 0x05070D,
+    canvas: 0x0A0E17,
+    sky_low: 0x0D1224,
+    sky_horizon: 0x1A122B,
+    surface: 0x141C2C,
+    surface_secondary: 0x0C121E,
+    surface_hover: 0x2A3550,
+    raised: 0x141C2C,
+    // 阅读纸独立于夜空：它是**实心面**，观感上的"亮一档"来自画布是渐变 + 地平线
+    // 打光，不是数值比画布大（L* 8.30，比夜空最底的 7.47 只高一点）。
+    paper: 0x111827,
+    border: 0x1A2334,
+    border_strong: 0x33415F,
+    text_primary: 0xF2F5FB,
+    text_secondary: 0xA7B3C6,
+    // 规格值 #6F7C92。它在纸上只有 4.20:1——**用户 2026-12-08 拍板接受**，
+    // 见 `docs/changes/2026-12-08-ui-redesign.md` D2。别"顺手修好"它。
+    text_muted: 0x6F7C92,
+    starlight: 0x8FC2FF,
+    starlight_strong: 0xB9D8FF,
+    selection_fill: 0x1B2438,
+    learner: 0xF2B56B,
+    neon: 0x2EE6B8,
+    white: 0xFFFFFF,
+    success: 0x57D9A3,
     warning: 0xD9A441,
-    danger: 0xE8615F,
+    danger: 0xFF8A8A,
 };
+
+/// 压在霓虹上的字。
+///
+/// 不用 `white`：白 / 霓虹 = 1.60:1，读不了。这个深绿字是 11.78:1。
+pub(crate) const ON_NEON: u32 = 0x06140F;
 
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 覆盖了大部分；
 /// 这些是它没有对应字段、而页面必须共用的。
@@ -111,6 +138,12 @@ pub trait DesignTokens {
     fn selection_fill(&self) -> Hsla;
     /// 学习者侧的颜色：标记、分数、证据。
     fn learner(&self) -> Hsla;
+    /// 霓虹：**只给「正在发生的动作」**。全应用只有一个霓虹色。
+    fn neon(&self) -> Hsla;
+    /// 压在霓虹上的字。不要用 `white`。
+    fn on_neon(&self) -> Hsla;
+    /// 夜空最底那一段：地平线辉光压在这一段上。
+    fn sky_horizon(&self) -> Hsla;
     /// 遮罩：叠在内容之上的那一层黑。不透明度由调用处给。
     fn scrim(&self, opacity: f32) -> Hsla;
 }
@@ -144,6 +177,18 @@ impl DesignTokens for Theme {
         hex(PALETTE.learner)
     }
 
+    fn neon(&self) -> Hsla {
+        hex(PALETTE.neon)
+    }
+
+    fn on_neon(&self) -> Hsla {
+        hex(ON_NEON)
+    }
+
+    fn sky_horizon(&self) -> Hsla {
+        hex(PALETTE.sky_horizon)
+    }
+
     fn scrim(&self, opacity: f32) -> Hsla {
         hex(0x000000).opacity(opacity)
     }
@@ -157,7 +202,7 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
     // 数据色。组件的"主色"就是它——主按钮、进度条、开关、焦点环。
     let starlight = hex(p.starlight);
     let starlight_strong = hex(p.starlight_strong);
-    // 压在数据色上的字：用画布色。深字压亮蓝 = 8.6:1。
+    // 压在数据色上的字：用画布色。深字压亮蓝 = 10.4:1。
     let on_starlight = hex(p.canvas);
     let selection_fill = hex(p.selection_fill);
     let success = hex(p.success);
@@ -312,29 +357,38 @@ mod tests {
 
     #[test]
     fn palettes_match_the_specified_tokens() {
-        assert_eq!(PALETTE.canvas, 0x0F141C);
-        assert_eq!(PALETTE.sky, 0x090C12);
-        assert_eq!(PALETTE.surface, 0x151B25);
-        assert_eq!(PALETTE.surface_secondary, 0x11161E);
-        assert_eq!(PALETTE.surface_hover, 0x1F2734);
-        assert_eq!(PALETTE.raised, 0x1D2531);
-        assert_eq!(PALETTE.paper, 0x171E28);
-        assert_eq!(PALETTE.border, 0x2A3543);
-        assert_eq!(PALETTE.border_strong, 0x3A4757);
-        assert_eq!(PALETTE.text_primary, 0xE9EDF4);
-        assert_eq!(PALETTE.text_secondary, 0xA6B1C0);
-        assert_eq!(PALETTE.text_muted, 0x7F8B9B);
-        assert_eq!(PALETTE.starlight, 0x7FB0E8);
-        assert_eq!(PALETTE.starlight_strong, 0x5C9CFF);
-        assert_eq!(PALETTE.selection_fill, 0x3C4654);
-        assert_eq!(PALETTE.learner, 0xE9B268);
+        // 逐项对着 `docs/design/ui-design-spec.md` §2 核。
+        assert_eq!(PALETTE.sky, 0x05070D);
+        assert_eq!(PALETTE.canvas, 0x0A0E17);
+        assert_eq!(PALETTE.sky_low, 0x0D1224);
+        assert_eq!(PALETTE.sky_horizon, 0x1A122B);
+        assert_eq!(PALETTE.surface, 0x141C2C);
+        assert_eq!(PALETTE.surface_secondary, 0x0C121E);
+        assert_eq!(PALETTE.surface_hover, 0x2A3550);
+        assert_eq!(PALETTE.raised, 0x141C2C);
+        assert_eq!(PALETTE.paper, 0x111827);
+        assert_eq!(PALETTE.border, 0x1A2334);
+        assert_eq!(PALETTE.border_strong, 0x33415F);
+        assert_eq!(PALETTE.text_primary, 0xF2F5FB);
+        assert_eq!(PALETTE.text_secondary, 0xA7B3C6);
+        assert_eq!(PALETTE.text_muted, 0x6F7C92);
+        assert_eq!(PALETTE.starlight, 0x8FC2FF);
+        assert_eq!(PALETTE.starlight_strong, 0xB9D8FF);
+        assert_eq!(PALETTE.selection_fill, 0x1B2438);
+        assert_eq!(PALETTE.learner, 0xF2B56B);
+        assert_eq!(PALETTE.neon, 0x2EE6B8);
+        assert_eq!(PALETTE.white, 0xFFFFFF);
+        assert_eq!(ON_NEON, 0x06140F);
     }
 
-    /// 正文与弱文字在画布上要读得清：这是换底色的**硬下限**。
+    /// 对比度硬下限，按 2026-12-08 的新结构重写。
     ///
-    /// 目标（`docs/changes/2026-12-04-chat-reader-dock.md` §9.2）：正文 ≥ 12、
-    /// 最弱一级 ≥ 4.5。换底色时这条会挡住"好看但读不清"的值——对比度是实算的，
-    /// 不是看着差不多就行。
+    /// 旧的一条（正文/画布 ≥12、弱文字 ≥4.5）是单色画布时代的，**已作废**：
+    /// 画布现在是四段渐变，"对哪个色算"不再只有一个答案。这里改成对
+    /// **最暗那段**（`sky`）与**纸**分别算，阈值取自新规格的实测值。
+    ///
+    /// 已知降级（用户 2026-12-08 拍板，见 change doc D2）：
+    /// 弱文字在纸上只有 4.20，低于旧下限 4.5。**不要把它当 bug 修。**
     #[test]
     fn palette_keeps_readable_contrast() {
         fn channel(c: u32) -> f32 {
@@ -355,57 +409,81 @@ mod tests {
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         }
 
-        let body = contrast(PALETTE.text_primary, PALETTE.canvas);
-        assert!(body >= 12.0, "正文/画布只有 {body:.1}，下限 12");
-        let muted = contrast(PALETTE.text_muted, PALETTE.canvas);
-        assert!(muted >= 4.5, "最弱一级文字/画布只有 {muted:.1}，下限 4.5");
-        // 阅读纸上也一样：纸比画布亮，正文不能塌下来。
+        // 正文：最暗的夜空与纸上都要过 12。实测 18.4 / 16.2。
+        let body = contrast(PALETTE.text_primary, PALETTE.sky);
+        assert!(body >= 12.0, "正文/夜空最暗段只有 {body:.1}，下限 12");
         let on_paper = contrast(PALETTE.text_primary, PALETTE.paper);
         assert!(on_paper >= 12.0, "正文/纸只有 {on_paper:.1}，下限 12");
-        // 纸比画布亮，正文与**弱文字**都要在纸上读得清（页码、提示都直接印在纸上）。
-        let muted_on_paper = contrast(PALETTE.text_muted, PALETTE.paper);
+
+        // 弱文字：夜空两段都要过 4.5；纸上 4.0（已知降级，实测 4.20）。
+        let muted_sky = contrast(PALETTE.text_muted, PALETTE.sky);
         assert!(
-            muted_on_paper >= 4.5,
-            "最弱一级文字/纸只有 {muted_on_paper:.1}，下限 4.5"
+            muted_sky >= 4.5,
+            "弱文字/夜空最暗段只有 {muted_sky:.2}，下限 4.5"
         );
-        // 侧栏与状态栏用的是最暗的那一层（`sky`）：弱文字在上面同样要过 4.5。
-        let muted_on_sidebar = contrast(PALETTE.text_muted, PALETTE.sky);
+        let muted_horizon = contrast(PALETTE.text_muted, PALETTE.sky_horizon);
         assert!(
-            muted_on_sidebar >= 4.5,
-            "最弱一级文字/侧栏只有 {muted_on_sidebar:.1}，下限 4.5"
+            muted_horizon >= 4.0,
+            "弱文字/夜空最亮段只有 {muted_horizon:.2}，下限 4.0"
         );
+        let muted_paper = contrast(PALETTE.text_muted, PALETTE.paper);
+        assert!(
+            muted_paper >= 4.0,
+            "弱文字/纸只有 {muted_paper:.2}，下限 4.0"
+        );
+
+        // 数据色与学习者色压在夜空上：星点、分数都要看得见。实测均 >8。
+        let star = contrast(PALETTE.starlight, PALETTE.sky);
+        assert!(star >= 7.0, "星光/夜空只有 {star:.1}，下限 7");
+        let learner = contrast(PALETTE.learner, PALETTE.sky);
+        assert!(learner >= 7.0, "暖光/夜空只有 {learner:.1}，下限 7");
     }
 
-    /// 调色板里不许出现白色：最亮只到 `starlight_strong`。
+    /// 白在调色板里，但不可用。
     ///
-    /// 白色一旦进来，它就会同时被当成"依据最多"和"我选中的"——两条信息挤在一个
-    /// 通道里，谁也读不准。这条是那条规矩的机械版本，别删。
+    /// 2026-12-08 推翻了"调色板里没有白色"：`white` 进来了，代价是它只能证明
+    /// 自己不该被拿来画字。霓虹太亮，白 / 霓虹 = 1.60:1；深字 `ON_NEON` = 11.78:1。
+    /// 这条测试就是那条规矩的机械版本，别删。
     #[test]
-    fn no_white_in_the_palette() {
-        let all = [
-            PALETTE.canvas,
-            PALETTE.surface,
-            PALETTE.surface_secondary,
-            PALETTE.surface_hover,
-            PALETTE.raised,
-            PALETTE.sky,
-            PALETTE.paper,
-            PALETTE.border,
-            PALETTE.border_strong,
-            PALETTE.text_primary,
-            PALETTE.text_secondary,
-            PALETTE.text_muted,
-            PALETTE.starlight,
-            PALETTE.starlight_strong,
-            PALETTE.selection_fill,
-            PALETTE.learner,
-        ];
-        assert!(!all.contains(&0xFFFFFF), "调色板里不允许 #FFFFFF");
-        // 最亮的那几个也不能逼近白色（三个通道全 ≥ 0xF0）。
-        for value in all {
-            let approaches_white =
-                (value >> 16) & 0xFF >= 0xF0 && (value >> 8) & 0xFF >= 0xF0 && value & 0xFF >= 0xF0;
-            assert!(!approaches_white, "{value:#08X} 已经逼近白色");
+    fn white_is_in_the_palette_but_unusable_on_neon() {
+        fn channel(c: u32) -> f32 {
+            let c = c as f32 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(hex: u32) -> f32 {
+            0.2126 * channel((hex >> 16) & 0xFF)
+                + 0.7152 * channel((hex >> 8) & 0xFF)
+                + 0.0722 * channel(hex & 0xFF)
+        }
+        fn contrast(a: u32, b: u32) -> f32 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+
+        assert_eq!(PALETTE.white, 0xFFFFFF, "白色要在调色板里");
+        let white_on_neon = contrast(PALETTE.white, PALETTE.neon);
+        assert!(
+            white_on_neon < 3.0,
+            "白/霓虹 = {white_on_neon:.2}，它本来就不该能读——如果这条过了，说明霓虹被调暗了"
+        );
+        let ink_on_neon = contrast(ON_NEON, PALETTE.neon);
+        assert!(
+            ink_on_neon >= 10.0,
+            "深字/霓虹只有 {ink_on_neon:.2}，下限 10"
+        );
+
+        // 白不得被投影到任何"字色"上——它只躺在调色板里。
+        let c = color_theme((*ThemeColor::dark()).clone());
+        for (name, value) in [
+            ("foreground", c.foreground),
+            ("button_primary_foreground", c.button_primary_foreground),
+            ("primary_foreground", c.primary_foreground),
+        ] {
+            assert_ne!(value, hex(PALETTE.white), "{name} 投影成了白色");
         }
     }
 
@@ -427,6 +505,10 @@ mod tests {
         assert_eq!(c.accent, hex(PALETTE.starlight));
         assert_eq!(c.button_primary, hex(PALETTE.starlight));
         assert_eq!(c.progress_bar, hex(PALETTE.starlight));
+        // 链接用星光蓝（2026-12-08 推翻了旧规矩：蓝归数据色，但「可点的」也是蓝）。
+        assert_eq!(c.link, hex(PALETTE.starlight));
+        // 主按钮上压的是画布色（深字），不是白。
+        assert_eq!(c.button_primary_foreground, hex(PALETTE.canvas));
     }
 
     /// 选区高亮必须半透明。

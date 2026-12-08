@@ -135,4 +135,4 @@
 | 策展三级：何时必须人工介入 | 不存在 | 被有意删掉：三级策略随抽取管线一起下线（`docs/decisions/0009`） | 无 | |
 | Agent 只能写「修改中」的概念，不能定稿 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/domain/src/lib.rs::ConceptStatus`；`a_concept_is_saved_without_evidence` | |
 | 元数据与知识都在本机 SQLite，断网可用 | 半通 | | `crates/storage/src/sqlite.rs`；`migrations_apply_on_fresh_db` | |
-| 界面颜色与几何只有一个来源（令牌层） | 半通 | | `apps/desktop/src/app/theme.rs::DesignTokens`；`apps/desktop/src/app/geometry.rs`；`palettes_match_the_specified_tokens`；`every_token_is_projected_onto_the_component_theme`；`no_white_in_the_palette`；`prefs_default_nav_width_follows_the_contract` | |
+| 界面颜色与几何只有一个来源（令牌层） | 半通 | | `apps/desktop/src/app/theme.rs::DesignTokens`；`apps/desktop/src/app/geometry.rs`；`palettes_match_the_specified_tokens`；`every_token_is_projected_onto_the_component_theme`；`white_is_in_the_palette_but_unusable_on_neon`；`prefs_default_nav_width_follows_the_contract` | |

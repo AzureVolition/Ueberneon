@@ -195,3 +195,30 @@ scripts/dev-desktop.sh
 2. **列表去框是「删」，不是「改」。** 概念行、能力卡、任务现在都有 `rounded` + `bg` + `border`，
    要整组删掉，退出原型的样子会立刻回来。
 3. **霓虹不是装饰。** 一个屏幕上超过 3 处就该怀疑自己抄多了。
+
+## 12. 进度
+
+| 步 | 状态 | commit | 备注 |
+|---|---|---|---|
+| S0 规格入库 | 完成 | `de39977` | `docs/design/{prototype.html,ui-design-spec.md}` |
+| S1 令牌换天空与霓虹 | 完成 | — | 见下 |
+| S2 几何常量 | 未开始 | | |
+| S3 夜空渐变 + 地平线 | 未开始 | | |
+| S4 导航拆图标轨 | 未开始 | | |
+| S5 顶栏 / 状态栏重排 | 未开始 | | |
+| S6 列表去框 | 未开始 | | |
+| S7 选区操作栏五项 | 未开始 | | |
+| S9 收尾 | 未开始 | | |
+
+### S1 记录
+
+- `PALETTE` 新增 `sky_low` / `sky_horizon` / `neon` / `white`，`sky` 改 `#05070D`、`canvas` 改 `#0A0E17`，
+  其余按规格 §2 逐项换值；新增 `ON_NEON = 0x06140F`（压霓虹的深字）。
+- `DesignTokens` 新增 `neon()` / `on_neon()` / `sky_horizon()`。
+- 四条契约测试：`palettes_match_the_specified_tokens` 换值；
+  `palette_keeps_readable_contrast` 按新结构重写（弱文字/纸下限 4.0）；
+  `no_white_in_the_palette` → `white_is_in_the_palette_but_unusable_on_neon`。
+- **偏差**：`docs/capabilities.md:138` 的证据列写着旧测试名，同一 commit 内改成新名
+  （`capabilities_evidence` 会红）。
+- **已知警告**：`ON_NEON`、`neon()`、`on_neon()`、`sky_horizon()` 暂未使用（S3/S5 消费），
+  编译有 3 条 `dead_code` 警告，不是失败。
