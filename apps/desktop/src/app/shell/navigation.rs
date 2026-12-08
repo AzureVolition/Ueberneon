@@ -45,69 +45,84 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 ),
         )
         .child(
-            // 新建对话放在分组之上：它是「开始一件事」，不是某个空间里的条目。
-            v_flex().px_2().pb_2().child(
-                Button::new("nav-new-chat")
-                    .small()
-                    .label("＋ 新建对话")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx))),
-            ),
-        )
-        .child(
-            // 最近会话：开过的对话列在这里，点了就回到那一段。
+            // 新建对话与最近会话**只属于对话这个空间**：副面板是"这个空间里有什么"，
+            // 不是一块全局收件箱。别的页面不显示会话列表（用户 2026-12-08）。
             v_flex()
-                .id("nav-sessions")
-                .max_h(px(220.))
-                .overflow_y_scroll()
                 .px_2()
                 .pb_2()
-                .gap_0p5()
-                .children(view.chat_sessions.iter().take(20).map(|session| {
-                    let active = view
-                        .chat()
-                        .is_some_and(|_| view.active_chat.as_deref() == Some(session.id.as_str()));
-                    let id = session.id.clone();
-                    let title = if session.title.trim().is_empty() {
-                        "新对话".to_string()
-                    } else {
-                        truncate_label(&session.title, 18)
-                    };
-                    let empty = session.messages == 0;
-                    h_flex()
-                        .id(ElementId::Name(
-                            format!("nav-session-{}", session.id).into(),
-                        ))
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(if active {
-                            theme.foreground
+                .when(view.page == WorkspacePage::Chat, |this| {
+                    this.child(
+                        Button::new("nav-new-chat")
+                            .small()
+                            .label("＋ 新建对话")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx)),
+                            ),
+                    )
+                })
+                .when(view.page != WorkspacePage::Chat, |this| this),
+        )
+        .when(view.page == WorkspacePage::Chat, |this| {
+            this.child(
+                // 最近会话：开过的对话列在这里，点了就回到那一段。
+                v_flex()
+                    .id("nav-sessions")
+                    .debug_selector(|| "nav-sessions".to_string())
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .gap_0p5()
+                    .children(view.chat_sessions.iter().take(20).map(|session| {
+                        let active = view.chat().is_some_and(|_| {
+                            view.active_chat.as_deref() == Some(session.id.as_str())
+                        });
+                        let id = session.id.clone();
+                        let title = if session.title.trim().is_empty() {
+                            "新对话".to_string()
                         } else {
-                            theme.muted_foreground
-                        })
-                        .when(active, |this| this.bg(theme.selection_fill()))
-                        .when(!active, |this| {
-                            this.hover(|style| style.bg(theme.surface_hover()))
-                        })
-                        .child(
-                            div()
-                                .w(px(12.))
-                                .flex_none()
-                                .text_center()
-                                .text_color(theme.text_muted())
-                                .child("·"),
-                        )
-                        .child(div().flex_1().min_w(px(0.)).child(title))
-                        .when(empty, |this| {
-                            this.child(div().flex_none().text_color(theme.text_muted()).child("空"))
-                        })
-                        // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
-                        .child(
-                            Button::new(ElementId::Name(format!("nav-session-menu-{}", id).into()))
+                            truncate_label(&session.title, 18)
+                        };
+                        let empty = session.messages == 0;
+                        h_flex()
+                            .id(ElementId::Name(
+                                format!("nav-session-{}", session.id).into(),
+                            ))
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .gap_2()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(if active {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .when(active, |this| this.bg(theme.selection_fill()))
+                            .when(!active, |this| {
+                                this.hover(|style| style.bg(theme.surface_hover()))
+                            })
+                            .child(
+                                div()
+                                    .w(px(12.))
+                                    .flex_none()
+                                    .text_center()
+                                    .text_color(theme.text_muted())
+                                    .child("·"),
+                            )
+                            .child(div().flex_1().min_w(px(0.)).child(title))
+                            .when(empty, |this| {
+                                this.child(
+                                    div().flex_none().text_color(theme.text_muted()).child("空"),
+                                )
+                            })
+                            // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("nav-session-menu-{}", id).into(),
+                                ))
                                 .xsmall()
                                 .ghost()
                                 .label("⋯")
@@ -119,23 +134,24 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                                         this.open_chat_menu(&id, window, cx);
                                     }
                                 })),
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Right,
-                            cx.listener({
-                                let id = id.clone();
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_chat_menu(&id, window, cx);
-                                }
-                            }),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_chat_session(&id, window, cx)
-                        }))
-                        .into_any_element()
-                })),
-        )
+                            )
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_chat_menu(&id, window, cx);
+                                    }
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_chat_session(&id, window, cx)
+                            }))
+                            .into_any_element()
+                    })),
+            )
+        })
         .child(
             v_flex()
                 .id("nav-scroll")

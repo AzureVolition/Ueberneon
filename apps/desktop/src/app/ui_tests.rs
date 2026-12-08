@@ -6831,3 +6831,70 @@ fn the_selection_bar_is_a_pill_not_a_full_width_block() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 页签一个不剩的时候要有默认页，不能留一块空白。
+///
+/// 用户 2026-12-08：「所有页签都关闭的时候，应该有个默认页面」。
+/// 默认是知识空间——它不依赖任何一本书或一个会话。
+///
+/// 反向验过：去掉 `page_content` 里那条 `tabs.is_empty()` 分支，这里
+/// `knowledge-page` 就找不到了（会退回上一个页签留下的页面）。
+#[test]
+fn closing_the_last_tab_leaves_a_default_page() {
+    let (mut cx, handle, dir) = ui("default-page");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            view.tabs.clear();
+            view.active_tab = 0;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("knowledge-page").is_some(),
+        "页签全关了却没有默认页（知识空间）"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 会话列表只属于对话空间。
+///
+/// 用户 2026-12-08：「为啥每个模块都能看到对话列表」。副面板回答的是
+/// "这个空间里有什么"，不是一块全局收件箱。
+#[test]
+fn the_session_list_only_shows_on_the_chat_page() {
+    let (mut cx, handle, dir) = ui("sessions-only-chat");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Materials, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("nav-sessions").is_none(),
+        "材料库里不该有会话列表"
+    );
+
+    let (mut cx2, handle2, dir2) = ui("sessions-on-chat");
+    handle2
+        .update(&mut cx2, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+        })
+        .unwrap();
+    paint(handle2, &mut cx2);
+    paint(handle2, &mut cx2);
+    let mut visual2 = gpui::VisualTestContext::from_window(handle2.into(), &mut cx2);
+    assert!(
+        visual2.debug_bounds("nav-sessions").is_some(),
+        "对话页应该有会话列表"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

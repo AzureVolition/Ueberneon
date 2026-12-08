@@ -163,6 +163,9 @@ pub trait DesignTokens {
     fn sky_stops(&self) -> [Hsla; 4];
     /// 浮层容器的底：选区操作栏、右键菜单。
     fn overlay_fill(&self) -> Hsla;
+    /// 浮层与控件的强边（`b5` #33415F）。压在自己那层底上的分隔线必须用它，
+    /// 用 `border` 会和底几乎同色，看起来像一条黑缝。
+    fn border_strong(&self) -> Hsla;
     /// 遮罩：叠在内容之上的那一层黑。不透明度由调用处给。
     fn scrim(&self, opacity: f32) -> Hsla;
 }
@@ -215,6 +218,10 @@ impl DesignTokens for Theme {
 
     fn overlay_fill(&self) -> Hsla {
         hex(PALETTE.overlay_fill)
+    }
+
+    fn border_strong(&self) -> Hsla {
+        hex(PALETTE.border_strong)
     }
 
     fn scrim(&self, opacity: f32) -> Hsla {

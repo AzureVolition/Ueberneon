@@ -348,3 +348,15 @@ scripts/dev-desktop.sh
 （去掉 `self_start` → 680，立刻红）。**第 1 条它抓不到**——把条目换回 `Button::small()`
 宽度只从 463 变 469，照样绿；按钮的底色是画出来的，`debug_bounds` 看不见。
 那一半只有人眼能判，所以这一项目的状态保持「半通」。
+
+### S7c 用户试用后的三处修正（2026-12-08）
+
+| 用户说 | 原因 | 改法 |
+|---|---|---|
+| 「每个模块都能看到对话列表」 | 副面板把会话列表当全局收件箱，任何页面都画 | 会话列表与「新建对话」只在 `WorkspacePage::Chat`；副面板也只在有内容的空间（材料库 / 对话）出现，其余页面不占那一列 |
+| 「所有页签都关闭的时候，应该有个默认页面」 | `close_tab_at` 关掉最后一个就不留东西，`page_content` 继续画上一个页签的 `self.page` | `page_content` 在没有页签时给**默认页 = 知识空间**；不自动补页签（否则"关掉最后一个"看起来关不掉） |
+| 「｜是黑色看不到」 | 分隔线用 `border` `#1A2334`，压在 `overlay_fill` `#1C2538` 上几乎同色 | 新增 `DesignTokens::border_strong()`（`b5` `#33415F`），分隔线与胶囊外框都改用它 |
+
+两条测试，都反验过会红：
+- `closing_the_last_tab_leaves_a_default_page` —— 去掉 `tabs.is_empty()` 分支 → 红。
+- `the_session_list_only_shows_on_the_chat_page` —— 把 `when(page == Chat)` 改成 `when(true)` → 红。

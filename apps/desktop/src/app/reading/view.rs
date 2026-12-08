@@ -448,7 +448,7 @@ impl ReaderPane {
             .p(px(5.))
             .rounded(px(12.))
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.border_strong())
             .bg(theme.overlay_fill())
             .shadow_lg()
             .text_xs()
@@ -509,7 +509,14 @@ impl ReaderPane {
                     },
                 )
                 // 分隔线之后是「强调项」：原型把最后一格留给了主行动。
-                .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(theme.border))
+                // 分隔线用强边：`border` #1A2334 压在 #1C2538 上几乎同色，像一条黑缝。
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h(px(20.))
+                        .mx(px(4.))
+                        .bg(theme.border_strong()),
+                )
                 .child(
                     bar_item(&theme, "quote-selection", "引用")
                         .debug_selector(|| "reader-bar-quote".to_string())

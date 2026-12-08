@@ -26,6 +26,7 @@ impl WorkspaceView {
         }
 
         v_flex()
+            .debug_selector(|| "knowledge-page".to_string())
             .size_full()
             .border_r_1()
             .border_color(theme.border)

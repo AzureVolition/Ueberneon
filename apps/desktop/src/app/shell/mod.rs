@@ -1089,6 +1089,22 @@ impl WorkspaceView {
             // 导航拆成两件：56px 图标轨（固定、不可拖）回答"我在哪个空间"，
             // 紧挨着的副面板（可拖）回答"这个空间里有什么"。见
             // `docs/design/ui-design-spec.md` §6.2。
+            // 副面板只在有内容的空间出现：材料库放分组树、对话放会话列表。
+            // 知识/学习者/设置没有副面板，硬留一列空的会让主区白白变窄。
+            let wants_panel = matches!(self.page, WorkspacePage::Materials | WorkspacePage::Chat);
+            if !wants_panel {
+                return h_flex()
+                    .size_full()
+                    .child(navigation::rail(self, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.main_workspace(window, cx)),
+                    )
+                    .into_any_element();
+            }
             h_flex()
                 .size_full()
                 .child(navigation::rail(self, cx))
@@ -1206,7 +1222,14 @@ impl WorkspaceView {
     }
 
     /// 页面分发。每个分支返回整块内容，页面内部不再关心外壳。
+    ///
+    /// **一个页签都没有时给默认页**（用户 2026-12-08：全关了就什么都没有）。
+    /// 默认是知识空间——它是"我库里有什么"的那一页，不依赖任何一本书或一个会话；
+    /// 不自动补一个页签，否则"关掉最后一个"会看起来关不掉。
     fn page_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.tabs.is_empty() && !self.is_secondary_window {
+            return super::pages::knowledge::render(self, cx);
+        }
         match self.page {
             WorkspacePage::Knowledge => super::pages::knowledge::render(self, cx),
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
