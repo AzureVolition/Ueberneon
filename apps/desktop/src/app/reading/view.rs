@@ -593,6 +593,20 @@ impl ReaderPane {
                     .debug_selector(move || format!("reader-page-{index}"))
                     .w(gpui::px(width))
                     .h(gpui::px(height))
+                    // 纸的形状：圆角 + 1px 描边 + 一层软投影。
+                    // 底色 `paper` 早就有了（`reader_pane.rs`），缺的一直是"这张纸的边缘"。
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border_subtle())
+                    // 原型 §3 的纸投影：`0 18px 40px -12px rgba(0,0,0,.45)`。
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::rgba(0x00000073).into(),
+                        offset: gpui::point(px(0.), px(18.)),
+                        blur_radius: px(40.),
+                        spread_radius: px(-12.),
+                        inset: false,
+                    }])
+                    .overflow_hidden()
                     .child(
                         img(image)
                             .absolute()
