@@ -200,8 +200,10 @@ pub async fn ask_with_provider(
     debug_assert!(
         registry.get("WebSearch").is_some()
             && registry.get("WebFetch").is_some()
+            && registry.get("ListMaterials").is_some()
             && registry.get("ReadMaterial").is_some()
             && registry.get("SearchMaterial").is_some()
+            && registry.get("SearchMaterials").is_some()
             && registry.get("CiteMaterial").is_some(),
         "工具没进注册表"
     );
@@ -379,12 +381,14 @@ mod tests {
                 "CiteMaterial",
                 "CreateConcept",
                 "EditConcept",
+                "ListMaterials",
                 "ReadMaterial",
                 "SearchMaterial",
+                "SearchMaterials",
                 "WebFetch",
                 "WebSearch"
             ],
-            "读材料 + 写概念；bash / 文件编辑不属于这个对话"
+            "读材料（含清单与全库检索）+ 写概念；bash / 文件编辑不属于这个对话"
         );
     }
 
@@ -395,8 +399,10 @@ mod tests {
         for name in [
             "WebSearch",
             "WebFetch",
+            "ListMaterials",
             "ReadMaterial",
             "SearchMaterial",
+            "SearchMaterials",
             "CiteMaterial",
         ] {
             assert_eq!(

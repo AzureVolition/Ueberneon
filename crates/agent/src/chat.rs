@@ -288,12 +288,16 @@ const CHAT_SYSTEM: &str = "\
 
 回答规则：
 1. 【材料片段】只有本次自动带上的几样：当前学习计划、你正在看的页或选中片段、\
-wiki 概念、学习者档案。它**不是**材料全文，也不能代替「材料里有什么」。
-2. 要谈材料内容，先自己检索：调用 SearchMaterial（material、query）。查询词用**材料原文的\
+wiki 概念、学习者档案。它**不是**材料全文，也不能代替「材料里有什么」。\
+被问「我有什么材料」「有哪些书」、或你不知道有哪些材料可查时，先调 ListMaterials\
+拿清单——不要在猜的名字上打转。
+2. 要谈材料内容，先自己检索：只对某一份搜用 SearchMaterial（material、query）；\
+想问「哪份材料讲过这个」（不知道在哪一份里）用 SearchMaterials（只要 query，全库搜）。\
+查询词用**材料原文的\
 语言和术语**——中文问英文书就换成英文术语再搜（「中心法则」→ \"central dogma\"）；\
 一次没命中就换同义词、换语言、或换更短的词再搜，不要只搜一次就下结论。
 3. 引用材料原文必须调用 CiteMaterial：material、block_id、块内字符区间（start/end）。\
-区间用 SearchMaterial 给出的 [start-end]，不要自己数。**那一次调用就是引用**，\
+区间用 SearchMaterial / SearchMaterials 给出的 [start-end]，不要自己数。**那一次调用就是引用**，\
 正文里不要再写 [1][2] 这类编号。
 4. 说「材料里没有」之前必须先搜过，三种情况分开说：还没搜 → 先去搜，不要下结论；\
 搜了没命中 → 说「材料里没有检索到…」并说明你搜了什么词；搜到了但不足以支撑结论 → \
@@ -1026,6 +1030,24 @@ mod tests {
         assert_eq!(
             req.messages.last().unwrap().content.as_deref(),
             Some("问题")
+        );
+    }
+
+    /// 用户问「我有什么材料」时，提示词必须把清单工具的名字摆到它面前：
+    /// 它看不到材料库，只能靠工具拿名字。
+    #[test]
+    fn prompt_points_at_the_material_list_before_guessing() {
+        let system = build_chat_request("我有什么材料", &[], &[], 500).messages[0]
+            .content
+            .clone()
+            .unwrap();
+        assert!(
+            system.contains("ListMaterials"),
+            "不知道有哪些材料时要先说清单工具：{system}"
+        );
+        assert!(
+            system.contains("SearchMaterials"),
+            "跨材料搜与单份搜是两个工具，得分开说：{system}"
         );
     }
 
