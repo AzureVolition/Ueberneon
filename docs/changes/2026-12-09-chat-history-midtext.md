@@ -139,8 +139,8 @@ cargo test -p ueberneon-desktop --test capabilities_evidence              1 pass
 
 **未做**
 
-- 第 2 个待拍板项（要不要写进 `docs/decisions/`）用户只回答了 A，**没写**。
-  现在这条约束只存在于本文件的「症状」与 `chat.rs` 那处注释里。
+- 第 2 个待拍板项（要不要写进 `docs/decisions/`）用户 2026-12-09 答「写进去」，
+  已落成 `docs/decisions/0011-chat-message-text-and-tool-calls.md`（同一分支的另一个 commit）。
 - 实机验证未做（属于用户）：拿真实会话「材料库里有本生物书，它第一章讲的是啥」重开一次，
   925 字那段应该作为一条正文出现。启动：
 
