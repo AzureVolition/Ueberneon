@@ -173,9 +173,15 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
 /// 顺序就是导航顺序：材料库 → 知识 → 学习者 → 对话，设置单独放在最底。
 /// 图标用字符而不是图标字体——仓库里没有打包图标资源，字符按钮离线可用
 /// （`app_bar.rs::shell_icon_button` 同一套理由）。
-const RAIL_ENTRIES: [(&str, &str, &str, WorkspacePage, Option<CenterPane>); 4] = [
+/// 轨道上的条目：`(元素 id, 图标资源, 字符回退, 名称, 目标空间, 子页)`。
+///
+/// 图标是仓库里的单色 SVG（`apps/desktop/assets/icons/`），由
+/// `app::assets::UeberNeonAssets` 提供。**字符那一位不是装饰**：资源取不到时
+/// （比如测试环境没注册我们的 AssetSource）就画字符，而不是画一片空白。
+const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>); 4] = [
     (
         "rail-materials",
+        "icons/materials.svg",
         "▤",
         "材料库",
         WorkspacePage::Materials,
@@ -183,13 +189,28 @@ const RAIL_ENTRIES: [(&str, &str, &str, WorkspacePage, Option<CenterPane>); 4] =
     ),
     (
         "rail-knowledge",
+        "icons/knowledge.svg",
         "◇",
         "知识",
         WorkspacePage::Knowledge,
         Some(CenterPane::Wiki),
     ),
-    ("rail-learner", "◎", "学习者", WorkspacePage::Learner, None),
-    ("rail-chat", "◐", "对话", WorkspacePage::Chat, None),
+    (
+        "rail-learner",
+        "icons/learner.svg",
+        "◎",
+        "学习者",
+        WorkspacePage::Learner,
+        None,
+    ),
+    (
+        "rail-chat",
+        "icons/chat.svg",
+        "◐",
+        "对话",
+        WorkspacePage::Chat,
+        None,
+    ),
 ];
 
 /// 导航图标轨：56px 宽、不可拖，只放「哪个空间」与设置。
@@ -222,12 +243,12 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
                 .child("◈"),
         );
 
-    for (id, glyph, label, page, focus) in RAIL_ENTRIES {
+    for (id, icon, glyph, label, page, focus) in RAIL_ENTRIES {
         let selected = page == view.page;
         // 学习者页是暖色域：选中用暖光描边，不用星光。
         let warm = page == WorkspacePage::Learner;
         col = col.child(
-            rail_button(&theme, id, glyph, label, selected, warm).on_click(cx.listener(
+            rail_button(&theme, id, icon, glyph, label, selected, warm).on_click(cx.listener(
                 move |this, _, window, cx| match focus {
                     Some(center) => this.show_center(center, window, cx),
                     None => this.go_to(page, window, cx),
@@ -241,6 +262,7 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
         rail_button(
             &theme,
             "rail-settings",
+            "icons/settings.svg",
             "⚙",
             "设置",
             view.page == WorkspacePage::Settings,
@@ -254,17 +276,35 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
 
 /// 轨道上的一个图标按钮：40×40、圆角 10。选中 = 填住 + 一圈描边，不靠变亮。
 ///
-/// 图标用字符而不是图标字体：仓库里没有打包图标资源，字符按钮离线可用
-/// （`app_bar.rs::shell_icon_button` 同一套理由）。
+/// 图标优先用 `assets/icons/` 里的单色 SVG（颜色跟随 `text_color` 三态）；
+/// `assets::UeberNeonAssets::has()` 说不认识这个路径时**回退到字符**，
+/// 免得资源没注册时整条轨道变成空白。
 fn rail_button(
     theme: &gpui_kit::component::Theme,
     id: &'static str,
+    icon: &'static str,
     glyph: &'static str,
     label: &'static str,
     selected: bool,
     warm: bool,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
+    let colour = if selected {
+        if warm { theme.learner() } else { theme.accent }
+    } else {
+        theme.text_muted()
+    };
+    let face = if selected {
+        if warm {
+            theme.learner_soft()
+        } else {
+            theme.selection_fill()
+        }
+    } else {
+        theme.background
+    };
+    let edge = if warm { theme.learner() } else { theme.accent };
+
+    let mut button = div()
         .id(id)
         .debug_selector(move || format!("{id}-button"))
         .size(px(crate::app::geometry::RAIL_BUTTON))
@@ -276,26 +316,21 @@ fn rail_button(
         .text_base()
         .cursor_pointer()
         .tooltip(crate::app::theme::title_tooltip(label.to_string()))
-        .text_color(if selected {
-            if warm { theme.learner() } else { theme.accent }
-        } else {
-            theme.text_muted()
-        })
+        .text_color(colour)
         .when(selected, |this| {
             // 选中永远靠「整块填住 + 一圈描边」。学习者页是暖色域。
-            let face = if warm {
-                // 规格 §6.2：学习者选中用 `#2A2118` 那块浅底。
-                theme.learner_soft()
-            } else {
-                theme.selection_fill()
-            };
-            let edge = if warm { theme.learner() } else { theme.accent };
             this.bg(face).border_1().border_color(edge)
         })
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme.surface_hover()))
-        })
-        .child(glyph)
+        });
+
+    if crate::app::assets::UeberNeonAssets::has(icon) {
+        button = button.child(svg().path(icon).size(px(20.)).text_color(colour));
+    } else {
+        button = button.child(glyph);
+    }
+    button
 }
 
 /// 会话行菜单的**顶层浮层**：删除对话 / 从这里分叉。
@@ -448,7 +483,7 @@ mod tests {
     fn rail_lists_each_space_once() {
         let mut ids = std::collections::HashSet::new();
         let mut pages = std::collections::HashSet::new();
-        for (id, _, label, page, _) in RAIL_ENTRIES {
+        for (id, _, _, label, page, _) in RAIL_ENTRIES {
             assert!(ids.insert(id), "轨道元素 id 重复：{id}");
             assert!(pages.insert(page.label()), "空间重复：{label}");
         }
@@ -460,8 +495,8 @@ mod tests {
     fn learner_is_the_only_warm_space() {
         let warm: Vec<&str> = RAIL_ENTRIES
             .iter()
-            .filter(|(_, _, _, page, _)| *page == WorkspacePage::Learner)
-            .map(|(_, _, label, _, _)| *label)
+            .filter(|(_, _, _, _, page, _)| *page == WorkspacePage::Learner)
+            .map(|(_, _, _, label, _, _)| *label)
             .collect();
         assert_eq!(warm, vec!["学习者"]);
     }

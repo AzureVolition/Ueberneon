@@ -2264,6 +2264,8 @@ pub fn build(
     cx.new(|cx| WorkspaceView::new(services, window, cx))
 }
 
+pub mod assets;
+
 #[cfg(test)]
 mod ui_tests;
 #[cfg(test)]

@@ -49,7 +49,7 @@ fn main() {
     }));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(app::assets::UeberNeonAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             // `KeyBinding::new` parses without an OS context, so "secondary-*"
