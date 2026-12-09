@@ -2265,6 +2265,7 @@ pub fn build(
 }
 
 pub mod assets;
+pub mod fonts;
 
 #[cfg(test)]
 mod ui_tests;

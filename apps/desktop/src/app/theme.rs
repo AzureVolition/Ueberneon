@@ -440,19 +440,25 @@ fn color_theme(base: ThemeColor) -> ThemeColor {
 /// 阅读正文用的衬线字体。
 ///
 /// UI 一律无衬线，**读书的地方用衬线**：知识页正文与阅读纸是"读文章"，
-/// 不是填表单。中文优先宋体，缺字体时退回系统衬线。
-pub(crate) const READING_FONT: &str = "Songti SC";
+/// 不是填表单。字体文件打包在 `assets/fonts/`（见 `app/fonts.rs`），
+/// 所以这里写的是**打包进来的**家族名，不依赖系统装了什么。
+pub(crate) const READING_FONT: &str = crate::app::fonts::SERIF;
 
 /// 数字、页码、快捷键用的等宽字体。
 ///
-/// 规格（`docs/design/ui-design-spec.md` §4）写的是 JetBrains Mono，但仓库还没
-/// 打包字体，写了也就是回落。先用系统等宽保证「数字是对齐的」这件事成立；
-/// 字体资源落地后只改这一行。
-pub(crate) const MONO_FONT: &str = "Menlo";
+/// 规格 §4 要的 JetBrains Mono 现在打进了 `assets/fonts/`，所以这里直接写家族名，
+/// 不再回落系统等宽。
+pub(crate) const MONO_FONT: &str = crate::app::fonts::MONO;
 
 /// 应用主题。先换模式，再写颜色——`Theme::change` 会把颜色覆盖回默认值。
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
+    // 界面文字用打包的无衬线；组件库的等宽用打包的 JetBrains Mono。
+    // （阅读正文不走 Theme，它直接读 `READING_FONT`。）
+    Theme::update(cx, |theme| {
+        theme.font_family = crate::app::fonts::SANS.into();
+        theme.mono_font_family = crate::app::fonts::MONO.into();
+    });
     let base = (*ThemeColor::dark()).clone();
     Theme::update(cx, |theme| {
         theme.colors = color_theme(base);

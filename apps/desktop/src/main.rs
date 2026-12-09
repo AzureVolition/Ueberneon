@@ -60,6 +60,8 @@ fn main() {
                 KeyBinding::new("cmd-shift-f", app::ToggleFocusAction, None),
                 KeyBinding::new("ctrl-shift-f", app::ToggleFocusAction, None),
             ]);
+            // 字体先注册，主题再引用家族名（`theme.rs` 的常量就是这三个）。
+            app::fonts::install(cx);
             app::theme::apply(cx);
             let services = services;
             gpui_kit::open_window(
