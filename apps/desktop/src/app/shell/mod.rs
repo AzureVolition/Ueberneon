@@ -412,13 +412,7 @@ impl WorkspaceView {
         let tab = self.tabs[ix].clone();
         let title = tab.title.clone();
         let services = self.fork_services();
-        let options = WindowOptions {
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(title.clone().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let options = super::frameless_window_options(title.clone());
         let opened = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| WorkspaceView::new(services, window, cx));
             view.update(cx, |v, cx| v.set_single_tab(tab.clone(), window, cx));
@@ -633,13 +627,7 @@ impl WorkspaceView {
 
         let services = self.fork_services();
         let root_in = self.workspace_root.clone();
-        let options = WindowOptions {
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("阅读".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let options = super::frameless_window_options("阅读");
         let title_in = title.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| {

@@ -19,7 +19,11 @@ use super::super::theme::DesignTokens as _;
 /// `×` 被挤出窗口。同一份 UI 写两遍，修一份漏一份——现在只留一份。
 fn material_tabs(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = cx.theme().clone();
-    let mut strip = v_flex().w_full().flex_none();
+    // 透明标题栏：三个红绿灯浮在左上角，页签栏要给它们让出位置。
+    let mut strip = v_flex()
+        .w_full()
+        .flex_none()
+        .pl(px(super::super::TRAFFIC_LIGHTS_W));
     strip = strip.child(super::tabs::workspace_tabs(
         view,
         super::tabs::TabStripMode::READER,
@@ -62,8 +66,11 @@ pub(crate) fn render(
     v_flex()
         .size_full()
         .relative()
+        // 兜底底色：与主窗口同一套（夜空画不出来时不会闪白）。
         .bg(theme.background)
         .text_color(theme.foreground)
+        // 夜空与主窗口同一份实现，不各写一遍。
+        .child(super::backdrop::night_sky())
         .child(material_tabs(view, cx))
         // 正文、大纲、检索、底栏、右键浮层都在面板里（同一个实体，两个宿主共用）。
         .child(view.reader_pane().clone())
@@ -76,5 +83,8 @@ pub(crate) fn render(
             window,
             cx,
         ))
+        // 地平线压在最上面（状态栏之下用 in-flow，跟主窗口一致）。
+        .child(super::backdrop::horizon_glow(cx))
+        .child(super::backdrop::horizon_line(cx))
         .into_any_element()
 }

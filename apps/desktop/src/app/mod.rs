@@ -811,6 +811,30 @@ impl Render for MaterialDragPreview {
     }
 }
 
+/// 三个窗口共用的窗口选项：**透明系统标题栏**。
+///
+/// 原型里窗口是整块夜空，不该有一条浅色横条压在上面。三个红绿灯仍由系统画在
+/// 左上角，所以调用方的顶栏要在左边让出 [`TRAFFIC_LIGHTS_W`]。
+///
+/// 2026-12-08 之前只有主窗口这么设，阅读窗口与拆标签窗口还挂着白条——
+/// 同一件事写三遍就会漏两遍。
+pub(crate) fn frameless_window_options(
+    title: impl Into<gpui::SharedString>,
+) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(gpui::point(gpui::px(16.), gpui::px(18.))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// 透明标题栏下红绿灯占掉的宽度。顶栏 / 页签栏的左侧要留出这么多。
+pub(crate) const TRAFFIC_LIGHTS_W: f32 = 72.;
+
 pub struct Services {
     pub knowledge: Arc<dyn KnowledgeService>,
     pub learner: Arc<dyn LearnerService>,

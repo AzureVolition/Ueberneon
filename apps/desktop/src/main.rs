@@ -71,15 +71,8 @@ fn main() {
                         origin: gpui::point(gpui::px(60.), gpui::px(60.)),
                         size: gpui::size(gpui::px(1440.), gpui::px(900.)),
                     })),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("UeberNeon".into()),
-                        // 隐藏系统标题栏：原型里窗口是整块夜空，没有那条浅色横条。
-                        // 三个红绿灯仍由系统画在左上角，顶栏左侧要给它们留位置。
-                        appears_transparent: true,
-                        traffic_light_position: Some(gpui::point(gpui::px(16.), gpui::px(18.))),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
+                    // 透明标题栏由一处提供，三个窗口共用（见 `app::frameless_window_options`）。
+                    ..app::frameless_window_options("UeberNeon")
                 },
                 cx,
                 move |window, cx| app::build(services, window, cx),

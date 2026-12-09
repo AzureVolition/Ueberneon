@@ -67,3 +67,23 @@ cargo test -p ueberneon-desktop
 cd /Users/linjiageng/code/rust/ueberneon/.worktrees/ui-window-chrome
 scripts/dev-desktop.sh
 ```
+
+## 7. 结果（2026-12-08）
+
+四条验收全部截图确认：
+
+- 主窗口与阅读窗口**都没有浅色标题栏**，红绿灯浮在夜空上（C1/C2）。
+- 阅读窗口的页签从 72px 之后开始，没有被红绿灯压住（C3）。
+- 阅读窗口底部有地平线与辉光，与主窗口同一份 `backdrop`（C4）。
+
+改动落点：
+
+- `app::frameless_window_options(title)` + `app::TRAFFIC_LIGHTS_W`：三个窗口共用一处，
+  主窗口的 `window_bounds` 仍在自己那里给。
+- `shell/reader.rs`：页签栏左内边距 72px，外壳挂 `night_sky()` / `horizon_glow()` / `horizon_line()`。
+- `shell/app_bar.rs`：72 改成引用常量，不再手写。
+
+`cargo test -p ueberneon-desktop` 293 项通过。
+
+**未做**：拆标签窗口也用上了同一处选项，但没有单独截图验证——它复用主窗口的整壳，
+顶栏的让位在 `app_bar` 里已经生效。
