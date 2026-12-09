@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use ueberneon_domain::{
     Ability, AbilityScore, Concept, ConceptStatus, EvidenceType, Id, KnowledgeRelation,
     KnowledgeRelationType, LearnerState, LearnerStatus, LearningEvidence, MaterialFolder,
-    MaterialProgress, Timestamp, WikiPage,
+    MaterialProgress, Project, Timestamp, WikiPage,
 };
 
 use crate::filesystem::Workspace;
@@ -674,6 +674,130 @@ impl Store {
         Ok(rows)
     }
 
+    // ── Projects ───────────────────────────────────────────────────────────
+
+    /// 登记一个项目。`root_path` 必须是绝对路径（与 `Workspace` 的约定一致：
+    /// 相对路径在换工作目录之后会指向别处，那不是一个地址）。
+    ///
+    /// 这里**不创建目录**：目录是用户的，建不建由上层决定（新建空项目 vs 指向已有目录）。
+    /// `root_path` UNIQUE —— 一个目录只能被一个项目登记。
+    pub fn create_project(&self, name: &str, root_path: &str) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(anyhow!("项目名不能为空"));
+        }
+        let root = root_path.trim();
+        if root.is_empty() {
+            return Err(anyhow!("项目目录不能为空"));
+        }
+        if !std::path::Path::new(root).is_absolute() {
+            return Err(anyhow!("项目目录必须是绝对路径: {root}"));
+        }
+        let project = Project {
+            id: new_id("proj"),
+            name: name.to_string(),
+            root_path: root.trim_end_matches('/').to_string(),
+            created_at: now(),
+            updated_at: now(),
+        };
+        let inserted = self.conn().execute(
+            "INSERT INTO projects (id,name,root_path,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                project.id,
+                project.name,
+                project.root_path,
+                ts(project.created_at),
+                ts(project.updated_at),
+            ],
+        );
+        if let Err(error) = inserted {
+            // 唯一约束是「一个目录一个项目」的最终防线：先撞上的是这里。
+            if error.to_string().contains("UNIQUE") {
+                return Err(anyhow!("这个目录已经被另一个项目登记了: {root}"));
+            }
+            return Err(error.into());
+        }
+        Ok(project)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,name,root_path,created_at,updated_at FROM projects
+             ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_project)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Option<Project>> {
+        let conn = self.conn();
+        let project = conn
+            .query_row(
+                "SELECT id,name,root_path,created_at,updated_at FROM projects WHERE id=?1",
+                params![id],
+                row_to_project,
+            )
+            .optional()?;
+        Ok(project)
+    }
+
+    /// 删掉项目登记。**磁盘上的文件不动**——删目录不可逆，不该由应用代劳。
+    /// 页面登记随 `ON DELETE CASCADE` 一起消失（`wiki_pages.project_id`），
+    /// 概念不删：概念是身份，文件与位置走了它还在。
+    pub fn delete_project(&self, id: &str) -> Result<()> {
+        let changed = self
+            .conn()
+            .execute("DELETE FROM projects WHERE id=?1", params![id])?;
+        if changed == 0 {
+            return Err(anyhow!("项目不存在: {id}"));
+        }
+        Ok(())
+    }
+
+    /// 把一个页面挂到项目上（`wiki_pages.project_id`）。
+    pub fn set_page_project(&self, page_id: &str, project_id: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        if let Some(project) = project_id {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM projects WHERE id=?1",
+                    params![project],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !exists {
+                return Err(anyhow!("项目不存在: {project}"));
+            }
+        }
+        let changed = conn.execute(
+            "UPDATE wiki_pages SET project_id=?2, updated_at=?3 WHERE id=?1",
+            params![page_id, project_id, ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("页面不存在: {page_id}"));
+        }
+        Ok(())
+    }
+
+    /// 某个项目下的页面（`path` 相对项目根）。
+    pub fn pages_for_project(&self, project_id: &str) -> Result<Vec<WikiPage>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,title,path,page_type,status,version,created_at,updated_at
+             FROM wiki_pages WHERE project_id=?1 AND status='active'
+             ORDER BY path COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], row_to_page)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     // ── Wiki pages ─────────────────────────────────────────────────────────
 
     /// Create a page row plus its Markdown file.
@@ -1060,6 +1184,16 @@ fn aliases_json(aliases: &[String]) -> String {
 
 fn aliases_from_json(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        root_path: row.get(2)?,
+        created_at: parse_ts(&row.get::<_, String>(3)?),
+        updated_at: parse_ts(&row.get::<_, String>(4)?),
+    })
 }
 
 fn row_to_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<WikiPage> {
@@ -1580,6 +1714,61 @@ mod tests {
             "scratch dir leaked after drop: {}",
             root.display()
         );
+    }
+
+    /// 项目 = 磁盘上一个真实目录；一个目录只能被一个项目登记。
+    #[test]
+    fn a_project_is_its_root_directory_and_only_one_project_owns_it() {
+        let s = store();
+        let root = std::env::temp_dir().join(format!("ueberneon-proj-{}", new_id("t")));
+        let root_path = root.to_string_lossy().to_string();
+
+        let project = s.create_project("抽象代数", &root_path).unwrap();
+        assert_eq!(project.name, "抽象代数");
+        assert_eq!(project.root_path, root_path);
+        assert_eq!(s.list_projects().unwrap().len(), 1);
+
+        // 同一个目录再登记一次必须报「已经被登记」，不能悄悄生成第二个项目——
+        // 否则同一份文件就有了两个地址。
+        let again = s.create_project("另一个名字", &root_path).unwrap_err();
+        assert!(
+            again.to_string().contains("已经被另一个项目登记"),
+            "{again}"
+        );
+        assert_eq!(s.list_projects().unwrap().len(), 1);
+    }
+
+    /// 相对路径不是地址：换个工作目录它就指向别处。
+    #[test]
+    fn a_project_root_must_be_absolute() {
+        let s = store();
+        let error = s.create_project("相对路径", "notes/algebra").unwrap_err();
+        assert!(error.to_string().contains("绝对路径"), "{error}");
+    }
+
+    /// 删项目只删登记：页面行跟着走，**磁盘上的文件留着**。
+    #[test]
+    fn deleting_a_project_drops_its_rows_and_leaves_the_files_alone() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-delproj-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let s = Store::open(ws).unwrap();
+        let project = s
+            .create_project("临时项目", &dir.to_string_lossy())
+            .unwrap();
+
+        let page = s.create_page("伽罗瓦群", "正文", "knowledge").unwrap();
+        s.set_page_project(&page.id, Some(&project.id)).unwrap();
+        assert_eq!(s.pages_for_project(&project.id).unwrap().len(), 1);
+
+        let abs = s.workspace().knowledge_dir().join(&page.path);
+        assert!(abs.exists(), "页面文件要先存在：{}", abs.display());
+
+        s.delete_project(&project.id).unwrap();
+        assert!(s.get_page(&page.id).unwrap().is_none(), "页面登记要跟着走");
+        assert!(abs.exists(), "删项目不许动磁盘上的文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A real workspace is not scratch space: dropping the store must leave it

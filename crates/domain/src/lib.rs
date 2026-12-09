@@ -361,6 +361,21 @@ pub struct Material {
     pub updated_at: Timestamp,
 }
 
+/// 一个项目：磁盘上一个真实目录（`root_path` 是绝对路径）。
+///
+/// 概念的正文就是该目录里的 `.md` 文件，子目录就是分组；`root_path` 在库里是
+/// UNIQUE 的——一个目录只能被一个项目登记，否则同一份文件会有两个地址。
+/// 详见 `docs/changes/2026-12-09-knowledge-path-tabs.md`。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: Id,
+    pub name: String,
+    /// 绝对路径。允许在库外（`~/notes/algebra`），这就是「导入 md 笔记」的落地方式。
+    pub root_path: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 /// 一份材料的阅读进度。
 ///
 /// 没有这个结构就是"从来没读过"；读过第 1 页是 `page_index == 0`。
