@@ -341,6 +341,7 @@ impl WorkspaceView {
                     )
                     .child(
                         div()
+                            .relative()
                             .w(px(card_w))
                             .h(px(cover_h))
                             .rounded(px(3.))
@@ -350,7 +351,21 @@ impl WorkspaceView {
                             .bg(theme.muted)
                             .children(cover.map(|c| {
                                 img(c.image).w(px(card_w)).h(px(cover_h)).into_any_element()
-                            })),
+                            }))
+                            // 选中 = **整块被填住 + 一圈描边**（规格 §5 规则 2）。
+                            // 只把 1px 描边换成星光蓝，在白色封面上几乎看不见
+                            // （用户 2026-12-08：「选中的对于白色封面的书不太明显」）。
+                            // 所以补一层半透明星光罩 + 2px 描边，深浅封面都读得出。
+                            .when(selected, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(theme.accent.opacity(0.16))
+                                        .border_2()
+                                        .border_color(theme.accent),
+                                )
+                            }),
                     )
                     .child(
                         // 卡片宽固定（`card_w`）：标题单行省略，长书名不换行、不撑破卡片。

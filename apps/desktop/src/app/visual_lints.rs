@@ -59,6 +59,27 @@ fn code_only(src: &str) -> String {
         .join("\n")
 }
 
+/// 封面选中态是否"填 + 描边"，而不是只换描边颜色。
+///
+/// 形状：`selected` 分支里必须同时出现一层半透明填色和 2px 描边。
+/// 事故（2026-12-08 用户）：选中只把 1px 描边换成星光蓝，**白色封面上几乎看不见**。
+fn selection_fills_and_rings(src: &str) -> bool {
+    let cleaned = code_only(src);
+    // 只看"选中才画"的那一段：从 `.when(selected` 到链尾。
+    let Some(at) = cleaned.find(".when(selected") else {
+        return false;
+    };
+    let tail = &cleaned[at..];
+    let end = tail
+        .find(
+            ";
+",
+        )
+        .unwrap_or(tail.len());
+    let chain = &tail[..end];
+    chain.contains(".bg(") && chain.contains(".border_2()")
+}
+
 /// 同一条 builder 链上的豁免标记。浮层卡片（下拉框、菜单）**必须**有不透明底，
 /// 否则会透出下面的正文——那种地方写这一句，让 lint 放行。
 const ALLOW: &str = "visual-lint: allow";
@@ -125,6 +146,22 @@ mod tests {
             div().absolute().top_0().left_0().size_full().bg(theme.background)
         "#;
         assert!(canvas_with_absolute(good).is_empty());
+    }
+
+    /// 只换描边色 = 白色封面上看不见，必须填一层 + 2px 环。
+    #[test]
+    fn a_selection_that_only_recolours_the_border_is_reported() {
+        let bad = r#"
+            .border_color(if selected { theme.accent } else { theme.border })
+        "#;
+        assert!(!selection_fills_and_rings(bad), "只换描边色应该被判为不够");
+
+        let good = r#"
+            .when(selected, |this| {
+                this.child(div().absolute().inset_0().bg(theme.accent.opacity(0.16)).border_2())
+            })
+        "#;
+        assert!(selection_fills_and_rings(good));
     }
 
     #[test]
@@ -195,6 +232,17 @@ mod tests {
                  在那一行末尾写 `// visual-lint: allow` 并说明理由。"
             );
         }
+    }
+
+    /// 封面选中态必须是「填 + 环」（用户 2026-12-08：白封面上看不见）。
+    #[test]
+    fn library_selection_fills_and_rings() {
+        let library = include_str!("library.rs");
+        assert!(
+            selection_fills_and_rings(library),
+            "材料库封面选中态只有描边颜色变化：白色封面上看不见。\
+             选中要「整块被填住 + 一圈描边」（规格 §5 规则 2）。"
+        );
     }
 
     /// 背景层必须真的被插进外壳——"忘了 child 一下"在代码里看不出来。
