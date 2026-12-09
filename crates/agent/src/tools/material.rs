@@ -25,6 +25,7 @@ use ueberneon_material::{
     LineBox, MaterialService, SourceLocator, SpanError, find_spans, map_span_to_lines,
 };
 use ueberneon_storage::Store;
+use ueberneon_storage::store::MaterialCoverage;
 
 /// 一次读取最多回多少字。老世界的 `read_book` 也是 6000（`max_chars` 默认值），
 /// 一页教材正文通常在这个量级内。
@@ -157,6 +158,15 @@ fn coverage_line(store: &Store, material: &Resolved) -> String {
         // 覆盖度读不到不该让「读一页」失败：正文比元信息重要。
         Err(error) => format!("材料《{}》（覆盖度读取失败：{error}）", material.title),
     }
+}
+
+/// 一份材料现在**能不能被检索到**。
+///
+/// 扫描页也是块，只是 `content = NULL`；用「块数 > 0」判断会把整本扫描件
+/// 误判成有正文，于是零命中被读成「材料里没写」。覆盖度读不到时按能搜算，
+/// 宁可不说也不误报。
+fn has_searchable_text(blocks: i64, coverage: Option<&MaterialCoverage>) -> bool {
+    blocks > 0 && coverage.map(|c| c.pages_with_text > 0).unwrap_or(true)
 }
 
 fn truncate_chars(text: &str, max: usize) -> (String, bool) {
@@ -451,9 +461,11 @@ impl llm::tool::ToolMeta for SearchMaterial {
         "SearchMaterial"
     }
     fn description(&self) -> &str {
-        "在一份材料里搜关键词，返回命中块、页码与**块内字符区间**（可直接填进 CiteMaterial）。\
-         只读。关键词要用**材料原文的语言**（中文问英文书就传英文术语）；一次没命中不是\
-         「材料里没有」，换同义词/换语言/换更短的词再搜。区间给不出时会明说，不要自己数字符。"
+        "在**一份指定材料**里搜关键词，返回命中块、页码与**块内字符区间**（可直接填进\
+         CiteMaterial）。只读。不知道有哪些材料、或想问「哪份材料讲过这个」时，先用\
+         ListMaterials 拿清单；要在所有材料里一起搜用 SearchMaterials。关键词要用\
+         **材料原文的语言**（中文问英文书就传英文术语）；一次没命中不是「材料里没有」，\
+         换同义词/换语言/换更短的词再搜。区间给不出时会明说，不要自己数字符。"
     }
     fn schema_str_str(&self) -> &str {
         SEARCH_SCHEMA.as_str()
@@ -464,6 +476,359 @@ impl llm::tool::ToolMeta for SearchMaterial {
 }
 
 impl CheckableTool for SearchMaterial {
+    fn check(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> Decision {
+        Decision::Allow
+    }
+}
+
+// ── ListMaterials ──────────────────────────────────────────────────────────
+
+/// 清单没有参数：它只回答「工作区里有什么」这一个问题。
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ListMaterialsParams {}
+
+static LIST_SCHEMA: LazyLock<String> = LazyLock::new(|| schema_of::<ListMaterialsParams>());
+
+/// list_materials —— 工作区里有哪些材料。
+///
+/// 这个工具存在的理由：另外四个材料工具都必须先解析到**一份**材料，模型被问
+/// 「有哪些材料」时没有任何途径知道名字。清单是它们的前置，不是可选装饰。
+///
+/// 每份材料都要报「有没有正文」：扫描件的块是 `content = NULL`，检索永远不命中，
+/// 不标出来模型就会把零命中当成「材料里没写」。
+pub struct ListMaterials {
+    store: Arc<Store>,
+}
+
+impl ListMaterials {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self { store }
+    }
+
+    fn run(&self, _params: ListMaterialsParams) -> Result<String, String> {
+        let rows = self
+            .store
+            .list_materials()
+            .map_err(|error| format!("读取材料清单失败：{error}"))?;
+        if rows.is_empty() {
+            // 空库要说得像空库：不然模型会去猜一个书名，然后在「未找到材料」上打转。
+            return Ok(
+                "工作区还没有任何材料——先导入一份 PDF 或网页快照，再问材料里的内容。".to_string(),
+            );
+        }
+
+        let mut out = vec![format!(
+            "工作区共 {} 份材料（最新导入的在前）。id 与标题都能传给 ReadMaterial / \
+             SearchMaterial / CiteMaterial。",
+            rows.len()
+        )];
+        for (material, pages, blocks) in &rows {
+            // 覆盖度单独取一次：不得持有外层 conn guard 时逐份查
+            // （AGENTS.md §2.7，同线程重入直接 panic）。
+            let coverage = self.store.material_coverage(&material.id);
+            let mut line = format!(
+                "- 《{}》 id={} · {} 页 · {} 块",
+                material.title, material.id, pages, blocks
+            );
+            match coverage {
+                Ok(coverage) if !has_searchable_text(*blocks, Some(&coverage)) => {
+                    line.push_str(" ⚠ 还没有正文（没解析出段落，或整份是扫描页）：搜它不会有结果")
+                }
+                Ok(coverage) => {
+                    let missing = coverage
+                        .page_blocks
+                        .saturating_sub(coverage.pages_with_text);
+                    if missing > 0 {
+                        line.push_str(&format!(
+                            " · 有文本 {} 页 / {} 页待 OCR",
+                            coverage.pages_with_text, missing
+                        ));
+                    } else {
+                        line.push_str(&format!(" · 有文本 {} 页", coverage.pages_with_text));
+                    }
+                }
+                // 覆盖度读不到不该让清单失败：材料名比元信息重要。
+                Err(error) => line.push_str(&format!(" （覆盖度读取失败：{error}）")),
+            }
+            out.push(line);
+        }
+        Ok(out.join("\n"))
+    }
+}
+
+#[async_trait]
+impl Tool for ListMaterials {
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult, String> {
+        let params: ListMaterialsParams = serde_json::from_value(args.clone()).unwrap_or_default();
+        self.run(params).map(ToolResult::ok)
+    }
+}
+
+impl llm::tool::ToolMeta for ListMaterials {
+    fn name(&self) -> &str {
+        "ListMaterials"
+    }
+    fn description(&self) -> &str {
+        "列出工作区里有哪些材料（id、标题、页数、有没有正文）。只读。用户问「我有什么\
+         材料」「有哪些书」、或你不知道该对哪份材料检索时用它；每份材料会标明是否还没有\
+         正文——那种材料搜不到不代表里面没写。"
+    }
+    fn schema_str_str(&self) -> &str {
+        LIST_SCHEMA.as_str()
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+impl CheckableTool for ListMaterials {
+    fn check(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> Decision {
+        Decision::Allow
+    }
+}
+
+// ── SearchMaterials ────────────────────────────────────────────────────────
+
+/// 一次全库检索最多返回几条（schema 的 range 也按它收口）。
+const MAX_RESULT_CAP: usize = 100;
+/// 同一份材料最多占几条：一本厚书命中上千处时，别的材料会被完全挤掉，
+/// 而「在哪儿讲过」正是跨材料检索唯一要回答的问题。
+const MAX_HITS_PER_MATERIAL: usize = 5;
+/// 向 storage 多要几倍：不多要，`每份最多 5 条` 就没有别的材料可挑。
+const POOL_FACTOR: usize = 8;
+const POOL_CAP: usize = 400;
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SearchMaterialsParams {
+    /// 关键词。用材料原文的语言和术语；两字中文也能命中（检索会回落到 LIKE）。
+    #[schemars(
+        description = "Keyword(s) to look for across every material. Use the material's own \
+                       language and terminology (asked in Chinese about an English book, pass \
+                       the English term). One miss is not evidence — retry with synonyms, \
+                       another language, or a shorter term."
+    )]
+    pub query: String,
+    /// 最多返回几条（默认 40，上限 100）。
+    #[serde(default = "default_max_results")]
+    #[schemars(
+        range(min = 1, max = 100),
+        description = "Max result entries across all materials (default 40)"
+    )]
+    pub max_results: usize,
+    /// 返回内容上限（字符数，默认 6000）。
+    #[serde(default = "default_max_chars")]
+    #[schemars(
+        range(min = 200, max = 20000),
+        description = "Max characters to return (default 6000)"
+    )]
+    pub max_chars: usize,
+}
+
+static SEARCH_ALL_SCHEMA: LazyLock<String> = LazyLock::new(|| schema_of::<SearchMaterialsParams>());
+
+/// search_materials —— 在所有材料里搜同一个关键词。
+///
+/// 与 `SearchMaterial` 分开而不是给它的 `material` 加个「可空」：那个文件顶部的
+/// 教训是「一个工具里塞两种意图，模型会在参数之间摇摆」。这里只有一种意图——检索，
+/// 范围由工具本身决定。
+///
+/// 每条命中都必须带**材料 id + 标题**：块 id 单独不构成位置，`CiteMaterial` 也要靠
+/// 「材料 + 块」校验归属。
+pub struct SearchMaterials {
+    store: Arc<Store>,
+}
+
+impl SearchMaterials {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self { store }
+    }
+
+    fn run(&self, params: SearchMaterialsParams) -> Result<String, String> {
+        let query = params.query.trim();
+        if query.is_empty() {
+            return Err("query 不能为空".to_string());
+        }
+        let max_results = params.max_results.clamp(1, MAX_RESULT_CAP);
+        let max_chars = params.max_chars.max(200);
+        let pool = (max_results * POOL_FACTOR).min(POOL_CAP);
+        let hits = self
+            .store
+            .search_block_hits(query, pool)
+            .map_err(|error| format!("全库检索失败：{error}"))?;
+        // 标题只查一次清单：每个命中都去查材料 = N+1，而且每次都重新抢连接锁。
+        let rows = self
+            .store
+            .list_materials()
+            .map_err(|error| format!("读取材料清单失败：{error}"))?;
+
+        if hits.is_empty() {
+            if rows.is_empty() {
+                return Ok(
+                    "工作区还没有任何材料——先导入一份 PDF 或网页快照，再问材料里的内容。"
+                        .to_string(),
+                );
+            }
+            // 零命中必须说清「搜过、没命中」，而且要点名那些压根没正文的材料，
+            // 否则模型会把「扫描件搜不到」写成「材料里没写」。
+            let empty: Vec<&str> = rows
+                .iter()
+                .filter(|(material, _, blocks)| {
+                    let coverage = self.store.material_coverage(&material.id);
+                    !has_searchable_text(*blocks, coverage.as_ref().ok())
+                })
+                .map(|(material, _, _)| material.title.as_str())
+                .collect();
+            let head = format!(
+                "全库检索「{query}」：{} 份材料里都没有匹配内容。换同义词、换语言或更短的词\
+                 再试；一次没命中不等于材料里没有。",
+                rows.len()
+            );
+            if empty.is_empty() {
+                return Ok(head);
+            }
+            return Ok(format!(
+                "{head}\n其中 {} 份还没有正文（{}），它们搜不到不代表里面没写。",
+                empty.len(),
+                empty.join("、")
+            ));
+        }
+
+        let title_of = |id: &str| {
+            rows.iter()
+                .find(|(material, _, _)| material.id == id)
+                .map(|(material, _, _)| material.title.clone())
+                .unwrap_or_else(|| id.to_string())
+        };
+
+        // 先按 BM25 顺序挑，每份材料封顶；`cut` 表示还有命中没进来。
+        let mut order: Vec<String> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut picked = Vec::new();
+        let mut cut = false;
+        for hit in &hits {
+            if picked.len() >= max_results {
+                cut = true;
+                break;
+            }
+            let existing = order.iter().position(|id| id == &hit.material_id);
+            let slot = match existing {
+                Some(slot) => slot,
+                None => {
+                    order.push(hit.material_id.clone());
+                    counts.push(0);
+                    order.len() - 1
+                }
+            };
+            if counts[slot] >= MAX_HITS_PER_MATERIAL {
+                continue;
+            }
+            counts[slot] += 1;
+            picked.push(hit);
+        }
+
+        let summary = order
+            .iter()
+            .zip(&counts)
+            .map(|(id, count)| format!("{}（{count}）", title_of(id)))
+            .collect::<Vec<_>>()
+            .join("、");
+        let mut out = vec![
+            format!(
+                "全库检索「{query}」：{} 份材料、{} 处命中（每份最多 {MAX_HITS_PER_MATERIAL} 处）",
+                order.len(),
+                picked.len()
+            ),
+            format!("命中在：{summary}"),
+        ];
+
+        let mut used = 0usize;
+        let mut shown = 0usize;
+        for (index, hit) in picked.iter().enumerate() {
+            // 区间与单材料版同一套：模型据此写 CiteMaterial，不自己数字符。
+            let spans: Vec<(usize, usize)> = hit
+                .block
+                .content
+                .as_deref()
+                .map(|content| find_spans(content, query, MAX_SPANS_PER_HIT))
+                .unwrap_or_default();
+            let page = hit
+                .page
+                .map(|page| format!("第 {page} 页"))
+                .unwrap_or_else(|| "（无页码）".to_string());
+            let head = format!(
+                "[材料: 《{}》 id={}] [block: {}] #{} {page}",
+                title_of(&hit.material_id),
+                hit.material_id,
+                hit.block.id,
+                index + 1
+            );
+            let entry = if spans.is_empty() {
+                format!(
+                    "{head}（无区间，用 ReadMaterial 读该页后定位）\n{}",
+                    hit.snippet
+                )
+            } else {
+                let list = spans
+                    .iter()
+                    .map(|(start, end)| format!("[{start}-{end}]"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{head} {list}\n{}", hit.snippet)
+            };
+            let cost = entry.chars().count() + 1;
+            if used + cost > max_chars {
+                cut = true;
+                break;
+            }
+            used += cost;
+            shown += 1;
+            out.push(entry);
+        }
+        if cut {
+            out.push(format!(
+                "…（未全部列出：已显示 {shown} 处。加更具体的词，或对某一份材料用 SearchMaterial 深搜）"
+            ));
+        }
+        Ok(out.join("\n\n"))
+    }
+}
+
+#[async_trait]
+impl Tool for SearchMaterials {
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult, String> {
+        let params: SearchMaterialsParams = serde_json::from_value(args.clone())
+            .map_err(|error| format!("SearchMaterials 参数错误：{error}"))?;
+        self.run(params).map(ToolResult::ok)
+    }
+}
+
+impl llm::tool::ToolMeta for SearchMaterials {
+    fn name(&self) -> &str {
+        "SearchMaterials"
+    }
+    fn description(&self) -> &str {
+        "在**所有材料**里搜关键词，回答「哪份材料讲过这个」。每条命中带材料 id 与标题、\
+         页码、块 id、块内字符区间——可直接填进 CiteMaterial。只读。不知道有哪些材料就\
+         先 ListMaterials；只想在某一份里深搜用 SearchMaterial。关键词用材料原文的语言，\
+         一次没命中不是「材料里没有」，换同义词/换语言/更短的词再搜。"
+    }
+    fn schema_str_str(&self) -> &str {
+        SEARCH_ALL_SCHEMA.as_str()
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+impl CheckableTool for SearchMaterials {
     fn check(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> Decision {
         Decision::Allow
     }
@@ -630,10 +995,13 @@ impl CheckableTool for CiteMaterial {
 
 // ── 注册 ───────────────────────────────────────────────────────────────────
 
-/// 把三个材料工具注册进循环。三个都只读，不需要审批。
+/// 把材料工具注册进循环。全部只读，不需要审批。
 pub fn register_material_tools(registry: &Registry, store: Arc<Store>) {
+    // 清单排在最前：它是另外四个的前置——不知道有哪些材料，检索就没法开始。
+    registry.add(Box::new(ListMaterials::new(store.clone())));
     registry.add(Box::new(ReadMaterial::new(store.clone())));
     registry.add(Box::new(SearchMaterial::new(store.clone())));
+    registry.add(Box::new(SearchMaterials::new(store.clone())));
     registry.add(Box::new(CiteMaterial::new(store)));
 }
 
@@ -1039,5 +1407,210 @@ mod tests {
 
         let reversed = cite(&store, &mine, &block_id, 3, 1).unwrap_err();
         assert!(reversed.contains("start 必须小于 end"), "{reversed}");
+    }
+
+    fn list(store: &Arc<Store>) -> Result<String, String> {
+        ListMaterials::new(store.clone()).run(ListMaterialsParams::default())
+    }
+
+    fn search_all(store: &Arc<Store>, query: &str) -> Result<String, String> {
+        SearchMaterials::new(store.clone()).run(SearchMaterialsParams {
+            query: query.to_string(),
+            max_results: DEFAULT_MAX_RESULTS,
+            max_chars: DEFAULT_MAX_CHARS,
+        })
+    }
+
+    /// 从一条命中里摸出「材料 id / block id / 区间」——模拟模型照抄这三个值。
+    fn parse_hit(header: &str) -> (String, String, usize, usize) {
+        let material_id = header
+            .split("id=")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("命中里要有材料 id")
+            .to_string();
+        let block_id = header
+            .split("block: ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .expect("命中里要有 block id")
+            .trim_end_matches(']')
+            .to_string();
+        let span = header
+            .split_whitespace()
+            .find(|token| {
+                token.starts_with('[')
+                    && token.ends_with(']')
+                    && token
+                        .trim_matches(|ch| ch == '[' || ch == ']')
+                        .split_once('-')
+                        .is_some_and(|(start, end)| {
+                            start.parse::<usize>().is_ok() && end.parse::<usize>().is_ok()
+                        })
+            })
+            .expect("命中里要有区间")
+            .trim_matches(|ch| ch == '[' || ch == ']');
+        let (start, end) = span.split_once('-').unwrap();
+        (
+            material_id,
+            block_id,
+            start.parse().unwrap(),
+            end.parse().unwrap(),
+        )
+    }
+
+    // ── ListMaterials ──────────────────────────────────────────────────
+
+    /// 清单工具是「模型不知道有哪些材料」的唯一解。它必须**无参数可调**，
+    /// 否则模型又得先猜一个名字。
+    #[test]
+    fn listing_materials_needs_no_parameters_and_names_every_material() {
+        let store = temp_store();
+        let first = material(&store, "遗传学", &[Some(&["第一行 分离定律"])]);
+        let second = material(&store, "分子生物学", &[Some(&["第二行 中心法则"]), None]);
+
+        // schema 里不能有必填字段：空对象就是合法参数。
+        let schema: serde_json::Value =
+            serde_json::from_str(&schema_of::<ListMaterialsParams>()).unwrap();
+        assert!(
+            schema.get("required").is_none(),
+            "清单工具不该要求任何参数：{schema}"
+        );
+        let params: ListMaterialsParams =
+            serde_json::from_value(serde_json::json!({})).expect("空对象要能反序列化");
+
+        let out = ListMaterials::new(store.clone()).run(params).unwrap();
+        assert!(out.contains("共 2 份材料"), "{out}");
+        for (title, id) in [("遗传学", &first), ("分子生物学", &second)] {
+            assert!(out.contains(title), "清单里少了「{title}」：{out}");
+            assert!(
+                out.contains(&format!("id={id}")),
+                "清单里少了「{title}」的 id（模型就拿它去检索）：{out}"
+            );
+        }
+    }
+
+    /// 空库、和「有材料但没正文」必须说成两回事：都是零命中，结论完全不同。
+    #[test]
+    fn an_empty_library_and_an_unparsed_material_say_different_things() {
+        let empty = temp_store();
+        assert!(list(&empty).unwrap().contains("还没有任何材料"));
+        assert!(
+            search_all(&empty, "空间")
+                .unwrap()
+                .contains("还没有任何材料")
+        );
+
+        let store = temp_store();
+        let scanned = material(&store, "扫描件", &[None, None]);
+        let listed = list(&store).unwrap();
+        assert!(listed.contains(&scanned), "{listed}");
+        assert!(
+            listed.contains("还没有正文"),
+            "扫描件必须标明搜不到，否则模型把零命中当「没写」：{listed}"
+        );
+        let missed = search_all(&store, "空间").unwrap();
+        assert!(missed.contains("没有匹配内容"), "{missed}");
+        assert!(
+            missed.contains("扫描件") && missed.contains("还没有正文"),
+            "零命中要点名没正文的材料：{missed}"
+        );
+    }
+
+    // ── SearchMaterials ────────────────────────────────────────────────
+
+    /// 块 id 单独不构成位置：每条命中都必须带材料 id 与标题，`CiteMaterial`
+    /// 还要靠「材料 + 块」校验归属。
+    #[test]
+    fn searching_across_materials_names_the_material_for_every_hit() {
+        let store = temp_store();
+        let first = material(&store, "遗传学", &[Some(&["第一行 中心法则"])]);
+        let second = material(&store, "分子生物学", &[Some(&["第二行 中心法则"])]);
+
+        let out = search_all(&store, "中心法则").unwrap();
+        assert!(out.contains("2 份材料"), "{out}");
+        assert!(out.contains("命中在："), "{out}");
+        let hits: Vec<&str> = out
+            .lines()
+            .filter(|line| line.contains("block: "))
+            .collect();
+        assert_eq!(hits.len(), 2, "两份材料各一处：{out}");
+        for header in hits {
+            assert!(
+                header.contains("材料: 《") && header.contains(" id="),
+                "命中行必须自带材料：{header}"
+            );
+        }
+        assert!(out.contains(&first) && out.contains(&second), "{out}");
+    }
+
+    /// 一本厚书命中十几处，不能把预算占满——「在哪儿讲过」是这工具唯一要答的问题。
+    #[test]
+    fn a_thick_book_cannot_take_every_slot() {
+        let store = temp_store();
+        let thick_pages: Vec<Option<&[&str]>> = (0..12)
+            .map(|_: usize| Some(&["同一句话 空间 又出现"][..]))
+            .collect();
+        let thick = material(&store, "厚书", &thick_pages);
+        let thin = material(&store, "薄册", &[Some(&["只有这里 空间"])]);
+
+        let out = search_all(&store, "空间").unwrap();
+        let thick_hits = out
+            .lines()
+            .filter(|line| line.contains("block: ") && line.contains(&thick))
+            .count();
+        assert!(
+            thick_hits <= MAX_HITS_PER_MATERIAL,
+            "厚书占了 {thick_hits} 条，上限是 {MAX_HITS_PER_MATERIAL}：{out}"
+        );
+        assert!(
+            out.contains(&thin),
+            "薄册被厚书挤掉了，「在哪儿讲过」就答不了：{out}"
+        );
+    }
+
+    /// 跨材料给的区间必须能直接填进 `CiteMaterial`（材料 + 块 + 区间）。
+    #[test]
+    fn a_cross_material_span_is_accepted_by_cite() {
+        let store = temp_store();
+        material(&store, "几何", &[Some(&["第一行 向量"])]);
+        let target = material(&store, "代数", &[Some(&["第二行 空间"])]);
+
+        let out = search_all(&store, "空间").unwrap();
+        let header = out
+            .lines()
+            .find(|line| line.contains("block: ") && line.contains(&target))
+            .expect("要找命中代数那一条");
+        let (material_id, block_id, start, end) = parse_hit(header);
+        assert_eq!(material_id, target, "命中挂错了材料：{header}");
+
+        let payload = cite(&store, &material_id, &block_id, start, end).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["material_id"], target.as_str(), "{payload}");
+        assert_eq!(value["quote"], "空间", "{payload}");
+    }
+
+    /// 预算必须有界：命中再多也只能返回一小段，并且明说「没列完」。
+    #[test]
+    fn the_library_search_budget_is_bounded() {
+        let store = temp_store();
+        let pages: Vec<Option<&[&str]>> = (0..12)
+            .map(|_: usize| Some(&["空间 空间 空间 空间 空间 空间"][..]))
+            .collect();
+        material(&store, "厚书", &pages);
+
+        let out = SearchMaterials::new(store.clone())
+            .run(SearchMaterialsParams {
+                query: "空间".to_string(),
+                max_results: MAX_RESULT_CAP,
+                max_chars: 200,
+            })
+            .unwrap();
+        assert!(out.contains("未全部列出"), "截断必须说出来：{out}");
+        assert!(
+            out.chars().count() < 2000,
+            "预算形同虚设：{} 字",
+            out.chars().count()
+        );
     }
 }
