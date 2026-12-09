@@ -2801,6 +2801,106 @@ fn chat_history_groups_a_round_into_one_process() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 2026-12-09 实机形状：答案正文与 CiteMaterial 调用落在**同一条** assistant
+/// 消息里（`session-13e529b7…`：reasoning 177 字 / content 925 字 /
+/// tool_calls [CiteMaterial]）。刷回来时这段正文不能消失——它不在过程里，
+/// 它就是回答本身。
+#[test]
+fn chat_history_keeps_the_answer_that_shared_a_message_with_a_tool_call() {
+    let (mut cx, handle, dir) = ui("chat-midtext");
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let session = view.active_chat.clone().expect("启动就有一个对话");
+            assert!(view.persist_chat(&session, "材料库里有本生物书，它第一章讲的是啥", cx));
+            let store = view.material.store_arc();
+            store.append_message(&session, "request", "{}", None).unwrap();
+            store
+                .append_message(&session, "user", "材料库里有本生物书，它第一章讲的是啥", None)
+                .unwrap();
+            // 先列材料：纯工具回合，没有正文。
+            store
+                .append_traced_message(
+                    &session,
+                    "assistant",
+                    "",
+                    None,
+                    Some("先看看有哪些材料"),
+                    Some(r#"[{"id":"c1","name":"ListMaterials","arguments":"{}","diff":"","added":0,"removed":0}]"#),
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .append_traced_message(
+                    &session,
+                    "tool",
+                    "工作区共 10 份材料",
+                    None,
+                    None,
+                    None,
+                    Some("c1"),
+                    Some("ListMaterials"),
+                )
+                .unwrap();
+            // 关键一步：正文与工具调用同时出现。
+            const ANSWER: &str = "材料库里唯一一本生物类的书是 Lehninger Principles of Biochemistry。\
+                                 第一章讲的是「生命的分子基础」。";
+            store
+                .append_traced_message(
+                    &session,
+                    "assistant",
+                    ANSWER,
+                    None,
+                    Some("可以下笔了"),
+                    Some(r#"[{"id":"c2","name":"CiteMaterial","arguments":"{\"material\":\"mat-1\"}","diff":"","added":0,"removed":0}]"#),
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .append_traced_message(
+                    &session,
+                    "tool",
+                    "{\"material_id\":\"mat-1\"}",
+                    None,
+                    None,
+                    None,
+                    Some("c2"),
+                    Some("CiteMaterial"),
+                )
+                .unwrap();
+            // 收尾那句是单独一条，没有工具调用。
+            store
+                .append_traced_message(
+                    &session,
+                    "assistant",
+                    "第一章内容取自目录页。",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            view.reload_chat(&session);
+
+            let messages = view.chat().unwrap().messages.clone();
+            let all: String = messages
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                all.contains("生命的分子基础"),
+                "正文跟 CiteMaterial 同一条消息时就丢了——流式时看得见、刷回来就没了。\
+                 实际渲染出来的正文：{all:?}"
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 一次工具调用的流式片段，测试用。
 fn live_tool(name: &str, status: ToolCallStatus) -> StreamSegment {
     StreamSegment::ToolCall(ueberneon_agent_loop::model::ToolCallRecord {
