@@ -108,6 +108,47 @@ cargo fmt -p ueberneon-desktop && cargo check --workspace
 - 新：`chat_history_keeps_the_answer_that_shared_a_message_with_a_tool_call`（现在红）
 - 既有：`chat_history_groups_a_round_into_one_process`（工具回合 content 为空，必须仍绿）
 
+## 实际改动与结果
+
+**修法：A（正文单独成条）。** 改动只有一处：`apps/desktop/src/app/chat.rs:141-170`
+`chat_history` 的 assistant 分支。
+
+原来的二分（`if calls.is_empty()` / `else`）换成：
+
+1. `has_text || calls.is_empty()` 时落一条 `RenderedTurn`（正文 + 此刻累积的过程 +
+   这条消息自己的 citations）——原因有两层：正文不能因为工具调用而消失；只有思考的回合
+   （被取消）也仍然要有地方挂过程，这是旧行为，不能回退。
+2. 然后无条件把工具调用压进 `process` 继续累加。
+
+顺序与流式一致：reasoning → text → tool calls（对照
+`crates/agent-loop/src/agent/mod.rs:566-586`）。
+
+**测试结果**
+
+```
+cargo test -p ueberneon-desktop --bin ueberneon-desktop                 305 passed, 2 ignored
+cargo test -p ueberneon-desktop --bin ueberneon-desktop chat_history        2 passed
+cargo test -p ueberneon-desktop --test capabilities_evidence              1 passed
+```
+
+- 新测试由红转绿：`chat_history_keeps_the_answer_that_shared_a_message_with_a_tool_call`
+- 既有契约仍绿：`chat_history_groups_a_round_into_one_process`（工具回合 content 为空，
+  仍然「一条提问 + 一条回答」，没有多条气泡）
+
+**偏差**：无。计划里的 A 就是实际做的。
+
+**未做**
+
+- 第 2 个待拍板项（要不要写进 `docs/decisions/`）用户只回答了 A，**没写**。
+  现在这条约束只存在于本文件的「症状」与 `chat.rs` 那处注释里。
+- 实机验证未做（属于用户）：拿真实会话「材料库里有本生物书，它第一章讲的是啥」重开一次，
+  925 字那段应该作为一条正文出现。启动：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/chat-history-midtext
+scripts/dev-desktop.sh
+```
+
 ## 需要拍板
 
 1. 修法选 **（A）正文单独成条**，还是 **（B）并进这一轮最终正文**？
