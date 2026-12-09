@@ -4,7 +4,6 @@
 //! 页面模块。剩下的旧工作区视图只在 `mod.rs` 里维护 handler，不再渲染页面。
 
 pub mod knowledge;
-pub mod learner;
 pub mod learning;
 pub mod materials;
 pub mod settings;

@@ -188,7 +188,6 @@ mod tests {
     const READER_PANE: &str = include_str!("reader_pane.rs");
     const CHAT: &str = include_str!("chat.rs");
     const KNOWLEDGE: &str = include_str!("knowledge.rs");
-    const LEARNER: &str = include_str!("pages/learner.rs");
     const MATERIALS: &str = include_str!("pages/materials.rs");
     const LEARNING: &str = include_str!("pages/learning.rs");
     const SETTINGS: &str = include_str!("pages/settings.rs");
@@ -219,7 +218,6 @@ mod tests {
         for (name, src) in [
             ("chat.rs", CHAT),
             ("knowledge.rs", KNOWLEDGE),
-            ("pages/learner.rs", LEARNER),
             ("pages/materials.rs", MATERIALS),
             ("pages/learning.rs", LEARNING),
             ("pages/settings.rs", SETTINGS),

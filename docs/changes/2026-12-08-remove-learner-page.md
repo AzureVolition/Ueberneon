@@ -72,3 +72,21 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/remove-learner-page
 cargo test -p ueberneon-desktop
 rg -n "pages::learner|TabKind::Learner|WorkspacePage::Learner|CenterPane::Learner" apps/desktop/src
 ```
+
+## 7. 结果（2026-12-08）
+
+删完，`cargo check` **零警告**，`cargo test -p ueberneon-desktop` 300 项通过。
+
+`rg "pages::learner|TabKind::Learner|WorkspacePage::Learner|CenterPane::Learner|learner_view|reload_learner" apps/desktop/src` **零命中**。
+
+两处测试跟着改：
+
+- `rail_lists_each_space_once`：轨道条目数 4 → 3。
+- `learner_is_the_only_warm_space` → `no_space_is_warm_right_now`：现在没有暖色域空间；
+  留着是为了将来加回时两边一起改。
+
+`visual_lints` 里 `include_str!("pages/learner.rs")` 一并删掉——不然文件没了会编译失败。
+
+**注意（过程中踩到的）**：worktree 各自有 `target/`，两个 worktree 的构建产物把磁盘吃满了
+（`No space left on device`，`df` 只剩 123Mi）。清掉 `/tmp/*.app` 与一个 worktree 的
+`target/`（8.1G）之后才继续。以后并行 worktree 建议共用 `CARGO_TARGET_DIR`。

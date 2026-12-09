@@ -25,7 +25,6 @@ pub mod tabs;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WorkspacePage {
     Knowledge,
-    Learner,
     Materials,
     Learning,
     /// 对话。它不是一个"空间"，只是你开的那几张纸里的某一张（见
@@ -38,7 +37,6 @@ impl WorkspacePage {
     pub fn label(self) -> &'static str {
         match self {
             Self::Knowledge => "知识空间",
-            Self::Learner => "学习者空间",
             Self::Materials => "材料",
             Self::Learning => "学习计划",
             Self::Chat => "对话",
@@ -54,7 +52,6 @@ impl WorkspacePage {
     pub fn id(self) -> &'static str {
         match self {
             Self::Knowledge => "knowledge",
-            Self::Learner => "learner",
             Self::Materials => "materials",
             Self::Learning => "learning",
             Self::Chat => "chat",
@@ -119,9 +116,6 @@ impl WorkspaceView {
                         cx,
                     );
                 }
-            }
-            WorkspacePage::Learner => {
-                self.open_kind(super::TabKind::Learner, "学习者空间", window, cx)
             }
             // 没有「Agent 工作区」这个页面：选「对话」= 新开一个对话页签。
             WorkspacePage::Chat => self.new_chat_tab(window, cx),
@@ -284,7 +278,6 @@ impl WorkspaceView {
                         "学习计划",
                     )),
                 },
-                "learner" => Some(super::DocTab::new(super::TabKind::Learner, "学习者空间")),
                 // 旧偏好里存的是 cast 成工作区单例的 "agent" 页签：换成对话页签。
                 // 沿用里面记的会话 id；没有就开一张草稿（不写库，见 new_chat_tab）。
                 "agent" => Some(super::DocTab::new(
@@ -939,10 +932,6 @@ impl WorkspaceView {
                     None => self.open_plan = None,
                 }
             }
-            super::TabKind::Learner => {
-                self.center = super::CenterPane::Learner;
-                self.reload_learner(cx);
-            }
             super::TabKind::Chat { session_id } => {
                 let session_id = session_id.clone();
                 self.open_chat(&session_id, window, cx);
@@ -986,7 +975,6 @@ impl WorkspaceView {
             }
             super::CenterPane::Material => self.go_to(WorkspacePage::Materials, window, cx),
             super::CenterPane::Learning => self.go_to(WorkspacePage::Learning, window, cx),
-            super::CenterPane::Learner => self.go_to(WorkspacePage::Learner, window, cx),
             // 「跳到对话区」不等于「开一个新对话」：有就切过去，没有才开。
             super::CenterPane::Chat => self.ensure_chat_tab(window, cx),
         }
@@ -1225,7 +1213,6 @@ impl WorkspaceView {
         match self.page {
             WorkspacePage::Knowledge => super::pages::knowledge::render(self, cx),
             WorkspacePage::Materials => super::pages::materials::render(self, cx),
-            WorkspacePage::Learner => super::pages::learner::render(self, cx),
             WorkspacePage::Learning => super::pages::learning::render(self, cx),
             WorkspacePage::Chat => self.chat_view(window, cx),
             WorkspacePage::Settings => super::pages::settings::render(self, cx),

@@ -172,8 +172,6 @@ pub(crate) const ON_NEON: u32 = 0x06140F;
 /// 本应用额外的语义令牌。gpui-kit 的 `ThemeColor` 覆盖了大部分；
 /// 这些是它没有对应字段、而页面必须共用的。
 pub trait DesignTokens {
-    /// 画布底。
-    fn canvas(&self) -> Hsla;
     /// 阅读纸底。
     fn paper(&self) -> Hsla;
     /// 正文（`t2`）。列表项、引文用这一档。
@@ -228,10 +226,6 @@ pub trait DesignTokens {
 }
 
 impl DesignTokens for Theme {
-    fn canvas(&self) -> Hsla {
-        hex(PALETTE.canvas)
-    }
-
     fn paper(&self) -> Hsla {
         hex(PALETTE.paper)
     }

@@ -1978,10 +1978,6 @@ fn palette_commands_are_real_actions() {
             assert!(view.palette_open);
             assert_eq!(view.palette_selected, 0);
 
-            view.run_palette(PaletteCmd::Page(WorkspacePage::Learner), window, cx);
-            assert!(!view.palette_open, "running a command closes the palette");
-            assert_eq!(view.page, WorkspacePage::Learner);
-
             view.open_palette(window, cx);
             view.run_palette(PaletteCmd::Page(WorkspacePage::Materials), window, cx);
             assert_eq!(view.page, WorkspacePage::Materials);

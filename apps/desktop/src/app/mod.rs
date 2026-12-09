@@ -69,7 +69,6 @@ impl CenterPane {
             Self::Wiki => "wiki",
             Self::Material => "material",
             Self::Chat => "chat",
-            Self::Learner => "learner",
             Self::Learning => "learning",
         }
     }
@@ -80,7 +79,6 @@ pub enum CenterPane {
     Wiki,
     Material,
     Chat,
-    Learner,
     Learning,
 }
 
@@ -102,7 +100,6 @@ pub enum TabKind {
     Learning {
         plan_id: Option<String>,
     },
-    Learner,
     /// 一个对话页签。一个页签对应一个会话，各开各的。
     Chat {
         session_id: String,
@@ -120,7 +117,6 @@ impl TabKind {
             Self::Knowledge { .. } => WorkspacePage::Knowledge,
             Self::Material { .. } => WorkspacePage::Materials,
             Self::Learning { .. } => WorkspacePage::Learning,
-            Self::Learner => WorkspacePage::Learner,
             Self::Chat { .. } => WorkspacePage::Chat,
             Self::Settings => WorkspacePage::Settings,
         }
@@ -171,7 +167,6 @@ impl DocTab {
             TabKind::Knowledge { concept_id } => ("knowledge", concept_id.clone()),
             TabKind::Material { material_id } => ("material", material_id.clone()),
             TabKind::Learning { plan_id } => ("learning", plan_id.clone()),
-            TabKind::Learner => ("learner", None),
             TabKind::Chat { session_id } => ("chat", Some(session_id.clone())),
             TabKind::Settings => ("settings", None),
         };
@@ -967,11 +962,6 @@ pub struct WorkspaceView {
     chat_tabs: std::collections::BTreeMap<String, ChatState>,
     /// 当前激活的会话 id（= 激活页签那个）。
     active_chat: Option<String>,
-    /// Dashboard snapshot for the Learner tab.
-    learner_overview: Option<ueberneon_storage::store::LearnerOverview>,
-    /// Pending evidence draft (type + text) for the selected concept.
-    evidence_kind: ueberneon_domain::EvidenceType,
-    evidence_input: Entity<InputState>,
     /// True while a scan request is in flight.
     /// Keeps the background task alive for Level 1 scan / Level 2 deepen.
     ///
@@ -1109,7 +1099,6 @@ impl WorkspaceView {
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
         let palette_query = cx.new(|cx| InputState::new(window, cx));
-        let evidence_input = cx.new(|cx| InputState::new(window, cx));
         let plan_goal_input = cx.new(|cx| InputState::new(window, cx));
         let plan_material_query = cx.new(|cx| InputState::new(window, cx));
         let note_title_input = cx.new(|cx| InputState::new(window, cx));
@@ -1275,9 +1264,6 @@ impl WorkspaceView {
             chat_delete_armed: None,
             chat_tabs: std::collections::BTreeMap::new(),
             active_chat: None,
-            learner_overview: None,
-            evidence_kind: ueberneon_domain::EvidenceType::SelfAssessment,
-            evidence_input,
             plan_task: None,
             plan_search_task: None,
             plan_download_task: None,
@@ -1829,17 +1815,6 @@ fn stat_chip(label: &'static str, value: usize, color: gpui::Hsla) -> impl IntoE
                 .child(value.to_string()),
         )
         .child(div().child(label))
-}
-
-fn learner_status_label(status: ueberneon_domain::LearnerStatus) -> &'static str {
-    use ueberneon_domain::LearnerStatus as S;
-    match status {
-        S::Unknown => "未评估",
-        S::Introduced => "已接触",
-        S::Understanding => "基本理解",
-        S::Proficient => "能够独立使用",
-        S::Mastered => "有充分证据掌握",
-    }
 }
 
 fn plan_status_badge(

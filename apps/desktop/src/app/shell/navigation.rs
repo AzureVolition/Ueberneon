@@ -178,7 +178,7 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
 /// 图标是仓库里的单色 SVG（`apps/desktop/assets/icons/`），由
 /// `app::assets::UeberNeonAssets` 提供。**字符那一位不是装饰**：资源取不到时
 /// （比如测试环境没注册我们的 AssetSource）就画字符，而不是画一片空白。
-const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>); 4] = [
+const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>); 3] = [
     (
         "rail-materials",
         "icons/materials.svg",
@@ -194,14 +194,6 @@ const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>)
         "知识",
         WorkspacePage::Knowledge,
         Some(CenterPane::Wiki),
-    ),
-    (
-        "rail-learner",
-        "icons/learner.svg",
-        "◎",
-        "学习者",
-        WorkspacePage::Learner,
-        None,
     ),
     (
         "rail-chat",
@@ -245,8 +237,8 @@ pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> imp
 
     for (id, icon, glyph, label, page, focus) in RAIL_ENTRIES {
         let selected = page == view.page;
-        // 学习者页是暖色域：选中用暖光描边，不用星光。
-        let warm = page == WorkspacePage::Learner;
+        // 学习者页删掉之后没有暖色域的空间了；暖色仍用于「修改中」与掌握度。
+        let warm = false;
         col = col.child(
             rail_button(&theme, id, icon, glyph, label, selected, warm).on_click(cx.listener(
                 move |this, _, window, cx| match focus {
@@ -487,17 +479,21 @@ mod tests {
             assert!(ids.insert(id), "轨道元素 id 重复：{id}");
             assert!(pages.insert(page.label()), "空间重复：{label}");
         }
-        assert_eq!(RAIL_ENTRIES.len(), 4);
+        assert_eq!(RAIL_ENTRIES.len(), 3, "轨道上现在只有 材料库 / 知识 / 对话");
     }
 
-    /// 学习者是暖色域：它在轨道上要用暖光描边，不能跟另外三个一样用星光。
+    /// 学习者页删掉之后，轨道上没有暖色域空间了（暖色仍用于「修改中」与掌握度）。
+    ///
+    /// 这条留着是为了：将来再加回一个暖色域空间时，必须**同时**改这里和
+    /// `rail()` 里的 `warm` 判定，不会只在一边加。
     #[test]
-    fn learner_is_the_only_warm_space() {
-        let warm: Vec<&str> = RAIL_ENTRIES
-            .iter()
-            .filter(|(_, _, _, _, page, _)| *page == WorkspacePage::Learner)
-            .map(|(_, _, _, label, _, _)| *label)
-            .collect();
-        assert_eq!(warm, vec!["学习者"]);
+    fn no_space_is_warm_right_now() {
+        for (_, _, _, label, page, _) in RAIL_ENTRIES {
+            assert_ne!(
+                format!("{page:?}"),
+                "Learner",
+                "轨道上又出现了学习者空间（{label}）"
+            );
+        }
     }
 }

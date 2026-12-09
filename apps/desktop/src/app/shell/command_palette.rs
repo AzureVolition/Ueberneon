@@ -38,7 +38,6 @@ impl PaletteCmd {
     fn hint(self) -> &'static str {
         match self {
             Self::Page(WorkspacePage::Knowledge) => "知识",
-            Self::Page(WorkspacePage::Learner) => "知识",
             Self::Page(WorkspacePage::Materials) => "资源",
             Self::Page(WorkspacePage::Learning) => "学习",
             Self::Page(WorkspacePage::Chat) => "对话",
@@ -53,7 +52,6 @@ impl PaletteCmd {
     fn keywords(self) -> &'static str {
         match self {
             Self::Page(WorkspacePage::Knowledge) => "knowledge 知识 概念 wiki",
-            Self::Page(WorkspacePage::Learner) => "learner 学习者 能力 证据",
             Self::Page(WorkspacePage::Materials) => "materials 材料 pdf 书",
             Self::Page(WorkspacePage::Learning) => "learning 学习 计划 任务",
             Self::Page(WorkspacePage::Chat) => "chat 对话 问答",
@@ -66,9 +64,8 @@ impl PaletteCmd {
     }
 }
 
-const COMMANDS: [PaletteCmd; 9] = [
+const COMMANDS: [PaletteCmd; 8] = [
     PaletteCmd::Page(WorkspacePage::Knowledge),
-    PaletteCmd::Page(WorkspacePage::Learner),
     PaletteCmd::Page(WorkspacePage::Materials),
     PaletteCmd::Page(WorkspacePage::Learning),
     PaletteCmd::NewChat,
