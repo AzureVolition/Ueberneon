@@ -41,8 +41,9 @@
   `crates/agent/src/tools/material.rs:3-7`：把「读一页」与「搜一份」合成 page/query 二选一
   的工具，模型会在两个参数之间摇摆——这是老世界的教训。
 - 不动 storage 层：跨材料检索已经存在（`crates/storage/src/store.rs:3133`
-  `search_block_hits`，`None` 即全库，`BlockHit` 自带 `material_id`/`page`/`snippet`，
-  `:2946`），`crates/material/src/lib.rs:1639` `search_hits` 也早暴露了，只是**没有调用方**。
+  `search_block_hits`，不带材料参数即全库；想要显式 `None` 用 `:3147`
+  `search_block_hits_in`。`BlockHit` 自带 `material_id`/`page`/`snippet`，`:2946`），
+  `crates/material/src/lib.rs:1639` `search_hits` 也早暴露了，只是**没有调用方**。
 - 无 migration，无新表，无新 crate。
 
 ## 计划步骤
@@ -62,8 +63,9 @@
 2. **`search-materials`**：新增 `SearchMaterials`。
    - 参数：`query`（必填，语言提示同单材料版）、`max_results`（默认 40，上限 100）、
      `max_chars`（默认 6000，上限 20000）。
-   - 取数：`store.search_block_hits(None, query, pool)`，`pool = (max_results*8)` 且
-     ≤ 400（FTS5 trigram / LIKE 回落由 storage 内部处理，`:3147`）；然后按材料分组，
+   - 取数：`store.search_block_hits(query, pool)`（它内部就是
+     `search_block_hits_in(None, …)`，`:3147`，全库；FTS5 trigram / LIKE 回落由 storage
+     处理），`pool = (max_results*8)` 且 ≤ 400；然后按材料分组，
      每份最多 5 条，再按全局预算截断。
    - 输出：一行「命中 N 份材料，共 M 处」+ 一行「命中在：材料（条数）」+ 每条命中
      `[材料: 《标题》(id)] 第 p 页 [block: b] #n [start-end]` + 片段。区间用
@@ -130,6 +132,60 @@ cargo check --workspace
 - `prompt_points_at_the_material_list_before_guessing`
 
 `cargo test -p ueberneon-desktop` 全量会跑 PDFium 渲染，交付前跑一次。
+
+## 实际改动、测试结果与偏差
+
+**commit**
+
+| commit | 内容 |
+|---|---|
+| `a91bb1f` | `feat(agent)`：`ListMaterials` + `SearchMaterials` + `has_searchable_text` + 6 条测试 |
+| `9531c10` | `feat(agent)`：`CHAT_SYSTEM`、`SearchMaterial` 描述、工具名期望、免审批清单 |
+| 本文档所在 commit | `docs`：`docs/capabilities.md` 第 116 行 + 本节 |
+
+**偏差一：步骤 1 与 2 合成一个 commit**。两个工具在同一文件里相邻，拆开只能靠部分暂存，
+价值低于出错风险。计划里的四个 commit 实际是三个（工具 / 接线与提示词 / 文档）。
+
+**偏差二：`has_searchable_text()` 是计划外新增的**。原计划说「块数 = 0 时标未解析」，
+**这是错的**：扫描件照样有页块，只是 `content = NULL`。测试
+`an_empty_library_and_an_unparsed_material_say_different_things` 第一次跑就红了——
+正好是本文档「风险」那节预言的错。现在判断改为 `blocks > 0 && pages_with_text > 0`，
+清单与零命中话术共用这一处。
+
+**测试结果**（全部在本 worktree 跑过）
+
+```
+cargo test -p ueberneon-agent                                   70 passed
+cargo test -p ueberneon-desktop --bin ueberneon-desktop agent_loop   7 passed, 1 ignored（需网络）
+cargo test -p ueberneon-desktop --test capabilities_evidence     1 passed
+cargo test -p ueberneon-desktop --test docs_hygiene              1 passed
+```
+
+**红/绿验证**（把 bug 形状改回去，测试必须红）
+
+- `has_searchable_text` 改回「只看块数」→ `an_empty_library_and_an_unparsed_material_say_different_things` 红。
+- 去掉每份材料 5 条上限 → `a_thick_book_cannot_take_every_slot` 红。
+
+**未做**
+
+- 材料库界面的全局搜索框（本就不在范围）。
+- `pages_with_text` 对每份材料是一次单独查询（材料几十份量级可接受）；没有批量覆盖度接口，
+  如果以后材料数上百，应该加一条 SQL 一起取。
+- 两个工具在真实对话里的行为（模型会不会滥用清单）只能人眼看，见下。
+
+**要人眼看的部分**
+
+`docs/capabilities.md` 那行仍是 `半通`：agent 只把它写成 `半通`，`可用` 要用户亲手留痕。
+启动：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/material-search-tools
+scripts/dev-desktop.sh
+```
+
+值得点的三条：① 对话里问「我有什么材料」，它应该调 `ListMaterials` 而不是猜书名；
+② 问「哪本书讲过 X」，它应该调 `SearchMaterials` 并给出材料名；③ 对一份扫描件问里面的内容，
+它应该说「这份还没有正文」，而不是「材料里没有」。
 
 ## 需要拍板的决策点（对话中已定，这里是签核）
 
