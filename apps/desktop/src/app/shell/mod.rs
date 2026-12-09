@@ -1069,37 +1069,34 @@ impl WorkspaceView {
             // 副面板只在有内容的空间出现：材料库放分组树、对话放会话列表。
             // 知识/学习者/设置没有副面板，硬留一列空的会让主区白白变窄。
             let wants_panel = matches!(self.page, WorkspacePage::Materials | WorkspacePage::Chat);
-            if !wants_panel {
-                return h_flex()
-                    .size_full()
-                    .child(navigation::rail(self, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .child(self.main_workspace(window, cx)),
-                    )
-                    .into_any_element();
-            }
+            // 没有副面板的页面（知识 / 学习 / 设置）仍然是**同一个壳**：只少那一列。
+            // 这里用 `else` 而不是 `return`——`return` 会把下面的顶栏、状态栏、背景
+            // 与所有浮层一起跳过（2026-12-09：知识页连全局搜索都没有）。
+            let column = if wants_panel {
+                // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
+                // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
+                div().flex_1().min_w(px(0.)).h_full().child(
+                    h_resizable("shell")
+                        .with_state(&shell_state)
+                        .child(
+                            resizable_panel()
+                                .size(px(self.nav_width))
+                                .size_range(px(180.)..px(320.))
+                                .child(self.navigation(cx)),
+                        )
+                        .child(resizable_panel().child(self.main_workspace(window, cx))),
+                )
+            } else {
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .child(self.main_workspace(window, cx))
+            };
             h_flex()
                 .size_full()
                 .child(navigation::rail(self, cx))
-                .child(
-                    // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
-                    // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
-                    div().flex_1().min_w(px(0.)).h_full().child(
-                        h_resizable("shell")
-                            .with_state(&shell_state)
-                            .child(
-                                resizable_panel()
-                                    .size(px(self.nav_width))
-                                    .size_range(px(180.)..px(320.))
-                                    .child(self.navigation(cx)),
-                            )
-                            .child(resizable_panel().child(self.main_workspace(window, cx))),
-                    ),
-                )
+                .child(column)
                 .into_any_element()
         } else {
             self.main_workspace(window, cx)
