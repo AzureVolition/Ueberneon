@@ -827,8 +827,13 @@ pub(crate) fn frameless_window_options(
     }
 }
 
-/// 透明标题栏下红绿灯占掉的宽度。顶栏 / 页签栏的左侧要留出这么多。
-pub(crate) const TRAFFIC_LIGHTS_W: f32 = 72.;
+/// 透明标题栏下红绿灯占掉的宽度 + 与它之间的空隙。顶栏 / 页签栏的左侧留出这么多。
+///
+/// 实测算术（`traffic_light_position` = (16, 18)，三个 12px 圆、间距 20）：
+/// 右边缘在 `16 + 20 * 2 + 12 = 68`。原来的 72 只剩 4px 空隙，输入框的圆角底色
+/// 看起来就贴在那个 × 上（用户 2026-12-09：「和关闭最小化那三个按钮有点重叠」）。
+/// 68 + 20 = 88：留一个 20px 的空隙，比"刚好不重叠"更明确。
+pub(crate) const TRAFFIC_LIGHTS_W: f32 = 88.;
 
 pub struct Services {
     pub knowledge: Arc<dyn KnowledgeService>,

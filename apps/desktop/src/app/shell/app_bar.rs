@@ -105,6 +105,7 @@ pub(super) fn app_bar(
         // 布局开关只在命令面板里；设置走侧栏底部——同一个入口不出两个地方。
         .child(
             div()
+                .debug_selector(|| "global-search".to_string())
                 .flex_1()
                 .max_w(px(420.))
                 .min_w(px(160.))

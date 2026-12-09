@@ -6992,6 +6992,29 @@ fn every_page_keeps_the_top_bar_with_the_global_search() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 全局搜索不许压在红绿灯上。
+///
+/// 用户 2026-12-09：「把搜索框往右点，和关闭最小化那三个按钮有点重叠」。
+/// 红绿灯的右边缘在 x≈68（`traffic_light_position` 16 + 间距 20×2 + 直径 12）；
+/// 这里只钉「留出了空隙」这个不变式，不钉具体数值——数值可以在 84–92 之间调，
+/// 但只要有人把它调回 72，这条会红。
+#[test]
+fn the_global_search_clears_the_traffic_lights() {
+    let (mut cx, handle, dir) = ui("search-clears-lights");
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let bounds = visual
+        .debug_bounds("global-search")
+        .expect("顶栏应该有全局搜索");
+    assert!(
+        bounds.origin.x >= gpui::px(84.),
+        "搜索框起点 x={}，离红绿灯（右边缘 ≈68）太近",
+        bounds.origin.x
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 会话列表只属于对话空间。
 ///
 /// 用户 2026-12-08：「为啥每个模块都能看到对话列表」。副面板回答的是
