@@ -37,7 +37,8 @@ impl WorkspacePage {
     pub fn label(self) -> &'static str {
         match self {
             Self::Knowledge => "知识空间",
-            Self::Materials => "材料",
+            // 与导航轨、状态栏的叫法一致；「材料」单独出现读着像集合名。
+            Self::Materials => "材料库",
             Self::Learning => "学习计划",
             Self::Chat => "对话",
             Self::Settings => "设置",
