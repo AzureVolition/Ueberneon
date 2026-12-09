@@ -6956,6 +6956,42 @@ fn closing_the_last_tab_leaves_a_default_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 每个页面都必须还有顶栏。
+///
+/// 用户 2026-12-09：「材料和对话界面在标头能看到搜索，但知识里看不到是啥情况」。
+/// 顶栏（全局搜索 / 面包屑 / 导入 / 新建对话）是**外壳**，不属于任何一个页面；
+/// 材料库与对话因为多了副面板走另一条分支，知识/学习/设置那条分支里一句
+/// `return` 把整个 chrome 一起返回掉了（`shell/mod.rs:1072-1083`）。
+///
+/// 这里量的是「元素在不在」：没挂进树就是 `None`，不是「尺寸为零」。
+#[test]
+fn every_page_keeps_the_top_bar_with_the_global_search() {
+    let (mut cx, handle, dir) = ui("app-bar-every-page");
+    for page in [
+        super::WorkspacePage::Knowledge,
+        super::WorkspacePage::Materials,
+        super::WorkspacePage::Chat,
+        super::WorkspacePage::Learning,
+        super::WorkspacePage::Settings,
+    ] {
+        handle
+            .update(&mut cx, |view, window, cx| view.go_to(page, window, cx))
+            .unwrap();
+        paint(handle, &mut cx);
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("app-bar").is_some(),
+            "{page:?} 页没有顶栏——全局搜索、面包屑与导入按钮跟着一起没了"
+        );
+        assert!(
+            visual.debug_bounds("status-bar").is_some(),
+            "{page:?} 页没有状态栏"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 会话列表只属于对话空间。
 ///
 /// 用户 2026-12-08：「为啥每个模块都能看到对话列表」。副面板回答的是
