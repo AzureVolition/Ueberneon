@@ -138,24 +138,31 @@ impl WorkspaceView {
                         .as_deref()
                         .and_then(|json| serde_json::from_str(json).ok())
                         .unwrap_or_default();
-                    if calls.is_empty() {
+                    // 正文与工具调用是**两件事**：一条消息里同时有两者时，以前
+                    // 只走 `calls.is_empty()` 这一支，正文就没有归宿——2026-12-09 实机
+                    // 925 字答案与 CiteMaterial 同条，刷回来整段消失。
+                    // 顺序跟流式一致：reasoning → text → tool calls。
+                    let has_text = !m.content.trim().is_empty();
+                    let citations: Vec<ContextSource> =
+                        serde_json::from_str(&m.citations_json).unwrap_or_default();
+                    // `calls` 为空也要落一条：只有思考的回合（被取消）也得有地方挂过程。
+                    if has_text || calls.is_empty() {
                         turns.push(RenderedTurn {
                             id: m.id,
                             role: "assistant".into(),
                             content: m.content,
-                            citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                            citations,
                             process: std::mem::take(&mut process),
                         });
-                    } else {
-                        for call in calls {
-                            let args: serde_json::Value = serde_json::from_str(&call.arguments)
-                                .unwrap_or(serde_json::Value::Null);
-                            process.push(ProcessStep::Tool {
-                                name: call.name,
-                                summary: tool_args_summary(&args),
-                                status: None,
-                            });
-                        }
+                    }
+                    for call in calls {
+                        let args: serde_json::Value = serde_json::from_str(&call.arguments)
+                            .unwrap_or(serde_json::Value::Null);
+                        process.push(ProcessStep::Tool {
+                            name: call.name,
+                            summary: tool_args_summary(&args),
+                            status: None,
+                        });
                     }
                 }
                 _ => {}
