@@ -29,6 +29,7 @@
 | D7 | 外部目录的改动**实时**同步（监控 + 去抖），不是打开项目才扫 |
 | D8 | 材料与对话本轮**不挂**项目（材料仍在库内 `materials/`，对话仍不属于任何材料/概念） |
 | D9 | 布局用变体 3：左栏 `[搜索][＋]` 一行 + 文件夹树；中间下划线页签 + 地址靠右；无右栏 |
+| D10 | **未保存的编辑写在同目录隐藏文件 `<文件名>.swp`（vim 式）**；保存 = 原子写 `.md` + 删 swp；打开时发现 swp 就问「恢复 / 丢弃」。库不记草稿——崩溃恢复靠它，而不是靠 SQLite |
 
 ## 现状核对（`path:line`，全部 `rg` 过）
 
@@ -53,9 +54,19 @@
   但 `notify 8.2.2` 已在 `Cargo.lock` 里（传递依赖）。本轮把它提为直接依赖，不新增下载。
 - 最后一个 migration 是 `0018_drop_proposals.sql`。
 
+## 编辑草稿：vim 式交换文件
+
+- 第一次改动时写 `<同名>.swp`（与 `.md` 同目录，隐藏文件）：内容是 front-matter + 当前正文
+  + 原始文件 `mtime`（判定"磁盘上的文件在外部被改过"）。
+- 保存 = `write_page_atomic` 写 `.md` + 删 `.swp`（写已经是原子替换，见
+  `crates/storage/src/markdown.rs`）。
+- 打开一份有 `.swp` 的文件：弹「上次有未保存的修改 —— 恢复 / 丢弃」，默认不静默覆盖。
+- 崩溃恢复因此不依赖数据库：**SQLite 不再需要记草稿**（现在也没记正文，只记内存里的 dirty）。
+- watcher 必须忽略 `*.swp` 与所有隐藏文件，否则自己一编辑就触发一次对账。
+
 ## 数据结构与迁移
 
-**`migrations/0019_projects_and_page_paths.sql`**
+**`migrations/0019_projects.sql`**（已落地，commit `c8aa460`）
 
 ```sql
 CREATE TABLE IF NOT EXISTS projects (
@@ -73,6 +84,9 @@ ALTER TABLE concepts DROP COLUMN domain;
 - 不做数据搬迁：本地库里只有两条测试数据（用户 2026-12-09 明确），开工时手工删掉
   `~/.ueberneon/knowledge-os/knowledge/pages/*.md` 与库里那两行。
 - `concepts.domain` 直接 drop：它是唯一一处"重复真相"，留着会有人继续往里写。
+  **但它不能和项目表放同一条迁移**：0019 落地时 `concepts.domain` 仍有代码在读，
+  先删列会导致这批代码当场读不到字段。所以 drop 列排到步骤 4 的 `0020_drop_concepts_domain.sql`，
+  与删代码同一个 commit。
 
 ## 文件层规则
 
@@ -163,6 +177,8 @@ cargo fmt --all --check && cargo check --workspace
 
 **要写的测试（先红）**
 
+- 编辑：`an_unsaved_edit_lives_in_a_swap_file`、`saving_removes_the_swap_file`、
+  `reopening_with_a_swap_file_asks_instead_of_overwriting`（`crates/knowledge` 或 `markdown.rs` 层）
 - storage：`a_title_becomes_a_readable_file_name`、`two_same_titles_get_two_paths`、
   `creating_in_a_new_directory_makes_the_directory`、
   `moving_a_page_renames_the_file_and_updates_the_path`、
