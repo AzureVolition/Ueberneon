@@ -15,7 +15,7 @@
 
 | # | 验收项 | 判定 | 证法 |
 |---|---|---|---|
-| A1 | 窗口底是四段夜空渐变，最底一条 2px `#2EE6B8` 地平线 + 140px 辉光 | 目测与原型的 01 屏一致 | 手动截图（2026-12-08 已截，见本文件「截图对比」）；`sky_stops_span_the_whole_window`；`palettes_match_the_specified_tokens` |
+| A1 | 窗口底是四段夜空渐变，最底一条 2px `#2EE6B8` 地平线 + 140px 辉光 | 用户目测与原型的 01 屏一致 | `sky_stops_span_the_whole_window`；`palettes_match_the_specified_tokens`；`visual_lints`（不绘制/被覆盖两类）。**观感本身只有用户能判**（`AGENTS.md`「不要截图」） |
 | A2 | 调色板令牌与规格 §2 逐项相等（**含 5 档边、6 档文字**） | 测试断言具体值 | `palettes_match_the_specified_tokens` |
 | A3 | 白字不入正文，霓虹按钮用深字 `#06140F` | `#FFFFFF` 在原型里 1.60:1，不可用于霓虹 | 测试断言 `contrast(white, neon) < 3.0` 且 `contrast(#06140F, neon) >= 10.0` |
 | A4 | 导航是 56px 图标轨，选中 = 填 `#1B2438` + 1px `#8FC2FF` | 目测；学习者是暖色域 | 手动 + 组件测试 |
