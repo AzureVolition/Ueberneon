@@ -214,3 +214,50 @@ cargo fmt --all --check && cargo check --workspace
 - 归档（把概念移进 `archive/` 并隐藏）：只做了改名/搬家。
 - 项目级设置（封面、排序、排除规则、忽略清单）。
 - `.md` 里 front-matter 之外的结构（双链 `[[ ]]`、标签）不解析、不展示。
+
+## 实际结果（全流程跑完，2026-12-09）
+
+七个步骤全部落地，14 个 commit。与原计划的偏差按时间顺序记在这里：
+
+| 偏差 | 原因 |
+|---|---|
+| 迁移拆成 `0019`（项目表）+ `0020`（路径按项目唯一）+ `0021`（删 `concepts.domain`） | 一次建表又删列会让"还在读 domain 的代码"当场失效；`UNIQUE(path)` 全局唯一在真路径下会挡住"两个项目各有一份 README.md" |
+| `0020` 重建了 `wiki_pages` | SQLite 改不了内联 UNIQUE。重建会连级删掉 `page_concepts`/`material_references`，所以先抄到临时表再放回（有测试拿带数据的库跑它） |
+| `sweep_orphan_pages` 整个删掉 | 它按 page id 删 `knowledge/pages/*.md`；真路径下会删用户的笔记 |
+| `has_searchable_text` 这类小工具是计划外 | 计划里"块数=0 就标未解析"是错的：扫描件也有块，只是 `content` 为空 |
+| `CreateConcept` 的 `domain` 参数删掉 | 字段没了；概念落在哪个目录由界面上的当前项目决定 |
+| 知识页两级把窗口页签彻底收成一个 | 计划只说"知识页不画窗口页签"，实现上必须把 `TabKind::Knowledge` 收成单元变体 |
+| `.swp` 交换文件（D10） | 用户追加的要求，中途加进计划 |
+
+**全量验证（最后一遍）**
+
+```
+cargo test -p ueberneon-storage            101 passed
+cargo test -p ueberneon-knowledge           13 passed
+cargo test -p ueberneon-agent               70 passed
+cargo test -p ueberneon-desktop --bin ueberneon-desktop   313 passed, 2 ignored
+cargo test -p ueberneon-desktop --test capabilities_evidence / docs_hygiene  ok
+cargo check --workspace / cargo fmt --all --check         干净
+```
+
+**只能人眼看的部分（未跑，等用户）**
+
+- 项目列表卡片的长路径会不会撑破、`外部目录` 标记够不够显眼
+- 左栏文件夹树两层缩进在 248px 宽度下的观感
+- 文档头那一行（下划线页签 + 地址 + 改）在窄窗口会不会挤
+- 新建 / 改地址两个对话框的位置与输入宽度
+
+启动：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/knowledge-path-tabs
+scripts/dev-desktop.sh
+```
+
+**未做（能力表都停在 `半通`，等亲手验）**
+
+- 归档：只做了改名/搬家。
+- 跨项目搬动概念：地址条只能改项目内的目录。
+- Agent 建的概念仍落在"项目外"（`pages/page-<id>.md`），需要把当前项目传进工具注册。
+- 同步盘 / 多机同时写同一个项目目录的冲突处理。
+- `.md` 里的双链 `[[ ]]`、标签不解析、不展示。

@@ -61,7 +61,10 @@
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
 | 概念状态在界面上可见（修改中 / 已保存） | 半通 | | `apps/desktop/src/app/mod.rs::WorkspaceView`；`a_concept_is_saved_without_evidence` | |
-| 概念改名与归档 | 不存在 | 只有「新建概念」一条路；改名要做引用检查，归档没有入口 | `crates/knowledge/src/lib.rs::KnowledgeService` | |
+| 概念改名与归档 | 半通 | | `crates/knowledge/src/lib.rs::rename_concept`；`crates/storage/src/store.rs::move_page`；`renaming_a_concept_renames_the_file_and_keeps_the_identity`；`moving_a_page_renames_the_file_and_updates_the_path` | |
+| 概念地址 = 磁盘路径，可改（= 移动文件） | 半通 | | `crates/storage/src/store.rs::create_page_in`；`crates/storage/src/store.rs::page_abs_path`；`a_title_becomes_a_readable_file_name`；`two_projects_can_each_have_the_same_relative_path`；`a_path_cannot_escape_the_project_root` | |
+| 知识页两级：项目列表 → 项目内（项目 = 真实目录） | 半通 | | `crates/storage/src/store.rs::create_project`；`crates/knowledge/src/lib.rs::import_project`；`crates/knowledge/src/lib.rs::create_concept_in`；`the_project_cards_enter_their_project`；`creating_from_the_dialog_writes_into_the_chosen_folder`；`importing_a_folder_turns_markdown_into_concepts` | |
+| 项目目录被外部改动时库跟着对齐（实时监控） | 半通 | | `crates/storage/src/watch.rs::reconcile_project`；`crates/storage/src/watch.rs::ProjectWatch`；`a_file_dropped_into_the_project_becomes_a_page`；`an_external_rename_keeps_the_same_page`；`an_external_delete_marks_the_page_missing_and_keeps_the_link`；`the_watcher_picks_up_a_file_dropped_while_running` | |
 | Wiki 正文版本号随保存递增 | 半通 | | `crates/storage/src/store.rs::save_page_body`；`crates/knowledge/src/lib.rs::KnowledgeService` | |
 
 ## 材料尺度
