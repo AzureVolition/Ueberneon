@@ -6952,8 +6952,8 @@ fn closing_the_last_tab_leaves_a_default_page() {
 
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
-        visual.debug_bounds("knowledge-page").is_some(),
-        "页签全关了却没有默认页（知识空间）"
+        visual.debug_bounds("project-list").is_some(),
+        "页签全关了却没有默认页（知识页第一级 = 项目列表）"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -7067,6 +7067,23 @@ fn dump_backdrop() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 造一个临时项目并进去：知识页的第二级需要"有一个项目 + 一条正文"。
+fn enter_scratch_project(
+    view: &mut WorkspaceView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<WorkspaceView>,
+    dir: &std::path::Path,
+) {
+    let root = dir.join("vault");
+    std::fs::create_dir_all(&root).unwrap();
+    let project = view
+        .material
+        .store()
+        .create_project("临时项目", &root.to_string_lossy())
+        .expect("建项目");
+    view.enter_project(&project.id, window, cx);
+}
+
 /// 知识页有自己的页签条，窗口那条在这里不画（`docs/decisions/0012`）。
 #[test]
 fn the_knowledge_page_draws_no_window_tabs() {
@@ -7078,14 +7095,29 @@ fn the_knowledge_page_draws_no_window_tabs() {
         .unwrap();
     paint(handle, &mut cx);
     paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("tab-strip").is_none(),
+            "知识页不该再画窗口级页签条"
+        );
+        assert!(
+            visual.debug_bounds("project-list").is_some(),
+            "知识页第一级是项目列表"
+        );
+    }
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
-        visual.debug_bounds("tab-strip").is_none(),
-        "知识页不该再画窗口级页签条"
-    );
-    assert!(
         visual.debug_bounds("knowledge-tabs").is_some(),
-        "知识页要有自己的页签条"
+        "进了项目就该有知识页自己的页签条"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7096,7 +7128,7 @@ fn closing_the_last_concept_tab_shows_the_empty_state() {
     let (mut cx, handle, dir) = ui("kn-empty");
     handle
         .update(&mut cx, |view, window, cx| {
-            view.go_to(super::WorkspacePage::Knowledge, window, cx);
+            enter_scratch_project(view, window, cx, &dir);
             let concept = view
                 .knowledge
                 .create_concept("伽罗瓦群", None)
@@ -7137,6 +7169,131 @@ fn closing_the_last_concept_tab_shows_the_empty_state() {
     assert!(
         visual.debug_bounds("knowledge-empty").is_some(),
         "关掉最后一个页签要回到空态"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 知识页第一级：项目卡片，点进去是项目内的树。
+#[test]
+fn the_project_cards_enter_their_project() {
+    let (mut cx, handle, dir) = ui("project-cards");
+    let project_id = handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Knowledge, window, cx);
+            let root = dir.join("vault");
+            std::fs::create_dir_all(&root).unwrap();
+            let project = view
+                .material
+                .store()
+                .create_project("笔记", &root.to_string_lossy())
+                .expect("建项目");
+            view.reload_projects();
+            cx.notify();
+            project.id
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("project-card-0").is_some(),
+            "项目列表里要有卡片（名字 + 真实路径）"
+        );
+        assert!(visual.debug_bounds("project-list").is_some());
+    }
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.enter_project(&project_id, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("knowledge-tabs").is_some(),
+        "点卡片之后是项目内（有自己的页签条）"
+    );
+    assert!(visual.debug_bounds("project-list").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「＋」弹框：名称 + 位置 → 文件真的落在那个分组里。
+#[test]
+fn creating_from_the_dialog_writes_into_the_chosen_folder() {
+    let (mut cx, handle, dir) = ui("kn-dialog-create");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_concept_dialog(window, cx);
+            assert_eq!(
+                view.knowledge_dialog,
+                Some(super::KnowledgeDialog::NewConcept)
+            );
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra/", window, cx));
+            view.create_concept_in_project(window, cx);
+            assert!(view.knowledge_dialog.is_none(), "创建完要关掉弹框");
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+
+    let expected = dir.join("vault/math/algebra/伽罗瓦群.md");
+    assert!(expected.is_file(), "文件要落在 {}：", expected.display());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 知识页不再有「详情」与右栏属性检查器（用户 2026-12-09：直接不要）。
+#[test]
+fn the_knowledge_page_source_has_no_inspector() {
+    let source = std::fs::read_to_string("src/app/pages/knowledge.rs").unwrap_or_default();
+    assert!(
+        !source.contains("attributes_pane"),
+        "右栏属性检查器还在源码里"
+    );
+    assert!(
+        !source.contains(".label(\"详情\")"),
+        "「详情」按钮还在源码里"
+    );
+}
+
+/// 导入材料 / 新对话不该出现在知识页顶栏。
+#[test]
+fn import_and_new_chat_hide_on_the_knowledge_page() {
+    let (mut cx, handle, dir) = ui("appbar-knowledge");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Knowledge, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(visual.debug_bounds("app-bar").is_some(), "顶栏本身要在");
+        assert!(
+            visual.debug_bounds("app-import").is_none(),
+            "知识页不该有「导入材料」"
+        );
+        assert!(
+            visual.debug_bounds("app-new-chat").is_none(),
+            "知识页不该有「新对话」"
+        );
+    }
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Materials, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("app-import").is_some(),
+        "材料页仍然要有「导入材料」"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

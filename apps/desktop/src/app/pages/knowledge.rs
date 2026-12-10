@@ -5,7 +5,8 @@
 //! 它们都属于「知识」，只是置信度不同。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, Theme, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, Theme, button::Button,
+    button::ButtonVariants as _, h_flex, input::Input, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,6 +20,10 @@ pub(in crate::app) fn render(
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    // 第一级：项目列表。项目 = 磁盘上一个真实目录（`docs/decisions/0012`）。
+    if view.current_project_row().is_none() {
+        return project_list(view, &theme, cx);
+    }
     let title = view
         .selected_row()
         .map(|r| match &r.page {
@@ -73,39 +78,19 @@ pub(in crate::app) fn render(
                     .when(view.dirty, |this| {
                         this.child(div().text_xs().text_color(theme.warning).child("未保存"))
                     })
-                    .child(
-                        h_flex()
-                            .ml_auto()
-                            .gap_1()
-                            .child(
-                                Button::new("knowledge-read")
+                    .child(h_flex().ml_auto().gap_1().when(
+                        view.dirty || view.page_mode == PageMode::Edit,
+                        |this| {
+                            this.child(
+                                Button::new("knowledge-save")
                                     .small()
-                                    .label("阅读")
-                                    .when(view.page_mode == PageMode::Read, |b| b.outline())
+                                    .label("保存")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_page_mode(PageMode::Read, cx)
+                                        this.save_page(cx);
                                     })),
                             )
-                            .child(
-                                Button::new("knowledge-edit")
-                                    .small()
-                                    .label("编辑")
-                                    .when(view.page_mode == PageMode::Edit, |b| b.outline())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_page_mode(PageMode::Edit, cx)
-                                    })),
-                            )
-                            .when(view.dirty || view.page_mode == PageMode::Edit, |this| {
-                                this.child(
-                                    Button::new("knowledge-save")
-                                        .small()
-                                        .label("保存")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_page(cx);
-                                        })),
-                                )
-                            }),
-                    ),
+                        },
+                    )),
             )
             .child(view.page_body_view(cx))
             .when(!view.selected_evidence.is_empty(), |this| {
@@ -133,53 +118,135 @@ pub(in crate::app) fn render(
                     this.child(knowledge_empty_state(view, &theme))
                 })
                 .when(has_open, |this| {
-                    this.child(
-                        // 面包屑：领域路径 / 概念名。wiki 的第一眼应该知道"我在树的哪个位置"。
-                        h_flex()
-                            .w_full()
-                            .h(px(34.))
-                            .flex_none()
-                            .px_4()
-                            .gap_2()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(breadcrumb(view, &theme))
-                            .child(
-                                h_flex().ml_auto().gap_1().child(
-                                    Button::new("knowledge-inspector")
-                                        .small()
-                                        .label("详情")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.knowledge_inspector = !this.knowledge_inspector;
-                                            cx.notify();
-                                        })),
-                                ),
-                            ),
-                    )
-                    .child(div().flex_1().min_h(px(0.)).child(body))
+                    this.child(address_row(view, &theme, cx))
+                        .child(div().flex_1().min_h(px(0.)).child(body))
                 }),
-        )
-        .when(
-            view.viewport_width >= 1100.0 || view.knowledge_inspector,
-            |this| {
-                this.child(
-                    // 右栏默认常驻：链接到这里 / 需要先学 / 依据。wiki 的一半是这些边，
-                    // 藏在开关后面等于没有。窄窗口（< 1100px）自动收起，顶栏的「详情」还能叫回来。
-                    div()
-                        .w(px(280.))
-                        .h_full()
-                        .flex_none()
-                        .child(view.attributes_pane(cx)),
-                )
-            },
         )
         .into_any_element()
 }
 
-/// 面包屑：`math › algebra › Galois 群`，外加「修改中」标记。
+/// 文档头那一行：下划线页签（阅读 / 编辑）+ 真实地址 + 「改」。
 ///
-/// 领域是概念的一个字段（多级路径），不是独立的表——所以这里按 `/` 切开就地显示，
-/// 点不动（没有"领域页"这回事），只是告诉你在树的哪儿。
+/// 地址是**磁盘上的真实路径**（项目根 + 相对路径），改地址就是移动文件。
+/// 这一行取代了原来的面包屑 + 「详情」按钮（`docs/changes/2026-12-09-knowledge-path-tabs.md`）。
+fn address_row(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let mode = view.page_mode;
+    let address = view
+        .selected_row()
+        .and_then(|row| row.page.as_ref())
+        .map(|page| {
+            let root = view
+                .current_project_row()
+                .map(|project| shorten_home(&project.root_path))
+                .unwrap_or_default();
+            format!("{root}/{}", page.path)
+        })
+        .unwrap_or_default();
+    let concept_id = view.selected_row().map(|row| row.concept.id.clone());
+
+    h_flex()
+        .debug_selector(|| "knowledge-address-row".to_string())
+        .w_full()
+        .h(px(34.))
+        .flex_none()
+        .px_3()
+        .gap_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .id("knowledge-read")
+                        .h(px(34.))
+                        .flex()
+                        .items_center()
+                        .text_sm()
+                        .cursor_pointer()
+                        .text_color(if mode == PageMode::Read {
+                            theme.foreground
+                        } else {
+                            theme.text_muted()
+                        })
+                        .border_b_2()
+                        .border_color(if mode == PageMode::Read {
+                            theme.neon()
+                        } else {
+                            theme.border
+                        })
+                        .child("阅读")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_page_mode(PageMode::Read, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("knowledge-edit")
+                        .h(px(34.))
+                        .flex()
+                        .items_center()
+                        .text_sm()
+                        .cursor_pointer()
+                        .text_color(if mode == PageMode::Edit {
+                            theme.foreground
+                        } else {
+                            theme.text_muted()
+                        })
+                        .border_b_2()
+                        .border_color(if mode == PageMode::Edit {
+                            theme.neon()
+                        } else {
+                            theme.border
+                        })
+                        .child("编辑")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_page_mode(PageMode::Edit, cx)),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .ml_auto()
+                .min_w(px(0.))
+                .gap_2()
+                .child(
+                    div()
+                        .debug_selector(|| "knowledge-address".to_string())
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child(address),
+                )
+                .child(
+                    Button::new("knowledge-move")
+                        .small()
+                        .label("改")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(id) = concept_id.clone() else {
+                                return;
+                            };
+                            let current = this
+                                .selected_row()
+                                .and_then(|row| row.page.as_ref())
+                                .and_then(|page| {
+                                    std::path::Path::new(&page.path)
+                                        .parent()
+                                        .map(|dir| dir.to_string_lossy().to_string())
+                                })
+                                .unwrap_or_default();
+                            this.concept_path
+                                .update(cx, |state, cx| state.set_value(&current, window, cx));
+                            this.knowledge_dialog =
+                                Some(crate::app::KnowledgeDialog::MoveConcept { concept_id: id });
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
 fn breadcrumb(view: &WorkspaceView, theme: &Theme) -> AnyElement {
     let Some(row) = view.selected_row() else {
         return div()
@@ -396,6 +463,19 @@ fn knowledge_tab_strip(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>
         .px_2()
         .border_b_1()
         .border_color(theme.border)
+        .child(
+            div()
+                .id("knowledge-back")
+                .debug_selector(|| "knowledge-back".to_string())
+                .h(px(25.))
+                .px_2()
+                .mr_2()
+                .text_sm()
+                .text_color(theme.text_muted())
+                .cursor_pointer()
+                .child("‹ 项目")
+                .on_click(cx.listener(|this, _, _, cx| this.leave_project(cx))),
+        )
         .children(open.into_iter().enumerate().map(|(ix, (id, title))| {
             let active = view.knowledge_active.as_deref() == Some(id.as_str());
             let close_id = id.clone();
@@ -456,6 +536,341 @@ pub(in crate::app) fn knowledge_empty_state(_view: &WorkspaceView, theme: &Theme
                 .text_xs()
                 .text_color(theme.text_muted())
                 .child("从左边挑一个，或点 ＋ 新建一个"),
+        )
+        .into_any_element()
+}
+
+/// 知识页第一级：项目列表。
+///
+/// 每张卡就是磁盘上的一个目录：名字、真实路径、多少个概念。路径是给人看的，
+/// 所以原样显示（只把 `/Users/xxx` 缩成 `~`），不做 slug 化——它和 Finder 里的一模一样。
+fn project_list(
+    view: &mut WorkspaceView,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let cards: Vec<AnyElement> = view
+        .projects
+        .iter()
+        .enumerate()
+        .map(|(ix, project)| {
+            let id = project.id.clone();
+            let outside = !project.root_path.starts_with(&view.workspace_root);
+            h_flex()
+                .id(("project-card", ix))
+                .debug_selector({
+                    let ix = ix;
+                    move || format!("project-card-{ix}")
+                })
+                .flex_1()
+                .min_w(px(220.))
+                .p_3()
+                .gap_2()
+                .rounded(px(14.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .cursor_pointer()
+                .hover(|style| style.border_color(theme.border_strong()))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .min_w(px(0.))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().text_sm().font_semibold().child(project.name.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if outside {
+                                            theme.neon()
+                                        } else {
+                                            theme.text_muted()
+                                        })
+                                        .child(if outside { "外部目录" } else { "库内" }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(shorten_home(&project.root_path)),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.enter_project(&id, window, cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+
+    v_flex()
+        .debug_selector(|| "project-list".to_string())
+        .size_full()
+        .child(
+            h_flex()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().text_sm().font_semibold().child("项目"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child(format!(
+                            "{} 个 · 概念都在真实目录里",
+                            view.projects.len()
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .ml_auto()
+                        .gap_1()
+                        .child(Button::new("knowledge-new-project").small().label("＋ 新建项目").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.project_name
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                this.project_root
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                this.knowledge_dialog = Some(crate::app::KnowledgeDialog::NewProject);
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .id("project-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .p_4()
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .when(cards.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.text_muted())
+                                    .child("还没有项目。点右上角「＋ 新建项目」——目录可以是空的，也可以指向已有的 md 笔记。"),
+                            )
+                        })
+                        .children(cards),
+                ),
+        )
+        .into_any_element()
+}
+
+/// `/Users/xxx/a` → `~/a`。只为了好读，地址里仍然是绝对路径。
+fn shorten_home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
+    }
+}
+
+/// 知识页的弹框：新建概念 / 新建项目。
+///
+/// 覆盖层挂在窗口根上（和导入对话框一样），不是页面内部——否则会被滚动容器裁掉。
+pub(in crate::app) fn dialog_overlay(
+    view: &mut WorkspaceView,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(dialog) = view.knowledge_dialog.clone() else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+
+    let body: AnyElement = match dialog {
+        crate::app::KnowledgeDialog::NewConcept => {
+            let project_root = view
+                .current_project_row()
+                .map(|project| shorten_home(&project.root_path))
+                .unwrap_or_default();
+            v_flex()
+                .gap_2()
+                .child(div().text_sm().font_semibold().child("新建概念"))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(theme.text_muted()).child("名称"))
+                        .child(Input::new(&view.new_concept).small()),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child("位置（项目内的相对目录，可以是新目录）"),
+                        )
+                        .child(Input::new(&view.concept_path).small()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child(format!("会落在 {project_root}/<位置>/<名称>.md")),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("kn-dialog-cancel")
+                                .small()
+                                .outline()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.knowledge_dialog = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("kn-dialog-create")
+                                .small()
+                                .primary()
+                                .label("创建")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_concept_in_project(window, cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
+        }
+        crate::app::KnowledgeDialog::MoveConcept { concept_id } => v_flex()
+            .gap_2()
+            .child(div().text_sm().font_semibold().child("改地址"))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child("新的分组（相对项目根；不存在就建）"),
+                    )
+                    .child(Input::new(&view.concept_path).small()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("改地址 = 把文件搬到新目录，概念身份不变。"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("kn-dialog-cancel")
+                            .small()
+                            .outline()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.knowledge_dialog = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("kn-dialog-create")
+                            .small()
+                            .primary()
+                            .label("移动")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.move_concept_from_dialog(&concept_id, window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
+        crate::app::KnowledgeDialog::NewProject => v_flex()
+            .gap_2()
+            .child(div().text_sm().font_semibold().child("新建项目"))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().text_color(theme.text_muted()).child("名称"))
+                    .child(Input::new(&view.project_name).small()),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child("真实目录（绝对路径；不存在就新建，已存在的 md 会被收进来）"),
+                    )
+                    .child(Input::new(&view.project_root).small()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("项目 = 磁盘上的一个目录；应用不改名、不搬动、不删里面的文件。"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("kn-dialog-cancel")
+                            .small()
+                            .outline()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.knowledge_dialog = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("kn-dialog-create")
+                            .small()
+                            .primary()
+                            .label("创建")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_project_from_dialog(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
+    };
+
+    // 盖住整窗：点击遮罩关闭（与其它浮层一致）。
+    div()
+        .id("knowledge-dialog")
+        .debug_selector(|| "knowledge-dialog".to_string())
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::Hsla {
+            a: 0.62,
+            ..gpui::black()
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.knowledge_dialog = None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .id("knowledge-dialog-card")
+                .w(px(420.))
+                .p_4()
+                .rounded(px(14.))
+                .border_1()
+                .border_color(theme.border_strong())
+                .bg(theme.overlay_fill())
+                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                .child(body),
         )
         .into_any_element()
 }

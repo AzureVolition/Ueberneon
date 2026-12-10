@@ -488,6 +488,17 @@ fn color_hex(color: gpui::Hsla) -> String {
     )
 }
 
+/// 知识页上的弹框。一次只开一个。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum KnowledgeDialog {
+    /// 在项目里的某个分组下新建概念。
+    NewConcept,
+    /// 登记一个新项目（新建空目录，或指向已有目录）。
+    NewProject,
+    /// 改地址 = 移动文件（换分组）。
+    MoveConcept { concept_id: String },
+}
+
 pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
@@ -1051,13 +1062,22 @@ pub struct WorkspaceView {
     active_tab: usize,
     nav_visible: bool,
     focus_mode: bool,
-    /// 知识空间右侧的属性检查器默认收起，把宽度留给正文。
-    knowledge_inspector: bool,
     /// 知识页自己开着的概念（顺序 = 页签顺序）与激活项。
     knowledge_tabs: Vec<String>,
     knowledge_active: Option<String>,
     /// 每个打开的概念未保存的草稿：切页签不丢字（关掉窗口才丢）。
     knowledge_drafts: std::collections::HashMap<String, String>,
+    /// 知识页第一级：项目列表。
+    projects: Vec<ueberneon_domain::Project>,
+    /// 当前在哪个项目里（`None` = 停在项目列表）。
+    current_project: Option<String>,
+    /// 知识页的弹框（新建概念 / 新建项目）。
+    knowledge_dialog: Option<KnowledgeDialog>,
+    /// 「新建概念」里的位置（相对项目根的目录，可以是新目录）。
+    concept_path: Entity<InputState>,
+    /// 「新建项目」的名称与目录。
+    project_name: Entity<InputState>,
+    project_root: Entity<InputState>,
     /// 最近一帧的窗口宽度。页内布局靠它决定要不要收起右栏（知识页用）。
     viewport_width: f32,
     /// Global search in the app bar. Enter hands the query to the concept search.
@@ -1327,10 +1347,15 @@ impl WorkspaceView {
             plan_context: ui_prefs.plan_context,
             nav_visible: ui_prefs.nav_visible,
             focus_mode: false,
-            knowledge_inspector: false,
             knowledge_tabs: ui_prefs.knowledge_tabs.clone(),
             knowledge_active: ui_prefs.knowledge_active.clone(),
             knowledge_drafts: std::collections::HashMap::new(),
+            projects: Vec::new(),
+            current_project: ui_prefs.knowledge_project.clone(),
+            knowledge_dialog: None,
+            concept_path: cx.new(|cx| InputState::new(window, cx)),
+            project_name: cx.new(|cx| InputState::new(window, cx)),
+            project_root: cx.new(|cx| InputState::new(window, cx)),
             viewport_width: 1280.0,
             global_search,
             failures: Vec::new(),
@@ -1364,8 +1389,14 @@ impl WorkspaceView {
 
         view.search
             .update(cx, |s, cx| s.set_placeholder("搜索概念…", window, cx));
-        view.new_concept.update(cx, |s, cx| {
-            s.set_placeholder("新概念名称，回车创建", window, cx)
+        view.new_concept
+            .update(cx, |s, cx| s.set_placeholder("概念名称", window, cx));
+        view.concept_path
+            .update(cx, |s, cx| s.set_placeholder("math/algebra/", window, cx));
+        view.project_name
+            .update(cx, |s, cx| s.set_placeholder("项目名称", window, cx));
+        view.project_root.update(cx, |s, cx| {
+            s.set_placeholder("~/notes/algebra（绝对路径）", window, cx)
         });
         view.new_prereq.update(cx, |s, cx| {
             s.set_placeholder("添加前置知识，回车确认", window, cx)
@@ -1455,6 +1486,8 @@ impl WorkspaceView {
         view.reload_materials(cx);
         view.reload_material_folders(cx);
         view.reload_chat_sessions();
+        // 知识页第一级是项目列表：启动就把项目读进来，否则进来是空白。
+        view.reload_projects();
         view.reload_plans(cx);
         // 提案在启动时就要读：导航徽标的待审数量、提案页的列表都靠这份数据。
         // 以前只有「刷新」和深度整理结束时才读，重启后徽标恒为 0。
@@ -1776,6 +1809,7 @@ impl WorkspaceView {
             reader_active: self.active_tab,
             knowledge_tabs: self.knowledge_tabs.clone(),
             knowledge_active: self.knowledge_active.clone(),
+            knowledge_project: self.current_project.clone(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }

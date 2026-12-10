@@ -64,6 +64,8 @@ pub struct UiPrefs {
     /// 这里记的是"开着哪些概念"，不是"窗口开了几个文档"。
     pub knowledge_tabs: Vec<String>,
     pub knowledge_active: Option<String>,
+    /// 知识页当前在哪个项目里（None = 项目列表）。
+    pub knowledge_project: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -80,6 +82,7 @@ impl Default for UiPrefs {
             reader_active: 0,
             knowledge_tabs: Vec::new(),
             knowledge_active: None,
+            knowledge_project: None,
         }
     }
 }
@@ -174,6 +177,7 @@ mod tests {
             positions: HashMap::from([("m1".to_string(), 12)]),
             knowledge_tabs: vec!["c1".into(), "c2".into()],
             knowledge_active: Some("c2".into()),
+            knowledge_project: Some("p1".into()),
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

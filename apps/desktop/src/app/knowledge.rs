@@ -35,14 +35,15 @@ impl WorkspaceView {
                     .gap_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(Input::new(&self.search).small())
+                    // 一行：搜索 + ＋。新建走弹框（名称 + 位置），
+                    // 列表头上不再摆第二个输入框（用户 2026-12-09）。
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(div().flex_1().child(Input::new(&self.new_concept).small()))
-                            .child(Button::new("create-concept").small().label("+").on_click(
+                            .child(div().flex_1().child(Input::new(&self.search).small()))
+                            .child(Button::new("create-concept").small().label("＋").on_click(
                                 cx.listener(|this, _, window, cx| {
-                                    this.create_concept(window, cx);
+                                    this.open_new_concept_dialog(window, cx);
                                 }),
                             )),
                     ),
@@ -166,171 +167,6 @@ impl WorkspaceView {
                         )
                     }),
             )
-    }
-
-    pub(in crate::app) fn attributes_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let Some(row) = self.selected_row() else {
-            return v_flex()
-                .size_full()
-                .border_l_1()
-                .border_color(theme.border)
-                .into_any_element();
-        };
-
-        let concept_id = row.concept.id.clone();
-        let prereqs = self
-            .knowledge
-            .get_prerequisites(&concept_id)
-            .unwrap_or_default();
-        let chain = self
-            .knowledge
-            .get_prerequisite_chain(&concept_id, 6)
-            .unwrap_or_default();
-        let dependents = self
-            .knowledge
-            .get_dependents(&concept_id)
-            .unwrap_or_default();
-        let sources = self
-            .knowledge
-            .prerequisite_sources(&concept_id)
-            .unwrap_or_default();
-        let evidence = self.learner.get_evidence(&concept_id).unwrap_or_default();
-
-        v_flex()
-            .size_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("CONCEPT"),
-            )
-            .child(
-                v_flex()
-                    .id("attrs-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_3()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .child(row.concept.title.clone()),
-                    )
-                    .child(
-                        div().text_xs().text_color(theme.muted_foreground).child(
-                            row.concept
-                                .description
-                                .clone()
-                                .unwrap_or_else(|| "（无描述）".to_string()),
-                        ),
-                    )
-                    .child(self.section_title("前置知识（直接）", cx))
-                    .child(self.list_block(
-                        prereqs.iter().map(|c| c.title.clone()).collect(),
-                        "暂无前置知识",
-                        cx,
-                    ))
-                    .child(Input::new(&self.new_prereq).small())
-                    .child(
-                        Button::new("add-prereq")
-                            .small()
-                            .label("添加前置知识")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_prerequisite(window, cx);
-                            })),
-                    )
-                    .child(self.section_title("前置链（传递）", cx))
-                    .child(
-                        self.list_block(
-                            chain
-                                .iter()
-                                .map(|(c, d)| format!("{}  (深度 {})", c.title, d))
-                                .collect(),
-                            "暂无",
-                            cx,
-                        ),
-                    )
-                    .child(self.section_title("衍生概念（被依赖）", cx))
-                    .child(self.list_block(
-                        dependents.iter().map(|c| c.title.clone()).collect(),
-                        "暂无：它还不是别的概念的前置",
-                        cx,
-                    ))
-                    .child(self.section_title("来源（已接受的前置关系）", cx))
-                    .when(sources.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("没有记录原文来源。手动建立的关系不会凭空产生页码。"),
-                        )
-                    })
-                    // 依据条（原型 §6.5）：上边线分组，左来源 200px、右跳转按钮 28×28、边用 `b5`。
-                    // 不再是一条填色圆角行——那让它读成"可点的按钮"，而它是一条证据。
-                    .children(
-                        sources
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, (material_id, title, page))| {
-                                let material_id = material_id.clone();
-                                let page = *page;
-                                h_flex()
-                                    .id(format!("source-{material_id}-{page}"))
-                                    .w_full()
-                                    .py_2()
-                                    .gap_3()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .when(ix > 0, |this| {
-                                        this.border_t_1().border_color(theme.border)
-                                    })
-                                    .child(
-                                        v_flex()
-                                            .w(px(crate::app::geometry::EVIDENCE_SOURCE_W))
-                                            .flex_none()
-                                            .child(div().text_sm().child(title.clone()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_family(crate::app::theme::MONO_FONT)
-                                                    .text_color(theme.text_muted())
-                                                    .child(format!("p.{page}")),
-                                            ),
-                                    )
-                                    .child(div().flex_1())
-                                    .child(
-                                        div()
-                                            .size(px(crate::app::geometry::EVIDENCE_JUMP))
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(crate::app::geometry::EVIDENCE_JUMP_RADIUS))
-                                            .border_1()
-                                            .border_color(theme.border_strong())
-                                            .text_color(theme.accent)
-                                            .child("›"),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_evidence(&material_id, page, cx);
-                                    }))
-                            }),
-                    )
-                    .child(self.section_title("学习证据", cx))
-                    .child(self.list_block(
-                        evidence.iter().map(|e| truncate(&e.content, 40)).collect(),
-                        "暂无证据",
-                        cx,
-                    )),
-            )
-            .into_any_element()
     }
 
     pub(in crate::app) fn section_title(

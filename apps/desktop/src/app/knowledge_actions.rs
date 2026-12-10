@@ -75,3 +75,181 @@ impl WorkspaceView {
         }
     }
 }
+
+// ── 项目（知识页第一级） ───────────────────────────────────────────────────
+
+impl WorkspaceView {
+    /// 重读项目列表。项目是磁盘上的真实目录，列表来自库。
+    pub(in crate::app) fn reload_projects(&mut self) {
+        self.projects = self.material.store().list_projects().unwrap_or_default();
+        // 记住的项目可能已经被删掉了：退回列表，别停在一个不存在的项目里。
+        if let Some(id) = self.current_project.clone()
+            && !self.projects.iter().any(|project| project.id == id)
+        {
+            self.current_project = None;
+            self.knowledge_tabs.clear();
+            self.knowledge_active = None;
+        }
+    }
+
+    pub(in crate::app) fn current_project_row(&self) -> Option<&ueberneon_domain::Project> {
+        let id = self.current_project.as_deref()?;
+        self.projects.iter().find(|project| project.id == id)
+    }
+
+    /// 进入一个项目：左栏与页签都换成这个项目的。
+    pub(in crate::app) fn enter_project(
+        &mut self,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 项目列表要先读进来：`current_project_row()` 查的就是它，
+        // 空列表会让页面退回项目列表。
+        self.reload_projects();
+        self.current_project = Some(project_id.to_string());
+        self.knowledge_tabs.clear();
+        self.knowledge_active = None;
+        // 进来先扫一遍：外部目录可能在应用关着的时候被改过。
+        let _ = self.material.store().scan_project(project_id);
+        self.reload(window, cx);
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 回到项目列表。
+    pub(in crate::app) fn leave_project(&mut self, cx: &mut Context<Self>) {
+        self.current_project = None;
+        self.knowledge_tabs.clear();
+        self.knowledge_active = None;
+        self.reload_projects();
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 打开「新建概念」弹框：位置默认落在左栏选中的分组。
+    pub(in crate::app) fn open_new_concept_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let default_dir = self
+            .selected_row()
+            .map(super::knowledge::group_of)
+            .filter(|group| group != "未分类")
+            .map(|group| format!("{group}/"))
+            .unwrap_or_default();
+        self.new_concept
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.concept_path
+            .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
+        self.knowledge_dialog = Some(super::KnowledgeDialog::NewConcept);
+        cx.notify();
+    }
+
+    /// 确认「新建概念」：在项目里的指定分组建概念 + 一页正文。
+    pub(in crate::app) fn create_concept_in_project(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_id) = self.current_project.clone() else {
+            return;
+        };
+        let title = self.new_concept.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let rel_dir = self
+            .concept_path
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches('/')
+            .to_string();
+        match self
+            .knowledge
+            .create_concept_in(&project_id, &rel_dir, &title)
+        {
+            Ok(concept) => {
+                self.knowledge_dialog = None;
+                self.status = format!("已创建「{}」", concept.title);
+                self.reload(window, cx);
+                if let Some(ix) = self
+                    .rows
+                    .iter()
+                    .position(|row| row.concept.id == concept.id)
+                {
+                    self.open_concept(ix, window, cx);
+                }
+            }
+            Err(error) => self.status = format!("创建失败: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// 确认「新建项目」：目录不存在就建；存在就把里面的 `.md` 收进来。
+    pub(in crate::app) fn create_project_from_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.project_name.read(cx).value().trim().to_string();
+        let mut root = self.project_root.read(cx).value().trim().to_string();
+        if name.is_empty() || root.is_empty() {
+            return;
+        }
+        root = super::shellexpand_home(&root)
+            .trim_end_matches('/')
+            .to_string();
+        if !root.starts_with('/') {
+            self.status = "项目目录要写绝对路径".into();
+            cx.notify();
+            return;
+        }
+        if !std::path::Path::new(&root).exists()
+            && let Err(error) = std::fs::create_dir_all(&root)
+        {
+            self.status = format!("建目录失败: {error}");
+            cx.notify();
+            return;
+        }
+        match self.knowledge.import_project(&name, &root) {
+            Ok((project, imported)) => {
+                self.knowledge_dialog = None;
+                self.status = format!("已登记项目「{}」，收进 {imported} 个概念", project.name);
+                self.reload_projects();
+                self.enter_project(&project.id, window, cx);
+            }
+            Err(error) => self.status = format!("建项目失败: {error}"),
+        }
+        cx.notify();
+    }
+}
+
+impl WorkspaceView {
+    /// 确认「改地址」：把概念的正文文件搬到新目录。
+    pub(in crate::app) fn move_concept_from_dialog(
+        &mut self,
+        concept_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rel_dir = self
+            .concept_path
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches('/')
+            .to_string();
+        match self.knowledge.move_concept(concept_id, &rel_dir) {
+            Ok(page) => {
+                self.knowledge_dialog = None;
+                self.status = format!("已移动到 {}", page.path);
+                self.reload(window, cx);
+            }
+            Err(error) => self.status = format!("移动失败: {error}"),
+        }
+        cx.notify();
+    }
+}
