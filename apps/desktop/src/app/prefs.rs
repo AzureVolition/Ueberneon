@@ -58,6 +58,12 @@ pub struct UiPrefs {
     /// 页签是界面状态，不是领域状态：页码在 `material_progress` 里，这里只记"开着哪几本"。
     pub reader_tabs: Vec<String>,
     pub reader_active: usize,
+    /// 知识页里开着哪些概念（概念 id，按页签顺序），以及激活的那一个。
+    ///
+    /// 窗口级页签在知识页不画（`docs/decisions/0012`），页签属于知识页自己；
+    /// 这里记的是"开着哪些概念"，不是"窗口开了几个文档"。
+    pub knowledge_tabs: Vec<String>,
+    pub knowledge_active: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -72,6 +78,8 @@ impl Default for UiPrefs {
             positions: HashMap::new(),
             reader_tabs: Vec::new(),
             reader_active: 0,
+            knowledge_tabs: Vec::new(),
+            knowledge_active: None,
         }
     }
 }
@@ -164,6 +172,8 @@ mod tests {
             reader_tabs: vec!["m1".into(), "m2".into()],
             reader_active: 1,
             positions: HashMap::from([("m1".to_string(), 12)]),
+            knowledge_tabs: vec!["c1".into(), "c2".into()],
+            knowledge_active: Some("c2".into()),
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

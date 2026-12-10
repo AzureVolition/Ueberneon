@@ -84,12 +84,7 @@ impl WorkspaceView {
                 if let Some(ix) = ix {
                     self.open_concept(ix, window, cx);
                 } else {
-                    self.open_kind(
-                        super::TabKind::Knowledge { concept_id: None },
-                        "知识空间",
-                        window,
-                        cx,
-                    );
+                    self.open_kind(super::TabKind::Knowledge, "知识空间", window, cx);
                 }
             }
             WorkspacePage::Materials => {
@@ -231,20 +226,7 @@ impl WorkspaceView {
         for p in &prefs.tabs {
             let kind = p.kind.as_str();
             let tab = match kind {
-                "knowledge" => match &p.id {
-                    Some(id) => self.rows.iter().find(|r| r.concept.id == *id).map(|r| {
-                        super::DocTab::new(
-                            super::TabKind::Knowledge {
-                                concept_id: Some(id.clone()),
-                            },
-                            r.concept.title.clone(),
-                        )
-                    }),
-                    None => Some(super::DocTab::new(
-                        super::TabKind::Knowledge { concept_id: None },
-                        "知识空间",
-                    )),
-                },
+                "knowledge" => Some(super::DocTab::new(super::TabKind::Knowledge, "知识空间")),
                 "material" => match &p.id {
                     Some(id) => self
                         .materials
@@ -520,36 +502,91 @@ impl WorkspaceView {
             return;
         };
         let id = row.concept.id.clone();
-        let title = row.concept.title.clone();
-        if let Some(pos) = self
+        // 先把当前这份的未保存草稿收起来。**必须在切页签之前**：`select()`
+        // 会把 dirty 清掉，那之后就再也分不清"改过的"和"从盘上读来的"。
+        self.stash_knowledge_draft(cx);
+        // 窗口页签只有一个「知识空间」；开概念是知识页自己的页签（0012）。
+        match self
             .tabs
             .iter()
-            .position(|t| matches!(t.kind, super::TabKind::Knowledge { concept_id: None }))
+            .position(|t| t.kind == super::TabKind::Knowledge)
         {
-            self.sync_active_tab(cx);
-            self.active_tab = pos;
-            let tab = &mut self.tabs[pos];
-            tab.kind = super::TabKind::Knowledge {
-                concept_id: Some(id),
-            };
-            tab.title = title;
-            tab.sub = super::CenterPane::Wiki;
-            tab.draft = None;
-            tab.dirty = false;
-            self.apply_tab(pos, window, cx);
-            self.persist_ui(cx);
+            Some(pos) => {
+                self.sync_active_tab(cx);
+                self.active_tab = pos;
+                // 不走 `apply_tab`：它会按窗口页签重读当前概念，把刚收好的草稿盖掉。
+                self.page = super::WorkspacePage::Knowledge;
+                self.center = super::CenterPane::Wiki;
+            }
+            None => self.open_kind(super::TabKind::Knowledge, "知识空间", window, cx),
+        }
+        self.open_concept_tab(&id, ix, window, cx);
+    }
+
+    /// 把概念放进知识页的页签条并激活它。已经开着就只切过去。
+    pub(crate) fn open_concept_tab(
+        &mut self,
+        id: &str,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.knowledge_tabs.iter().any(|open| open == id) {
+            self.knowledge_tabs.push(id.to_string());
+        }
+        self.knowledge_active = Some(id.to_string());
+        self.center = super::CenterPane::Wiki;
+        self.select(ix, window, cx);
+        self.restore_knowledge_draft(id, window, cx);
+        self.persist_ui(cx);
+        cx.notify();
+    }
+
+    /// 收起当前概念的未保存草稿（切页签、关窗口之前调用）。
+    pub(crate) fn stash_knowledge_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.knowledge_active.clone() else {
+            return;
+        };
+        if self.dirty {
+            let text = self.editor.read(cx).value().to_string();
+            self.knowledge_drafts.insert(id, text);
+        } else {
+            self.knowledge_drafts.remove(&id);
+        }
+    }
+
+    /// 把某个概念之前留下的草稿放回编辑器。
+    fn restore_knowledge_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.knowledge_drafts.get(id).cloned() {
+            Some(text) => {
+                self.editor
+                    .update(cx, |state, cx| state.set_value(&text, window, cx));
+                self.page_render = None;
+                self.dirty = true;
+            }
+            None => self.dirty = false,
+        }
+    }
+
+    /// 关闭知识页的一个概念页签。关掉最后一个 → 空态。
+    pub(crate) fn close_concept_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        // 未保存的草稿不能因为点错 × 就消失。
+        let unsaved = self.knowledge_drafts.contains_key(id)
+            || (self.knowledge_active.as_deref() == Some(id) && self.dirty);
+        if unsaved {
+            self.status = "该页签有未保存的修改，保存后再关闭".into();
+            cx.notify();
             return;
         }
-        self.open_tab(
-            super::DocTab::new(
-                super::TabKind::Knowledge {
-                    concept_id: Some(id),
-                },
-                title,
-            ),
-            window,
-            cx,
-        );
+        if let Some(pos) = self.knowledge_tabs.iter().position(|open| open == id) {
+            self.knowledge_tabs.remove(pos);
+        }
+        self.knowledge_drafts.remove(id);
+        if self.knowledge_active.as_deref() == Some(id) {
+            self.knowledge_active = self.knowledge_tabs.last().cloned();
+        }
+        self.persist_ui(cx);
+        cx.notify();
     }
 
     /// 在阅读窗口里打开一份材料。
@@ -792,8 +829,6 @@ impl WorkspaceView {
             let state = pane.read(cx);
             (state.state.page_index, state.state.requested_page)
         };
-        let dirty = self.dirty;
-        let draft = dirty.then(|| self.editor.read(cx).value().to_string());
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
@@ -812,14 +847,10 @@ impl WorkspaceView {
             }
         }
         match &tab.kind {
-            super::TabKind::Knowledge { .. } => {
+            super::TabKind::Knowledge => {
                 tab.sub = super::CenterPane::Wiki;
-                if !matches!(tab.kind, super::TabKind::Knowledge { concept_id: None }) {
-                    // 保存后（dirty=false）必须把标签里的旧草稿一起清掉，
-                    // 否则「关闭全部」会一直以为它还有未保存修改。
-                    tab.draft = draft;
-                    tab.dirty = dirty;
-                }
+                // 概念草稿属于知识页自己的页签（`knowledge_drafts`），
+                // 不再挂在窗口页签上。
             }
             super::TabKind::Material { .. } => {
                 // 跳转还在飞行时不要落盘：此刻的 page_index 还是上一页，
@@ -856,11 +887,13 @@ impl WorkspaceView {
             // 进设置页就重新读一次配置：手改过 llm.json 或多窗口保存过，
             // 这里是唯一能回填输入框的时机（回填需要 `&mut Window`）。
             super::TabKind::Settings => self.refresh_model_form(window, cx),
-            super::TabKind::Knowledge { concept_id } => {
+            super::TabKind::Knowledge => {
                 self.center = super::CenterPane::Wiki;
-                if let Some(id) = concept_id {
+                let active = self.knowledge_active.clone();
+                if let Some(id) = active {
                     if let Some(row_ix) = self.rows.iter().position(|r| r.concept.id == id) {
                         self.select(row_ix, window, cx);
+                        self.restore_knowledge_draft(&id, window, cx);
                         if dirty {
                             if let Some(text) = draft {
                                 self.editor
@@ -956,15 +989,10 @@ impl WorkspaceView {
             super::CenterPane::Wiki => {
                 let on_knowledge = matches!(
                     self.tabs.get(self.active_tab).map(|t| &t.kind),
-                    Some(super::TabKind::Knowledge { .. })
+                    Some(super::TabKind::Knowledge)
                 );
                 if !on_knowledge {
-                    self.open_kind(
-                        super::TabKind::Knowledge { concept_id: None },
-                        "知识空间",
-                        window,
-                        cx,
-                    );
+                    self.open_kind(super::TabKind::Knowledge, "知识空间", window, cx);
                 }
                 self.center = super::CenterPane::Wiki;
                 let active = self.active_tab;
@@ -990,7 +1018,17 @@ impl WorkspaceView {
             return;
         }
         // 未保存的草稿不能因为点错关闭按钮就消失。先保存，或明确放弃。
-        if tab.dirty || (ix == self.active_tab && self.dirty) {
+        //
+        // 知识页的草稿挂在概念页签上（`knowledge_drafts`）：关掉「知识空间」这个
+        // 窗口页签会连它们一起丢掉，所以这里也要拦一道。
+        let knowledge_drafts = matches!(tab.kind, super::TabKind::Knowledge)
+            && (!self.knowledge_drafts.is_empty() || self.dirty);
+        if tab.dirty
+            || (ix == self.active_tab
+                && self.dirty
+                && !matches!(tab.kind, super::TabKind::Knowledge))
+            || knowledge_drafts
+        {
             self.status = "该标签有未保存的修改，保存后再关闭".into();
             cx.notify();
             return;
@@ -1181,10 +1219,13 @@ impl WorkspaceView {
 
     /// 主工作区：标签栏 + 当前页面。
     fn main_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .size_full()
-            .min_w(px(0.))
-            .child(self.workspace_tabs(cx))
+        let mut column = v_flex().size_full().min_w(px(0.));
+        // 知识页有自己的页签条（`docs/decisions/0012`）：窗口级那条在这里不画，
+        // 否则同一个屏幕上有两条页签，谁也说不清哪个管什么。
+        if self.page != WorkspacePage::Knowledge {
+            column = column.child(self.workspace_tabs(cx));
+        }
+        column
             .child(
                 div()
                     .id("workspace-drop")

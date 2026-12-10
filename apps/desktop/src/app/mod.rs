@@ -91,9 +91,9 @@ pub enum CenterPane {
 /// 独立；概览/学习者/Agent/提案/设置是工作区级页面，各只有一个。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TabKind {
-    Knowledge {
-        concept_id: Option<String>,
-    },
+    /// 知识空间。**一个窗口页签**：打开的概念在知识页自己的页签条里
+    /// （`docs/decisions/0012`），不再是每个概念一张窗口页签。
+    Knowledge,
     Material {
         material_id: Option<String>,
     },
@@ -164,7 +164,7 @@ impl DocTab {
 
     pub fn pref(&self) -> prefs::TabPref {
         let (kind, id) = match &self.kind {
-            TabKind::Knowledge { concept_id } => ("knowledge", concept_id.clone()),
+            TabKind::Knowledge => ("knowledge", None),
             TabKind::Material { material_id } => ("material", material_id.clone()),
             TabKind::Learning { plan_id } => ("learning", plan_id.clone()),
             TabKind::Chat { session_id } => ("chat", Some(session_id.clone())),
@@ -175,7 +175,7 @@ impl DocTab {
             id,
             page: (self.kind.page() == WorkspacePage::Materials).then_some(self.page_index),
             sub: match &self.kind {
-                TabKind::Knowledge { .. } => Some(self.sub.id().to_string()),
+                TabKind::Knowledge => Some(self.sub.id().to_string()),
                 TabKind::Learning { .. } => Some(self.plan_sub.id().to_string()),
                 _ => None,
             },
@@ -1053,6 +1053,11 @@ pub struct WorkspaceView {
     focus_mode: bool,
     /// 知识空间右侧的属性检查器默认收起，把宽度留给正文。
     knowledge_inspector: bool,
+    /// 知识页自己开着的概念（顺序 = 页签顺序）与激活项。
+    knowledge_tabs: Vec<String>,
+    knowledge_active: Option<String>,
+    /// 每个打开的概念未保存的草稿：切页签不丢字（关掉窗口才丢）。
+    knowledge_drafts: std::collections::HashMap<String, String>,
     /// 最近一帧的窗口宽度。页内布局靠它决定要不要收起右栏（知识页用）。
     viewport_width: f32,
     /// Global search in the app bar. Enter hands the query to the concept search.
@@ -1323,6 +1328,9 @@ impl WorkspaceView {
             nav_visible: ui_prefs.nav_visible,
             focus_mode: false,
             knowledge_inspector: false,
+            knowledge_tabs: ui_prefs.knowledge_tabs.clone(),
+            knowledge_active: ui_prefs.knowledge_active.clone(),
+            knowledge_drafts: std::collections::HashMap::new(),
             viewport_width: 1280.0,
             global_search,
             failures: Vec::new(),
@@ -1766,6 +1774,8 @@ impl WorkspaceView {
             positions: std::collections::HashMap::new(),
             reader_tabs: self.reader_tab_ids(cx),
             reader_active: self.active_tab,
+            knowledge_tabs: self.knowledge_tabs.clone(),
+            knowledge_active: self.knowledge_active.clone(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }

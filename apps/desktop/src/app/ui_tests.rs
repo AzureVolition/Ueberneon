@@ -1499,8 +1499,7 @@ fn long_tab_titles_stop_at_the_width_cap() {
     let title = "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射的进一步讨论";
     let ix = handle
         .update(&mut cx, |view, _window, cx| {
-            view.tabs
-                .push(DocTab::new(TabKind::Knowledge { concept_id: None }, title));
+            view.tabs.push(DocTab::new(TabKind::Knowledge, title));
             cx.notify();
             view.tabs.len() - 1
         })
@@ -1550,10 +1549,10 @@ fn the_tab_menu_button_stays_inside_the_window() {
     handle
         .update(&mut cx, |view, _window, cx| {
             for i in 0..12 {
+                // 窗口页签不再一个概念一张；这里只是要凑够很多标签来测布局，
+                // 用什么种类都行——用设置页最省事。
                 view.tabs.push(DocTab::new(
-                    TabKind::Knowledge {
-                        concept_id: Some(format!("c-{i}")),
-                    },
+                    TabKind::Settings,
                     format!("一本很长的书名第 {i} 卷：副标题也很长很长很长"),
                 ));
             }
@@ -3883,7 +3882,10 @@ fn p_session_belongs_to(task_id: &str, view: &WorkspaceView) {
     );
 }
 
-/// 文档级标签：两个概念各自记住自己的未保存草稿，切回来不能串。
+/// 知识页签：两个概念各自记住自己的未保存草稿，切回来不能串。
+///
+/// 页签是**知识页内部**的（`docs/decisions/0012`）：窗口只有一个「知识空间」，
+/// 概念页签在知识页里开。
 #[test]
 fn document_tabs_keep_their_own_draft() {
     let (mut cx, handle, dir) = ui("doctab-draft");
@@ -3899,7 +3901,8 @@ fn document_tabs_keep_their_own_draft() {
             assert_eq!(view.rows.len(), 2);
 
             view.open_concept(0, window, cx);
-            let a_tab = view.active_tab;
+            let window_tabs = view.tabs.len();
+            assert_eq!(view.knowledge_tabs.len(), 1, "概念页签在知识页里");
             let draft = "# 向量空间\n\n这是尚未保存的草稿。\n".to_string();
             view.editor.update(cx, |state, cx| {
                 state.set_value(&draft, window, cx);
@@ -3907,29 +3910,29 @@ fn document_tabs_keep_their_own_draft() {
             view.dirty = true;
 
             view.open_concept(1, window, cx);
-            let b_tab = view.active_tab;
-            assert_ne!(a_tab, b_tab, "different concepts are different tabs");
-            assert_eq!(view.tabs.len(), 3, "对话 + two concepts（概览页已删）");
-            assert!(!view.dirty, "the second concept is clean");
+            assert_eq!(view.knowledge_tabs.len(), 2, "第二个概念又开一个页签");
+            assert_eq!(view.tabs.len(), window_tabs, "窗口页签不再增加");
+            assert!(!view.dirty, "第二个概念是干净的");
             assert_ne!(
                 view.editor.read(cx).value().to_string(),
                 draft,
-                "the draft must not leak into the other concept"
+                "草稿不许串到另一个概念"
             );
 
-            view.activate_tab(a_tab, window, cx);
+            // 切回第一个：草稿还在，仍然算未保存。
+            view.open_concept(0, window, cx);
             assert_eq!(view.editor.read(cx).value().to_string(), draft);
-            assert!(view.dirty, "an unsaved draft still reads as unsaved");
+            assert!(view.dirty, "未保存的草稿仍然算未保存");
 
-            // 有未保存修改时关闭标签会被拒绝，草稿不会静默消失。
-            let before = view.tabs.len();
-            view.close_tab_at(a_tab, window, cx);
-            assert_eq!(view.tabs.len(), before);
+            // 有未保存修改时关页签会被拒绝。
+            let first = view.knowledge_tabs[0].clone();
+            view.close_concept_tab(&first, cx);
+            assert_eq!(view.knowledge_tabs.len(), 2, "未保存就不许关");
             assert!(view.status.contains("未保存"));
 
-            view.activate_tab(b_tab, window, cx);
+            view.open_concept(1, window, cx);
             assert_ne!(view.editor.read(cx).value().to_string(), draft);
-            assert!(!view.dirty);
+            assert!(!view.dirty, "第二个概念一直是干净的");
         })
         .unwrap();
 
@@ -7061,5 +7064,79 @@ fn dump_backdrop() {
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     println!("BD night-sky = {:?}", visual.debug_bounds("night-sky"));
     println!("BD app-bar   = {:?}", visual.debug_bounds("app-bar"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 知识页有自己的页签条，窗口那条在这里不画（`docs/decisions/0012`）。
+#[test]
+fn the_knowledge_page_draws_no_window_tabs() {
+    let (mut cx, handle, dir) = ui("kn-tabs-only");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Knowledge, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("tab-strip").is_none(),
+        "知识页不该再画窗口级页签条"
+    );
+    assert!(
+        visual.debug_bounds("knowledge-tabs").is_some(),
+        "知识页要有自己的页签条"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 关掉最后一个概念页签 → 空态（不是留着上一个概念的正文）。
+#[test]
+fn closing_the_last_concept_tab_shows_the_empty_state() {
+    let (mut cx, handle, dir) = ui("kn-empty");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.go_to(super::WorkspacePage::Knowledge, window, cx);
+            let concept = view
+                .knowledge
+                .create_concept("伽罗瓦群", None)
+                .expect("建概念");
+            view.knowledge
+                .create_page_for_concept(&concept.id, &concept.title)
+                .expect("建页面");
+            view.reload(window, cx);
+            let ix = view
+                .rows
+                .iter()
+                .position(|row| row.concept.id == concept.id)
+                .expect("列表里要有它");
+            view.open_concept(ix, window, cx);
+            assert_eq!(view.knowledge_tabs.len(), 1);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("knowledge-empty").is_none(),
+            "打开着概念时不该是空态"
+        );
+    }
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let id = view.knowledge_tabs[0].clone();
+            view.close_concept_tab(&id, cx);
+            assert!(view.knowledge_tabs.is_empty());
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("knowledge-empty").is_some(),
+        "关掉最后一个页签要回到空态"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
