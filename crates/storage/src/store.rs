@@ -1021,6 +1021,80 @@ impl Store {
             .ok_or_else(|| anyhow!("页面在移动后消失了: {}", page.id))
     }
 
+    /// watcher 专用：把磁盘上扫到的 `.md` 登记成页面（不写文件——文件早就在了）。
+    pub fn register_scanned_page(
+        &self,
+        project_id: &str,
+        id: &str,
+        title: &str,
+        rel_path: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO wiki_pages
+                (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+             VALUES (?1,?2,?3,'knowledge','active',1,?4,?5,?6)",
+            params![id, title, rel_path, ts(now()), ts(now()), project_id],
+        )?;
+        Ok(())
+    }
+
+    /// 只改页面登记里的路径（**不碰磁盘**）。
+    ///
+    /// 外部改名/搬家时文件已经挪好了，watcher 只把库追上；应用自己发起的移动走
+    /// [`Self::move_page`]——那条路才是"先 rename 文件再改行"。
+    pub fn adopt_page_path(&self, page_id: &str, new_path: &str) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE wiki_pages SET path=?2, status='active', updated_at=?3 WHERE id=?1",
+            params![page_id, new_path, ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("页面不存在: {page_id}"));
+        }
+        Ok(())
+    }
+
+    /// 标记页面状态（`active` / `missing`）。
+    ///
+    /// 文件被外部删掉时**不删概念也不删行**：概念是身份，文件是位置。变成 `missing`
+    /// 之后界面可以说"文件不在了"，而不用假装这份知识不存在。
+    pub fn set_page_status(&self, page_id: &str, status: &str) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE wiki_pages SET status=?2, updated_at=?3 WHERE id=?1",
+            params![page_id, status, ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("页面不存在: {page_id}"));
+        }
+        Ok(())
+    }
+
+    /// 按（项目，相对路径）找页面。watcher 对账时按路径认人。
+    pub fn page_by_path(&self, project_id: &str, rel_path: &str) -> Result<Option<WikiPage>> {
+        let conn = self.conn();
+        let page = conn
+            .query_row(
+                "SELECT id,title,path,page_type,status,version,created_at,updated_at,project_id
+                 FROM wiki_pages WHERE project_id=?1 AND path=?2",
+                params![project_id, rel_path],
+                row_to_page,
+            )
+            .optional()?;
+        Ok(page)
+    }
+
+    /// 一个项目的全部页面，**含 `missing`**（对账要看全量，不能只看 active）。
+    pub fn all_pages_for_project(&self, project_id: &str) -> Result<Vec<WikiPage>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id,title,path,page_type,status,version,created_at,updated_at,project_id
+             FROM wiki_pages WHERE project_id=?1 ORDER BY path COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], row_to_page)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// 扫一遍项目目录，把还没登记的 `.md` 收进库（不读正文，正文本来就是文件）。
     ///
     /// 跳过：隐藏文件/目录、`*.swp`（编辑中的交换文件）、非 `.md`。
