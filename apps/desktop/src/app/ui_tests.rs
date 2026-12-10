@@ -7578,3 +7578,51 @@ fn the_picker_list_never_paints_over_the_footer() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 空文件夹可以选：进去之后列表里摆的是"当前文件夹自己"，点它=选中它。
+///
+/// 用户 2026-12-10：「空文件夹可以选择，选择就是选择当前文件夹」。
+#[test]
+fn an_empty_folder_offers_itself_for_selection() {
+    let (mut cx, handle, dir) = ui("picker-empty");
+    let empty = dir.join("empty-vault");
+    std::fs::create_dir_all(&empty).unwrap();
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.open_picker(
+                crate::app::folder_picker::PickerTarget::ProjectRoot,
+                Some(empty.clone()),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds("picker-current").is_some(),
+            "空目录要摆出「当前文件夹」这一行"
+        );
+    }
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.picker_select(empty.clone(), cx);
+            assert!(
+                view.picker.as_ref().unwrap().selected.is_some(),
+                "空文件夹也要能选中"
+            );
+            view.picker_choose(window, cx);
+        })
+        .unwrap();
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            assert_eq!(
+                view.project_root.read(cx).value().to_string(),
+                empty.to_string_lossy()
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

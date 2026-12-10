@@ -393,7 +393,9 @@ pub(in crate::app) fn render(
                 .when(is_selected, |this| this.bg(theme.muted))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let path = row_path.clone();
-                    if event.click_count() >= 2 && blocked(&path, this).is_none() {
+                    // 双击**一律进目录**：它是不是能选（当项目）跟"能不能进去看看"是两件事。
+                    // 父目录里有项目，正是要进去挑别的子目录的入口。
+                    if event.click_count() >= 2 {
                         this.picker_enter(path, cx);
                     } else {
                         this.picker_select(path, cx);
@@ -452,6 +454,65 @@ pub(in crate::app) fn render(
                 .into_any_element()
         })
         .collect();
+
+    // 空目录：没有子项可选，那就把**当前文件夹自己**摆成一行——用户要的正是"选这个空文件夹"。
+    let current_row: Option<AnyElement> = picker.entries.is_empty().then(|| {
+        let is_selected = selected.as_deref() == Some(cwd.as_path());
+        let here = cwd.clone();
+        let label = if cwd == PathBuf::from("/") {
+            "根目录".to_string()
+        } else {
+            cwd.file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| shorten(&cwd))
+        };
+        h_flex()
+            .id("picker-current")
+            .debug_selector(|| "picker-current".to_string())
+            .h(px(30.))
+            .px_2p5()
+            .gap_2p5()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(is_selected, |this| this.bg(theme.muted))
+            .child(
+                svg()
+                    .path("icons/folder.svg")
+                    .size(px(15.))
+                    .text_color(if is_selected {
+                        theme.accent
+                    } else {
+                        theme.text_muted()
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if is_selected {
+                        theme.foreground
+                    } else {
+                        theme.text_body()
+                    })
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.text_muted())
+                    .child("空"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted())
+                    .child("选中这个文件夹"),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.picker_select(here.clone(), cx);
+            }))
+            .into_any_element()
+    });
 
     let shortcuts: Vec<AnyElement> = favorite_dirs()
         .into_iter()
@@ -658,7 +719,8 @@ pub(in crate::app) fn render(
                                         .overflow_y_scroll()
                                         .px_2()
                                         .pb_2()
-                                        .children(rows),
+                                        .children(rows)
+                                        .children(current_row),
                                 ),
                         ),
                 )
@@ -701,7 +763,13 @@ pub(in crate::app) fn render(
                                     .child(
                                         Button::new("picker-new-folder-ok")
                                             .small()
-                                            .primary()
+                                            .custom(
+                                                gpui_kit::component::button::ButtonCustomVariant::new(
+                                                    cx,
+                                                )
+                                                .color(theme.neon())
+                                                .foreground(theme.background),
+                                            )
                                             .label("创建")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.picker_new_folder(window, cx);
@@ -726,7 +794,13 @@ pub(in crate::app) fn render(
                                     Button::new("picker-choose")
                                         .debug_selector(|| "picker-choose".to_string())
                                         .small()
-                                        .primary()
+                                        .custom(
+                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                                                .color(theme.neon())
+                                                .foreground(theme.background)
+                                                .hover(theme.neon().opacity(0.88))
+                                                .active(theme.neon().opacity(0.78)),
+                                        )
                                         .label("选择文件夹")
                                         .disabled(selected.is_none())
                                         .on_click(cx.listener(|this, _, window, cx| {

@@ -196,21 +196,6 @@ impl WorkspaceView {
             )
     }
 
-    pub(in crate::app) fn section_title(
-        &self,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div()
-            .text_xs()
-            .pt_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(label)
-    }
-
     pub(in crate::app) fn select(
         &mut self,
         ix: usize,
@@ -258,6 +243,7 @@ impl WorkspaceView {
             .unwrap_or_default();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::app) fn create_concept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.new_concept.read(cx).value().trim().to_string();
         if title.is_empty() {
@@ -312,39 +298,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(in crate::app) fn add_prerequisite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected else { return };
-        let target = self.rows[ix].concept.clone();
-        let name = self.new_prereq.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-
-        let result = self.knowledge.ensure_concept(&name).and_then(|prereq| {
-            if prereq.id == target.id {
-                anyhow::bail!("不能把概念设为自己的前置知识");
-            }
-            self.knowledge.add_prerequisite(&prereq.id, &target.id)?;
-            Ok(prereq)
-        });
-
-        match result {
-            Ok(prereq) => {
-                self.new_prereq
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.status = format!("已建立：{} → {}", prereq.title, target.title);
-                self.reload(window, cx);
-            }
-            Err(e) => self.status = format!("添加前置知识失败: {e}"),
-        }
-        cx.notify();
-    }
-
-    /// Markdown source actually shown in `PageMode::Read`.
-    ///
-    /// Reads the editor rather than the saved page: previewing the file would
-    /// silently hide unsaved edits, and the user would see the save "fail to
-    /// apply" after switching modes.
     pub(in crate::app) fn page_source(&self, cx: &mut Context<Self>) -> String {
         let body = self.editor.read(cx).value().to_string();
         renderable_body(&body).to_string()
