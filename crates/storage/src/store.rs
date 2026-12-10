@@ -870,6 +870,15 @@ impl Store {
     /// 所以按路径组件比，能 canonicalize 的先 canonicalize（macOS 上 `/tmp` 是软链）。
     fn ensure_project_root_is_free(&self, candidate: &str) -> Result<()> {
         let wanted = normalize_root(Path::new(candidate));
+        // 工作区自己（以及它的祖先）不能当项目：那样 `knowledge/`、`materials/`
+        // 会被当成人写的笔记扫进来，库与库套在一起。
+        let workspace = normalize_root(self.workspace.root());
+        if wanted == workspace || workspace.starts_with(&wanted) {
+            return Err(anyhow!(
+                "工作区目录不能当项目（也不能用它的上级目录）: {}",
+                workspace.display()
+            ));
+        }
         for project in self.list_projects()? {
             let existing = normalize_root(Path::new(&project.root_path));
             if wanted == existing {
@@ -2421,8 +2430,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let ws = crate::filesystem::Workspace::open(&dir).unwrap();
         let s = Store::open(ws).unwrap();
+        let project_root = dir.join("vault");
+        std::fs::create_dir_all(&project_root).unwrap();
         let project = s
-            .create_project("临时项目", &dir.to_string_lossy())
+            .create_project("临时项目", &project_root.to_string_lossy())
             .unwrap();
 
         let page = s.create_page("伽罗瓦群", "正文", "knowledge").unwrap();
@@ -2623,25 +2634,30 @@ mod tests {
     #[test]
     fn projects_cannot_nest_inside_each_other() {
         let (s, dir, root) = project_store("nest");
-        s.create_project("外层", &root.to_string_lossy()).unwrap();
+        // 外层放在 `vault/deep`：这样它的父目录 `vault` 仍在工作区里，
+        // 不会被"工作区不能当项目"那条先挡掉。
+        let outer_root = root.join("deep");
+        std::fs::create_dir_all(&outer_root).unwrap();
+        s.create_project("外层", &outer_root.to_string_lossy())
+            .unwrap();
 
         // 里面
-        let inner = root.join("algebra");
+        let inner = outer_root.join("algebra");
         std::fs::create_dir_all(&inner).unwrap();
         let error = s
             .create_project("内层", &inner.to_string_lossy())
             .unwrap_err();
         assert!(error.to_string().contains("不能在项目"), "{error}");
 
-        // 外面（把已有项目包进来）：`dir` 是 `vault` 的父目录。
+        // 外面（把已有项目包进来）：`vault` 是 `vault/deep` 的父目录。
         let error = s
-            .create_project("更外层", &dir.to_string_lossy())
+            .create_project("更外层", &root.to_string_lossy())
             .unwrap_err();
         assert!(error.to_string().contains("不能嵌套"), "{error}");
 
         // 等于
         let error = s
-            .create_project("重复", &root.to_string_lossy())
+            .create_project("重复", &outer_root.to_string_lossy())
             .unwrap_err();
         assert!(error.to_string().contains("已经被项目"), "{error}");
 
@@ -2653,9 +2669,43 @@ mod tests {
 
         // 带斜杠尾巴也一样拦。
         let error = s
-            .create_project("带斜杠", &format!("{}/", root.to_string_lossy()))
+            .create_project("带斜杠", &format!("{}/", outer_root.to_string_lossy()))
             .unwrap_err();
         assert!(error.to_string().contains("已经被项目"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 父目录也不能建：用户 2026-12-10「已经有项目的父目录也不能创建」。
+    ///
+    /// 与"里面"是同一条规则的两个方向，这里单独钉一遍——它们的报错文案不同，
+    /// 用户看到的那句话必须说清楚是哪种情况。
+    #[test]
+    fn the_parent_of_a_project_cannot_become_a_project() {
+        let (s, dir, root) = project_store("parent");
+        let deep = root.join("a/b/c");
+        std::fs::create_dir_all(&deep).unwrap();
+        s.create_project("深层", &deep.to_string_lossy()).unwrap();
+
+        // 逐级往上试：每一级都是"把已有项目包进来"。
+        for parent in [root.join("a/b"), root.join("a"), root.clone()] {
+            let error = s
+                .create_project("父目录", &parent.to_string_lossy())
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("不能嵌套"),
+                "{} 应该被拒：{error}",
+                parent.display()
+            );
+        }
+
+        // 工作区自己（及其祖先）也不行：`knowledge/` 会被当成笔记扫进来。
+        let error = s
+            .create_project("工作区", &dir.to_string_lossy())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("工作区目录不能当项目"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
