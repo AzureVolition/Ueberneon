@@ -21,6 +21,16 @@ pub trait KnowledgeService: Send + Sync {
     /// Return the existing concept with this title, or create it.
     fn ensure_concept(&self, title: &str) -> anyhow::Result<Concept>;
 
+    /// 某个项目里的概念。项目视图必须用它——`list_concepts` 是全局的。
+    fn list_concepts_in_project(&self, project_id: &str) -> anyhow::Result<Vec<Concept>>;
+
+    /// 项目内的概念检索。
+    fn search_concepts_in_project(
+        &self,
+        project_id: &str,
+        query: &str,
+    ) -> anyhow::Result<Vec<Concept>>;
+
     fn get_concept(&self, id: &str) -> anyhow::Result<Option<Concept>>;
     fn list_concepts(&self) -> anyhow::Result<Vec<Concept>>;
     fn search_concepts(&self, query: &str) -> anyhow::Result<Vec<Concept>>;
@@ -89,6 +99,12 @@ pub trait KnowledgeService: Send + Sync {
         rel_dir: &str,
         title: &str,
     ) -> anyhow::Result<Concept>;
+
+    /// 项目里有哪些分组（磁盘目录；空目录也算）。
+    fn groups_in_project(&self, project_id: &str) -> anyhow::Result<Vec<String>>;
+
+    /// 建一个分组（= 在项目根下建目录）。
+    fn create_group(&self, project_id: &str, rel_dir: &str) -> anyhow::Result<String>;
 
     /// 改名 = 改文件名。概念 id 不变，正文跟着文件走。
     fn rename_concept(&self, concept_id: &str, new_title: &str) -> anyhow::Result<WikiPage>;
@@ -188,6 +204,18 @@ impl KnowledgeService for SqliteKnowledgeService {
         // two callers both miss and both insert a second concept with the same
         // title.
         self.store.find_or_create_concept(title)
+    }
+
+    fn list_concepts_in_project(&self, project_id: &str) -> anyhow::Result<Vec<Concept>> {
+        self.store.concepts_for_project(project_id)
+    }
+
+    fn search_concepts_in_project(
+        &self,
+        project_id: &str,
+        query: &str,
+    ) -> anyhow::Result<Vec<Concept>> {
+        self.store.search_concepts_in_project(project_id, query)
     }
 
     fn get_concept(&self, id: &str) -> anyhow::Result<Option<Concept>> {
@@ -335,6 +363,17 @@ impl KnowledgeService for SqliteKnowledgeService {
         self.store
             .link_page_concept(&page.id, &concept.id, "describes")?;
         Ok(concept)
+    }
+
+    fn groups_in_project(&self, project_id: &str) -> anyhow::Result<Vec<String>> {
+        self.store.groups_for_project(project_id)
+    }
+
+    fn create_group(&self, project_id: &str, rel_dir: &str) -> anyhow::Result<String> {
+        if rel_dir.trim().trim_matches('/').is_empty() {
+            anyhow::bail!("分组名不能为空");
+        }
+        self.store.create_group(project_id, rel_dir)
     }
 
     fn rename_concept(&self, concept_id: &str, new_title: &str) -> anyhow::Result<WikiPage> {

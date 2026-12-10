@@ -497,6 +497,8 @@ pub(in crate::app) enum KnowledgeDialog {
     NewProject,
     /// 改地址 = 移动文件（换分组）。
     MoveConcept { concept_id: String },
+    /// 建一个空分组（= 在项目根下建目录）。
+    NewGroup,
 }
 
 pub struct ConceptRow {
@@ -1069,6 +1071,8 @@ pub struct WorkspaceView {
     knowledge_drafts: std::collections::HashMap<String, String>,
     /// 知识页第一级：项目列表。
     projects: Vec<ueberneon_domain::Project>,
+    /// 当前项目里的分组（磁盘目录，含空目录）。
+    group_rows: Vec<String>,
     /// 当前在哪个项目里（`None` = 停在项目列表）。
     current_project: Option<String>,
     /// 知识页的弹框（新建概念 / 新建项目）。
@@ -1351,6 +1355,7 @@ impl WorkspaceView {
             knowledge_active: ui_prefs.knowledge_active.clone(),
             knowledge_drafts: std::collections::HashMap::new(),
             projects: Vec::new(),
+            group_rows: Vec::new(),
             current_project: ui_prefs.knowledge_project.clone(),
             knowledge_dialog: None,
             concept_path: cx.new(|cx| InputState::new(window, cx)),

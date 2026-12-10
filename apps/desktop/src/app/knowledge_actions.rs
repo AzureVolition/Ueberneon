@@ -22,10 +22,31 @@ impl WorkspaceView {
 
     pub(in crate::app) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
-        let concepts = if query.trim().is_empty() {
-            self.knowledge.list_concepts()
-        } else {
-            self.knowledge.search_concepts(&query)
+        // 项目视图只列这个项目的概念。用全局列表会把别的项目（以及项目之前
+        // 那些没有归属的老概念）一起端上来——新建一个空项目却看见一堆别人的概念。
+        let project = self.current_project.clone();
+        // 分组从磁盘读：空分组也要出现在树里（先建分类再填概念是正常用法）。
+        self.group_rows = match project.as_deref() {
+            Some(project_id) => self
+                .knowledge
+                .groups_in_project(project_id)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let concepts = match project.as_deref() {
+            Some(project_id) if query.trim().is_empty() => {
+                self.knowledge.list_concepts_in_project(project_id)
+            }
+            Some(project_id) => self
+                .knowledge
+                .search_concepts_in_project(project_id, &query),
+            None => {
+                if query.trim().is_empty() {
+                    self.knowledge.list_concepts()
+                } else {
+                    self.knowledge.search_concepts(&query)
+                }
+            }
         };
 
         match concepts {
@@ -120,6 +141,7 @@ impl WorkspaceView {
     /// 回到项目列表。
     pub(in crate::app) fn leave_project(&mut self, cx: &mut Context<Self>) {
         self.current_project = None;
+        self.group_rows.clear();
         self.knowledge_tabs.clear();
         self.knowledge_active = None;
         self.reload_projects();
@@ -249,6 +271,53 @@ impl WorkspaceView {
                 self.reload(window, cx);
             }
             Err(error) => self.status = format!("移动失败: {error}"),
+        }
+        cx.notify();
+    }
+}
+
+impl WorkspaceView {
+    /// 打开「新建分组」弹框：复用位置输入框。
+    pub(in crate::app) fn open_new_group_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let default_dir = self
+            .selected_row()
+            .map(super::knowledge::group_of)
+            .filter(|group| group != "未分类")
+            .map(|group| format!("{group}/"))
+            .unwrap_or_default();
+        self.concept_path
+            .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
+        self.knowledge_dialog = Some(super::KnowledgeDialog::NewGroup);
+        cx.notify();
+    }
+
+    /// 确认「新建分组」：在项目根下建目录，树里立刻能看到（哪怕里面还没有概念）。
+    pub(in crate::app) fn create_group_from_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_id) = self.current_project.clone() else {
+            return;
+        };
+        let rel_dir = self
+            .concept_path
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches('/')
+            .to_string();
+        match self.knowledge.create_group(&project_id, &rel_dir) {
+            Ok(group) => {
+                self.knowledge_dialog = None;
+                self.status = format!("已建分组「{group}」");
+                self.reload(window, cx);
+            }
+            Err(error) => self.status = format!("建分组失败: {error}"),
         }
         cx.notify();
     }

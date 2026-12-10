@@ -254,6 +254,19 @@ cd /Users/linjiageng/code/rust/ueberneon/.worktrees/knowledge-path-tabs
 scripts/dev-desktop.sh
 ```
 
+## 试用中报的两个 bug（已修）
+
+1. **「新建一个项目还能看到甲乙两个概念」**：`reload` 用的是全局 `list_concepts()`，
+   项目视图把别的项目、以及项目之前那些没有归属的老概念一起端上来了。
+   修法：`concepts_for_project` / `search_concepts_in_project`（按 `page_concepts` →
+   `wiki_pages.project_id` 收口），界面按"有没有当前项目"选路。
+   测试：`a_project_lists_only_its_own_concepts`、`a_new_project_starts_with_an_empty_concept_list`。
+2. **「不能创建分类」**：分组原来是"从概念路径推"的，所以没有入口建一个空分类，
+   空目录也永远不出现在树里。修法：`create_group`（建目录）+ `groups_for_project`
+   （从磁盘读目录，含空目录），左栏底部加「＋ 新建分组」，弹框里输多级路径。
+   测试：`an_empty_group_exists_as_a_directory_and_is_listed`、
+   `creating_a_group_lists_it_even_when_empty`。
+
 **未做（能力表都停在 `半通`，等亲手验）**
 
 - 归档：只做了改名/搬家。

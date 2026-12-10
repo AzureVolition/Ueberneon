@@ -790,6 +790,51 @@ pub(in crate::app) fn dialog_overlay(
                     ),
             )
             .into_any_element(),
+        crate::app::KnowledgeDialog::NewGroup => v_flex()
+            .gap_2()
+            .child(div().text_sm().font_semibold().child("新建分组"))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child("分组路径（相对项目根，可以多级，如 math/algebra）"),
+                    )
+                    .child(Input::new(&view.concept_path).small()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("分组就是目录：会立刻出现在左栏，哪怕里面还没有概念。"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("kn-dialog-cancel")
+                            .small()
+                            .outline()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.knowledge_dialog = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("kn-dialog-create")
+                            .small()
+                            .primary()
+                            .label("创建")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_group_from_dialog(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
         crate::app::KnowledgeDialog::NewProject => v_flex()
             .gap_2()
             .child(div().text_sm().font_semibold().child("新建项目"))

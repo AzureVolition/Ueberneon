@@ -7081,6 +7081,9 @@ fn enter_scratch_project(
         .store()
         .create_project("临时项目", &root.to_string_lossy())
         .expect("建项目");
+    // 先落到知识页：默认落点是对话，光有 current_project 不会渲染知识页。
+    view.go_to(super::WorkspacePage::Knowledge, window, cx);
+    view.reload_projects();
     view.enter_project(&project.id, window, cx);
 }
 
@@ -7129,13 +7132,12 @@ fn closing_the_last_concept_tab_shows_the_empty_state() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
+            let project_id = view.current_project.clone().unwrap();
+            // 概念必须落在项目里：项目视图只列本项目的概念（2026-12-09）。
             let concept = view
                 .knowledge
-                .create_concept("伽罗瓦群", None)
+                .create_concept_in(&project_id, "", "伽罗瓦群")
                 .expect("建概念");
-            view.knowledge
-                .create_page_for_concept(&concept.id, &concept.title)
-                .expect("建页面");
             view.reload(window, cx);
             let ix = view
                 .rows
@@ -7295,5 +7297,79 @@ fn import_and_new_chat_hide_on_the_knowledge_page() {
         visual.debug_bounds("app-import").is_some(),
         "材料页仍然要有「导入材料」"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 新建一个空项目，左栏就是空的。
+///
+/// 用户 2026-12-09：「我新建一个项目咋还能看到甲乙两个概念」——
+/// `reload` 当时用的是全局概念列表。
+#[test]
+fn a_new_project_starts_with_an_empty_concept_list() {
+    let (mut cx, handle, dir) = ui("project-scope");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            // 第一个项目：一个概念。之后建的第二个项目必须是空的。
+            enter_scratch_project(view, window, cx, &dir);
+            let concept = view.knowledge.create_concept("伽罗瓦群", None).unwrap();
+            let project_id = view.current_project.clone().unwrap();
+            view.knowledge
+                .create_concept_in(&project_id, "", "基本群")
+                .unwrap();
+            view.reload(window, cx);
+            assert!(!view.rows.is_empty());
+
+            let other = dir.join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            let second = view
+                .material
+                .store()
+                .create_project("空项目", &other.to_string_lossy())
+                .unwrap();
+            let _ = concept;
+            view.enter_project(&second.id, window, cx);
+            assert!(
+                view.rows.is_empty(),
+                "空项目里不该看见别的项目的概念：{:?}",
+                view.rows
+                    .iter()
+                    .map(|row| row.concept.title.clone())
+                    .collect::<Vec<_>>()
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 分类可以单独建：目录建了就出现在左栏，哪怕里面一个概念都没有。
+#[test]
+fn creating_a_group_lists_it_even_when_empty() {
+    let (mut cx, handle, dir) = ui("kn-group");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_group_dialog(window, cx);
+            assert_eq!(
+                view.knowledge_dialog,
+                Some(super::KnowledgeDialog::NewGroup)
+            );
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.create_group_from_dialog(window, cx);
+            assert!(view.knowledge_dialog.is_none());
+            assert!(
+                view.group_rows.iter().any(|group| group == "math/algebra"),
+                "空分组也要进树：{:?}",
+                view.group_rows
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("new-group").is_some(),
+        "左栏要有「＋ 新建分组」入口"
+    );
+    assert!(dir.join("vault/math/algebra").is_dir());
     let _ = std::fs::remove_dir_all(&dir);
 }

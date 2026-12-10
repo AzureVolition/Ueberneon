@@ -463,6 +463,56 @@ impl Store {
     /// minimum query length and `unicode61` tokenizes CJK poorly, so `LIKE` is
     /// both simpler and *more correct* for Chinese at this data volume. FTS5 is
     /// reserved for `document_blocks`, where the text volume justifies it.
+    /// 某个项目里的概念（按正文路径排）。
+    ///
+    /// **项目视图只该看见这个项目的概念。** 用 `list_concepts` 会把别的项目
+    /// （以及项目之前那些没有归属的老概念）一起端上来——新建一个空项目却看见
+    /// 一堆别人的概念，就是这个 bug（2026-12-09 用户报）。
+    pub fn concepts_for_project(&self, project_id: &str) -> Result<Vec<Concept>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+             FROM concepts c
+             JOIN page_concepts pc ON pc.concept_id = c.id
+             JOIN wiki_pages p ON p.id = pc.page_id
+             WHERE p.project_id = ?1 AND p.status = 'active'
+             ORDER BY c.title COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], row_to_concept)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 项目内的概念检索（中文走 LIKE；范围跟上一条一致）。
+    pub fn search_concepts_in_project(
+        &self,
+        project_id: &str,
+        query: &str,
+    ) -> Result<Vec<Concept>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return self.concepts_for_project(project_id);
+        }
+        let pattern = like_pattern(q);
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+             FROM concepts c
+             JOIN page_concepts pc ON pc.concept_id = c.id
+             JOIN wiki_pages p ON p.id = pc.page_id
+             WHERE p.project_id = ?1 AND p.status = 'active'
+               AND (c.title LIKE ?2 ESCAPE '\\' COLLATE NOCASE
+                    OR c.description LIKE ?2 ESCAPE '\\' COLLATE NOCASE
+                    OR c.aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE)
+             ORDER BY c.title COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, pattern], row_to_concept)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn search_concepts(&self, query: &str) -> Result<Vec<Concept>> {
         let q = query.trim();
         if q.is_empty() {
@@ -1100,6 +1150,51 @@ impl Store {
             .query_map(params![project_id], row_to_page)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// 项目里有哪些分组（磁盘上的目录，相对项目根）。
+    ///
+    /// 空目录也算——"先建一个分类，再往里填概念"是正常用法。所以分组必须从磁盘
+    /// 读，不能只从 `wiki_pages.path` 推（那样空分类永远不存在）。
+    pub fn groups_for_project(&self, project_id: &str) -> Result<Vec<String>> {
+        let project = self
+            .get_project(project_id)?
+            .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
+        let root = PathBuf::from(&project.root_path);
+        if !root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || !path.is_dir() {
+                    continue;
+                }
+                if let Ok(rel) = path.strip_prefix(&root) {
+                    out.push(rel.to_string_lossy().to_string());
+                }
+                stack.push(path);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// 建一个分组（= 在项目根下建目录）。已存在不算错——重复点不该报红。
+    pub fn create_group(&self, project_id: &str, rel_dir: &str) -> Result<String> {
+        let project = self
+            .get_project(project_id)?
+            .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
+        let dir = clean_rel_dir(rel_dir)?;
+        let abs = PathBuf::from(&project.root_path).join(&dir);
+        std::fs::create_dir_all(&abs).with_context(|| format!("建目录失败: {}", abs.display()))?;
+        Ok(dir.to_string_lossy().to_string())
     }
 
     /// 扫一遍项目目录，把还没登记的 `.md` 收进库（不读正文，正文本来就是文件）。
@@ -2394,6 +2489,74 @@ mod tests {
             .create_page_in(&project.id, "../外面", "坏", "", "knowledge")
             .unwrap_err();
         assert!(error.to_string().contains("不能包含 `..`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 先建分类再填概念：空目录也是一个分组。
+    #[test]
+    fn an_empty_group_exists_as_a_directory_and_is_listed() {
+        let (s, dir, root) = project_store("group");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+
+        let created = s.create_group(&project.id, "math/algebra/").unwrap();
+        assert_eq!(created, "math/algebra");
+        assert!(root.join("math/algebra").is_dir());
+        let groups = s.groups_for_project(&project.id).unwrap();
+        assert!(groups.contains(&"math".to_string()), "{groups:?}");
+        assert!(groups.contains(&"math/algebra".to_string()), "{groups:?}");
+
+        // 再建一次不算错（目录已存在）。
+        assert_eq!(
+            s.create_group(&project.id, "math/algebra").unwrap(),
+            "math/algebra"
+        );
+        // 借 .. 跑出项目根要被拒。
+        let error = s.create_group(&project.id, "../外面").unwrap_err();
+        assert!(error.to_string().contains("不能包含 `..`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 项目视图只列这个项目的概念。
+    ///
+    /// 用户 2026-12-09：新建一个空项目，左栏里却还列着别的概念。
+    #[test]
+    fn a_project_lists_only_its_own_concepts() {
+        let (s, dir, root) = project_store("scope");
+        let a = s.create_project("A", &root.to_string_lossy()).unwrap();
+        let other_root = dir.join("other");
+        std::fs::create_dir_all(&other_root).unwrap();
+        let b = s
+            .create_project("B", &other_root.to_string_lossy())
+            .unwrap();
+
+        let in_a = s
+            .create_page_in(&a.id, "", "伽罗瓦群", "正文", "knowledge")
+            .unwrap();
+        let concept_a = s.create_concept("伽罗瓦群", None).unwrap();
+        s.link_page_concept(&in_a.id, &concept_a.id, "describes")
+            .unwrap();
+        // B 里什么都没有；库里另有一个"没有归属"的概念。
+        let orphan = s.create_concept("孤儿概念", None).unwrap();
+        assert!(orphan.id != concept_a.id);
+
+        let list_a = s.concepts_for_project(&a.id).unwrap();
+        assert_eq!(list_a.len(), 1, "{list_a:?}");
+        assert_eq!(list_a[0].id, concept_a.id);
+        assert!(
+            s.concepts_for_project(&b.id).unwrap().is_empty(),
+            "空项目就是空的——不列别人的、也不列没有归属的"
+        );
+        assert_eq!(s.list_concepts().unwrap().len(), 2, "全局列表仍然是全量");
+
+        // 检索也按项目收口。
+        assert_eq!(
+            s.search_concepts_in_project(&b.id, "伽罗瓦").unwrap().len(),
+            0
+        );
+        assert_eq!(
+            s.search_concepts_in_project(&a.id, "伽罗瓦").unwrap().len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
