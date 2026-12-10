@@ -102,6 +102,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0020_wiki_pages_per_project_path",
         include_str!("../../../migrations/0020_wiki_pages_per_project_path.sql"),
     ),
+    (
+        "0021_drop_concepts_domain",
+        include_str!("../../../migrations/0021_drop_concepts_domain.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

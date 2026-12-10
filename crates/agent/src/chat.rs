@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn context_includes_curated_wiki_pages_with_their_body() {
         let f = fixture();
-        let concept = f.knowledge.create_concept("特征值", None, None).unwrap();
+        let concept = f.knowledge.create_concept("特征值", None).unwrap();
         let page = f
             .knowledge
             .create_page_for_concept(&concept.id, "特征值")
@@ -1250,7 +1250,7 @@ mod tests {
     #[test]
     fn context_includes_learner_state_for_touched_concepts() {
         let f = fixture();
-        let concept = f.knowledge.create_concept("特征值", None, None).unwrap();
+        let concept = f.knowledge.create_concept("特征值", None).unwrap();
         f.store
             .set_learner_status(&concept.id, LearnerStatus::Understanding, Some(0.6))
             .unwrap();
@@ -1286,7 +1286,7 @@ mod tests {
     #[test]
     fn context_omits_learner_source_when_there_is_no_profile() {
         let f = fixture();
-        f.knowledge.create_concept("特征值", None, None).unwrap();
+        f.knowledge.create_concept("特征值", None).unwrap();
         let sources = build_context(
             &f.store,
             f.knowledge.as_ref(),
@@ -1306,7 +1306,7 @@ mod tests {
         let f = fixture();
         for i in 0..20 {
             f.knowledge
-                .create_concept(&format!("特征值变体{i}"), None, None)
+                .create_concept(&format!("特征值变体{i}"), None)
                 .unwrap();
         }
         let options = ContextOptions {

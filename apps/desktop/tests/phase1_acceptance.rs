@@ -38,9 +38,7 @@ fn builds_a_linear_algebra_wiki_and_survives_restart() {
         let names = ["向量空间", "线性相关", "线性无关", "基", "维数", "线性映射"];
         let mut ids = std::collections::HashMap::new();
         for name in names {
-            let c = knowledge
-                .create_concept(name, None, Some("math/linalg"))
-                .unwrap();
+            let c = knowledge.create_concept(name, None).unwrap();
             ids.insert(name, c.id.clone());
             // Every concept gets its own page from the standard template.
             let page = knowledge.create_page_for_concept(&c.id, name).unwrap();
@@ -48,7 +46,7 @@ fn builds_a_linear_algebra_wiki_and_survives_restart() {
         }
 
         // 2. Duplicate titles must be refused (Concept = stable identity).
-        assert!(knowledge.create_concept("线性映射", None, None).is_err());
+        assert!(knowledge.create_concept("线性映射", None).is_err());
 
         // 3. Build the prerequisite chain:
         //    向量空间 -> 基 -> 维数
@@ -135,9 +133,9 @@ fn search_and_ensure_concept_behave_for_cjk() {
     let dir = temp_ws();
     let (knowledge, _) = open(&dir);
 
-    knowledge.create_concept("特征值", None, None).unwrap();
-    knowledge.create_concept("特征向量", None, None).unwrap();
-    knowledge.create_concept("矩阵", None, None).unwrap();
+    knowledge.create_concept("特征值", None).unwrap();
+    knowledge.create_concept("特征向量", None).unwrap();
+    knowledge.create_concept("矩阵", None).unwrap();
 
     let hits = knowledge.search_concepts("特征").unwrap();
     assert_eq!(hits.len(), 2);

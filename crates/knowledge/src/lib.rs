@@ -16,12 +16,7 @@ use ueberneon_domain::{
 use ueberneon_storage::Store;
 
 pub trait KnowledgeService: Send + Sync {
-    fn create_concept(
-        &self,
-        title: &str,
-        description: Option<&str>,
-        domain: Option<&str>,
-    ) -> anyhow::Result<Concept>;
+    fn create_concept(&self, title: &str, description: Option<&str>) -> anyhow::Result<Concept>;
 
     /// Return the existing concept with this title, or create it.
     fn ensure_concept(&self, title: &str) -> anyhow::Result<Concept>;
@@ -175,12 +170,7 @@ impl SqliteKnowledgeService {
 }
 
 impl KnowledgeService for SqliteKnowledgeService {
-    fn create_concept(
-        &self,
-        title: &str,
-        description: Option<&str>,
-        domain: Option<&str>,
-    ) -> anyhow::Result<Concept> {
+    fn create_concept(&self, title: &str, description: Option<&str>) -> anyhow::Result<Concept> {
         let title = title.trim();
         if title.is_empty() {
             anyhow::bail!("概念名称不能为空");
@@ -190,7 +180,7 @@ impl KnowledgeService for SqliteKnowledgeService {
         if let Some(existing) = self.store.find_concept_by_title(title)? {
             anyhow::bail!("概念「{}」已存在（id: {}）", existing.title, existing.id);
         }
-        self.store.create_concept(title, description, domain)
+        self.store.create_concept(title, description)
     }
 
     fn ensure_concept(&self, title: &str) -> anyhow::Result<Concept> {
@@ -332,7 +322,7 @@ impl KnowledgeService for SqliteKnowledgeService {
         let page = self
             .store
             .create_page_in(project_id, rel_dir, title, &body, "knowledge")?;
-        let concept = match self.store.create_concept(title, None, None) {
+        let concept = match self.store.create_concept(title, None) {
             Ok(concept) => concept,
             Err(error) => {
                 if let Ok(abs) = self.store.page_abs_path(&page) {
@@ -434,7 +424,7 @@ impl SqliteKnowledgeService {
     /// Test/diagnostic helper: create a provisional concept.
     pub fn create_concept_full_svc(&self, title: &str) -> anyhow::Result<Concept> {
         self.store
-            .create_concept_full(title, None, None, &[], ConceptStatus::Editing)
+            .create_concept_full(title, None, &[], ConceptStatus::Editing)
     }
 }
 
@@ -553,9 +543,7 @@ mod tests {
     #[test]
     fn ensure_concept_resolves_through_aliases() {
         let svc = service();
-        let concept = svc
-            .create_concept("线性映射", None, Some("math/linalg"))
-            .unwrap();
+        let concept = svc.create_concept("线性映射", None).unwrap();
         svc.set_aliases(
             &concept.id,
             &[
@@ -584,8 +572,8 @@ mod tests {
     #[test]
     fn dependents_are_the_reverse_of_prerequisites() {
         let svc = service();
-        let base = svc.create_concept("向量空间", None, None).unwrap();
-        let derived = svc.create_concept("基", None, None).unwrap();
+        let base = svc.create_concept("向量空间", None).unwrap();
+        let derived = svc.create_concept("基", None).unwrap();
         svc.add_prerequisite(&base.id, &derived.id).unwrap();
 
         assert_eq!(svc.get_prerequisites(&derived.id).unwrap()[0].id, base.id);

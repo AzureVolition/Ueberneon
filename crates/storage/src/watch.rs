@@ -455,7 +455,7 @@ mod tests {
         reconcile_project(&store, &project).unwrap();
 
         // 概念与页面的链接（page_concepts）——删文件不能把它带走。
-        let concept = store.create_concept("伽罗瓦群", None, None).unwrap();
+        let concept = store.create_concept("伽罗瓦群", None).unwrap();
         store
             .link_page_concept("pg-1", &concept.id, "describes")
             .unwrap();

@@ -8,16 +8,15 @@ use super::*;
 impl WorkspaceView {
     pub(in crate::app) fn knowledge_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        // 领域边界：某一行是不是它所在领域的第一行。第一行前面插一个领域标题，
-        // 于是平铺列表变成一棵两层树（领域 → 概念），不用另建一套数据结构。
+        // 分组的边界：某一行是不是它所在分组的第一行。第一行前面插一个分组标题，
+        // 于是平铺列表变成一棵两层树。
+        //
+        // 分组不再是概念上的一个字符串字段，而是**正文文件所在的目录**
+        // （`wiki_pages.path` 相对项目根）——地址就是分组。
         let mut seen_domains: Vec<String> = Vec::new();
         let mut first_of_domain: Vec<bool> = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
-            let domain = row
-                .concept
-                .domain
-                .clone()
-                .unwrap_or_else(|| "未分类".into());
+            let domain = group_of(row);
             let first = !seen_domains.contains(&domain);
             if first {
                 seen_domains.push(domain);
@@ -64,7 +63,7 @@ impl WorkspaceView {
                         // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
                         let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
                         let theme = theme.clone();
-                        let domain = concept.domain.clone().unwrap_or_else(|| "未分类".into());
+                        let domain = group_of(row);
                         let header = first_of_domain[ix].then(|| {
                             div()
                                 .px_3()
@@ -403,7 +402,7 @@ impl WorkspaceView {
         }
         let created = self
             .knowledge
-            .create_concept(&title, None, None)
+            .create_concept(&title, None)
             .and_then(|concept| {
                 self.knowledge
                     .create_page_for_concept(&concept.id, &concept.title)?;
@@ -682,5 +681,19 @@ impl WorkspaceView {
         self.llm_edit_id = None;
         self.llm_edit_provider = None;
         self.persist(window, cx);
+    }
+}
+
+/// 这一行属于哪个分组：正文文件所在的目录（`wiki_pages.path` 去掉文件名）。
+///
+/// 没有页面（项目之前的老数据）就归「未分类」——宁可把它们放在一起，
+/// 也不按概念标题编一个假目录。
+pub(in crate::app) fn group_of(row: &crate::app::ConceptRow) -> String {
+    let Some(page) = row.page.as_ref() else {
+        return "未分类".into();
+    };
+    match std::path::Path::new(&page.path).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_string_lossy().to_string(),
+        _ => "未分类".into(),
     }
 }

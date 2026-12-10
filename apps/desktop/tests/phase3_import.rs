@@ -208,7 +208,7 @@ fn learner_dashboard_answers_the_four_questions() {
     let learner = SqliteLearnerService::new(store.clone());
 
     // 1. 哪些有证据  → assessed
-    let with_evidence = knowledge.create_concept("线性映射", None, None).unwrap();
+    let with_evidence = knowledge.create_concept("线性映射", None).unwrap();
     learner
         .set_status(&with_evidence.id, LearnerStatus::Understanding, Some(0.6))
         .unwrap();
@@ -224,10 +224,10 @@ fn learner_dashboard_answers_the_four_questions() {
         .unwrap();
 
     // 2. 哪些未评估  → unassessed (a bare concept, no state at all)
-    knowledge.create_concept("尚未接触", None, None).unwrap();
+    knowledge.create_concept("尚未接触", None).unwrap();
 
     // 3. 哪些有薄弱环节 → weak (recorded low score, not NULL)
-    let weak = knowledge.create_concept("特征值", None, None).unwrap();
+    let weak = knowledge.create_concept("特征值", None).unwrap();
     learner
         .set_ability(&weak.id, Ability::Apply, Some(0.2))
         .unwrap();

@@ -110,10 +110,6 @@ pub struct CreateConceptParams {
         description = "Markdown body of the concept page. Keep it short and concrete; the user will edit it with you"
     )]
     pub body: String,
-    /// 所属领域，多级路径（`math/algebra`）。
-    #[serde(default)]
-    #[schemars(description = "Domain path like math/algebra (optional)")]
-    pub domain: Option<String>,
 }
 
 static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -156,7 +152,7 @@ impl CreateConcept {
 
         let concept = self
             .knowledge
-            .create_concept(&title, None, params.domain.as_deref())
+            .create_concept(&title, None)
             .map_err(|e| format!("建概念失败：{e}"))?;
         let page = self
             .knowledge
@@ -375,7 +371,6 @@ mod tests {
             serde_json::json!({
                 "title": "Galois 群",
                 "body": "# Galois 群\n\n保持 F 逐点不动的自同构全体。",
-                "domain": "math/algebra",
             }),
         )
         .await
@@ -408,7 +403,7 @@ mod tests {
     #[tokio::test]
     async fn editing_a_saved_concept_drops_it_back_to_editing() {
         let svc = svc();
-        let concept = svc.create_concept("可分多项式", None, None).unwrap();
+        let concept = svc.create_concept("可分多项式", None).unwrap();
         let page = svc
             .create_page_for_concept(&concept.id, "可分多项式")
             .unwrap();
@@ -441,7 +436,7 @@ mod tests {
     #[tokio::test]
     async fn an_unchanged_body_says_nothing_changed() {
         let svc = svc();
-        let concept = svc.create_concept("正规扩张", None, None).unwrap();
+        let concept = svc.create_concept("正规扩张", None).unwrap();
         let page = svc
             .create_page_for_concept(&concept.id, "正规扩张")
             .unwrap();

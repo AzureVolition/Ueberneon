@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn deleting_a_plan_leaves_curated_knowledge_alone() {
         let s = store();
-        let concept = s.create_concept("向量空间", None, None).unwrap();
+        let concept = s.create_concept("向量空间", None).unwrap();
         let plan = s
             .create_plan("p", None, &goal("t"), PlanStatus::Draft)
             .unwrap();
@@ -1169,8 +1169,8 @@ mod tests {
     #[test]
     fn plan_knowledge_links_global_concepts_with_roles() {
         let s = store();
-        let concept = s.create_concept("向量空间", None, None).unwrap();
-        let concept2 = s.create_concept("线性映射", None, None).unwrap();
+        let concept = s.create_concept("向量空间", None).unwrap();
+        let concept2 = s.create_concept("线性映射", None).unwrap();
         let plan = s
             .create_plan("p", None, &goal("t"), PlanStatus::Draft)
             .unwrap();

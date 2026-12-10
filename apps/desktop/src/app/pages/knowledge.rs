@@ -177,8 +177,12 @@ fn breadcrumb(view: &WorkspaceView, theme: &Theme) -> AnyElement {
             .into_any_element();
     };
     let mut out = h_flex().gap_1().items_center();
-    let domain = row.concept.domain.clone().unwrap_or_default();
-    for part in domain.split('/').filter(|p| !p.is_empty()) {
+    // 面包屑 = 文件所在目录的各级 + 标题。分组就是目录（`wiki_pages.path`）。
+    let domain = crate::app::knowledge::group_of(row);
+    for part in domain
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "未分类")
+    {
         out = out.child(
             div()
                 .text_xs()

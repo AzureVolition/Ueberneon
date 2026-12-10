@@ -119,7 +119,7 @@ fn like_pattern(query: &str) -> String {
 /// Exact title wins over an alias match (`ORDER BY`), because an alias hit is a
 /// guess and an exact title is not.
 const FIND_CONCEPT_BY_TITLE_SQL: &str = "\
-SELECT id,title,description,domain,aliases,status,created_at,updated_at
+SELECT id,title,description,aliases,status,created_at,updated_at
  FROM concepts
  WHERE title = ?1 COLLATE NOCASE
     OR aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE
@@ -238,21 +238,15 @@ impl Store {
     // ── Concepts ───────────────────────────────────────────────────────────
 
     /// Convenience: a **provisional** concept with no aliases (A1：没有依据不能是正式)。
-    pub fn create_concept(
-        &self,
-        title: &str,
-        description: Option<&str>,
-        domain: Option<&str>,
-    ) -> Result<Concept> {
-        // 没有依据的新概念只能是暂定；转正式要人工做，且要 ≥1 条依据（0011 + 闸门）。
-        self.create_concept_full(title, description, domain, &[], ConceptStatus::Editing)
+    pub fn create_concept(&self, title: &str, description: Option<&str>) -> Result<Concept> {
+        // 没有依据的新概念只能是暂定；转正式要人工做。
+        self.create_concept_full(title, description, &[], ConceptStatus::Editing)
     }
 
     pub fn create_concept_full(
         &self,
         title: &str,
         description: Option<&str>,
-        domain: Option<&str>,
         aliases: &[String],
         status: ConceptStatus,
     ) -> Result<Concept> {
@@ -264,20 +258,18 @@ impl Store {
             id: new_id("concept"),
             title: title.to_string(),
             description: description.map(|s| s.to_string()),
-            domain: domain.map(|s| s.to_string()),
             aliases: aliases.to_vec(),
             status,
             created_at: now(),
             updated_at: now(),
         };
         self.conn().execute(
-            "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO concepts (id,title,description,aliases,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 concept.id,
                 concept.title,
                 concept.description,
-                concept.domain,
                 aliases_json(&concept.aliases),
                 concept.status.as_str(),
                 ts(concept.created_at),
@@ -319,7 +311,6 @@ impl Store {
             id: new_id("concept"),
             title: title.to_string(),
             description: None,
-            domain: None,
             aliases: Vec::new(),
             // 与 `create_concept` 一致：没有依据的新概念只能是暂定。
             status: ConceptStatus::Editing,
@@ -327,13 +318,12 @@ impl Store {
             updated_at: now(),
         };
         tx.execute(
-            "INSERT INTO concepts (id,title,description,domain,aliases,status,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO concepts (id,title,description,aliases,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 concept.id,
                 concept.title,
                 concept.description,
-                concept.domain,
                 aliases_json(&concept.aliases),
                 concept.status.as_str(),
                 ts(concept.created_at),
@@ -435,7 +425,7 @@ impl Store {
         let conn = self.conn();
         let c = conn
             .query_row(
-                "SELECT id,title,description,domain,aliases,status,created_at,updated_at FROM concepts WHERE id=?1",
+                "SELECT id,title,description,aliases,status,created_at,updated_at FROM concepts WHERE id=?1",
                 params![id],
                 row_to_concept,
             )
@@ -458,7 +448,7 @@ impl Store {
     pub fn list_concepts(&self) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,description,domain,aliases,status,created_at,updated_at
+            "SELECT id,title,description,aliases,status,created_at,updated_at
              FROM concepts ORDER BY title COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -481,7 +471,7 @@ impl Store {
         let pattern = like_pattern(q);
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,description,domain,aliases,status,created_at,updated_at
+            "SELECT id,title,description,aliases,status,created_at,updated_at
              FROM concepts
              WHERE title LIKE ?1 ESCAPE '\\' COLLATE NOCASE
                 OR description LIKE ?1 ESCAPE '\\' COLLATE NOCASE
@@ -579,7 +569,7 @@ impl Store {
     pub fn direct_prerequisites(&self, concept_id: &str) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT c.id,c.title,c.description,c.domain,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
              FROM knowledge_relations r
              JOIN concepts c ON c.id = r.source_id
              WHERE r.target_id = ?1
@@ -601,7 +591,7 @@ impl Store {
     pub fn direct_dependents(&self, concept_id: &str) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT c.id,c.title,c.description,c.domain,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
              FROM knowledge_relations r
              JOIN concepts c ON c.id = r.target_id
              WHERE r.source_id = ?1
@@ -677,7 +667,7 @@ impl Store {
                    AND r.status = 'accepted'
                    AND pre.depth < ?2
              )
-             SELECT c.id,c.title,c.description,c.domain,c.aliases,c.status,c.created_at,c.updated_at,
+             SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,
                     MIN(pre.depth) AS d
              FROM pre JOIN concepts c ON c.id = pre.id
              GROUP BY c.id
@@ -685,7 +675,7 @@ impl Store {
         )?;
         let rows = stmt
             .query_map(params![concept_id, max_depth], |row| {
-                Ok((row_to_concept(row)?, row.get::<_, i64>(8)?))
+                Ok((row_to_concept(row)?, row.get::<_, i64>(7)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -1513,16 +1503,16 @@ impl Store {
 // ── Row mapping ────────────────────────────────────────────────────────────
 
 fn row_to_concept(row: &rusqlite::Row<'_>) -> rusqlite::Result<Concept> {
-    let aliases: String = row.get(4)?;
+    // 列序：id,title,description,aliases,status,created_at,updated_at
+    let aliases: String = row.get(3)?;
     Ok(Concept {
         id: row.get(0)?,
         title: row.get(1)?,
         description: row.get(2)?,
-        domain: row.get(3)?,
         aliases: aliases_from_json(&aliases),
-        status: ConceptStatus::from_str_lossy(&row.get::<_, String>(5)?),
-        created_at: parse_ts(&row.get::<_, String>(6)?),
-        updated_at: parse_ts(&row.get::<_, String>(7)?),
+        status: ConceptStatus::from_str_lossy(&row.get::<_, String>(4)?),
+        created_at: parse_ts(&row.get::<_, String>(5)?),
+        updated_at: parse_ts(&row.get::<_, String>(6)?),
     })
 }
 
@@ -2248,9 +2238,7 @@ mod tests {
     #[test]
     fn concept_page_and_markdown_persist_on_disk() {
         let s = store();
-        let c = s
-            .create_concept("线性映射", Some("保持线性结构"), Some("math/linalg"))
-            .unwrap();
+        let c = s.create_concept("线性映射", Some("保持线性结构")).unwrap();
         let page = s
             .create_page(
                 "线性映射",
@@ -2469,10 +2457,10 @@ mod tests {
     #[test]
     fn prerequisites_resolve_transitively_and_survive_cycles() {
         let s = store();
-        let set = s.create_concept("集合", None, None).unwrap();
-        let vs = s.create_concept("向量空间", None, None).unwrap();
-        let lt = s.create_concept("线性映射", None, None).unwrap();
-        let ev = s.create_concept("特征值", None, None).unwrap();
+        let set = s.create_concept("集合", None).unwrap();
+        let vs = s.create_concept("向量空间", None).unwrap();
+        let lt = s.create_concept("线性映射", None).unwrap();
+        let ev = s.create_concept("特征值", None).unwrap();
 
         // 集合 → 向量空间 → 线性映射 → 特征值
         s.add_relation(&set.id, &vs.id, KnowledgeRelationType::PrerequisiteOf)
@@ -2509,7 +2497,7 @@ mod tests {
     #[test]
     fn self_relation_and_unknown_concept_are_rejected() {
         let s = store();
-        let a = s.create_concept("A", None, None).unwrap();
+        let a = s.create_concept("A", None).unwrap();
         assert!(
             s.add_relation(&a.id, &a.id, KnowledgeRelationType::PrerequisiteOf,)
                 .is_err()
@@ -2523,7 +2511,7 @@ mod tests {
     #[test]
     fn learner_null_ability_differs_from_zero() {
         let s = store();
-        let c = s.create_concept("线性无关", None, None).unwrap();
+        let c = s.create_concept("线性无关", None).unwrap();
 
         // No state yet.
         assert!(s.get_learner_state(&c.id).unwrap().is_none());
@@ -2557,7 +2545,7 @@ mod tests {
     #[test]
     fn evidence_is_append_only_history() {
         let s = store();
-        let c = s.create_concept("矩阵乘法", None, None).unwrap();
+        let c = s.create_concept("矩阵乘法", None).unwrap();
         s.add_evidence(&c.id, EvidenceType::Derivation, "独立完成推导", None)
             .unwrap();
         s.add_evidence(&c.id, EvidenceType::Exercise, "练习 3.2 正确", None)
@@ -2570,9 +2558,9 @@ mod tests {
     #[test]
     fn search_finds_cjk_substrings() {
         let s = store();
-        s.create_concept("线性映射", None, None).unwrap();
-        s.create_concept("线性无关", None, None).unwrap();
-        s.create_concept("向量空间", None, None).unwrap();
+        s.create_concept("线性映射", None).unwrap();
+        s.create_concept("线性无关", None).unwrap();
+        s.create_concept("向量空间", None).unwrap();
 
         let hits = s.search_concepts("线性").unwrap();
         assert_eq!(hits.len(), 2);
@@ -3492,7 +3480,6 @@ mod prd_alignment_tests {
             .create_concept_full(
                 "线性映射",
                 None,
-                Some("math/linalg"),
                 &["线性变换".to_string(), "linear transformation".to_string()],
                 ConceptStatus::Saved,
             )
@@ -3524,7 +3511,7 @@ mod prd_alignment_tests {
     fn concept_status_round_trips() {
         let s = store();
         let c = s
-            .create_concept_full("特征空间", None, None, &[], ConceptStatus::Editing)
+            .create_concept_full("特征空间", None, &[], ConceptStatus::Editing)
             .unwrap();
         assert_eq!(
             s.get_concept(&c.id).unwrap().unwrap().status,
@@ -3545,9 +3532,9 @@ mod prd_alignment_tests {
     #[test]
     fn a_relation_is_in_the_graph_as_soon_as_it_exists() {
         let s = store();
-        let a = s.create_concept("向量空间", None, None).unwrap();
-        let b = s.create_concept("线性映射", None, None).unwrap();
-        let c = s.create_concept("特征值", None, None).unwrap();
+        let a = s.create_concept("向量空间", None).unwrap();
+        let b = s.create_concept("线性映射", None).unwrap();
+        let c = s.create_concept("特征值", None).unwrap();
 
         s.add_relation(&a.id, &b.id, KnowledgeRelationType::PrerequisiteOf)
             .unwrap();
@@ -3638,8 +3625,8 @@ mod prd_alignment_tests {
     #[test]
     fn relation_evidence_is_recorded_and_read_back() {
         let s = store();
-        let a = s.create_concept("行列式", None, None).unwrap();
-        let b = s.create_concept("特征方程", None, None).unwrap();
+        let a = s.create_concept("行列式", None).unwrap();
+        let b = s.create_concept("特征方程", None).unwrap();
 
         // Fabricate two parsed blocks to point at.
         let (material, version) = s
@@ -4436,9 +4423,9 @@ mod search_tests {
         assert_eq!(like_pattern("a\\b"), "%a\\\\b%");
 
         let s = Store::open_in_memory().unwrap();
-        s.create_concept("增长率 50%", None, None).unwrap();
-        s.create_concept("增长率 500%", None, None).unwrap();
-        s.create_concept(r"反斜杠 a\b", None, None).unwrap();
+        s.create_concept("增长率 50%", None).unwrap();
+        s.create_concept("增长率 500%", None).unwrap();
+        s.create_concept(r"反斜杠 a\b", None).unwrap();
 
         let hits = s.search_concepts("50%").unwrap();
         assert_eq!(
@@ -4591,7 +4578,7 @@ mod concurrency_tests {
             handles.push(std::thread::spawn(move || {
                 for i in 0..25 {
                     store
-                        .create_concept(&format!("概念-{worker}-{i}"), None, None)
+                        .create_concept(&format!("概念-{worker}-{i}"), None)
                         .expect("concurrent create must not fail");
                     store
                         .list_concepts()
@@ -4629,7 +4616,7 @@ mod concurrency_tests {
 
         // The flag must be cleared by unwinding, so the store stays usable.
         assert!(
-            store.create_concept("恢复可用", None, None).is_ok(),
+            store.create_concept("恢复可用", None).is_ok(),
             "store must remain usable after a caught reentrancy panic"
         );
     }
@@ -5340,9 +5327,9 @@ mod learner_dashboard_tests {
     #[test]
     fn overview_separates_unassessed_from_weak() {
         let s = store();
-        let untouched = s.create_concept("未接触概念", None, None).unwrap();
-        let weak = s.create_concept("薄弱概念", None, None).unwrap();
-        let strong = s.create_concept("已掌握概念", None, None).unwrap();
+        let untouched = s.create_concept("未接触概念", None).unwrap();
+        let weak = s.create_concept("薄弱概念", None).unwrap();
+        let strong = s.create_concept("已掌握概念", None).unwrap();
 
         // Untouched: no state at all.
         // Weak: has evidence, and one ability is low.
@@ -5391,7 +5378,7 @@ mod learner_dashboard_tests {
     #[test]
     fn null_ability_is_never_reported_as_weak_or_zero() {
         let s = store();
-        let c = s.create_concept("某概念", None, None).unwrap();
+        let c = s.create_concept("某概念", None).unwrap();
         s.set_ability(&c.id, Ability::Apply, None).unwrap();
 
         let overview = s.learner_overview().unwrap();
@@ -5409,7 +5396,7 @@ mod learner_dashboard_tests {
     #[test]
     fn clearing_an_ability_returns_it_to_unevaluated() {
         let s = store();
-        let c = s.create_concept("某概念", None, None).unwrap();
+        let c = s.create_concept("某概念", None).unwrap();
         s.set_ability(&c.id, Ability::Apply, Some(0.1)).unwrap();
         assert!(
             s.learner_overview().unwrap().rows[0]
@@ -5429,7 +5416,7 @@ mod learner_dashboard_tests {
     #[test]
     fn review_dates_are_recorded_and_stale_ones_counted() {
         let s = store();
-        let c = s.create_concept("某概念", None, None).unwrap();
+        let c = s.create_concept("某概念", None).unwrap();
         s.set_learner_status(&c.id, LearnerStatus::Understanding, Some(0.5))
             .unwrap();
 
@@ -5451,7 +5438,7 @@ mod learner_dashboard_tests {
     #[test]
     fn evidence_carries_ability_score_and_material_anchor() {
         let s = store();
-        let c = s.create_concept("行列式", None, None).unwrap();
+        let c = s.create_concept("行列式", None).unwrap();
         s.add_evidence_full(NewEvidence {
             concept_id: &c.id,
             evidence_type: EvidenceType::Derivation,
@@ -5636,7 +5623,7 @@ mod concept_status_tests {
     #[test]
     fn concept_evidence_rejects_an_unknown_block() {
         let s = store();
-        let c = s.create_concept("线性映射", None, None).unwrap();
+        let c = s.create_concept("线性映射", None).unwrap();
         assert!(
             s.add_concept_evidence(&c.id, "block-does-not-exist")
                 .is_err(),
@@ -5652,7 +5639,7 @@ mod concept_status_tests {
     #[test]
     fn saving_is_not_gated_by_evidence() {
         let s = store();
-        let c = s.create_concept("线性映射", None, None).unwrap();
+        let c = s.create_concept("线性映射", None).unwrap();
         assert_eq!(s.concept_evidence(&c.id).unwrap().len(), 0);
 
         s.set_concept_status(&c.id, ueberneon_domain::ConceptStatus::Saved)
@@ -5665,7 +5652,7 @@ mod concept_status_tests {
     #[test]
     fn a_new_concept_starts_editing() {
         let s = store();
-        let c = s.create_concept("线性映射", None, None).unwrap();
+        let c = s.create_concept("线性映射", None).unwrap();
         assert_eq!(c.status, ueberneon_domain::ConceptStatus::Editing);
     }
 }
@@ -5677,7 +5664,7 @@ mod derivation_verdict_tests {
     #[test]
     fn derivation_status_comes_from_the_verifier() {
         let s = Store::open_in_memory().unwrap();
-        let c = s.create_concept("x", None, None).unwrap();
+        let c = s.create_concept("x", None).unwrap();
 
         s.save_derivation(
             &c.id,
@@ -5706,7 +5693,7 @@ mod derivation_verdict_tests {
     #[test]
     fn unknown_status_falls_back_to_unverified() {
         let s = Store::open_in_memory().unwrap();
-        let c = s.create_concept("x", None, None).unwrap();
+        let c = s.create_concept("x", None).unwrap();
         for payload in [
             serde_json::json!({"steps": [{"statement": "s"}], "conclusion": "c"}),
             serde_json::json!({
