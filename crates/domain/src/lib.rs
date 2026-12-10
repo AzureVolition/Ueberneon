@@ -68,7 +68,14 @@ pub struct Concept {
 pub struct WikiPage {
     pub id: Id,
     pub title: String,
+    /// 相对**项目根**的路径（`<分组>/<标题>.md`）。
+    ///
+    /// 老数据（项目之前的）是相对 `knowledge/` 的 `pages/page-<id>.md`，
+    /// 此时 `project_id` 为 `None`，解析回 `knowledge_dir()`。
     pub path: String,
+    /// 页面属于哪个项目。`None` = 项目之前的页面（不再新增）。
+    #[serde(default)]
+    pub project_id: Option<Id>,
     pub page_type: String,
     pub status: String,
     pub version: i64,

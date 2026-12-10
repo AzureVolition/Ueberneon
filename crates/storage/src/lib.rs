@@ -97,6 +97,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0019_projects",
         include_str!("../../../migrations/0019_projects.sql"),
     ),
+    (
+        "0020_wiki_pages_per_project_path",
+        include_str!("../../../migrations/0020_wiki_pages_per_project_path.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -138,6 +142,62 @@ pub fn apply_migrations(conn: &rusqlite::Connection) -> anyhow::Result<Vec<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0020 要重建 `wiki_pages`：重建会把引用它的子表连级删掉，
+    /// 所以它先把 `page_concepts` / `material_references` 抄到临时表再放回去。
+    /// 这条测试在半路（0019 之后）塞数据，再跑 0020，验证链接没丢、
+    /// 而且两个项目可以各有一份同名路径。
+    #[test]
+    fn rebuilding_wiki_pages_keeps_links_and_scopes_paths_per_project() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        for (name, sql) in MIGRATIONS {
+            if *name == "0020_wiki_pages_per_project_path" {
+                break;
+            }
+            conn.execute_batch(sql).unwrap();
+        }
+
+        conn.execute_batch(
+            "INSERT INTO concepts (id,title,aliases,status,created_at,updated_at)
+                 VALUES ('c1','伽罗瓦群','[]','editing','2026-12-09T00:00:00Z','2026-12-09T00:00:00Z');
+             INSERT INTO projects (id,name,root_path,created_at,updated_at)
+                 VALUES ('p1','A','/tmp/a','2026-12-09T00:00:00Z','2026-12-09T00:00:00Z'),
+                        ('p2','B','/tmp/b','2026-12-09T00:00:00Z','2026-12-09T00:00:00Z');
+             INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+                 VALUES ('pg1','伽罗瓦群','README.md','knowledge','active',1,'2026-12-09T00:00:00Z','2026-12-09T00:00:00Z','p1');
+             INSERT INTO page_concepts (page_id,concept_id,relation_type) VALUES ('pg1','c1','describes');",
+        )
+        .unwrap();
+
+        let sql_0020 = MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == "0020_wiki_pages_per_project_path")
+            .map(|(_, sql)| *sql)
+            .expect("0020 必须在迁移表里");
+        conn.execute_batch(sql_0020)
+            .expect("0020 要在有子表数据的库上跑得通");
+
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM page_concepts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 1, "重建表不许把 page_concepts 连级删掉");
+
+        // 同一个相对路径，两个项目各一份：复合唯一键要放行。
+        conn.execute(
+            "INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+             VALUES ('pg2','README','README.md','knowledge','active',1,'2026-12-09T00:00:00Z','2026-12-09T00:00:00Z','p2')",
+            [],
+        )
+        .expect("不同项目可以有同名路径");
+        // 同一项目里重复路径仍然要拦。
+        let dup = conn.execute(
+            "INSERT INTO wiki_pages (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+             VALUES ('pg3','README','README.md','knowledge','active',1,'2026-12-09T00:00:00Z','2026-12-09T00:00:00Z','p1')",
+            [],
+        );
+        assert!(dup.is_err(), "同一项目里同路径必须被 UNIQUE 挡住");
+    }
 
     #[test]
     fn migrations_apply_on_fresh_db() {

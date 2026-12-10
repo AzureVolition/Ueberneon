@@ -20,10 +20,6 @@ impl Services {
     ) -> anyhow::Result<Self> {
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
-        // Reconcile any orphan page file left by a crash between the atomic
-        // file write and the DB commit. Best-effort: cleanup must not block the
-        // app from opening.
-        let _ = store.sweep_orphan_pages();
         // A process that died mid-import leaves runs claiming to be running
         // forever; nothing else would ever close them.
         if let Err(e) = store.fail_stale_runs() {

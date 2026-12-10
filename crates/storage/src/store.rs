@@ -11,7 +11,7 @@
 //! * **Markdown is authority for page body**, SQLite for structure. A page row
 //!   stores the path; the bytes live on disk and are written atomically.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -788,7 +788,7 @@ impl Store {
     pub fn pages_for_project(&self, project_id: &str) -> Result<Vec<WikiPage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,path,page_type,status,version,created_at,updated_at
+            "SELECT id,title,path,page_type,status,version,created_at,updated_at,project_id
              FROM wiki_pages WHERE project_id=?1 AND status='active'
              ORDER BY path COLLATE NOCASE",
         )?;
@@ -821,6 +821,7 @@ impl Store {
             id,
             title: title.to_string(),
             path: rel_path.to_string_lossy().to_string(),
+            project_id: None,
             page_type: page_type.to_string(),
             status: "active".into(),
             version: 1,
@@ -849,11 +850,284 @@ impl Store {
         Ok(page)
     }
 
+    /// 页面在磁盘上的绝对路径。
+    ///
+    /// 有项目 → `<项目根>/<path>`（`path` 相对项目根）；
+    /// 项目之前的页面（`project_id` 为空）→ `<knowledge_dir>/<path>`。
+    pub fn page_abs_path(&self, page: &WikiPage) -> Result<PathBuf> {
+        match page.project_id.as_deref() {
+            Some(project_id) => {
+                let project = self
+                    .get_project(project_id)?
+                    .ok_or_else(|| anyhow!("页面所属项目不存在: {project_id}"))?;
+                Ok(PathBuf::from(project.root_path).join(&page.path))
+            }
+            None => Ok(self.workspace.knowledge_dir().join(&page.path)),
+        }
+    }
+
+    /// 在项目里的某个分组下新建页面，文件名由标题生成。
+    ///
+    /// `rel_dir` 是相对项目根的目录（`""` = 项目根）。目录不存在就建——
+    /// 「在地址里写一个新分组」本来就是这个意思。
+    ///
+    /// 文件名保留中文与空格，只去掉路径分隔符与文件系统不认的字符；同名文件已存在时
+    /// 依次试「标题 2」「标题 3」……。`wiki_pages.path` 的 UNIQUE 是最后防线，
+    /// SQLite 拦下来也一样报错，不会写出两份同路径。
+    pub fn create_page_in(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        title: &str,
+        body: &str,
+        page_type: &str,
+    ) -> Result<WikiPage> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("page title must not be empty"));
+        }
+        let project = self
+            .get_project(project_id)?
+            .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
+        let root = PathBuf::from(&project.root_path);
+        let dir = clean_rel_dir(rel_dir)?;
+        let id = new_id("page");
+
+        let dir_abs = root.join(&dir);
+        std::fs::create_dir_all(&dir_abs)
+            .with_context(|| format!("创建目录失败: {}", dir_abs.display()))?;
+
+        let (file_name, rel_path) = self.free_page_path(&root, project_id, &dir, title, None)?;
+        let abs_path = root.join(&rel_path);
+        let id_comment = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
+        markdown::write_page_atomic(&abs_path, &format!("{id_comment}{body}"))
+            .context("failed to write page markdown")?;
+
+        let page = WikiPage {
+            id,
+            title: title.to_string(),
+            path: rel_path.to_string_lossy().to_string(),
+            project_id: Some(project.id.clone()),
+            page_type: page_type.to_string(),
+            status: "active".into(),
+            version: 1,
+            created_at: now(),
+            updated_at: now(),
+        };
+        let insert = self.conn().execute(
+            "INSERT INTO wiki_pages
+                (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                page.id,
+                page.title,
+                page.path,
+                page.page_type,
+                page.status,
+                page.version,
+                ts(page.created_at),
+                ts(page.updated_at),
+                page.project_id,
+            ],
+        );
+        if let Err(error) = insert {
+            let _ = std::fs::remove_file(&abs_path);
+            return Err(error.into());
+        }
+        let _ = file_name;
+        Ok(page)
+    }
+
+    /// 移动页面：换分组、改标题，或两者一起。**这是同一个操作**——地址就是位置。
+    ///
+    /// 顺序固定：先 rename 文件（同盘原子），再更新行；行更新失败就把文件挪回去。
+    /// 旧目录空了就删（失败忽略）。
+    pub fn move_page(
+        &self,
+        page_id: &str,
+        new_rel_dir: Option<&str>,
+        new_title: Option<&str>,
+    ) -> Result<WikiPage> {
+        let page = self
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
+        let project_id = page
+            .project_id
+            .clone()
+            .ok_or_else(|| anyhow!("这个页面还不属于任何项目，先把它挂到一个项目上"))?;
+        let project = self
+            .get_project(&project_id)?
+            .ok_or_else(|| anyhow!("页面所属项目不存在: {project_id}"))?;
+        let root = PathBuf::from(&project.root_path);
+
+        let title = new_title.map(str::trim).filter(|t| !t.is_empty());
+        let target_title = title.unwrap_or(&page.title).to_string();
+        let dir = match new_rel_dir {
+            Some(dir) => clean_rel_dir(dir)?,
+            None => Path::new(&page.path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+        };
+
+        let (_, new_rel) =
+            self.free_page_path(&root, &project_id, &dir, &target_title, Some(&page.path))?;
+        let old_abs = root.join(&page.path);
+        let new_abs = root.join(&new_rel);
+        if old_abs != new_abs {
+            if let Some(parent) = new_abs.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("创建目录失败: {}", parent.display()))?;
+            }
+            std::fs::rename(&old_abs, &new_abs).with_context(|| {
+                format!(
+                    "移动文件失败: {} → {}",
+                    old_abs.display(),
+                    new_abs.display()
+                )
+            })?;
+        }
+
+        let updated = self.conn().execute(
+            "UPDATE wiki_pages SET path=?2, title=?3, updated_at=?4 WHERE id=?1",
+            params![
+                page.id,
+                new_rel.to_string_lossy().to_string(),
+                target_title,
+                ts(now()),
+            ],
+        );
+        if let Err(error) = updated {
+            if old_abs != new_abs {
+                let _ = std::fs::rename(&new_abs, &old_abs);
+            }
+            return Err(error.into());
+        }
+
+        if let Some(target_title) = title {
+            rewrite_frontmatter_title(&new_abs, &page.id, target_title)?;
+        }
+        if old_abs != new_abs {
+            remove_empty_dirs(
+                root.join(
+                    Path::new(&page.path)
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default(),
+                ),
+            );
+        }
+        self.get_page(&page.id)?
+            .ok_or_else(|| anyhow!("页面在移动后消失了: {}", page.id))
+    }
+
+    /// 扫一遍项目目录，把还没登记的 `.md` 收进库（不读正文，正文本来就是文件）。
+    ///
+    /// 跳过：隐藏文件/目录、`*.swp`（编辑中的交换文件）、非 `.md`。
+    /// **不删任何文件**——这一条是硬要求：外部目录里的东西不是应用的地盘。
+    pub fn scan_project(&self, project_id: &str) -> Result<usize> {
+        let project = self
+            .get_project(project_id)?
+            .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
+        let root = PathBuf::from(&project.root_path);
+        if !root.is_dir() {
+            return Ok(0);
+        }
+        let mut known: Vec<String> = self
+            .pages_for_project(project_id)?
+            .into_iter()
+            .map(|page| page.path)
+            .collect();
+        known.sort();
+
+        let mut added = 0usize;
+        for abs in markdown_files_under(&root) {
+            let Ok(rel) = abs.strip_prefix(&root) else {
+                continue;
+            };
+            let rel_path = rel.to_path_buf();
+            let rel_str = rel_path.to_string_lossy().to_string();
+            if known.binary_search(&rel_str).is_ok() {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&abs).unwrap_or_default();
+            let (front, body) = markdown::split_frontmatter(&raw);
+            let front = front.map(str::to_string);
+            let title = front
+                .as_deref()
+                .and_then(frontmatter_value("title"))
+                .or_else(|| {
+                    rel_path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "未命名".to_string());
+            let id = front
+                .as_deref()
+                .and_then(frontmatter_value("id"))
+                .filter(|id| self.get_page(id).ok().flatten().is_none())
+                .unwrap_or_else(|| new_id("page"));
+            let _ = body;
+            let inserted = self.conn().execute(
+                "INSERT INTO wiki_pages
+                    (id,title,path,page_type,status,version,created_at,updated_at,project_id)
+                 VALUES (?1,?2,?3,'knowledge','active',1,?4,?5,?6)",
+                params![id, title, rel_str, ts(now()), ts(now()), project_id,],
+            );
+            if inserted.is_ok() {
+                known.push(rel_str);
+                known.sort();
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    /// 在当前目录里挑一个不撞车的文件名：`标题.md`、`标题 2.md`……
+    /// `ignore` 是移动时要排除的自己那条路径。
+    fn free_page_path(
+        &self,
+        root: &Path,
+        project_id: &str,
+        dir: &Path,
+        title: &str,
+        ignore: Option<&str>,
+    ) -> Result<(String, PathBuf)> {
+        let base = file_stem_for(title);
+        let conn = self.conn();
+        for attempt in 1..=100 {
+            let file_name = if attempt == 1 {
+                format!("{base}.md")
+            } else {
+                format!("{base} {attempt}.md")
+            };
+            let rel = dir.join(&file_name);
+            let rel_str = rel.to_string_lossy().to_string();
+            if ignore == Some(rel_str.as_str()) {
+                return Ok((file_name, rel));
+            }
+            let taken_on_disk = root.join(&rel).exists();
+            let taken_in_db: bool = conn
+                .query_row(
+                    "SELECT 1 FROM wiki_pages WHERE project_id=?1 AND path=?2 LIMIT 1",
+                    params![project_id, rel_str],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !taken_on_disk && !taken_in_db {
+                return Ok((file_name, rel));
+            }
+        }
+        Err(anyhow!("同名文件太多了: {base}"))
+    }
+
     pub fn get_page(&self, id: &str) -> Result<Option<WikiPage>> {
         let conn = self.conn();
         let p = conn
             .query_row(
-                "SELECT id,title,path,page_type,status,version,created_at,updated_at
+                "SELECT id,title,path,page_type,status,version,created_at,updated_at,project_id
                  FROM wiki_pages WHERE id=?1",
                 params![id],
                 row_to_page,
@@ -865,7 +1139,7 @@ impl Store {
     pub fn list_pages(&self) -> Result<Vec<WikiPage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,path,page_type,status,version,created_at,updated_at
+            "SELECT id,title,path,page_type,status,version,created_at,updated_at,project_id
              FROM wiki_pages WHERE status='active' ORDER BY title COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -877,7 +1151,7 @@ impl Store {
     pub fn pages_for_concept(&self, concept_id: &str) -> Result<Vec<WikiPage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT p.id,p.title,p.path,p.page_type,p.status,p.version,p.created_at,p.updated_at
+            "SELECT p.id,p.title,p.path,p.page_type,p.status,p.version,p.created_at,p.updated_at,p.project_id
              FROM wiki_pages p
              JOIN page_concepts pc ON pc.page_id = p.id
              WHERE pc.concept_id = ?1 AND p.status='active'
@@ -923,44 +1197,6 @@ impl Store {
             |r| r.get(0),
         )?;
         Ok(version)
-    }
-
-    /// Remove Markdown files under `knowledge/pages/` that have no matching
-    /// `wiki_pages` row.
-    ///
-    /// This is the reconciliation half of the atomic write: a crash between
-    /// "file written" and "DB transaction committed" leaves an orphan file,
-    /// which is harmless but should not accumulate. Safe to run at startup.
-    pub fn sweep_orphan_pages(&self) -> Result<usize> {
-        let pages_dir = self.workspace.knowledge_dir().join("pages");
-        if !pages_dir.is_dir() {
-            return Ok(0);
-        }
-        let conn = self.conn();
-        let mut removed = 0usize;
-        for entry in std::fs::read_dir(&pages_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let exists: bool = conn
-                .query_row(
-                    "SELECT 1 FROM wiki_pages WHERE id = ?1 LIMIT 1",
-                    params![id],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            if !exists {
-                std::fs::remove_file(&path)?;
-                removed += 1;
-            }
-        }
-        Ok(removed)
     }
 
     // ── Learner ────────────────────────────────────────────────────────────
@@ -1186,6 +1422,116 @@ fn aliases_from_json(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+// ── 路径与文件名 ───────────────────────────────────────────────────────────
+
+/// 文件名里不许出现的字符（路径分隔符 + Windows 也不认的那几个）。
+const FORBIDDEN_IN_NAME: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+/// 标题 → 文件名主干。保留中文与空格（用户在 Finder 里也要看得懂），
+/// 只把路径分隔符与控制字符换成 `-`；整串都被去掉时退回 `未命名`。
+fn file_stem_for(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|ch| {
+            if FORBIDDEN_IN_NAME.contains(&ch) || ch.is_control() {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "未命名".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 相对目录归一：去掉首尾 `/`，禁止 `..`（不能借地址跑出项目根）。
+fn clean_rel_dir(rel: &str) -> Result<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in rel.split('/') {
+        let part = part.trim();
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err(anyhow!("分组路径不能包含 `..`: {rel}"));
+        }
+        if part.contains(FORBIDDEN_IN_NAME) {
+            return Err(anyhow!("分组名里有不允许的字符: {part}"));
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+/// 从 front-matter 的一段文本里取 `key: value`。
+fn frontmatter_value(key: &'static str) -> impl Fn(&str) -> Option<String> {
+    move |front: &str| {
+        front.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name.trim() == key)
+                .then(|| value.trim().trim_matches('"').to_string())
+                .filter(|value| !value.is_empty())
+        })
+    }
+}
+
+/// 重写 front-matter 里的标题（正文原样保留）。文件才是权威，改名要连里面一起改。
+fn rewrite_frontmatter_title(abs: &Path, id: &str, title: &str) -> Result<()> {
+    let raw =
+        std::fs::read_to_string(abs).with_context(|| format!("读取页面失败: {}", abs.display()))?;
+    let (_, body) = markdown::split_frontmatter(&raw);
+    let body = body.to_string();
+    let head = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
+    markdown::write_page_atomic(abs, &format!("{head}{body}"))
+        .with_context(|| format!("写入页面失败: {}", abs.display()))
+}
+
+/// 递归列出 `root` 下的 `.md`。跳过隐藏文件/目录与 `*.swp`——
+/// 前者是系统垃圾，后者是正在编辑的草稿。
+fn markdown_files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let is_swp = name.ends_with(".swp") || name.ends_with(".swo");
+            if is_swp {
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 搬完之后把空掉的旧目录删掉（只在空的时候；失败忽略）。
+fn remove_empty_dirs(mut dir: PathBuf) {
+    while std::fs::remove_dir(&dir).is_ok() {
+        match dir.parent() {
+            Some(parent) => dir = parent.to_path_buf(),
+            None => break,
+        }
+    }
+}
+
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         id: row.get(0)?,
@@ -1206,6 +1552,7 @@ fn row_to_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<WikiPage> {
         version: row.get(5)?,
         created_at: parse_ts(&row.get::<_, String>(6)?),
         updated_at: parse_ts(&row.get::<_, String>(7)?),
+        project_id: row.get(8)?,
     })
 }
 
@@ -1825,28 +2172,186 @@ mod tests {
         assert_eq!(pages.len(), 1);
     }
 
+    fn project_store(label: &str) -> (std::sync::Arc<Store>, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ueberneon-path-{label}-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let s = std::sync::Arc::new(Store::open(ws).unwrap());
+        let root = dir.join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        (s, dir, root)
+    }
+
+    /// 标题直接变成文件名：用户要能在 Finder 里认出它。
     #[test]
-    fn sweep_removes_orphan_page_files_but_keeps_live_ones() {
-        let s = store();
-        let c = s.create_concept("x", None, None).unwrap();
-        let page = s.create_page("x", "# x\n", "knowledge").unwrap();
-        s.link_page_concept(&page.id, &c.id, "describes").unwrap();
+    fn a_title_becomes_a_readable_file_name() {
+        let (s, dir, root) = project_store("name");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
 
-        // An orphan file: on disk, but no wiki_pages row.
-        let pages_dir = s.workspace().knowledge_dir().join("pages");
-        std::fs::create_dir_all(&pages_dir).unwrap();
-        let orphan = pages_dir.join("orphan-123.md");
-        std::fs::write(&orphan, "---\nid: orphan-123\n---\n\n").unwrap();
+        let page = s
+            .create_page_in(&project.id, "math/algebra", "伽罗瓦群", "正文", "knowledge")
+            .unwrap();
+        assert_eq!(page.path, "math/algebra/伽罗瓦群.md");
+        let abs = root.join("math/algebra/伽罗瓦群.md");
+        assert!(abs.exists(), "文件要真的落在项目目录里");
 
-        let removed = s.sweep_orphan_pages().unwrap();
-        assert_eq!(removed, 1);
-        assert!(!orphan.exists(), "orphan file must be removed");
-        assert!(s.get_page(&page.id).unwrap().is_some(), "live page stays");
-        let abs = s.workspace().knowledge_dir().join(&page.path);
-        assert!(abs.exists(), "live page file stays");
+        let raw = crate::markdown::read_page(&abs).unwrap();
+        assert!(raw.contains("title: 伽罗瓦群"), "{raw}");
+        assert!(raw.contains(&format!("id: {}", page.id)), "{raw}");
+        assert_eq!(s.page_abs_path(&page).unwrap(), abs);
 
-        // A second sweep is a no-op.
-        assert_eq!(s.sweep_orphan_pages().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 同名不覆盖：第二个叫「伽罗瓦群 2.md」。
+    #[test]
+    fn two_same_titles_get_two_paths() {
+        let (s, dir, root) = project_store("dup");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+        let a = s
+            .create_page_in(&project.id, "", "中心法则", "A", "knowledge")
+            .unwrap();
+        let b = s
+            .create_page_in(&project.id, "", "中心法则", "B", "knowledge")
+            .unwrap();
+        assert_eq!(a.path, "中心法则.md");
+        assert_eq!(b.path, "中心法则 2.md");
+        assert_eq!(
+            crate::markdown::read_page(&root.join(&b.path)).unwrap(),
+            "---\nid: ".to_string() + &b.id + "\ntitle: 中心法则\n---\n\nB"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 两个项目各有一份同路径的文件（`UNIQUE(project_id, path)`）。
+    #[test]
+    fn two_projects_can_each_have_the_same_relative_path() {
+        let (s, dir, root) = project_store("samepath");
+        let a = s.create_project("A", &root.to_string_lossy()).unwrap();
+        let other_root = dir.join("other");
+        std::fs::create_dir_all(&other_root).unwrap();
+        let b = s
+            .create_project("B", &other_root.to_string_lossy())
+            .unwrap();
+
+        let pa = s
+            .create_page_in(&a.id, "notes", "README", "A", "knowledge")
+            .unwrap();
+        let pb = s
+            .create_page_in(&b.id, "notes", "README", "B", "knowledge")
+            .unwrap();
+        assert_eq!(pa.path, pb.path, "相对路径可以一样");
+        assert_ne!(pa.project_id, pb.project_id);
+        assert!(root.join("notes/README.md").exists());
+        assert!(other_root.join("notes/README.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 改目录 + 改标题是同一次移动：文件挪过去、旧路径不在了、front-matter 跟着改。
+    #[test]
+    fn moving_a_page_renames_the_file_and_updates_the_path() {
+        let (s, dir, root) = project_store("move");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "math/algebra", "伽罗瓦群", "正文", "knowledge")
+            .unwrap();
+
+        let moved = s
+            .move_page(&page.id, Some("math/topology"), Some("基本群"))
+            .unwrap();
+        assert_eq!(moved.id, page.id, "移动不改身份");
+        assert_eq!(moved.path, "math/topology/基本群.md");
+        assert_eq!(moved.title, "基本群");
+
+        assert!(
+            !root.join("math/algebra/伽罗瓦群.md").exists(),
+            "旧文件必须消失"
+        );
+        assert!(root.join("math/topology/基本群.md").exists());
+        assert!(
+            !root.join("math/algebra").exists(),
+            "空掉的旧目录要顺手删掉"
+        );
+        let raw = crate::markdown::read_page(&root.join("math/topology/基本群.md")).unwrap();
+        assert!(
+            raw.contains("title: 基本群"),
+            "front-matter 要跟着改：{raw}"
+        );
+
+        // 只改标题、不动目录。
+        let renamed = s.move_page(&page.id, None, Some("同伦")).unwrap();
+        assert_eq!(renamed.path, "math/topology/同伦.md");
+        assert!(root.join("math/topology/同伦.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 地址不能借 `..` 跑出项目根。
+    #[test]
+    fn a_path_cannot_escape_the_project_root() {
+        let (s, dir, root) = project_store("escape");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+        let error = s
+            .create_page_in(&project.id, "../外面", "坏", "", "knowledge")
+            .unwrap_err();
+        assert!(error.to_string().contains("不能包含 `..`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 应用**永远不删**项目目录里的文件。
+    ///
+    /// 上一版有个 `sweep_orphan_pages`：按 page id 删 `knowledge/pages/` 下没有登记的
+    /// md。项目改成真实目录之后它就会删用户的笔记，所以整个删掉；这条测试守着
+    /// 「扫描只加不减」。
+    #[test]
+    fn scanning_never_deletes_files_from_the_project() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-scan-{}", new_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let s = Store::open(ws).unwrap();
+        let root = dir.join("project");
+        std::fs::create_dir_all(root.join("math/algebra")).unwrap();
+        std::fs::write(
+            root.join("math/algebra/伽罗瓦群.md"),
+            "---\nid: keep-me\ntitle: 伽罗瓦群\n---\n\n正文\n",
+        )
+        .unwrap();
+        // 没有登记的孤儿文件、非 md、交换文件：都不该被动。
+        std::fs::write(root.join("孤儿.md"), "# 没人在库里提过\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "not markdown").unwrap();
+        std::fs::write(root.join("伽罗瓦群.md.swp"), "swap").unwrap();
+
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+        let added = s.scan_project(&project.id).unwrap();
+        assert_eq!(added, 2, "两个 md 都要登记（孤儿也算，它是用户写的）");
+
+        let pages = s.pages_for_project(&project.id).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert!(
+            pages
+                .iter()
+                .any(|page| page.path == "math/algebra/伽罗瓦群.md"),
+            "路径要相对项目根：{pages:?}"
+        );
+        assert!(
+            pages
+                .iter()
+                .any(|page| page.id == "keep-me" && page.title == "伽罗瓦群"),
+            "front-matter 的 id 与 title 要认：{pages:?}"
+        );
+
+        // 再扫一次不重复登记。
+        assert_eq!(s.scan_project(&project.id).unwrap(), 0);
+
+        // 文件一个都不能少。
+        for name in [
+            "math/algebra/伽罗瓦群.md",
+            "孤儿.md",
+            "notes.txt",
+            "伽罗瓦群.md.swp",
+        ] {
+            assert!(root.join(name).exists(), "扫描删掉了用户的文件：{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
