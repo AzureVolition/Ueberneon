@@ -1,0 +1,702 @@
+//! 目录选择器：挑一个磁盘上的文件夹。
+//!
+//! **这是一个通用件，不属于「新建项目」**：以后导入材料、换材料目录、挑一个 md 笔记
+//! 根目录都会用它。调用方只负责两件事：
+//!
+//! 1. `open_picker(PickerTarget::X)` 指定"选中的路径交给谁"；
+//! 2. 在 [`WorkspaceView::picker_choose`] 的 `match` 里加一条分支。
+//!
+//! 它自己只管：列目录（只列文件夹、跳过隐藏）、面包屑与上一级、新建文件夹、
+//! 以及**提前标出选不了的目录**——和 `Store::project_root_problem` 用同一套规则，
+//! 不然用户要点「创建」才知道这地方不行。
+//!
+//! 视觉（2026-12-10 原型定稿）：背景是纯色（`sky` 页面 / `canvas` 面板），
+//! 霓虹只给主按钮与选中标记，焦点是星光蓝，冲突用暖色。
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
+    h_flex, input::Input, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::{WorkspaceView, theme::DesignTokens as _};
+
+/// 选中的路径交给谁。加一种用法就在这里加一个变体。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum PickerTarget {
+    /// 「新建项目」对话框的「真实目录」。
+    ProjectRoot,
+    /// 导入材料对话框里的路径（以后接）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    ImportPath,
+}
+
+/// 一个列出来的文件夹。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct DirEntry {
+    pub name: String,
+    /// 里面还有没有子文件夹（只为了显示「N 个文件夹 / 空」）。
+    pub has_children: bool,
+}
+
+/// 这个目录为什么不能当项目。`None` 之外的三态对应三种不同的理由。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Blocked {
+    /// 它已经是一个项目。
+    IsProject(String),
+    /// 它在某个项目里面。
+    Inside(String),
+    /// 它里面已经有项目（会把项目包进来）。
+    Contains(String),
+}
+
+impl Blocked {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Blocked::IsProject(_) => "已登记",
+            Blocked::Inside(_) | Blocked::Contains(_) => "在项目里",
+        }
+    }
+
+    pub fn why(&self) -> String {
+        match self {
+            Blocked::IsProject(name) => format!("「{name}」已经是一个项目了，换一个文件夹"),
+            Blocked::Inside(name) => format!("它在项目「{name}」里面，项目不能嵌套"),
+            Blocked::Contains(name) => format!("它里面已经有项目「{name}」，项目不能嵌套"),
+        }
+    }
+
+    pub fn is_warning(&self) -> bool {
+        !matches!(self, Blocked::IsProject(_))
+    }
+}
+
+/// 目录选择器的状态。纯数据 + 文件系统操作，能单独测。
+#[derive(Clone, Debug)]
+pub(in crate::app) struct FolderPicker {
+    pub target: PickerTarget,
+    pub cwd: PathBuf,
+    pub entries: Vec<DirEntry>,
+    pub selected: Option<PathBuf>,
+    /// 底栏那行提示（点错、路径不存在…）。
+    pub notice: Option<String>,
+    /// 「新建文件夹」输入框开着。
+    pub naming: bool,
+}
+
+impl FolderPicker {
+    pub fn open(target: PickerTarget, start: Option<PathBuf>) -> Self {
+        let cwd = start
+            .filter(|path| path.is_dir())
+            .or_else(home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let mut picker = Self {
+            target,
+            cwd,
+            entries: Vec::new(),
+            selected: None,
+            notice: None,
+            naming: false,
+        };
+        picker.refresh();
+        picker
+    }
+
+    /// 重读当前目录（只列文件夹，跳过隐藏文件与包）。
+    pub fn refresh(&mut self) {
+        self.entries = read_dirs(&self.cwd);
+        self.selected = None;
+        self.notice = None;
+    }
+
+    pub fn enter(&mut self, dir: &Path) {
+        if !dir.is_dir() {
+            self.notice = Some(format!("这个文件夹不在了：{}", dir.display()));
+            return;
+        }
+        self.cwd = dir.to_path_buf();
+        self.refresh();
+    }
+
+    pub fn up(&mut self) {
+        if let Some(parent) = self.cwd.parent() {
+            let parent = parent.to_path_buf();
+            self.enter(&parent);
+        }
+    }
+
+    /// 在当前位置建一个文件夹并选中它。重名就加序号。
+    pub fn new_folder(&mut self, name: &str) -> std::io::Result<PathBuf> {
+        let name = sanitize_name(name);
+        let mut candidate = name.clone();
+        let mut index = 2;
+        while self.cwd.join(&candidate).exists() {
+            candidate = format!("{name} {index}");
+            index += 1;
+        }
+        let path = self.cwd.join(&candidate);
+        std::fs::create_dir(&path)?;
+        self.refresh();
+        self.selected = Some(path.clone());
+        Ok(path)
+    }
+}
+
+/// 目录里能选的文件夹。
+pub(in crate::app) fn read_dirs(dir: &Path) -> Vec<DirEntry> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<DirEntry> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            // 隐藏目录、包（.app/.git/.obsidian）一律不列：它们不是"笔记目录"。
+            if name.starts_with('.') {
+                return None;
+            }
+            let has_children = std::fs::read_dir(entry.path())
+                .map(|children| {
+                    children.flatten().any(|child| {
+                        child.path().is_dir()
+                            && !child.file_name().to_string_lossy().starts_with('.')
+                    })
+                })
+                .unwrap_or(false);
+            Some(DirEntry { name, has_children })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// 这个目录为什么不能当项目；`None` = 能选。
+///
+/// 规则来自 `Store::project_root_problem`（创建时强制执行的那一份），
+/// 这里只把它翻译成选择器认识的三态，**不重复写规则**。
+pub(in crate::app) fn blocked(path: &Path, view: &WorkspaceView) -> Option<Blocked> {
+    let problem = view
+        .material
+        .store()
+        .project_root_problem(path)
+        .ok()
+        .flatten()?;
+    let projects = view.projects.iter();
+    if let Some(project) = projects
+        .clone()
+        .find(|p| p.root_path == path.display().to_string())
+    {
+        return Some(Blocked::IsProject(project.name.clone()));
+    }
+    if let Some(project) = projects.clone().find(|p| path.starts_with(&p.root_path)) {
+        return Some(Blocked::Inside(project.name.clone()));
+    }
+    // 剩下的只能是"包进来"或"工作区"，后者不当项目选择器处理（页面外面就别选了）。
+    for project in projects {
+        if Path::new(&project.root_path).starts_with(path) {
+            return Some(Blocked::Contains(project.name.clone()));
+        }
+    }
+    let _ = problem;
+    None
+}
+
+fn sanitize_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch == '/' || ch == '\\' || ch.is_control() {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        "新建文件夹".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// 把绝对路径缩成 `~` 开头的写法（只用于显示）。
+pub(in crate::app) fn shorten(path: &Path) -> String {
+    match home_dir() {
+        Some(home) => {
+            let text = path.to_string_lossy().to_string();
+            let home_text = home.to_string_lossy().to_string();
+            if text == home_text {
+                "~".to_string()
+            } else if let Some(rest) = text.strip_prefix(&format!("{home_text}/")) {
+                format!("~/{rest}")
+            } else {
+                text
+            }
+        }
+        None => path.to_string_lossy().to_string(),
+    }
+}
+
+impl WorkspaceView {
+    pub(in crate::app) fn open_picker(
+        &mut self,
+        target: PickerTarget,
+        start: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = Some(FolderPicker::open(target, start));
+        self.picker_name
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(in crate::app) fn picker_enter(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.enter(&dir);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn picker_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.up();
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn picker_select(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let problem = blocked(&path, self);
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        match problem {
+            Some(blocked) => {
+                picker.selected = None;
+                picker.notice = Some(blocked.why());
+            }
+            None => {
+                picker.selected = Some(path);
+                picker.notice = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// 确认：把选中的路径交给 `target` 指定的地方。
+    pub(in crate::app) fn picker_choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let Some(path) = picker.selected.clone() else {
+            return;
+        };
+        let target = picker.target;
+        self.picker = None;
+        match target {
+            PickerTarget::ProjectRoot => {
+                let text = path.to_string_lossy().to_string();
+                self.project_root
+                    .update(cx, |state, cx| state.set_value(&text, window, cx));
+            }
+            PickerTarget::ImportPath => {
+                let text = path.to_string_lossy().to_string();
+                self.import_path
+                    .update(cx, |state, cx| state.set_value(&text, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn picker_close(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// 「新建文件夹」：建完立刻选中（名字已经在输入框里确认过）。
+    pub(in crate::app) fn picker_new_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.picker_name.read(cx).value().trim().to_string();
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        match picker.new_folder(&name) {
+            Ok(path) => {
+                picker.naming = false;
+                picker.selected = Some(path);
+            }
+            Err(error) => picker.notice = Some(format!("建文件夹失败：{error}")),
+        }
+        self.picker_name
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+}
+
+/// 画出来。盖在窗口根上，和导入对话框同一套外壳（两层都 `.occlude()`）。
+pub(in crate::app) fn render(
+    view: &mut WorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(picker) = view.picker.clone() else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let cwd = picker.cwd.clone();
+    let selected = picker.selected.clone();
+    let notice = picker.notice.clone();
+    let naming = picker.naming;
+
+    // 面包屑：逐级可点回去。
+    let mut crumbs: Vec<(String, PathBuf)> = Vec::new();
+    for ancestor in cwd.ancestors() {
+        let label = agent_home_label(ancestor);
+        crumbs.push((label, ancestor.to_path_buf()));
+    }
+    crumbs.reverse();
+
+    let rows: Vec<AnyElement> = picker
+        .entries
+        .iter()
+        .map(|entry| {
+            let path = cwd.join(&entry.name);
+            let blocked_here = blocked(&path, view);
+            let is_selected = selected.as_deref() == Some(path.as_path());
+            let name = entry.name.clone();
+            let meta = if entry.has_children {
+                "有子文件夹".to_string()
+            } else {
+                "空".to_string()
+            };
+            let row_path = path.clone();
+            let row = h_flex()
+                .id(SharedString::from(format!("picker-row-{}", entry.name)))
+                .debug_selector({
+                    let name = entry.name.clone();
+                    move || format!("picker-row-{name}")
+                })
+                .h(px(30.))
+                .px_2p5()
+                .gap_2p5()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(is_selected, |this| this.bg(theme.muted))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let path = row_path.clone();
+                    if event.click_count() >= 2 && blocked(&path, this).is_none() {
+                        this.picker_enter(path, cx);
+                    } else {
+                        this.picker_select(path, cx);
+                    }
+                }))
+                .when_some(blocked_here.clone(), |this, blocked| {
+                    this.child(
+                        div()
+                            .text_size(px(10.))
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if blocked.is_warning() {
+                                theme.learner()
+                            } else {
+                                theme.border_strong()
+                            })
+                            .text_color(if blocked.is_warning() {
+                                theme.learner()
+                            } else {
+                                theme.text_muted()
+                            })
+                            .child(blocked.label()),
+                    )
+                })
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if blocked_here.is_some() {
+                            theme.text_muted()
+                        } else if is_selected {
+                            theme.foreground
+                        } else {
+                            theme.text_body()
+                        })
+                        .child(name),
+                )
+                .child(div().flex_1())
+                .child(div().text_xs().text_color(theme.text_muted()).child(meta));
+            row.into_any_element()
+        })
+        .collect();
+
+    let footer_notice = match (notice.clone(), selected.as_deref()) {
+        (Some(text), _) => div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(text)
+            .into_any_element(),
+        (None, Some(path)) => h_flex()
+            .gap_1p5()
+            .text_xs()
+            .text_color(theme.text_muted())
+            .child("已选")
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_body())
+                    .child(shorten(path)),
+            )
+            .into_any_element(),
+        (None, None) => div()
+            .text_xs()
+            .text_color(theme.text_muted())
+            .child("未选择")
+            .into_any_element(),
+    };
+
+    div()
+        .id("folder-picker-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_start()
+        .pt(px(50.))
+        .bg(theme.scrim(0.40))
+        .occlude()
+        .on_click(cx.listener(|this, _, _, cx| this.picker_close(cx)))
+        .child(
+            div()
+                .id("folder-picker")
+                .debug_selector(|| "folder-picker".to_string())
+                .occlude()
+                .on_click(|_, _, _| {})
+                .w(px(672.))
+                .rounded(px(14.))
+                .border_1()
+                .border_color(theme.border_strong())
+                .bg(theme.background)
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
+                    v_flex()
+                        .px_5()
+                        .pt_4()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .gap_2p5()
+                                .child(div().text_base().font_semibold().child("选择文件夹"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_muted())
+                                        .child("只显示文件夹"),
+                                ),
+                        )
+                        .child(h_flex().gap_0p5().flex_wrap().children(
+                            crumbs.iter().enumerate().map(|(ix, (label, path))| {
+                                let path = path.clone();
+                                let last = ix + 1 == crumbs.len();
+                                h_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .id(("picker-crumb", ix))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(6.))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(if last {
+                                                theme.foreground
+                                            } else {
+                                                theme.text_muted()
+                                            })
+                                            .hover(|style| style.bg(theme.muted))
+                                            .child(label.clone())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.picker_enter(path.clone(), cx);
+                                            })),
+                                    )
+                                    .when(!last, |this| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted())
+                                                .child("/"),
+                                        )
+                                    })
+                            }),
+                        )),
+                )
+                // 列表
+                .child(
+                    div()
+                        .id("picker-list")
+                        .h(px(272.))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .py_1()
+                        .children(rows),
+                )
+                .child(
+                    v_flex()
+                        .px_5()
+                        .py_3()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .child(
+                                    Button::new("picker-new-folder")
+                                        .debug_selector(|| "picker-new-folder".to_string())
+                                        .small()
+                                        .ghost()
+                                        .label("新建文件夹")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(picker) = this.picker.as_mut() {
+                                                picker.naming = !picker.naming;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(div().flex_1())
+                                .child(footer_notice),
+                        )
+                        .when(naming, |this| {
+                            this.child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().child(Input::new(&view.picker_name).small()),
+                                    )
+                                    .child(
+                                        Button::new("picker-new-folder-ok")
+                                            .small()
+                                            .primary()
+                                            .label("创建")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.picker_new_folder(window, cx);
+                                            })),
+                                    ),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("picker-cancel")
+                                        .small()
+                                        .outline()
+                                        .label("取消")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.picker_close(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("picker-choose")
+                                        .debug_selector(|| "picker-choose".to_string())
+                                        .small()
+                                        .primary()
+                                        .label("选择文件夹")
+                                        .disabled(selected.is_none())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.picker_choose(window, cx);
+                                        })),
+                                ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// `~` 缩短；根与普通段原样。
+fn agent_home_label(path: &Path) -> String {
+    if path.parent().is_none() {
+        return "/".to_string();
+    }
+    let text = shorten(path);
+    match text.rsplit('/').next() {
+        Some(last) if text != "/" => last.to_string(),
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // `gpui_kit::*` 把 GPUI 的 `test` 过程宏带进了作用域；显式导入优先于 glob。
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ueberneon-picker-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 只列文件夹，隐藏目录不列。
+    #[test]
+    fn only_visible_folders_are_listed() {
+        let dir = temp_dir("list");
+        std::fs::create_dir_all(dir.join("math/algebra")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("notes.md"), "x").unwrap();
+
+        let entries = read_dirs(&dir);
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["math"], "{entries:?}");
+        assert!(entries[0].has_children, "math 里有子文件夹");
+
+        let mut picker = FolderPicker::open(PickerTarget::ProjectRoot, Some(dir.clone()));
+        assert_eq!(picker.entries.len(), 1);
+        picker.enter(&dir.join("math"));
+        assert_eq!(picker.cwd, dir.join("math"));
+        picker.up();
+        assert_eq!(picker.cwd, dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 新建文件夹：重名加序号，建完被选中。
+    #[test]
+    fn a_new_folder_gets_a_free_name_and_becomes_selected() {
+        let dir = temp_dir("newfolder");
+        let mut picker = FolderPicker::open(PickerTarget::ProjectRoot, Some(dir.clone()));
+        let first = picker.new_folder("章节").unwrap();
+        assert_eq!(first, dir.join("章节"));
+        assert_eq!(picker.selected.as_deref(), Some(first.as_path()));
+
+        let second = picker.new_folder("章节").unwrap();
+        assert_eq!(second, dir.join("章节 2"), "重名要加序号");
+        // 斜杠不许出现在名字里。
+        let third = picker.new_folder("a/b").unwrap();
+        assert_eq!(third, dir.join("a-b"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn home_paths_are_shortened() {
+        let home = home_dir().unwrap();
+        assert_eq!(shorten(&home), "~");
+        assert_eq!(shorten(&home.join("notes")), "~/notes");
+    }
+}

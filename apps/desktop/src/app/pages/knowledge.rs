@@ -855,9 +855,33 @@ pub(in crate::app) fn dialog_overlay(
                         div()
                             .text_xs()
                             .text_color(theme.text_muted())
-                            .child("真实目录（绝对路径；不存在就新建，已存在的 md 会被收进来）"),
+                            .child("真实目录（选一个文件夹；不存在会新建，已有的 md 会被收进来）"),
                     )
-                    .child(Input::new(&view.project_root).small()),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(Input::new(&view.project_root).small()),
+                            )
+                            .child(
+                                Button::new("kn-dialog-pick")
+                                    .debug_selector(|| "kn-dialog-pick".to_string())
+                                    .small()
+                                    .outline()
+                                    .label("选择文件夹…")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_picker(
+                                            crate::app::folder_picker::PickerTarget::ProjectRoot,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
             )
             .child(
                 div()

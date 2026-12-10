@@ -43,6 +43,7 @@ pub mod agent_loop;
 pub mod chat;
 pub mod chat_quotes;
 pub mod chat_tabs;
+pub mod folder_picker;
 pub(in crate::app) mod geometry;
 pub mod knowledge;
 pub mod knowledge_actions;
@@ -1077,6 +1078,10 @@ pub struct WorkspaceView {
     current_project: Option<String>,
     /// 知识页的弹框（新建概念 / 新建项目）。
     knowledge_dialog: Option<KnowledgeDialog>,
+    /// 目录选择器（通用件，见 `folder_picker.rs`）。
+    picker: Option<folder_picker::FolderPicker>,
+    /// 「新建文件夹」的名字。
+    picker_name: Entity<InputState>,
     /// 弹框里上一次失败的原因。只显示在弹框内——底部状态栏太远，
     /// 用户点「创建」之后只会觉得"没反应"。
     knowledge_error: Option<String>,
@@ -1362,6 +1367,8 @@ impl WorkspaceView {
             current_project: ui_prefs.knowledge_project.clone(),
             knowledge_dialog: None,
             knowledge_error: None,
+            picker: None,
+            picker_name: cx.new(|cx| InputState::new(window, cx)),
             concept_path: cx.new(|cx| InputState::new(window, cx)),
             project_name: cx.new(|cx| InputState::new(window, cx)),
             project_root: cx.new(|cx| InputState::new(window, cx)),
@@ -1404,6 +1411,8 @@ impl WorkspaceView {
             .update(cx, |s, cx| s.set_placeholder("math/algebra/", window, cx));
         view.project_name
             .update(cx, |s, cx| s.set_placeholder("项目名称", window, cx));
+        view.picker_name
+            .update(cx, |s, cx| s.set_placeholder("新建文件夹", window, cx));
         view.project_root.update(cx, |s, cx| {
             s.set_placeholder("~/notes/algebra（绝对路径）", window, cx)
         });

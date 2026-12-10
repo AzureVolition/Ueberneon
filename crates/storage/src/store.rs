@@ -869,37 +869,49 @@ impl Store {
     /// 只用字符串前缀不够：`/notes` 与 `/notes2` 不是包含关系，但 `starts_with` 会误判。
     /// 所以按路径组件比，能 canonicalize 的先 canonicalize（macOS 上 `/tmp` 是软链）。
     fn ensure_project_root_is_free(&self, candidate: &str) -> Result<()> {
-        let wanted = normalize_root(Path::new(candidate));
+        if let Some(problem) = self.project_root_problem(Path::new(candidate))? {
+            return Err(anyhow!(problem));
+        }
+        Ok(())
+    }
+
+    /// 这个目录为什么不能当项目；能当就返回 `None`。
+    ///
+    /// 目录选择器要**提前**标出这些目录（点「创建」才报错太晚），而创建时要强制。
+    /// 两处共用这一个判断，规则就不会走样。
+    pub fn project_root_problem(&self, candidate: &Path) -> Result<Option<String>> {
+        let wanted = normalize_root(candidate);
         // 工作区自己（以及它的祖先）不能当项目：那样 `knowledge/`、`materials/`
         // 会被当成人写的笔记扫进来，库与库套在一起。
         let workspace = normalize_root(self.workspace.root());
         if wanted == workspace || workspace.starts_with(&wanted) {
-            return Err(anyhow!(
+            return Ok(Some(format!(
                 "工作区目录不能当项目（也不能用它的上级目录）: {}",
                 workspace.display()
-            ));
+            )));
         }
         for project in self.list_projects()? {
             let existing = normalize_root(Path::new(&project.root_path));
             if wanted == existing {
-                return Err(anyhow!("这个目录已经被项目「{}」登记了", project.name));
+                return Ok(Some(format!(
+                    "这个目录已经被项目「{}」登记了",
+                    project.name
+                )));
             }
             if wanted.starts_with(&existing) {
-                return Err(anyhow!(
-                    "不能在项目「{}」里面再建一个项目（{}）",
-                    project.name,
-                    project.root_path
-                ));
+                return Ok(Some(format!(
+                    "不能在项目「{}」里面再建一个项目",
+                    project.name
+                )));
             }
             if existing.starts_with(&wanted) {
-                return Err(anyhow!(
-                    "这个目录里已经有一个项目「{}」（{}），项目不能嵌套",
-                    project.name,
-                    project.root_path
-                ));
+                return Ok(Some(format!(
+                    "这个目录里已经有一个项目「{}」，项目不能嵌套",
+                    project.name
+                )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {

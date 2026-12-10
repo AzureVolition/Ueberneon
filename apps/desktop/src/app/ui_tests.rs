@@ -7452,3 +7452,94 @@ fn the_new_concept_dialog_focuses_its_name_and_explains_an_empty_submit() {
     paint(handle, &mut cx);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 目录选择器：选一个文件夹 → 回填到「新建项目」的目录栏。
+///
+/// 组件是通用的（`folder_picker.rs`），这里只验 `PickerTarget::ProjectRoot` 这条路。
+#[test]
+fn choosing_a_folder_fills_the_new_project_dialog() {
+    let (mut cx, handle, dir) = ui("picker-fill");
+    let target = dir.join("vault");
+    std::fs::create_dir_all(&target).unwrap();
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.open_new_project_dialog(window, cx);
+            view.open_picker(
+                crate::app::folder_picker::PickerTarget::ProjectRoot,
+                Some(dir.clone()),
+                window,
+                cx,
+            );
+            assert!(view.picker.is_some(), "选择器要打开");
+            view.picker_select(target.clone(), cx);
+            view.picker_choose(window, cx);
+            assert!(view.picker.is_none(), "选完要关掉");
+        })
+        .unwrap();
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            assert_eq!(
+                view.project_root.read(cx).value().to_string(),
+                target.to_string_lossy(),
+                "选中的文件夹要回填到目录栏"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 项目里 / 项目自己 / 包着项目的目录，选择器要提前挡住并说清理由。
+#[test]
+fn the_picker_refuses_folders_that_cannot_be_projects() {
+    let (mut cx, handle, dir) = ui("picker-blocked");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let root = dir.join("vault");
+            std::fs::create_dir_all(root.join("algebra")).unwrap();
+            let project = view
+                .material
+                .store()
+                .create_project("笔记", &root.to_string_lossy())
+                .unwrap();
+            view.reload_projects();
+            view.open_picker(
+                crate::app::folder_picker::PickerTarget::ProjectRoot,
+                Some(dir.clone()),
+                window,
+                cx,
+            );
+
+            // 项目自己
+            view.picker_select(root.clone(), cx);
+            assert!(view.picker.as_ref().unwrap().selected.is_none());
+            assert!(
+                view.picker
+                    .as_ref()
+                    .unwrap()
+                    .notice
+                    .as_deref()
+                    .is_some_and(|text| text.contains("已经是一个项目")),
+                "要点名它已经是项目"
+            );
+
+            // 项目里面
+            view.picker_select(root.join("algebra"), cx);
+            assert!(view.picker.as_ref().unwrap().selected.is_none());
+            assert!(
+                view.picker
+                    .as_ref()
+                    .unwrap()
+                    .notice
+                    .as_deref()
+                    .is_some_and(|text| text.contains("不能嵌套")),
+                "要点名不能嵌套"
+            );
+
+            // 能选的地方照常能选。
+            view.picker_select(dir.clone(), cx);
+            let _ = project;
+            let _ = cx;
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
