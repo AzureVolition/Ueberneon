@@ -84,6 +84,32 @@ pub trait KnowledgeService: Send + Sync {
     /// Create a Wiki page from the standard concept template and link it.
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage>;
 
+    /// 在项目里的某个分组下新建概念（概念行 + 一页正文）。
+    ///
+    /// `rel_dir` 是相对项目根的目录（`""` = 项目根），不存在就建——
+    /// 「地址里写一个新分组」本来就是这个意思。
+    fn create_concept_in(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        title: &str,
+    ) -> anyhow::Result<Concept>;
+
+    /// 改名 = 改文件名。概念 id 不变，正文跟着文件走。
+    fn rename_concept(&self, concept_id: &str, new_title: &str) -> anyhow::Result<WikiPage>;
+
+    /// 换分组 = 移动文件。概念 id 不变。
+    fn move_concept(&self, concept_id: &str, rel_dir: &str) -> anyhow::Result<WikiPage>;
+
+    /// 把一个已有目录登记成项目，并把目录里的 `.md` 各变成一个概念。
+    ///
+    /// 返回 `(项目, 新登记了几个概念)`。应用**不改名、不搬动、不删**目录里的文件。
+    fn import_project(
+        &self,
+        name: &str,
+        root: &str,
+    ) -> anyhow::Result<(ueberneon_domain::Project, usize)>;
+
     fn list_pages(&self) -> anyhow::Result<Vec<WikiPage>>;
     fn pages_for_concept(&self, concept_id: &str) -> anyhow::Result<Vec<WikiPage>>;
     fn get_page_content(&self, page_id: &str) -> anyhow::Result<String>;
@@ -130,6 +156,15 @@ pub struct SqliteKnowledgeService {
 }
 
 impl SqliteKnowledgeService {
+    /// 概念当前的第一页。改名/搬家都只对一页操作——多页是以后的事。
+    fn page_for_concept(&self, concept_id: &str) -> anyhow::Result<WikiPage> {
+        self.store
+            .pages_for_concept(concept_id)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("概念没有正文页: {concept_id}"))
+    }
+
     pub fn new(store: Arc<Store>) -> Self {
         Self { store }
     }
@@ -275,6 +310,97 @@ impl KnowledgeService for SqliteKnowledgeService {
         Ok(page)
     }
 
+    fn create_concept_in(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        title: &str,
+    ) -> anyhow::Result<Concept> {
+        let title = title.trim();
+        if title.is_empty() {
+            anyhow::bail!("概念名称不能为空");
+        }
+        if let Some(existing) = self.store.find_concept_by_title(title)? {
+            anyhow::bail!("概念「{}」已存在（id: {}）", existing.title, existing.id);
+        }
+        if self.store.get_project(project_id)?.is_none() {
+            anyhow::bail!("项目不存在: {project_id}");
+        }
+        // 先写文件，再落概念行；概念插入失败就把文件与页面收回去，
+        // 不留下"有文件没有概念"的半成品。
+        let body = CONCEPT_TEMPLATE.replace("{title}", title);
+        let page = self
+            .store
+            .create_page_in(project_id, rel_dir, title, &body, "knowledge")?;
+        let concept = match self.store.create_concept(title, None, None) {
+            Ok(concept) => concept,
+            Err(error) => {
+                if let Ok(abs) = self.store.page_abs_path(&page) {
+                    let _ = std::fs::remove_file(abs);
+                }
+                let _ = self.store.delete_page_row(&page.id);
+                return Err(error.into());
+            }
+        };
+        self.store
+            .link_page_concept(&page.id, &concept.id, "describes")?;
+        Ok(concept)
+    }
+
+    fn rename_concept(&self, concept_id: &str, new_title: &str) -> anyhow::Result<WikiPage> {
+        let new_title = new_title.trim();
+        if new_title.is_empty() {
+            anyhow::bail!("概念名称不能为空");
+        }
+        let concept = self
+            .store
+            .get_concept(concept_id)?
+            .ok_or_else(|| anyhow::anyhow!("概念不存在: {concept_id}"))?;
+        if new_title != concept.title
+            && let Some(existing) = self.store.find_concept_by_title(new_title)?
+        {
+            anyhow::bail!("概念「{}」已存在（id: {}）", existing.title, existing.id);
+        }
+        let page = self.page_for_concept(concept_id)?;
+        // 先挪文件（失败就整件事失败），再改概念标题；概念标题失败就把文件挪回去。
+        let moved = self.store.move_page(&page.id, None, Some(new_title))?;
+        if let Err(error) = self.store.set_concept_title(concept_id, new_title) {
+            let _ = self.store.move_page(&page.id, None, Some(&concept.title));
+            return Err(error);
+        }
+        Ok(moved)
+    }
+
+    fn move_concept(&self, concept_id: &str, rel_dir: &str) -> anyhow::Result<WikiPage> {
+        if self.store.get_concept(concept_id)?.is_none() {
+            anyhow::bail!("概念不存在: {concept_id}");
+        }
+        let page = self.page_for_concept(concept_id)?;
+        self.store.move_page(&page.id, Some(rel_dir), None)
+    }
+
+    fn import_project(
+        &self,
+        name: &str,
+        root: &str,
+    ) -> anyhow::Result<(ueberneon_domain::Project, usize)> {
+        let project = self.store.create_project(name, root)?;
+        // 扫一遍把文件登记成页面（不读正文，正文本来就是文件）。
+        self.store.scan_project(&project.id)?;
+        let mut imported = 0usize;
+        for page in self.store.all_pages_for_project(&project.id)? {
+            // 已经有概念的跳过：同一个目录导入两次不该长出一堆重复概念。
+            if self.store.page_has_concept(&page.id)? {
+                continue;
+            }
+            let concept = self.store.find_or_create_concept(&page.title)?;
+            self.store
+                .link_page_concept(&page.id, &concept.id, "describes")?;
+            imported += 1;
+        }
+        Ok((project, imported))
+    }
+
     fn list_pages(&self) -> anyhow::Result<Vec<WikiPage>> {
         self.store.list_pages()
     }
@@ -320,6 +446,106 @@ mod tests {
 
     fn service() -> SqliteKnowledgeService {
         SqliteKnowledgeService::new(Arc::new(Store::open_in_memory().unwrap()))
+    }
+
+    /// 项目里建概念：概念行 + 一页正文，文件就在项目目录里。
+    #[test]
+    fn creating_in_a_project_writes_the_file_into_the_project_root() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-kn-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let store = Arc::new(Store::open(ws).unwrap());
+        let svc = SqliteKnowledgeService::new(Arc::clone(&store));
+        let root = dir.join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let project = store
+            .create_project("几何", &root.to_string_lossy())
+            .unwrap();
+
+        let concept = svc
+            .create_concept_in(&project.id, "代数", "伽罗瓦群")
+            .unwrap();
+        assert_eq!(concept.title, "伽罗瓦群");
+
+        let page = svc.pages_for_concept(&concept.id).unwrap().remove(0);
+        assert_eq!(page.path, "代数/伽罗瓦群.md");
+        assert!(root.join("代数/伽罗瓦群.md").is_file(), "文件要落在项目里");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 改名 = 改文件名，概念 id 不变；重名会被拦下来。
+    #[test]
+    fn renaming_a_concept_renames_the_file_and_keeps_the_identity() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-kn-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let store = Arc::new(Store::open(ws).unwrap());
+        let svc = SqliteKnowledgeService::new(Arc::clone(&store));
+        let root = dir.join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let project = store
+            .create_project("几何", &root.to_string_lossy())
+            .unwrap();
+
+        let concept = svc.create_concept_in(&project.id, "", "伽罗瓦群").unwrap();
+        let page = svc.rename_concept(&concept.id, "基本群").unwrap();
+        assert_eq!(page.path, "基本群.md");
+        assert_eq!(
+            page.id,
+            svc.pages_for_concept(&concept.id).unwrap()[0].id,
+            "还是同一页"
+        );
+        assert!(root.join("基本群.md").is_file());
+        assert!(!root.join("伽罗瓦群.md").exists(), "旧文件要消失");
+        assert_eq!(
+            svc.get_concept(&concept.id).unwrap().unwrap().title,
+            "基本群"
+        );
+
+        // 另一个概念占了「基本群」这个名字之后，再改名过去要报错。
+        svc.create_concept_in(&project.id, "拓扑", "基本群").ok();
+        let taken = svc.create_concept_in(&project.id, "", "别的名字").unwrap();
+        let error = svc.rename_concept(&taken.id, "基本群").unwrap_err();
+        assert!(error.to_string().contains("已存在"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 导入一个已有目录：每个 md 变成一个概念，文件不动。
+    #[test]
+    fn importing_a_folder_turns_markdown_into_concepts() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-kn-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let store = Arc::new(Store::open(ws).unwrap());
+        let svc = SqliteKnowledgeService::new(Arc::clone(&store));
+        let root = dir.join("notes");
+        std::fs::create_dir_all(root.join("代数")).unwrap();
+        std::fs::write(
+            root.join("代数/伽罗瓦群.md"),
+            "---\nid: a\ntitle: 伽罗瓦群\n---\n\n正文\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("拓扑.md"),
+            "---\nid: b\ntitle: 拓扑\n---\n\n正文\n",
+        )
+        .unwrap();
+
+        let (project, imported) = svc.import_project("笔记", &root.to_string_lossy()).unwrap();
+        assert_eq!(imported, 2, "两个 md 两个概念");
+        let titles: Vec<String> = svc
+            .list_concepts()
+            .unwrap()
+            .into_iter()
+            .map(|concept| concept.title)
+            .collect();
+        assert!(titles.contains(&"伽罗瓦群".to_string()), "{titles:?}");
+        assert!(titles.contains(&"拓扑".to_string()), "{titles:?}");
+
+        // 再导一次同一个目录：项目已经在库里了 → 报错；换名字导一次也不重复长概念。
+        assert!(svc.import_project("笔记", &root.to_string_lossy()).is_err());
+        assert_eq!(store.all_pages_for_project(&project.id).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Aliases exist so the same entity does not become three concepts when a

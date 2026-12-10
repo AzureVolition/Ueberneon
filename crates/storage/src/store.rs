@@ -345,6 +345,23 @@ impl Store {
     }
 
     /// Replace a concept's alias list.
+    /// 改概念标题。**只改概念**；文件改名/搬家是 [`Self::move_page`] 的事，
+    /// 上层（知识服务）负责把两者当成一个动作。
+    pub fn set_concept_title(&self, concept_id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("概念名称不能为空"));
+        }
+        let changed = self.conn().execute(
+            "UPDATE concepts SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![concept_id, title, ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("概念不存在: {concept_id}"));
+        }
+        Ok(())
+    }
+
     pub fn set_concept_aliases(&self, concept_id: &str, aliases: &[String]) -> Result<()> {
         self.conn().execute(
             "UPDATE concepts SET aliases = ?2, updated_at = ?3 WHERE id = ?1",
@@ -1235,6 +1252,27 @@ impl Store {
             .query_map(params![concept_id], row_to_page)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// 这个页面是不是已经挂过概念（导入时用来去重）。
+    pub fn page_has_concept(&self, page_id: &str) -> Result<bool> {
+        let found: bool = self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM page_concepts WHERE page_id=?1 LIMIT 1",
+                params![page_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        Ok(found)
+    }
+
+    /// 只删页面登记（不碰磁盘）。建概念失败时用它把半成品收回去。
+    pub fn delete_page_row(&self, page_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM wiki_pages WHERE id=?1", params![page_id])?;
+        Ok(())
     }
 
     pub fn link_page_concept(&self, page_id: &str, concept_id: &str, relation: &str) -> Result<()> {
