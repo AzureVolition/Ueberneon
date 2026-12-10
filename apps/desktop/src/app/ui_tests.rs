@@ -7543,3 +7543,38 @@ fn the_picker_refuses_folders_that_cannot_be_projects() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 列表不许压在底栏上。
+///
+/// 2026-12-10 实机截图里正是这个形状：滚动区没有 `min_h(0)`，按内容撑高，
+/// 把底栏（新建文件夹 / 取消 / 选择文件夹）整个盖住，按钮点不到。
+#[test]
+fn the_picker_list_never_paints_over_the_footer() {
+    let (mut cx, handle, dir) = ui("picker-overflow");
+    // 造 40 个目录，一定能撑出滚动。
+    for index in 0..40 {
+        std::fs::create_dir_all(dir.join(format!("dir-{index:02}"))).unwrap();
+    }
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.open_picker(
+                crate::app::folder_picker::PickerTarget::ProjectRoot,
+                Some(dir.clone()),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let list = visual.debug_bounds("picker-list").expect("列表");
+    let footer = visual.debug_bounds("picker-footer").expect("底栏");
+    assert!(
+        f32::from(list.bottom()) <= f32::from(footer.top()) + 1.0,
+        "列表底 {:.1} 压到了底栏顶 {:.1}",
+        f32::from(list.bottom()),
+        f32::from(footer.top())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -37,6 +37,10 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/settings.svg",
         include_bytes!("../../assets/icons/settings.svg"),
     ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../../assets/icons/folder.svg"),
+    ),
 ];
 
 /// 应用资源：自己的图标优先，其余交给 `gpui-kit`。

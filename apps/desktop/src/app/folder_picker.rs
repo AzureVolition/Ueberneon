@@ -350,7 +350,7 @@ impl WorkspaceView {
 /// 画出来。盖在窗口根上，和导入对话框同一套外壳（两层都 `.occlude()`）。
 pub(in crate::app) fn render(
     view: &mut WorkspaceView,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let Some(picker) = view.picker.clone() else {
@@ -362,13 +362,8 @@ pub(in crate::app) fn render(
     let notice = picker.notice.clone();
     let naming = picker.naming;
 
-    // 面包屑：逐级可点回去。
-    let mut crumbs: Vec<(String, PathBuf)> = Vec::new();
-    for ancestor in cwd.ancestors() {
-        let label = agent_home_label(ancestor);
-        crumbs.push((label, ancestor.to_path_buf()));
-    }
-    crumbs.reverse();
+    // 面包屑：`~` 之后逐级。在 HOME 里面时**从 `~` 开始**，不再显示 /Users。
+    let crumbs = crumbs_for(&cwd);
 
     let rows: Vec<AnyElement> = picker
         .entries
@@ -379,15 +374,15 @@ pub(in crate::app) fn render(
             let is_selected = selected.as_deref() == Some(path.as_path());
             let name = entry.name.clone();
             let meta = if entry.has_children {
-                "有子文件夹".to_string()
+                "有子文件夹"
             } else {
-                "空".to_string()
+                "空"
             };
             let row_path = path.clone();
-            let row = h_flex()
-                .id(SharedString::from(format!("picker-row-{}", entry.name)))
+            h_flex()
+                .id(SharedString::from(format!("picker-row-{name}")))
                 .debug_selector({
-                    let name = entry.name.clone();
+                    let name = name.clone();
                     move || format!("picker-row-{name}")
                 })
                 .h(px(30.))
@@ -404,7 +399,30 @@ pub(in crate::app) fn render(
                         this.picker_select(path, cx);
                     }
                 }))
-                .when_some(blocked_here.clone(), |this, blocked| {
+                .child(svg().path("icons/folder.svg").size(px(15.)).text_color(
+                    if blocked_here.is_some() {
+                        theme.text_muted()
+                    } else if is_selected {
+                        theme.accent
+                    } else {
+                        theme.text_muted()
+                    },
+                ))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(if blocked_here.is_some() {
+                            theme.text_muted()
+                        } else if is_selected {
+                            theme.foreground
+                        } else {
+                            theme.text_body()
+                        })
+                        .child(name),
+                )
+                .when_some(blocked_here, |this, blocked| {
                     this.child(
                         div()
                             .text_size(px(10.))
@@ -424,44 +442,67 @@ pub(in crate::app) fn render(
                             .child(blocked.label()),
                     )
                 })
+                .child(div().flex_1())
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(if blocked_here.is_some() {
-                            theme.text_muted()
-                        } else if is_selected {
-                            theme.foreground
-                        } else {
-                            theme.text_body()
-                        })
-                        .child(name),
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted())
+                        .child(meta),
                 )
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.text_muted()).child(meta));
-            row.into_any_element()
+                .into_any_element()
         })
         .collect();
 
-    let footer_notice = match (notice.clone(), selected.as_deref()) {
+    let shortcuts: Vec<AnyElement> = favorite_dirs()
+        .into_iter()
+        .map(|(label, path)| {
+            let here = cwd == path;
+            let target = path.clone();
+            h_flex()
+                .id(SharedString::from(format!("picker-shortcut-{label}")))
+                .h(px(27.))
+                .px_2()
+                .gap_2()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if here {
+                    theme.foreground
+                } else {
+                    theme.text_muted()
+                })
+                .when(here, |this| this.bg(theme.muted))
+                .hover(|style| style.bg(theme.surface_hover()))
+                .child(div().text_color(theme.text_muted()).child("▸"))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.picker_enter(target.clone(), cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+
+    let footer_left: AnyElement = match (notice.clone(), selected.as_deref()) {
         (Some(text), _) => div()
-            .text_xs()
+            .text_size(px(11.))
             .text_color(theme.danger)
             .child(text)
             .into_any_element(),
         (None, Some(path)) => h_flex()
             .gap_1p5()
-            .text_xs()
+            .text_size(px(11.))
             .text_color(theme.text_muted())
             .child("已选")
             .child(
                 div()
-                    .text_xs()
+                    .font_family("Menlo")
+                    .text_size(px(11.))
                     .text_color(theme.text_body())
                     .child(shorten(path)),
             )
             .into_any_element(),
         (None, None) => div()
-            .text_xs()
+            .text_size(px(11.))
             .text_color(theme.text_muted())
             .child("未选择")
             .into_any_element(),
@@ -479,7 +520,7 @@ pub(in crate::app) fn render(
         .occlude()
         .on_click(cx.listener(|this, _, _, cx| this.picker_close(cx)))
         .child(
-            div()
+            v_flex()
                 .id("folder-picker")
                 .debug_selector(|| "folder-picker".to_string())
                 .occlude()
@@ -491,70 +532,140 @@ pub(in crate::app) fn render(
                 .bg(theme.background)
                 .shadow_lg()
                 .overflow_hidden()
+                // 标题
                 .child(
-                    v_flex()
+                    h_flex()
                         .px_5()
                         .pt_4()
-                        .gap_3()
+                        .pb_3()
+                        .gap_2p5()
+                        .child(div().text_base().font_semibold().child("选择文件夹"))
                         .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.text_muted())
+                                .child("只显示文件夹"),
+                        ),
+                )
+                // 面包屑（左边一个「‹ 上一级」）
+                .child(
+                    h_flex()
+                        .px_4()
+                        .pb_3()
+                        .gap_0p5()
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .id("picker-up")
+                                .debug_selector(|| "picker-up".to_string())
+                                .size(px(22.))
+                                .mr_1()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .text_color(theme.text_muted())
+                                .hover(|style| style.bg(theme.surface_hover()))
+                                .child("‹")
+                                .on_click(cx.listener(|this, _, _, cx| this.picker_up(cx))),
+                        )
+                        .children(crumbs.iter().enumerate().map(|(ix, (label, path))| {
+                            let path = path.clone();
+                            let last = ix + 1 == crumbs.len();
                             h_flex()
-                                .gap_2p5()
-                                .child(div().text_base().font_semibold().child("选择文件夹"))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(theme.text_muted())
-                                        .child("只显示文件夹"),
-                                ),
-                        )
-                        .child(h_flex().gap_0p5().flex_wrap().children(
-                            crumbs.iter().enumerate().map(|(ix, (label, path))| {
-                                let path = path.clone();
-                                let last = ix + 1 == crumbs.len();
-                                h_flex()
-                                    .gap_0p5()
-                                    .child(
+                                        .id(("picker-crumb", ix))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.))
+                                        .text_color(if last {
+                                            theme.foreground
+                                        } else {
+                                            theme.text_muted()
+                                        })
+                                        .hover(|style| style.bg(theme.surface_hover()))
+                                        .child(label.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.picker_enter(path.clone(), cx);
+                                        })),
+                                )
+                                .when(!last, |this| {
+                                    this.child(
                                         div()
-                                            .id(("picker-crumb", ix))
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded(px(6.))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .text_color(if last {
-                                                theme.foreground
-                                            } else {
-                                                theme.text_muted()
-                                            })
-                                            .hover(|style| style.bg(theme.muted))
-                                            .child(label.clone())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.picker_enter(path.clone(), cx);
-                                            })),
+                                            .px_0p5()
+                                            .text_size(px(11.))
+                                            .text_color(theme.text_muted())
+                                            .child("/"),
                                     )
-                                    .when(!last, |this| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted())
-                                                .child("/"),
-                                        )
-                                    })
-                            }),
-                        )),
+                                })
+                        })),
                 )
-                // 列表
+                .child(div().h(px(1.)).bg(theme.border).mx_5())
+                // 主体：收藏 + 列表
                 .child(
-                    div()
-                        .id("picker-list")
+                    h_flex()
                         .h(px(272.))
-                        .overflow_y_scroll()
-                        .px_3()
-                        .py_1()
-                        .children(rows),
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .w(px(132.))
+                                .h_full()
+                                .px_2()
+                                .pt_2()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .pb_1p5()
+                                        .text_size(px(10.))
+                                        .text_color(theme.text_muted())
+                                        .child("个人收藏"),
+                                )
+                                .children(shortcuts),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .border_l_1()
+                                .border_color(theme.border)
+                                .child(
+                                    // 列标头：名称 / 内容
+                                    h_flex()
+                                        .h(px(24.))
+                                        .px_3()
+                                        .pb_1()
+                                        .text_size(px(10.))
+                                        .text_color(theme.text_muted())
+                                        .child(div().flex_1().child("名称"))
+                                        .child("内容"),
+                                )
+                                .child(
+                                    v_flex()
+                                        .id("picker-list")
+                                        .debug_selector(|| "picker-list".to_string())
+                                        .flex_1()
+                                        .min_h(px(0.))
+                                        .overflow_y_scroll()
+                                        .px_2()
+                                        .pb_2()
+                                        .children(rows),
+                                ),
+                        ),
                 )
+                // 底栏
                 .child(
                     v_flex()
+                        .debug_selector(|| "picker-footer".to_string())
                         .px_5()
                         .py_3()
                         .gap_2()
@@ -562,11 +673,12 @@ pub(in crate::app) fn render(
                         .border_color(theme.border)
                         .child(
                             h_flex()
+                                .items_center()
                                 .gap_3()
                                 .child(
                                     Button::new("picker-new-folder")
                                         .debug_selector(|| "picker-new-folder".to_string())
-                                        .small()
+                                        .xsmall()
                                         .ghost()
                                         .label("新建文件夹")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -577,7 +689,7 @@ pub(in crate::app) fn render(
                                         })),
                                 )
                                 .child(div().flex_1())
-                                .child(footer_notice),
+                                .child(footer_left),
                         )
                         .when(naming, |this| {
                             this.child(
@@ -627,16 +739,48 @@ pub(in crate::app) fn render(
         .into_any_element()
 }
 
-/// `~` 缩短；根与普通段原样。
-fn agent_home_label(path: &Path) -> String {
-    if path.parent().is_none() {
-        return "/".to_string();
+/// 面包屑：在 HOME 里面时从 `~` 开始（不显示 `/Users/xxx`）。
+fn crumbs_for(cwd: &Path) -> Vec<(String, PathBuf)> {
+    let home = home_dir();
+    let start = match &home {
+        Some(home) if cwd.starts_with(home) => home.clone(),
+        _ => PathBuf::from("/"),
+    };
+    let mut crumbs: Vec<(String, PathBuf)> = Vec::new();
+    for ancestor in cwd.ancestors() {
+        let label = if Some(ancestor) == home.as_deref() {
+            "~".to_string()
+        } else if *ancestor == start && start != PathBuf::from("/") {
+            "~".to_string()
+        } else {
+            ancestor
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/".to_string())
+        };
+        crumbs.push((label, ancestor.to_path_buf()));
+        if *ancestor == start {
+            break;
+        }
     }
-    let text = shorten(path);
-    match text.rsplit('/').next() {
-        Some(last) if text != "/" => last.to_string(),
-        _ => text,
-    }
+    crumbs.reverse();
+    crumbs
+}
+
+/// 「个人收藏」：只列真实存在的目录。
+fn favorite_dirs() -> Vec<(&'static str, PathBuf)> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    [
+        ("主目录", home.clone()),
+        ("桌面", home.join("Desktop")),
+        ("文稿", home.join("Documents")),
+        ("下载", home.join("Downloads")),
+    ]
+    .into_iter()
+    .filter(|(_, path)| path.is_dir())
+    .collect()
 }
 
 #[cfg(test)]
