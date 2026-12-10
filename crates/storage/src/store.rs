@@ -832,10 +832,14 @@ impl Store {
         if !std::path::Path::new(root).is_absolute() {
             return Err(anyhow!("项目目录必须是绝对路径: {root}"));
         }
+        let root = root.trim_end_matches('/');
+        // 项目不许嵌套：内层目录里的每个 md 同时也在外层的树里，
+        // 同一份文件就有了两个地址（两个项目各登记一次），删/改都会互相打脸。
+        self.ensure_project_root_is_free(root)?;
         let project = Project {
             id: new_id("proj"),
             name: name.to_string(),
-            root_path: root.trim_end_matches('/').to_string(),
+            root_path: root.to_string(),
             created_at: now(),
             updated_at: now(),
         };
@@ -858,6 +862,35 @@ impl Store {
             return Err(error.into());
         }
         Ok(project)
+    }
+
+    /// 新项目的根不许和已有项目重叠（等于、在里面、或者把别人包在里面）。
+    ///
+    /// 只用字符串前缀不够：`/notes` 与 `/notes2` 不是包含关系，但 `starts_with` 会误判。
+    /// 所以按路径组件比，能 canonicalize 的先 canonicalize（macOS 上 `/tmp` 是软链）。
+    fn ensure_project_root_is_free(&self, candidate: &str) -> Result<()> {
+        let wanted = normalize_root(Path::new(candidate));
+        for project in self.list_projects()? {
+            let existing = normalize_root(Path::new(&project.root_path));
+            if wanted == existing {
+                return Err(anyhow!("这个目录已经被项目「{}」登记了", project.name));
+            }
+            if wanted.starts_with(&existing) {
+                return Err(anyhow!(
+                    "不能在项目「{}」里面再建一个项目（{}）",
+                    project.name,
+                    project.root_path
+                ));
+            }
+            if existing.starts_with(&wanted) {
+                return Err(anyhow!(
+                    "这个目录里已经有一个项目「{}」（{}），项目不能嵌套",
+                    project.name,
+                    project.root_path
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
@@ -1727,6 +1760,14 @@ fn file_stem_for(title: &str) -> String {
     }
 }
 
+/// 比较用的路径：存在就 canonicalize（解开软链），不存在就只去掉末尾 `/`。
+fn normalize_root(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let text = path.to_string_lossy();
+        PathBuf::from(text.trim_end_matches('/'))
+    })
+}
+
 /// 相对目录归一：去掉首尾 `/`，禁止 `..`（不能借地址跑出项目根）。
 fn clean_rel_dir(rel: &str) -> Result<PathBuf> {
     let mut out = PathBuf::new();
@@ -2357,9 +2398,10 @@ mod tests {
         // 同一个目录再登记一次必须报「已经被登记」，不能悄悄生成第二个项目——
         // 否则同一份文件就有了两个地址。
         let again = s.create_project("另一个名字", &root_path).unwrap_err();
+        assert!(again.to_string().contains("已经被项目"), "{again}");
         assert!(
-            again.to_string().contains("已经被另一个项目登记"),
-            "{again}"
+            again.to_string().contains("抽象代数"),
+            "报错要说清是谁占了它：{again}"
         );
         assert_eq!(s.list_projects().unwrap().len(), 1);
     }
@@ -2571,6 +2613,49 @@ mod tests {
             .create_page_in(&project.id, "../外面", "坏", "", "knowledge")
             .unwrap_err();
         assert!(error.to_string().contains("不能包含 `..`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 项目不许嵌套：里面、外面、等于，三种都要挡。
+    ///
+    /// 内层目录里的每个 md 同时也在外层的树里——同一份文件两个地址，
+    /// 两个项目各登记一次，改一个另一个就指向空气。
+    #[test]
+    fn projects_cannot_nest_inside_each_other() {
+        let (s, dir, root) = project_store("nest");
+        s.create_project("外层", &root.to_string_lossy()).unwrap();
+
+        // 里面
+        let inner = root.join("algebra");
+        std::fs::create_dir_all(&inner).unwrap();
+        let error = s
+            .create_project("内层", &inner.to_string_lossy())
+            .unwrap_err();
+        assert!(error.to_string().contains("不能在项目"), "{error}");
+
+        // 外面（把已有项目包进来）：`dir` 是 `vault` 的父目录。
+        let error = s
+            .create_project("更外层", &dir.to_string_lossy())
+            .unwrap_err();
+        assert!(error.to_string().contains("不能嵌套"), "{error}");
+
+        // 等于
+        let error = s
+            .create_project("重复", &root.to_string_lossy())
+            .unwrap_err();
+        assert!(error.to_string().contains("已经被项目"), "{error}");
+
+        // 前缀相似的兄弟目录不算嵌套：`vault2` 不是 `vault` 的子目录。
+        let sibling = dir.join("vault2");
+        std::fs::create_dir_all(&sibling).unwrap();
+        s.create_project("兄弟", &sibling.to_string_lossy())
+            .expect("同级的另一个目录可以建项目");
+
+        // 带斜杠尾巴也一样拦。
+        let error = s
+            .create_project("带斜杠", &format!("{}/", root.to_string_lossy()))
+            .unwrap_err();
+        assert!(error.to_string().contains("已经被项目"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
