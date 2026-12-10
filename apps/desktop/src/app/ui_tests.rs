@@ -7373,3 +7373,82 @@ fn creating_a_group_lists_it_even_when_empty() {
     assert!(dir.join("vault/math/algebra").is_dir());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 弹框的「创建」按钮必须真的收得到点击。
+///
+/// 2026-12-10 用户报「创建按钮没有反应」：浮层少了 `.occlude()`，点击穿到下面的
+/// 页面上，按钮画着、按着不动。这条真去点（`simulate_click`），不是直接调动作函数——
+/// 直接调函数永远绿，正好漏掉这类 bug。
+#[test]
+fn clicking_create_in_the_dialog_actually_creates() {
+    let (mut cx, handle, dir) = ui("kn-dialog-click");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_concept_dialog(window, cx);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let button = visual
+        .debug_bounds("kn-dialog-create")
+        .expect("创建按钮要带 debug_selector");
+    let click = button.center();
+    visual.simulate_click(click, gpui::Modifiers::default());
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    let expected = dir.join("vault/math/algebra/伽罗瓦群.md");
+    assert!(
+        expected.is_file(),
+        "点了创建却没写文件——点击没到按钮上：{}",
+        expected.display()
+    );
+    assert!(
+        visual.debug_bounds("knowledge-dialog").is_none(),
+        "创建完弹框要关掉"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 打开弹框就把光标放进名称框；空名字点「创建」要有话说，不能静默。
+///
+/// 2026-12-10 用户报「创建按钮没有反应」：对话框打开后输入框没拿到焦点，
+/// 敲的字没人接，点「创建」时标题是空的 —— 函数直接 return，屏幕上一动不动。
+#[test]
+fn the_new_concept_dialog_focuses_its_name_and_explains_an_empty_submit() {
+    let (mut cx, handle, dir) = ui("kn-dialog-focus");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_concept_dialog(window, cx);
+            assert!(
+                view.new_concept
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "打开弹框就要把光标放进名称框"
+            );
+
+            // 名字是空的：点创建必须给出原因，并且弹框还开着。
+            view.create_concept_in_project(window, cx);
+            assert_eq!(
+                view.knowledge_error.as_deref(),
+                Some("名称不能为空"),
+                "空名字要说话"
+            );
+            assert_eq!(
+                view.knowledge_dialog,
+                Some(super::KnowledgeDialog::NewConcept),
+                "失败不该把弹框关掉"
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let _ = std::fs::remove_dir_all(&dir);
+}

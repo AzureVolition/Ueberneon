@@ -629,16 +629,14 @@ fn project_list(
                     h_flex()
                         .ml_auto()
                         .gap_1()
-                        .child(Button::new("knowledge-new-project").small().label("＋ 新建项目").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.project_name
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                this.project_root
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                this.knowledge_dialog = Some(crate::app::KnowledgeDialog::NewProject);
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            Button::new("knowledge-new-project")
+                                .small()
+                                .label("＋ 新建项目")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_project_dialog(window, cx);
+                                })),
+                        ),
                 ),
         )
         .child(
@@ -725,6 +723,7 @@ pub(in crate::app) fn dialog_overlay(
                         .justify_end()
                         .child(
                             Button::new("kn-dialog-cancel")
+                                .debug_selector(|| "kn-dialog-cancel".to_string())
                                 .small()
                                 .outline()
                                 .label("取消")
@@ -735,6 +734,7 @@ pub(in crate::app) fn dialog_overlay(
                         )
                         .child(
                             Button::new("kn-dialog-create")
+                                .debug_selector(|| "kn-dialog-create".to_string())
                                 .small()
                                 .primary()
                                 .label("创建")
@@ -771,6 +771,7 @@ pub(in crate::app) fn dialog_overlay(
                     .justify_end()
                     .child(
                         Button::new("kn-dialog-cancel")
+                            .debug_selector(|| "kn-dialog-cancel".to_string())
                             .small()
                             .outline()
                             .label("取消")
@@ -781,6 +782,7 @@ pub(in crate::app) fn dialog_overlay(
                     )
                     .child(
                         Button::new("kn-dialog-create")
+                            .debug_selector(|| "kn-dialog-create".to_string())
                             .small()
                             .primary()
                             .label("移动")
@@ -816,6 +818,7 @@ pub(in crate::app) fn dialog_overlay(
                     .justify_end()
                     .child(
                         Button::new("kn-dialog-cancel")
+                            .debug_selector(|| "kn-dialog-cancel".to_string())
                             .small()
                             .outline()
                             .label("取消")
@@ -826,6 +829,7 @@ pub(in crate::app) fn dialog_overlay(
                     )
                     .child(
                         Button::new("kn-dialog-create")
+                            .debug_selector(|| "kn-dialog-create".to_string())
                             .small()
                             .primary()
                             .label("创建")
@@ -867,6 +871,7 @@ pub(in crate::app) fn dialog_overlay(
                     .justify_end()
                     .child(
                         Button::new("kn-dialog-cancel")
+                            .debug_selector(|| "kn-dialog-cancel".to_string())
                             .small()
                             .outline()
                             .label("取消")
@@ -877,6 +882,7 @@ pub(in crate::app) fn dialog_overlay(
                     )
                     .child(
                         Button::new("kn-dialog-create")
+                            .debug_selector(|| "kn-dialog-create".to_string())
                             .small()
                             .primary()
                             .label("创建")
@@ -888,7 +894,11 @@ pub(in crate::app) fn dialog_overlay(
             .into_any_element(),
     };
 
-    // 盖住整窗：点击遮罩关闭（与其它浮层一致）。
+    // 盖住整窗：**两层都要 `.occlude()`**。
+    //
+    // 少了它，点击会穿过浮层落到下面的页面——按钮画着、按着没反应
+    // （2026-12-10 用户报的"创建按钮没有反应"）。照抄导入对话框那套外壳：
+    // 满屏捕获层收"点外面关闭"，面板自己 `.occlude()` + 吃掉点击。
     div()
         .id("knowledge-dialog")
         .debug_selector(|| "knowledge-dialog".to_string())
@@ -897,10 +907,8 @@ pub(in crate::app) fn dialog_overlay(
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::Hsla {
-            a: 0.62,
-            ..gpui::black()
-        })
+        .bg(theme.scrim(0.45))
+        .occlude()
         .on_click(cx.listener(|this, _, _, cx| {
             this.knowledge_dialog = None;
             cx.notify();
@@ -908,14 +916,19 @@ pub(in crate::app) fn dialog_overlay(
         .child(
             div()
                 .id("knowledge-dialog-card")
+                .debug_selector(|| "knowledge-dialog-card".to_string())
+                .occlude()
+                .on_click(|_, _, _| {})
                 .w(px(420.))
                 .p_4()
                 .rounded(px(14.))
                 .border_1()
                 .border_color(theme.border_strong())
                 .bg(theme.overlay_fill())
-                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                .child(body),
+                .child(body)
+                .when_some(view.knowledge_error.clone(), |this, error| {
+                    this.child(div().pt_2().text_xs().text_color(theme.danger).child(error))
+                }),
         )
         .into_any_element()
 }

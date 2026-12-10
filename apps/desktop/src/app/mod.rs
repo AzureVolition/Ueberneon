@@ -1077,6 +1077,9 @@ pub struct WorkspaceView {
     current_project: Option<String>,
     /// 知识页的弹框（新建概念 / 新建项目）。
     knowledge_dialog: Option<KnowledgeDialog>,
+    /// 弹框里上一次失败的原因。只显示在弹框内——底部状态栏太远，
+    /// 用户点「创建」之后只会觉得"没反应"。
+    knowledge_error: Option<String>,
     /// 「新建概念」里的位置（相对项目根的目录，可以是新目录）。
     concept_path: Entity<InputState>,
     /// 「新建项目」的名称与目录。
@@ -1358,6 +1361,7 @@ impl WorkspaceView {
             group_rows: Vec::new(),
             current_project: ui_prefs.knowledge_project.clone(),
             knowledge_dialog: None,
+            knowledge_error: None,
             concept_path: cx.new(|cx| InputState::new(window, cx)),
             project_name: cx.new(|cx| InputState::new(window, cx)),
             project_root: cx.new(|cx| InputState::new(window, cx)),

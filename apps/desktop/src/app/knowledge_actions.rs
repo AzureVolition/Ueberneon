@@ -166,6 +166,10 @@ impl WorkspaceView {
         self.concept_path
             .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
         self.knowledge_dialog = Some(super::KnowledgeDialog::NewConcept);
+        self.knowledge_error = None;
+        // 打开就把光标放进名称框：不聚焦的话用户敲字没人接，
+        // 点「创建」时标题是空的，看起来就是"按钮没反应"（2026-12-10）。
+        window.focus(&self.new_concept.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -180,6 +184,8 @@ impl WorkspaceView {
         };
         let title = self.new_concept.read(cx).value().trim().to_string();
         if title.is_empty() {
+            self.knowledge_error = Some("名称不能为空".into());
+            cx.notify();
             return;
         }
         let rel_dir = self
@@ -205,7 +211,10 @@ impl WorkspaceView {
                     self.open_concept(ix, window, cx);
                 }
             }
-            Err(error) => self.status = format!("创建失败: {error}"),
+            Err(error) => {
+                self.knowledge_error = Some(format!("创建失败: {error}"));
+                self.status = format!("创建失败: {error}");
+            }
         }
         cx.notify();
     }
@@ -219,6 +228,8 @@ impl WorkspaceView {
         let name = self.project_name.read(cx).value().trim().to_string();
         let mut root = self.project_root.read(cx).value().trim().to_string();
         if name.is_empty() || root.is_empty() {
+            self.knowledge_error = Some("名称与目录都要填".into());
+            cx.notify();
             return;
         }
         root = super::shellexpand_home(&root)
@@ -243,7 +254,10 @@ impl WorkspaceView {
                 self.reload_projects();
                 self.enter_project(&project.id, window, cx);
             }
-            Err(error) => self.status = format!("建项目失败: {error}"),
+            Err(error) => {
+                self.knowledge_error = Some(format!("建项目失败: {error}"));
+                self.status = format!("建项目失败: {error}");
+            }
         }
         cx.notify();
     }
@@ -270,7 +284,10 @@ impl WorkspaceView {
                 self.status = format!("已移动到 {}", page.path);
                 self.reload(window, cx);
             }
-            Err(error) => self.status = format!("移动失败: {error}"),
+            Err(error) => {
+                self.knowledge_error = Some(format!("移动失败: {error}"));
+                self.status = format!("移动失败: {error}");
+            }
         }
         cx.notify();
     }
@@ -278,6 +295,22 @@ impl WorkspaceView {
 
 impl WorkspaceView {
     /// 打开「新建分组」弹框：复用位置输入框。
+    /// 打开「新建项目」弹框：先把光标放进名称框。
+    pub(in crate::app) fn open_new_project_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_name
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.project_root
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.knowledge_dialog = Some(super::KnowledgeDialog::NewProject);
+        self.knowledge_error = None;
+        window.focus(&self.project_name.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
     pub(in crate::app) fn open_new_group_dialog(
         &mut self,
         window: &mut Window,
@@ -292,6 +325,8 @@ impl WorkspaceView {
         self.concept_path
             .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
         self.knowledge_dialog = Some(super::KnowledgeDialog::NewGroup);
+        self.knowledge_error = None;
+        window.focus(&self.concept_path.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -317,7 +352,10 @@ impl WorkspaceView {
                 self.status = format!("已建分组「{group}」");
                 self.reload(window, cx);
             }
-            Err(error) => self.status = format!("建分组失败: {error}"),
+            Err(error) => {
+                self.knowledge_error = Some(format!("建分组失败: {error}"));
+                self.status = format!("建分组失败: {error}");
+            }
         }
         cx.notify();
     }
