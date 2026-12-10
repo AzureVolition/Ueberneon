@@ -763,13 +763,7 @@ pub(in crate::app) fn render(
                                     .child(
                                         Button::new("picker-new-folder-ok")
                                             .small()
-                                            .custom(
-                                                gpui_kit::component::button::ButtonCustomVariant::new(
-                                                    cx,
-                                                )
-                                                .color(theme.neon())
-                                                .foreground(theme.background),
-                                            )
+                                            .primary()
                                             .label("创建")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.picker_new_folder(window, cx);
@@ -794,13 +788,7 @@ pub(in crate::app) fn render(
                                     Button::new("picker-choose")
                                         .debug_selector(|| "picker-choose".to_string())
                                         .small()
-                                        .custom(
-                                            gpui_kit::component::button::ButtonCustomVariant::new(cx)
-                                                .color(theme.neon())
-                                                .foreground(theme.background)
-                                                .hover(theme.neon().opacity(0.88))
-                                                .active(theme.neon().opacity(0.78)),
-                                        )
+                                        .primary()
                                         .label("选择文件夹")
                                         .disabled(selected.is_none())
                                         .on_click(cx.listener(|this, _, window, cx| {
