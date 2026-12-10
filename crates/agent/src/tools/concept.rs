@@ -119,11 +119,17 @@ static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
 /// create_concept —— 建一个「修改中」的概念。
 pub struct CreateConcept {
     knowledge: Arc<SqliteKnowledgeService>,
+    /// 当前项目：概念要落在它的目录里。`None` 只在没有打开项目的对话里出现，
+    /// 那种情况退回老路径（项目之前的 `pages/page-<id>.md`）。
+    project_id: Option<String>,
 }
 
 impl CreateConcept {
-    pub fn new(knowledge: Arc<SqliteKnowledgeService>) -> Self {
-        Self { knowledge }
+    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_id: Option<String>) -> Self {
+        Self {
+            knowledge,
+            project_id,
+        }
     }
 
     fn run(&self, params: CreateConceptParams) -> Result<String, String> {
@@ -150,14 +156,34 @@ impl CreateConcept {
             ));
         }
 
-        let concept = self
-            .knowledge
-            .create_concept(&title, None)
-            .map_err(|e| format!("建概念失败：{e}"))?;
-        let page = self
-            .knowledge
-            .create_page_for_concept(&concept.id, &title)
-            .map_err(|e| format!("建页面失败：{e}"))?;
+        // 有当前项目就落在项目里的 `概念/` 分组下；没有才退回老路径。
+        let (concept, page) = match self.project_id.as_deref() {
+            Some(project_id) => {
+                let concept = self
+                    .knowledge
+                    .create_concept_in(project_id, "", &title)
+                    .map_err(|e| format!("建概念失败：{e}"))?;
+                let page = self
+                    .knowledge
+                    .pages_for_concept(&concept.id)
+                    .map_err(|e| format!("读页面失败：{e}"))?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "概念建好了但没有正文页".to_string())?;
+                (concept, page)
+            }
+            None => {
+                let concept = self
+                    .knowledge
+                    .create_concept(&title, None)
+                    .map_err(|e| format!("建概念失败：{e}"))?;
+                let page = self
+                    .knowledge
+                    .create_page_for_concept(&concept.id, &title)
+                    .map_err(|e| format!("建页面失败：{e}"))?;
+                (concept, page)
+            }
+        };
         // 模板页先落一版，再写正文：版本历史里能看出"从模板开始"。
         self.knowledge
             .save_page_content(&page.id, params.body.trim_end())
@@ -325,8 +351,12 @@ fn status_label(status: ConceptStatus) -> &'static str {
 }
 
 /// 把两个写概念的工具注册进循环。
-pub fn register_concept_tools(registry: &Registry, knowledge: Arc<SqliteKnowledgeService>) {
-    registry.add(Box::new(CreateConcept::new(knowledge.clone())));
+pub fn register_concept_tools(
+    registry: &Registry,
+    knowledge: Arc<SqliteKnowledgeService>,
+    project_id: Option<String>,
+) {
+    registry.add(Box::new(CreateConcept::new(knowledge.clone(), project_id)));
     registry.add(Box::new(EditConcept::new(knowledge)));
 }
 
@@ -367,7 +397,7 @@ mod tests {
     async fn creating_a_concept_writes_editing_and_its_body() {
         let svc = svc();
         let out = call(
-            &CreateConcept::new(svc.clone()),
+            &CreateConcept::new(svc.clone(), None),
             serde_json::json!({
                 "title": "Galois 群",
                 "body": "# Galois 群\n\n保持 F 逐点不动的自同构全体。",
@@ -390,7 +420,7 @@ mod tests {
     #[tokio::test]
     async fn a_duplicate_title_points_at_edit_instead() {
         let svc = svc();
-        let tool = CreateConcept::new(svc.clone());
+        let tool = CreateConcept::new(svc.clone(), None);
         let args = serde_json::json!({"title": "域扩张", "body": "a"});
         call(&tool, args.clone()).await.unwrap();
         let err = call(&tool, args).await.expect_err("重名要报错");
@@ -457,7 +487,7 @@ mod tests {
     async fn no_tool_writes_the_saved_status() {
         let svc = svc();
         call(
-            &CreateConcept::new(svc.clone()),
+            &CreateConcept::new(svc.clone(), None),
             serde_json::json!({"title": "特征子群", "body": "x"}),
         )
         .await

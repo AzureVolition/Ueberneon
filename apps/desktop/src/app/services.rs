@@ -20,6 +20,14 @@ impl Services {
     ) -> anyhow::Result<Self> {
         let root = workspace.root().display().to_string();
         let store = Arc::new(Store::open(workspace)?);
+        // 项目 = 目录之前的孤儿概念：正文页挂在项目之外（或干脆没有页），
+        // 任何项目视图都不显示它们。启动时收掉。Agent 现在建概念也带项目，
+        // 不会再长新的。
+        match store.sweep_orphan_concepts() {
+            Ok(0) => {}
+            Ok(count) => eprintln!("[pkos] 清掉 {count} 个没有归属的概念"),
+            Err(error) => eprintln!("[pkos] 清理孤儿概念失败: {error}"),
+        }
         // A process that died mid-import leaves runs claiming to be running
         // forever; nothing else would ever close them.
         if let Err(e) = store.fail_stale_runs() {

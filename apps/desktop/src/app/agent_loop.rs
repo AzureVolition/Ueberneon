@@ -115,6 +115,8 @@ pub struct RunInput {
     pub work_dir: PathBuf,
     /// 流式句柄的落点：跑起来之后填进去，视图据此实时渲染与停止。
     pub live: Option<Arc<std::sync::Mutex<Option<LiveHandles>>>>,
+    /// 当前项目：Agent 建的概念要落在这个项目的目录里（`None` = 没打开项目）。
+    pub project_id: Option<String>,
     /// 用户在阅读器里引用的原文（输入框上方那几枚卡片）。
     ///
     /// 它们是**用户指定的上下文**，不是检索候选：排在检索来源前面，
@@ -196,6 +198,7 @@ pub async fn ask_with_provider(
         Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
             store.clone(),
         )),
+        input.project_id.clone(),
     );
     debug_assert!(
         registry.get("WebSearch").is_some()
@@ -356,6 +359,7 @@ pub fn tool_names(store: Arc<Store>) -> Vec<String> {
         Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
             store.clone(),
         )),
+        None,
     );
     register_material_tools(&registry, store);
     registry
@@ -489,6 +493,7 @@ mod tests {
                     work_dir: dir,
                     live: Some(slot.clone()),
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect("应当跑通");
@@ -533,6 +538,7 @@ mod tests {
                     work_dir: dir,
                     live: None,
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect("应当跑通");
@@ -601,6 +607,7 @@ mod tests {
                     work_dir: dir,
                     live: None,
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect("老循环应当跑通");
@@ -715,6 +722,7 @@ mod tests {
                     work_dir: dir,
                     live: None,
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect("没有轮数上限，9 次工具往返也应当跑完");
@@ -757,6 +765,7 @@ mod tests {
                     work_dir: dir.clone(),
                     live: None,
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect_err("没有正文就是失败")
@@ -802,6 +811,7 @@ mod tests {
                     work_dir: dir,
                     live: None,
                     quotes: Vec::new(),
+                    project_id: None,
                 },
             ))
             .expect_err("空问题必须拒绝");

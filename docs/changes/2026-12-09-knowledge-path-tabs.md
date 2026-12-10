@@ -271,6 +271,8 @@ scripts/dev-desktop.sh
 
 - 归档：只做了改名/搬家。
 - 跨项目搬动概念：地址条只能改项目内的目录。
-- Agent 建的概念仍落在"项目外"（`pages/page-<id>.md`），需要把当前项目传进工具注册。
+- ~~Agent 建的概念仍落在"项目外"~~（已修）：`RunInput.project_id` → `register_concept_tools`
+  → `CreateConcept` 走 `create_concept_in`；老路径留下的孤儿概念由
+  `sweep_orphan_concepts` 在启动时清掉（`orphan_concepts_are_swept_and_project_ones_stay`）。
 - 同步盘 / 多机同时写同一个项目目录的冲突处理。
 - `.md` 里的双链 `[[ ]]`、标签不解析、不展示。

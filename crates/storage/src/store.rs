@@ -463,6 +463,88 @@ impl Store {
     /// minimum query length and `unicode61` tokenizes CJK poorly, so `LIKE` is
     /// both simpler and *more correct* for Chinese at this data volume. FTS5 is
     /// reserved for `document_blocks`, where the text volume justifies it.
+    /// 清掉**没有归属**的概念：它的正文页全都挂在项目之外（`project_id IS NULL`），
+    /// 或者干脆没有正文页。
+    ///
+    /// 这些是"项目 = 目录"之前留下的东西：正文在 `knowledge/pages/page-<id>.md`，
+    /// 不属于任何项目，任何项目视图都不该显示它们。留着只会让人问"这是谁的"。
+    ///
+    /// 连带删：关系、学习状态、证据、材料关联、推导、计划引用；页面行与
+    /// `knowledge/pages/page-<id>.md` 文件也一起收掉。整个操作在一个事务里。
+    pub fn sweep_orphan_concepts(&self) -> Result<usize> {
+        let conn = self.conn();
+        let orphans: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT c.id FROM concepts c
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM page_concepts pc
+                     JOIN wiki_pages p ON p.id = pc.page_id
+                     WHERE pc.concept_id = c.id AND p.project_id IS NOT NULL
+                 )",
+            )?;
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if orphans.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        let mut files: Vec<String> = Vec::new();
+        for id in &orphans {
+            // 页面行先记下来：文件要跟着删，否则 `knowledge/pages/` 里留一堆孤儿。
+            let mut stmt = tx.prepare(
+                "SELECT p.path FROM wiki_pages p
+                 JOIN page_concepts pc ON pc.page_id = p.id
+                 WHERE pc.concept_id = ?1 AND p.project_id IS NULL",
+            )?;
+            for path in stmt.query_map(params![id], |row| row.get::<_, String>(0))? {
+                files.push(path?);
+            }
+            tx.execute(
+                "DELETE FROM knowledge_relations WHERE source_id=?1 OR target_id=?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM concept_evidence WHERE concept_id=?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM learner_states WHERE concept_id=?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM learning_evidence WHERE concept_id=?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM material_concepts WHERE concept_id=?1",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM derivations WHERE concept_id=?1", params![id])?;
+            tx.execute(
+                "DELETE FROM plan_knowledge WHERE concept_id=?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM material_references WHERE page_id IN
+                    (SELECT page_id FROM page_concepts WHERE concept_id=?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM wiki_pages WHERE id IN
+                    (SELECT page_id FROM page_concepts WHERE concept_id=?1)",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM concepts WHERE id=?1", params![id])?;
+        }
+        tx.commit()?;
+        for rel in files {
+            let _ = std::fs::remove_file(self.workspace.knowledge_dir().join(rel));
+        }
+        Ok(orphans.len())
+    }
+
     /// 某个项目里的概念（按正文路径排）。
     ///
     /// **项目视图只该看见这个项目的概念。** 用 `list_concepts` 会把别的项目
@@ -2489,6 +2571,47 @@ mod tests {
             .create_page_in(&project.id, "../外面", "坏", "", "knowledge")
             .unwrap_err();
         assert!(error.to_string().contains("不能包含 `..`"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 孤儿概念（没有归属项目的正文）要被收掉；项目里的概念一根汗毛都不许动。
+    #[test]
+    fn orphan_concepts_are_swept_and_project_ones_stay() {
+        let (s, dir, root) = project_store("sweep-orphan");
+        let project = s.create_project("几何", &root.to_string_lossy()).unwrap();
+
+        // 项目里的概念：留着。
+        let in_project = s
+            .create_page_in(&project.id, "", "伽罗瓦群", "正文", "knowledge")
+            .unwrap();
+        let kept = s.create_concept("伽罗瓦群", None).unwrap();
+        s.link_page_concept(&in_project.id, &kept.id, "describes")
+            .unwrap();
+
+        // 项目之外的（老路径）+ 完全没页面的：都要收掉。
+        let legacy = s.create_page("甲", "正文", "knowledge").unwrap();
+        let orphan = s.create_concept("甲", None).unwrap();
+        s.link_page_concept(&legacy.id, &orphan.id, "describes")
+            .unwrap();
+        let pageless = s.create_concept("乙", None).unwrap();
+        s.add_relation(&orphan.id, &kept.id, KnowledgeRelationType::PrerequisiteOf)
+            .unwrap();
+
+        let removed = s.sweep_orphan_concepts().unwrap();
+        assert_eq!(removed, 2, "甲（老路径）与乙（没页面）都要走");
+        assert!(
+            s.get_concept(&kept.id).unwrap().is_some(),
+            "项目里的概念不许动"
+        );
+        assert!(s.get_concept(&orphan.id).unwrap().is_none());
+        assert!(s.get_concept(&pageless.id).unwrap().is_none());
+        assert!(s.get_page(&legacy.id).unwrap().is_none(), "页面行也要走");
+        assert!(
+            !s.workspace().knowledge_dir().join(&legacy.path).exists(),
+            "老路径的 md 文件也要收掉"
+        );
+        // 幂等：再扫一次什么都不做。
+        assert_eq!(s.sweep_orphan_concepts().unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

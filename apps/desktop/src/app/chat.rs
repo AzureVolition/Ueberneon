@@ -414,6 +414,8 @@ impl WorkspaceView {
             .chat()
             .map(|chat| chat.quotes.clone())
             .unwrap_or_default();
+        // 当前项目：Agent 建的概念要落在这个项目的目录里。
+        let project_for_run = self.current_project.clone();
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             // 发送时收起阅读区：消息和回答回到满高。
@@ -475,6 +477,7 @@ impl WorkspaceView {
                         work_dir,
                         live: Some(live_for_run),
                         quotes: quotes_for_run,
+                        project_id: project_for_run,
                     };
                     let reply = runtime.block_on(agent_loop::ask(
                         config,
