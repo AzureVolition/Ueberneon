@@ -1,0 +1,122 @@
+# 2026-12-10 · 阅读窗口打开并编辑概念（一个大 md，不分页）
+
+- 分支：`agent/reader-concept-pages`
+- 状态：**待确认**（用户：阅读器可以打开、编辑概念；阅读器展示一个大 md）
+- 前置：`agent/editor-swp-draft`（编辑草稿共用同一套 API）、`agent/concept-description`（摘要键要在渲染里被剥掉）
+
+## 0. 一句话
+
+阅读窗口今天只会开 PDF。这一票让它也能开**概念**：整篇 md 一屏滚到底（不分页），
+有预览也有编辑，能保存；但**改不了状态**——状态仍然只能在知识页改。
+
+## 1. 目标与验收标准
+
+| 验收项 | 判定 | 证法 |
+|---|---|---|
+| 阅读窗口能开概念 | 从知识页「在阅读窗口打开」→ 第二个窗口里出现这个概念页签 | `a_concept_opens_in_the_reader_window` |
+| 展示是一整个 md | 正文按 Markdown 渲染，滚动到底，没有分页控件 | `the_reader_renders_one_long_concept` |
+| 能编辑能保存 | 编辑态改字 → 保存 → `.md` 变了、页签不关 | `editing_a_concept_inside_the_reader_saves_it` |
+| 不能改状态 | 阅读窗口里找不到「修改中 / 已保存」的切换 | `the_reader_offers_no_status_switch` |
+| 概念页签能恢复 | 关掉应用重开，阅读窗口回到上次的概念页签 | `reader_tabs_restore_concept_tabs` |
+| 材料页签不受影响 | 概念与材料页签可以并存，顺序按打开顺序 | `material_and_concept_tabs_coexist` |
+| 预览剥掉 frontmatter | 摘要与 id 不显示成正文 | 现有 `rendered_page_never_contains_its_frontmatter`（`ui_tests.rs:4444`） |
+
+## 2. 设计
+
+- **页签类型**：`ReaderTab` 现在是材料专用（`material_id` / `pages` / ……）
+  （`apps/desktop/src/app/reader_state.rs:43-56`）。改成带目标的形状：
+  `ReaderTarget::Material { id, pages, kind, blocks } | ReaderTarget::Concept { id, title }`，
+  或者更小的步子：`target_kind: "material" | "concept"` + `target_id`，`pages` 对概念恒为 0。
+  两种都行，选**后者**（改动面小），并在字段注释里写明「pages 只对材料有意义」。
+- **窗口**：阅读窗口是第二个 `WorkspaceView`（`apps/desktop/src/app/shell/mod.rs:656-687`，
+  `ViewChrome::Reader`、`tabs.clear()`、`restore_reader_tabs`）。新增
+  `open_concept_in_reader(concept_id)`，与 `open_material` 同构。
+- **渲染**：抽一个 `concept_doc_view`（预览渲染 + 编辑壳 + 摘要行 + 保存），
+  知识页与阅读窗口共用。理由：`docs/product/capabilities-spec.md:211`
+  「同一条 UI 写两份，修一份漏一份——这已经发生过一次」。
+- **不分页**：正文就是一整篇 Markdown，滚动阅读。分页只在 Agent 的工具侧
+  （`agent/agent-read-concept`），与这里无关。
+- **编辑**：`Textarea` + 保存，写盘走 `save_page_content`；
+  未保存草稿走 `.swp`（`agent/editor-swp-draft` 的 API）。恢复/丢弃的询问同样复用。
+- **权限**：阅读窗口里没有任何状态切换控件，也没有项目/地址编辑——只有字与摘要。
+- **偏好**：`prefs.reader_tabs` 现在是 `Vec<String>`（材料 id，`apps/desktop/src/app/prefs.rs:59`），
+  改成 `Vec<{kind, id}>`；旧值按 material 读回（缺 `kind` 就是材料），老偏好不炸。
+
+## 3. 范围 / 非目标
+
+**范围内**：`apps/desktop/src/app/reader_state.rs`（页签目标）、
+`apps/desktop/src/app/reading/{tabs,view,load}.rs`（概念渲染分支）、
+`apps/desktop/src/app/shell/{mod,reader}.rs`（打开入口）、
+`apps/desktop/src/app/knowledge.rs`（抽出共享的 `concept_doc_view`）、
+`apps/desktop/src/app/prefs.rs`（页签恢复格式）、`docs/capabilities.md` 一行。
+
+**非目标**：
+
+- 给 md 做「第 3/12 页」式翻页（用户明确：阅读器展示一个大 md）。
+- 在阅读窗口里改状态、改地址、改标题、建/删概念。
+- 材料侧任何行为变化。
+- 公式渲染的改进（沿用现有 `markdown_with_formulas` 路径）。
+
+## 4. 现状核对（`path:line`，全部 `rg` 过）
+
+- 阅读窗口 = 第二个 `WorkspaceView`：`apps/desktop/src/app/shell/mod.rs:640-687`；
+  打开材料后 `view.tabs.clear()`、按偏好 `restore_reader_tabs`（`shell/mod.rs:663-680`）。
+- 阅读页签是材料专用的：`ReaderTab { material_id, title, pages, kind, blocks }`
+  （`apps/desktop/src/app/reader_state.rs:43-56`），激活判断用 `active_material_id`
+  （`reader_state.rs:312-316`）。
+- 恢复偏好的入参是 `&[String]`（材料 id）：`apps/desktop/src/app/reading/tabs.rs:34-40`，
+  偏好字段 `prefs.reader_tabs: Vec<String>`（`apps/desktop/src/app/prefs.rs:59`）。
+- 阅读窗口的渲染核心是 PDF：`apps/desktop/src/app/reading/view.rs:72`（`pdf_error`）。
+- 知识页已有 md 预览与编辑器：`PageMode::Read / Edit`（`apps/desktop/src/app/knowledge.rs:309-416`），
+  预览渲染入口 `ensure_page_render`（`knowledge.rs:389`）。
+- 窗口级页签种类：`TabKind::{Knowledge, Material, Learning, Chat, Settings}`
+  （`apps/desktop/src/app/mod.rs:94-109`）——概念不是一种窗口页签（`0012` 的决定）。
+- 渲染前剥 frontmatter：`apps/desktop/src/app/mod.rs:341-350`。
+
+## 5. 计划步骤
+
+| # | 步骤 | 提交信息 |
+|---|---|---|
+| 1 | 本文件 | `docs(scope): 阅读窗口开概念` |
+| 2 | 抽出 `concept_doc_view`，知识页改用它（行为不变，测试保持绿） | `refactor(desktop): 概念视图抽成共享件` |
+| 3 | `ReaderTab` 加目标种类 + 概念页签的开关与激活 | `feat(reader): 概念页签` |
+| 4 | 阅读窗口里的概念渲染（预览 + 编辑 + 保存 + swp） | `feat(reader): 在阅读窗口里读与改概念` |
+| 5 | 页签偏好格式升级 + 兼容旧值 | `feat(reader): 概念页签可恢复` |
+| 6 | 知识页「在阅读窗口打开」入口 | `feat(desktop): 概念送去阅读窗口` |
+| 7 | 文档：capabilities 一行；WE-D 票作废说明 | `docs: 阅读窗口能开概念` |
+
+## 6. 风险与回滚
+
+| 风险 | 处理 |
+|---|---|
+| `ReaderTab` 字段语义被复用坏（`pages` 对概念无意义） | 只加 `target_kind`，概念页签 `pages = 0`，工具栏计数在概念页签上隐藏 |
+| 两处编辑（知识页 / 阅读窗口）写同一文件 | 同一套 `save_page_content` + 同一套 `.swp`；watcher 回环抑制已存在（`crates/storage/src/watch.rs`） |
+| 阅读窗口与知识页状态不同步（一个改了字，另一个还显示旧文） | 两个窗口各有独立视图，切回时重读页面正文（`load_into_editor` 现有行为）；不做实时广播（ADR 0012 已列非目标） |
+| 偏好格式变更炸老用户 | 解析时缺 `kind` 视为材料 |
+
+回滚：去掉概念页签分支，阅读窗口回到只开材料；偏好新格式对旧代码不可读，但只影响恢复，不影响数据。
+
+## 7. 待确认的小决定
+
+1. **入口文案与位置**：知识页页签条右侧一个「在阅读窗口打开」按钮（推荐），还是行级菜单里加一项？
+2. **阅读窗口里新建概念**：不做（推荐）。
+3. **`ReaderTarget` 用枚举还是 `kind + id` 两字段**：推荐 `kind + id`（改动面小，先跑通）。
+
+## 8. 验证
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/reader-concept-pages
+cargo fmt -p ueberneon-desktop
+cargo check -p ueberneon-desktop
+cargo test  -p ueberneon-desktop
+```
+
+只能人眼看的：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/reader-concept-pages
+scripts/dev-desktop.sh
+```
+
+知识页打开一个概念 → 「在阅读窗口打开」→ 滚动读完一篇长正文（不分页）→ 切编辑改一句 →
+保存 → 回到知识页看是不是同一份文字；顺带确认阅读窗口里找不到状态切换。
