@@ -119,12 +119,22 @@ impl Default for ContextOptions {
 pub fn concept_edits_as_source(
     edits: &[ueberneon_storage::store::SessionConceptEdit],
 ) -> Option<ContextSource> {
+    /// 一条概念最多给几行 diff。再多就只报行数——概念本来就短，超过这个数
+    /// 说明是大改，让模型自己去 ReadConcept 读。
+    const DIFF_LINES_PER_CONCEPT: usize = 12;
+    /// 一次最多带几条概念的 diff。
+    const WITH_DIFF: usize = 3;
+
     if edits.is_empty() {
         return None;
     }
     let mut out = String::from("他在这个对话里改过这些概念（正文用 ReadConcept 读最新版）：\n");
-    for edit in edits.iter().take(8) {
+    for (ix, edit) in edits.iter().take(8).enumerate() {
         let lines = diff::lines(&edit.before_body, &edit.after_body);
+        let changed: Vec<_> = lines
+            .iter()
+            .filter(|line| line.kind != diff::DiffKind::Equal)
+            .collect();
         let added = lines
             .iter()
             .filter(|line| line.kind == diff::DiffKind::Added)
@@ -134,6 +144,26 @@ pub fn concept_edits_as_source(
             .filter(|line| line.kind == diff::DiffKind::Removed)
             .count();
         out.push_str(&format!("- {} （+{added} −{removed} 行）\n", edit.title));
+
+        // **带一小段 diff**：`ReadConcept` 只能读到改后的样子，读不到改前——
+        // 用户问「我刚改了什么」时，没有这几行，模型就只能猜。
+        // 但只给前几条、每条前几行：概念正文很短，真超了说明是大改。
+        if ix < WITH_DIFF && !changed.is_empty() {
+            for line in changed.iter().take(DIFF_LINES_PER_CONCEPT) {
+                let sign = if line.kind == diff::DiffKind::Added {
+                    "+"
+                } else {
+                    "-"
+                };
+                out.push_str(&format!("    {sign} {}\n", line.text.trim_end()));
+            }
+            if changed.len() > DIFF_LINES_PER_CONCEPT {
+                out.push_str(&format!(
+                    "    …… 还有 {} 行改动，用 ReadConcept 看全文\n",
+                    changed.len() - DIFF_LINES_PER_CONCEPT
+                ));
+            }
+        }
     }
     if edits.len() > 8 {
         out.push_str(&format!("- 另外还有 {} 条\n", edits.len() - 8));
@@ -1198,13 +1228,14 @@ mod tests {
         }];
         let source = concept_edits_as_source(&edits).expect("要有来源");
         assert_eq!(source.kind, SourceKind::ConceptEdited);
-        // 只给列表 + 行数，不给 diff 内容（正文靠 ReadConcept 现读）。
+        // 列表 + 一小段 diff：让模型知道"改了什么"，而不是只知道"改过"。
         assert!(source.snippet.contains("伽罗瓦群"), "{}", source.snippet);
         assert!(source.snippet.contains("+1 −1 行"), "{}", source.snippet);
-        assert!(!source.snippet.contains("旧的一行"), "{}", source.snippet);
+        assert!(source.snippet.contains("- 旧的一行"), "{}", source.snippet);
+        assert!(source.snippet.contains("+ 新的一行"), "{}", source.snippet);
         assert!(source.title.contains("1 条"), "{}", source.title);
 
-        // 改得再多也只报行数：上下文里不该出现正文。
+        // 大改只给前 12 行 + 一句"还有多少行"，不把整篇灌进去。
         let big_before = (0..80).map(|i| format!("旧{i}\n")).collect::<String>();
         let big_after = (0..80).map(|i| format!("新{i}\n")).collect::<String>();
         let source = concept_edits_as_source(&[SessionConceptEdit {
@@ -1215,7 +1246,12 @@ mod tests {
         }])
         .expect("要有来源");
         assert!(source.snippet.contains("+80 −80 行"), "{}", source.snippet);
-        assert!(!source.snippet.contains("新0"), "{}", source.snippet);
+        assert!(source.snippet.contains("还有"), "{}", source.snippet);
+        assert!(
+            !source.snippet.contains("新20"),
+            "超出的行不该灌进来：{}",
+            source.snippet
+        );
     }
 
     fn learning_context_anchors_the_answer() {
