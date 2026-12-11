@@ -125,8 +125,19 @@ pub trait KnowledgeService: Send + Sync {
     fn pages_for_concept(&self, concept_id: &str) -> anyhow::Result<Vec<WikiPage>>;
     fn get_page_content(&self, page_id: &str) -> anyhow::Result<String>;
 
-    /// Save page body and bump its version.
-    fn save_page_content(&self, page_id: &str, body: &str) -> anyhow::Result<i64>;
+    /// Save page body (and its one-line description) and bump its version.
+    ///
+    /// 摘要写进 frontmatter，是**权威**；`concepts.description` 只是它的派生索引。
+    /// `description = None` 表示「保持原样」——不是清空。
+    fn save_page_content(
+        &self,
+        page_id: &str,
+        body: &str,
+        description: Option<&str>,
+    ) -> anyhow::Result<i64>;
+
+    /// 页面在 frontmatter 里写的摘要（没有就是 `None`）。
+    fn page_description(&self, page_id: &str) -> anyhow::Result<Option<String>>;
 
     /// 页面的未保存草稿（`.swp`）。没有就是 `None`。
     fn page_swap(
@@ -465,12 +476,31 @@ impl KnowledgeService for SqliteKnowledgeService {
         self.store.page_body(&page)
     }
 
-    fn save_page_content(&self, page_id: &str, body: &str) -> anyhow::Result<i64> {
+    fn save_page_content(
+        &self,
+        page_id: &str,
+        body: &str,
+        description: Option<&str>,
+    ) -> anyhow::Result<i64> {
         let page = self
             .store
             .get_page(page_id)?
             .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
-        self.store.save_page_body(&page, body)
+        // 「不改摘要」要真的不改：调用方没给就把磁盘上的传下去。
+        let description = match description {
+            Some(text) => Some(text.to_string()),
+            None => self.store.page_description(&page)?,
+        };
+        self.store
+            .save_page_body(&page, body, description.as_deref())
+    }
+
+    fn page_description(&self, page_id: &str) -> anyhow::Result<Option<String>> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
+        self.store.page_description(&page)
     }
 
     fn page_swap(

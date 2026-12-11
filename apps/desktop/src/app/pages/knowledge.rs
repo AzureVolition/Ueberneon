@@ -93,6 +93,24 @@ pub(in crate::app) fn render(
                         },
                     )),
             )
+            // 摘要：一行，写进正文的 frontmatter（md 是权威，搜索用的是它的派生列）。
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_xs().text_color(theme.text_muted()).child("摘要"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .debug_selector(|| "concept-description".to_string())
+                            .child(Input::new(&view.concept_description).small()),
+                    ),
+            )
             .child(view.page_body_view(cx))
             .when(!view.selected_evidence.is_empty(), |this| {
                 this.child(evidence_section(view, cx, &theme))

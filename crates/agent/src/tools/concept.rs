@@ -156,6 +156,9 @@ pub struct CreateConceptParams {
         description = "Target project name or id. Omit when the conversation has exactly one project"
     )]
     pub project: Option<String>,
+    /// 一句话摘要（进 frontmatter，参与搜索）。给了就写，不给就是空。
+    #[schemars(description = "One-line summary stored in frontmatter; used by concept search")]
+    pub description: Option<String>,
 }
 
 static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -257,7 +260,11 @@ impl CreateConcept {
             .ok_or_else(|| "概念建好了但没有正文页".to_string())?;
         // 模板页先落一版，再写正文：版本历史里能看出"从模板开始"。
         self.knowledge
-            .save_page_content(&page.id, params.body.trim_end())
+            .save_page_content(
+                &page.id,
+                params.body.trim_end(),
+                params.description.as_deref(),
+            )
             .map_err(|e| format!("写正文失败：{e}"))?;
 
         Ok(format!(
@@ -323,6 +330,9 @@ pub struct EditConceptParams {
     /// 允许删掉原有的一级/二级标题（默认不许，防误删没读到的节）。
     #[schemars(description = "Allow dropping existing H1/H2 headings. Default false")]
     pub allow_removing_headings: Option<bool>,
+    /// 新的一行摘要。不传 = 保持原样（不是清空）。
+    #[schemars(description = "New one-line summary. Omit to keep the current one")]
+    pub description: Option<String>,
 }
 
 static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -391,7 +401,7 @@ impl EditConcept {
         }
 
         self.knowledge
-            .save_page_content(&page.id, new)
+            .save_page_content(&page.id, new, params.description.as_deref())
             .map_err(|e| format!("写正文失败：{e}"))?;
 
         // 已保存的被改过就不再是"人确认过的那句话"，退回修改中。
@@ -745,8 +755,15 @@ impl ReadConcept {
             .map(|list| list.len())
             .unwrap_or(0);
 
+        let description = self
+            .knowledge
+            .page_description(&page.id)
+            .ok()
+            .flatten()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "（没有摘要）".to_string());
         let head = format!(
-            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n依据：{evidence} 处　前置：{prerequisites} 条\n",
+            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n摘要：{description}\n依据：{evidence} 处　前置：{prerequisites} 条\n",
             concept.title,
             concept.id,
             status_label_of(concept.status),
@@ -954,7 +971,7 @@ mod tests {
     ) -> String {
         let concept = svc.create_concept_in(project, "", title).unwrap();
         let page = first_page(svc, &concept.id).unwrap().unwrap();
-        svc.save_page_content(&page.id, body).unwrap();
+        svc.save_page_content(&page.id, body, None).unwrap();
         concept.id
     }
 
@@ -1150,8 +1167,8 @@ mod tests {
         let in_b = svc.create_concept_in(&b, "", "基本群").unwrap();
         let page_a = first_page(&svc, &in_a.id).unwrap().unwrap();
         let page_b = first_page(&svc, &in_b.id).unwrap().unwrap();
-        svc.save_page_content(&page_a.id, "甲项目里的正文").unwrap();
-        svc.save_page_content(&page_b.id, "乙项目里的正文").unwrap();
+        svc.save_page_content(&page_a.id, "甲项目里的正文", None).unwrap();
+        svc.save_page_content(&page_b.id, "乙项目里的正文", None).unwrap();
 
         // 在项目 B 的对话里改 B 的概念：成功。
         call(
@@ -1184,7 +1201,7 @@ mod tests {
         let (svc, a, b, dir) = two_projects();
         let in_a = svc.create_concept_in(&a, "", "伽罗瓦群").unwrap();
         let page_a = first_page(&svc, &in_a.id).unwrap().unwrap();
-        svc.save_page_content(&page_a.id, "原来的正文").unwrap();
+        svc.save_page_content(&page_a.id, "原来的正文", None).unwrap();
 
         // 在项目 B 的对话里按 id 点 A 的概念：拒绝，并说明它在哪个项目。
         let error = call(
@@ -1247,7 +1264,7 @@ mod tests {
         let page = svc
             .create_page_for_concept(&concept.id, "可分多项式")
             .unwrap();
-        svc.save_page_content(&page.id, "# 可分多项式\n\n没有重根。\n")
+        svc.save_page_content(&page.id, "# 可分多项式\n\n没有重根。\n", None)
             .unwrap();
         svc.set_concept_status(&concept.id, ConceptStatus::Saved)
             .unwrap();
@@ -1280,7 +1297,7 @@ mod tests {
         let page = svc
             .create_page_for_concept(&concept.id, "正规扩张")
             .unwrap();
-        svc.save_page_content(&page.id, "# 正规扩张\n\n固定的东西。\n")
+        svc.save_page_content(&page.id, "# 正规扩张\n\n固定的东西。\n", None)
             .unwrap();
 
         let out = call(

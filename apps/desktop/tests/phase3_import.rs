@@ -144,7 +144,7 @@ fn chat_turns_persist_with_clickable_citations() {
         .create_page_for_concept(&concept.id, "群论")
         .unwrap();
     knowledge
-        .save_page_content(&page.id, "群是一组元素加上一个满足结合律的运算。")
+        .save_page_content(&page.id, "群是一组元素加上一个满足结合律的运算。", None)
         .unwrap();
     let focus = Focus {
         material_id: Some(report.material.id.clone()),

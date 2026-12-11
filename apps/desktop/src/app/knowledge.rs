@@ -438,6 +438,13 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|p| self.knowledge.page_mtime_ms(&p.id).ok())
             .unwrap_or(0);
+        let description = row
+            .page
+            .as_ref()
+            .and_then(|p| self.knowledge.page_description(&p.id).ok().flatten())
+            .unwrap_or_default();
+        self.concept_description
+            .update(cx, |state, cx| state.set_value(&description, window, cx));
 
         // 上次有没保存的修改？问，不静默盖（`2026-12-09` D10）。
         self.pending_swap = None;
@@ -598,7 +605,12 @@ impl WorkspaceView {
             return;
         };
         let body = self.editor.read(cx).value().to_string();
-        match self.knowledge.save_page_content(&page.id, &body) {
+        let description = self.concept_description.read(cx).value().trim().to_string();
+        // 清空 = 去掉摘要（`save_page_body` 会把空串当 None）。
+        match self
+            .knowledge
+            .save_page_content(&page.id, &body, Some(&description))
+        {
             Ok(version) => {
                 self.dirty = false;
                 // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：

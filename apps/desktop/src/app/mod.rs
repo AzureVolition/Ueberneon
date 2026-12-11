@@ -1115,6 +1115,8 @@ pub struct WorkspaceView {
     knowledge_error: Option<String>,
     /// 「新建概念」里的位置（相对项目根的目录，可以是新目录）。
     concept_path: Entity<InputState>,
+    /// 概念摘要（一行）。它写进正文的 frontmatter，是权威（2026-12-10）。
+    concept_description: Entity<InputState>,
     /// 「新建项目」的名称与目录。
     project_name: Entity<InputState>,
     project_root: Entity<InputState>,
@@ -1409,6 +1411,7 @@ impl WorkspaceView {
             picker: None,
             picker_name: cx.new(|cx| InputState::new(window, cx)),
             concept_path: cx.new(|cx| InputState::new(window, cx)),
+            concept_description: cx.new(|cx| InputState::new(window, cx)),
             project_name: cx.new(|cx| InputState::new(window, cx)),
             project_root: cx.new(|cx| InputState::new(window, cx)),
             viewport_width: 1280.0,
