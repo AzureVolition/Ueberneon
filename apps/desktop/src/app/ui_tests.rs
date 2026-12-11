@@ -4056,6 +4056,57 @@ fn saving_writes_the_text_and_finalizes_in_one_action() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 列表里要看得见「未保存」：状态说的是确认过没有，未保存说的是还没写盘。
+///
+/// 用户 2026-12-10：「我改了文字没有变化」——状态不会因为打字而变（点保存才变），
+/// 所以行里要单独挂一个「未保存」，改完存掉它才消失。
+#[test]
+fn the_row_shows_unsaved_while_the_text_is_only_in_memory() {
+    let (mut cx, handle, dir) = ui("kn-row-unsaved");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            assert!(!view.page_dirty(cx), "刚打开是干净的");
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("row-unsaved:群").is_none(),
+        "没改过就不该有「未保存」"
+    );
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n改过了\n", window, cx)
+            });
+            assert!(view.page_dirty(cx));
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("row-unsaved:群").is_some(),
+        "改了还没存：行里要标「未保存」"
+    );
+
+    handle
+        .update(&mut cx, |view, _, cx| view.save_page(cx))
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("row-unsaved:群").is_none(),
+        "存掉之后「未保存」要消失"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 改摘要也算「未保存」：保存按钮要出现，否则人根本不知道要存。
 #[test]
 fn typing_a_description_marks_the_page_unsaved() {

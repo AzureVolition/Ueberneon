@@ -1157,6 +1157,11 @@ pub struct WorkspaceView {
     dirty: bool,
     /// 正在编辑的这一页在磁盘上的 mtime（ms）。写草稿时记进 `base-mtime`。
     page_base_mtime: u64,
+    /// 载入页面时磁盘上的正文。和编辑器里的不一致 = 有未保存的改动。
+    ///
+    /// 为什么不只看 `dirty`：`InputState::set_value` **不发** `InputEvent::Change`
+    /// （gpui-component `input/search.rs:148`），只靠事件标志的场景会漏。
+    page_body_loaded: String,
     /// 载入页面时磁盘上的摘要。和当前输入框不一致 = 有未保存的改动。
     ///
     /// `InputState::set_value` **不会**发 `InputEvent::Change`（gpui-component
@@ -1441,6 +1446,7 @@ impl WorkspaceView {
             status: String::new(),
             dirty: false,
             page_base_mtime: 0,
+            page_body_loaded: String::new(),
             page_description_loaded: String::new(),
             swap_task: None,
             pending_swap: None,

@@ -201,6 +201,11 @@ impl WorkspaceView {
         // 只标「修改中」。「已保存」是默认状态，标出来等于每行都挂一个
         // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
         let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
+        // 行里的「未保存」是**另一件事**：状态说的是"确认过没有"，这里说的是
+        // "手里这段字还没写盘"（切走再切回来草稿还在，`knowledge_drafts`）。
+        let unsaved = self.knowledge_drafts.contains_key(&concept.id)
+            || (self.knowledge_active.as_deref() == Some(concept.id.as_str())
+                && self.page_dirty(cx));
         let theme = theme.clone();
         v_flex()
             .relative()
@@ -231,6 +236,22 @@ impl WorkspaceView {
                                 },
                             )),
                     )
+                    .when(unsaved, |this| {
+                        this.child(
+                            div()
+                                .debug_selector({
+                                    let title = concept.title.clone();
+                                    move || format!("row-unsaved:{title}")
+                                })
+                                .text_xs()
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(theme.warning)
+                                .text_color(theme.warning)
+                                .child("未保存"),
+                        )
+                    })
                     .when(editing, |this| {
                         // 规格 §6.7：`修改中` = 暖色浅底 + 暖光字。
                         this.child(
@@ -443,6 +464,7 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|p| self.knowledge.page_description(&p.id).ok().flatten())
             .unwrap_or_default();
+        self.page_body_loaded = body.clone();
         self.page_description_loaded = description.clone();
         self.concept_description
             .update(cx, |state, cx| state.set_value(&description, window, cx));
@@ -629,6 +651,7 @@ impl WorkspaceView {
                     .page_mtime_ms(&page.id)
                     .unwrap_or(self.page_base_mtime);
                 self.swap_task = None;
+                self.page_body_loaded = body.clone();
                 self.page_description_loaded = description.clone();
                 // 一个动作：**写盘 + 定稿**（用户 2026-12-10：「这两个动作应该变成一个」）。
                 //
@@ -666,7 +689,9 @@ impl WorkspaceView {
 
     /// 这一页有没有未保存的改动：正文脏过，或者摘要与载入时不同。
     pub(in crate::app) fn page_dirty(&self, cx: &Context<Self>) -> bool {
+        // 比「载入时的值」，不只比事件标志：`set_value` 不发 Change。
         self.dirty
+            || self.editor.read(cx).value().to_string() != self.page_body_loaded
             || self.concept_description.read(cx).value().trim()
                 != self.page_description_loaded.trim()
     }

@@ -237,3 +237,24 @@ cargo test  --workspace      760 passed / 0 failed
 
 `docs/decisions/0009` 加了「补充（2026-12-10）」一节：人这一侧合成一个动作；
 Agent 仍然不能定稿。
+
+## 13. 列表里补一个「未保存」（2026-12-10）
+
+用户：「列表中的修改中状态展示是没了吗,我改了文字没有变化」。
+
+两件事被混在一起了：
+
+| 界面上的东西 | 说的是什么 | 什么时候变 |
+|---|---|---|
+| 行里的**修改中**徽标 | **状态**：这句话是不是人确认过的 | 只在「保存」时变（保存 = 写盘 + 定稿） |
+| 行里的**未保存**（新加） | **手里这段字还没写盘** | 打字立刻出现，保存 / 丢弃后消失 |
+
+改字本身不改状态，所以打半天字列表里「一模一样」——这不是 bug，缺的是第二个标记。
+现在行里多一个暖色「未保存」标签：它在 `knowledge_drafts` 里有草稿、或这一页
+`page_dirty` 时出现。
+
+顺带把 `page_dirty` 从「只看 `dirty` 标志」改成**比载入时的值**（`page_body_loaded` /
+`page_description_loaded`）：`InputState::set_value` 不发 `InputEvent::Change`，
+只靠事件标志会漏（这次就是它在测试里漏掉了）。
+
+测试：`the_row_shows_unsaved_while_the_text_is_only_in_memory`。
