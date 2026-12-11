@@ -399,6 +399,12 @@ impl WorkspaceView {
                     .page_mtime_ms(&page.id)
                     .unwrap_or(self.page_base_mtime);
                 self.swap_task = None;
+                // 没改动就不升版本，也不说「已保存」——那句话会让人以为自己存了什么。
+                if version == page.version {
+                    self.status = format!("「{}」没有改动", page.title);
+                    cx.notify();
+                    return;
+                }
                 self.status = format!("已保存「{}」 v{version}", page.title);
                 if let Some(row) = self.rows.get_mut(ix)
                     && let Some(p) = row.page.as_mut()

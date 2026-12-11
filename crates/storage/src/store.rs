@@ -1518,7 +1518,15 @@ impl Store {
     }
 
     /// Write page body, keeping frontmatter, and bump the version.
+    ///
+    /// **没改动就不是一次保存**：正文与磁盘上一致时什么也不写、版本号不升，
+    /// 只把当前版本号还回去。否则每点一次「保存」版本就涨一格，版本号就不再
+    /// 表示「改过几次」了（2026-12-10 用户报）。
     pub fn save_page_body(&self, page: &WikiPage, body: &str) -> Result<i64> {
+        let current = self.page_body(page).unwrap_or_default();
+        if current == body {
+            return Ok(page.version);
+        }
         let abs = self.page_abs_path(page)?;
         let front = format!("---\nid: {}\ntitle: {}\n---\n\n", page.id, page.title);
         markdown::write_page_atomic(&abs, &format!("{front}{body}"))?;
@@ -2539,6 +2547,25 @@ mod tests {
 
         s.discard_page_swap(&page).unwrap();
         assert!(s.page_swap(&page).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没改动点「保存」：不写盘、不升版本。
+    #[test]
+    fn saving_an_unchanged_body_keeps_the_version() {
+        let (s, dir, root) = project_store("noop-save");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "概念", "基", "正文\n", "knowledge")
+            .unwrap();
+        assert_eq!(page.version, 1);
+
+        let same = s.save_page_body(&page, "正文\n").unwrap();
+        assert_eq!(same, 1, "正文没变就不该升版本");
+        assert_eq!(s.get_page(&page.id).unwrap().unwrap().version, 1);
+
+        let bumped = s.save_page_body(&page, "改过\n").unwrap();
+        assert_eq!(bumped, 2, "真改了才升");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

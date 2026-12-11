@@ -83,6 +83,7 @@ pub(in crate::app) fn render(
                         |this| {
                             this.child(
                                 Button::new("knowledge-save")
+                                    .debug_selector(|| "knowledge-save".to_string())
                                     .small()
                                     .label("保存")
                                     .on_click(cx.listener(|this, _, _, cx| {

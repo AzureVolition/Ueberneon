@@ -3980,6 +3980,53 @@ fn editing_writes_a_swap_file_and_saving_removes_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 没改动点「保存」：不写盘、不升版本（用户 2026-12-10 报）。
+#[test]
+fn saving_without_changes_keeps_the_version() {
+    let (mut cx, handle, dir) = ui("save-noop");
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.create_concept(window, cx);
+            view.open_concept(0, window, cx);
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+
+            view.editor
+                .update(cx, |state, cx| state.set_value("# 正文\n", window, cx));
+            view.save_page(cx);
+            let first = view.rows[0].page.as_ref().unwrap().version;
+
+            // 什么都没改，再点一次保存。
+            view.save_page(cx);
+            assert_eq!(
+                view.rows[0].page.as_ref().unwrap().version,
+                first,
+                "没改动不该升版本"
+            );
+            assert_eq!(
+                view.knowledge.get_page_content(&page_id).unwrap().trim(),
+                "# 正文",
+                "正文还是那一份"
+            );
+            assert!(
+                view.status.contains("没有改动"),
+                "要说「没有改动」，不能谎报已保存：{}",
+                view.status
+            );
+
+            // 真改了才升。
+            view.editor
+                .update(cx, |state, cx| state.set_value("# 改过\n", window, cx));
+            view.save_page(cx);
+            assert_eq!(view.rows[0].page.as_ref().unwrap().version, first + 1);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 打开一个有草稿的页面：先问，不静默覆盖；「恢复」只放进编辑器，磁盘不动。
 #[test]
 fn opening_a_page_with_a_swap_asks_before_using_it() {
