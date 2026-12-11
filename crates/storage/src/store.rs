@@ -5673,6 +5673,51 @@ impl Store {
         Ok(())
     }
 
+    // ── 这条对话动过哪些概念 ───────────────────────────────────────────────
+
+    /// 记一条「这段对话碰过这个概念」（Agent 建/改，或人在对话里打开）。
+    pub fn touch_session_concept(
+        &self,
+        session_id: &str,
+        concept_id: &str,
+        page_id: Option<&str>,
+        title: &str,
+    ) -> Result<()> {
+        if session_id.is_empty() || concept_id.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO session_concepts (session_id,concept_id,page_id,title,updated_at)
+             VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(session_id, concept_id) DO UPDATE SET
+                page_id = COALESCE(excluded.page_id, session_concepts.page_id),
+                title = excluded.title,
+                updated_at = excluded.updated_at",
+            params![session_id, concept_id, page_id, title, ts(now())],
+        )?;
+        Ok(())
+    }
+
+    /// 这段对话动过的概念（最近动过的在前）。
+    pub fn session_concepts(&self, session_id: &str) -> Result<Vec<SessionConceptRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT concept_id,page_id,title FROM session_concepts
+             WHERE session_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(SessionConceptRow {
+                    concept_id: row.get(0)?,
+                    page_id: row.get(1)?,
+                    title: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     // ── 对话里改过的概念（一次性事件，下一轮送进上下文） ──────────────────
 
     /// 记一条「在对话里改了这条概念」。只由**对话内**的概念编辑器调。
@@ -5967,9 +6012,13 @@ impl Store {
             params![session_id],
             |r| r.get(0),
         )?;
-        // 这张表没挂外键（草稿对话也能写），删会话时自己清。
+        // 这两张表没挂外键（草稿对话也能写），删会话时自己清。
         tx.execute(
             "DELETE FROM session_concept_edits WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM session_concepts WHERE session_id = ?1",
             params![session_id],
         )?;
         let removed = tx.execute(
@@ -6524,6 +6573,13 @@ pub struct NewBlock<'a> {
 
 /// 概念的一条依据：指向某个材料的某一段原文。
 #[derive(Debug, Clone, PartialEq)]
+/// 一段对话动过的一条概念。
+pub struct SessionConceptRow {
+    pub concept_id: String,
+    pub page_id: Option<String>,
+    pub title: String,
+}
+
 /// 对话里改过的一条概念（一次性事件，下一轮提问时被取走）。
 pub struct SessionConceptEdit {
     pub page_id: String,

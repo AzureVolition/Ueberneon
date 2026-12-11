@@ -527,31 +527,6 @@ fn knowledge_tab_strip(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>
                 .child("‹ 项目")
                 .on_click(cx.listener(|this, _, _, cx| this.leave_project(cx))),
         )
-        // 把当前概念送到阅读窗口（整篇 md、可预览可编辑；状态仍只在知识页改）。
-        .when_some(
-            view.knowledge_active
-                .as_deref()
-                .filter(|id| view.rows.iter().any(|row| row.concept.id == *id))
-                .map(str::to_string),
-            |this, id| {
-                let title = view
-                    .rows
-                    .iter()
-                    .find(|row| row.concept.id == id)
-                    .map(|row| row.concept.title.clone())
-                    .unwrap_or_else(|| "概念".to_string());
-                this.child(
-                    Button::new("concept-open-in-reader")
-                        .debug_selector(|| "concept-open-in-reader".to_string())
-                        .xsmall()
-                        .ghost()
-                        .label("在阅读窗口打开")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_concept_in_reader(&id, &title, cx);
-                        })),
-                )
-            },
-        )
         .children(open.into_iter().enumerate().map(|(ix, (id, title))| {
             let active = view.knowledge_active.as_deref() == Some(id.as_str());
             let close_id = id.clone();

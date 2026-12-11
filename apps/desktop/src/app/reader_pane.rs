@@ -454,7 +454,7 @@ impl ReaderPane {
                                     .xsmall()
                                     .label("保存")
                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.save_concept(cx);
+                                        let _ = pane.save_concept(cx);
                                     })),
                             ),
                     ),

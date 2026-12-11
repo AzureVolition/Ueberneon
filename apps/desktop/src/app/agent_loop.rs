@@ -217,6 +217,7 @@ pub async fn ask_with_provider(
             store.clone(),
         )),
         project_ids.clone(),
+        Some(input.session_id.clone()),
     );
     debug_assert!(
         registry.get("WebSearch").is_some()
@@ -378,6 +379,7 @@ pub fn tool_names(store: Arc<Store>) -> Vec<String> {
             store.clone(),
         )),
         Vec::new(),
+        None,
     );
     register_material_tools(&registry, store);
     registry

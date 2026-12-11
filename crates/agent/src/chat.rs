@@ -111,50 +111,32 @@ impl Default for ContextOptions {
     }
 }
 
-/// 把「对话里改过的概念」变成一条上下文来源。
+/// 把「对话里改过的概念」变成一条上下文来源：**只给列表和改动行数**。
 ///
-/// 用户 2026-12-10：只有**在对话内打开的概念里做的编辑**要送进上下文；
-/// 知识页或独立阅读窗口的修改不送。所以这里拿到的是一组一次性事件
-/// （`Store::take_session_concept_edits` 取完就删）。
-///
-/// 改动小给 diff，改动大给改后的全文——两者都标明"这是他改的，不是你说的"。
+/// 用户 2026-12-10 定的形状：agent 要知道"他在对话里改过哪几条"，正文自己去
+/// `ReadConcept` 读（读的永远是磁盘最新版）。所以这里不灌 diff、也不灌全文——
+/// 灌了反而容易让它拿旧片段覆盖新内容（`EditConcept` 是整篇替换）。
 pub fn concept_edits_as_source(
     edits: &[ueberneon_storage::store::SessionConceptEdit],
 ) -> Option<ContextSource> {
-    const MAX_DIFF_LINES: usize = 40;
-    const MAX_FULL_CHARS: usize = 4000;
-    let edits = edits.iter().take(3).collect::<Vec<_>>();
     if edits.is_empty() {
         return None;
     }
-    let mut out = String::new();
-    for edit in &edits {
+    let mut out = String::from("他在这个对话里改过这些概念（正文用 ReadConcept 读最新版）：\n");
+    for edit in edits.iter().take(8) {
         let lines = diff::lines(&edit.before_body, &edit.after_body);
-        let changed: Vec<_> = lines
+        let added = lines
             .iter()
-            .filter(|line| line.kind != diff::DiffKind::Equal)
-            .collect();
-        out.push_str(&format!("## {}\n", edit.title));
-        if changed.len() <= MAX_DIFF_LINES {
-            out.push_str("（他改动的行）\n");
-            for line in changed {
-                let sign = if line.kind == diff::DiffKind::Added {
-                    "+"
-                } else {
-                    "-"
-                };
-                out.push_str(&format!("{sign} {}\n", line.text.trim_end()));
-            }
-        } else if edit.after_body.chars().count() <= MAX_FULL_CHARS {
-            out.push_str("（改动很大，这是他改后的全文）\n");
-            out.push_str(edit.after_body.trim_end());
-            out.push('\n');
-        } else {
-            out.push_str(&format!(
-                "（改动 {} 行，太长没放进来；需要时用 ReadConcept 读正文）\n",
-                changed.len()
-            ));
-        }
+            .filter(|line| line.kind == diff::DiffKind::Added)
+            .count();
+        let removed = lines
+            .iter()
+            .filter(|line| line.kind == diff::DiffKind::Removed)
+            .count();
+        out.push_str(&format!("- {} （+{added} −{removed} 行）\n", edit.title));
+    }
+    if edits.len() > 8 {
+        out.push_str(&format!("- 另外还有 {} 条\n", edits.len() - 8));
     }
     Some(ContextSource {
         index: 1,
@@ -1216,11 +1198,13 @@ mod tests {
         }];
         let source = concept_edits_as_source(&edits).expect("要有来源");
         assert_eq!(source.kind, SourceKind::ConceptEdited);
-        assert!(source.snippet.contains("- 旧的一行"), "{}", source.snippet);
-        assert!(source.snippet.contains("+ 新的一行"), "{}", source.snippet);
+        // 只给列表 + 行数，不给 diff 内容（正文靠 ReadConcept 现读）。
+        assert!(source.snippet.contains("伽罗瓦群"), "{}", source.snippet);
+        assert!(source.snippet.contains("+1 −1 行"), "{}", source.snippet);
+        assert!(!source.snippet.contains("旧的一行"), "{}", source.snippet);
         assert!(source.title.contains("1 条"), "{}", source.title);
 
-        // 改动很大：给改后的全文，而不是几百行 diff。
+        // 改得再多也只报行数：上下文里不该出现正文。
         let big_before = (0..80).map(|i| format!("旧{i}\n")).collect::<String>();
         let big_after = (0..80).map(|i| format!("新{i}\n")).collect::<String>();
         let source = concept_edits_as_source(&[SessionConceptEdit {
@@ -1230,8 +1214,8 @@ mod tests {
             after_body: big_after,
         }])
         .expect("要有来源");
-        assert!(source.snippet.contains("改后的全文"), "{}", source.snippet);
-        assert!(source.snippet.contains("新0"), "{}", source.snippet);
+        assert!(source.snippet.contains("+80 −80 行"), "{}", source.snippet);
+        assert!(!source.snippet.contains("新0"), "{}", source.snippet);
     }
 
     fn learning_context_anchors_the_answer() {

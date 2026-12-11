@@ -162,3 +162,27 @@ cargo test  --workspace      771 passed / 0 failed
 `the_reader_concept_view_offers_no_status_switch`（源码守卫）、
 `only_the_chat_hosted_reader_reports_concept_edits`、
 `session_concept_edits_are_taken_once`、`concept_edits_become_one_source_with_a_diff`。
+
+## 10. 按 grill 的答案重做（2026-12-10）
+
+用户答完五问，落点从"独立阅读窗口"改成"对话里的概念列表"：
+
+| # | 结论 | 落地 |
+|---|---|---|
+| Q1 | 对话里给一个「这段对话碰过的概念」列表，点开能看能改 | 新表 `session_concepts`（0025）；对话 dock 的选择器顶部多一节「这段对话里的概念」；点一条 → 在**对话自己的**阅读面板里打开（`open_concept_in_chat_reader`） |
+| Q2 | 只发「用户改过的概念列表」 | `concept_edits_as_source` 改成清单：每行 `- 标题（+N −M 行）`，**不给 diff、不给全文**；正文让模型 `ReadConcept` 现读 |
+| Q3 | 下一轮提问时告知 | `ask_with_provider` 里取走（不变） |
+| Q4 | 独立窗口不做这一件 | 删掉 `open_concept_in_reader` 与知识页「在阅读窗口打开」；知识页的编辑本来就不记 |
+| Q5 | 取走即删 | `take_session_concept_edits`（不变） |
+
+「碰过」怎么记：Agent 的 `CreateConcept` / `EditConcept` 成功后写一行
+（`register_concept_tools` 多一个 `session` 参数，来源是 `input.session_id`）；
+人在 dock 里打开一条也写一行。同一个概念只占一行（主键 `(session_id, concept_id)`）。
+
+顺带：`session_concepts` 与 `session_concept_edits` 都不挂外键（草稿对话也有 id），
+删会话时两张表显式清。
+
+测试：`creating_and_editing_record_the_concept_on_the_conversation`、
+`the_dock_lists_the_concepts_this_conversation_touched`（真去点列表项，断言不开独立窗口）、
+`only_the_chat_hosted_reader_reports_concept_edits`、
+`concept_edits_become_one_source_with_a_diff`（改成清单断言）。

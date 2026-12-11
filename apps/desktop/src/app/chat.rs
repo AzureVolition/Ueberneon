@@ -1147,9 +1147,64 @@ impl WorkspaceView {
         });
         let total = rows.len();
         let session_owned = session.to_string();
+        // 这段对话动过的概念（Agent 建/改，或人在这里打开过）：
+        // 点开就能看、能改；只有在这里改的，下一轮才告诉 agent（用户 2026-12-10）。
+        let concepts = self
+            .material
+            .store()
+            .session_concepts(session)
+            .unwrap_or_default();
+        let concepts_block: Option<AnyElement> = if concepts.is_empty() {
+            None
+        } else {
+            let mut list = v_flex().child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_color(theme.text_muted())
+                    .child("这段对话里的概念"),
+            );
+            for concept in concepts {
+                let session_for_click = session_owned.clone();
+                let concept_id = concept.concept_id.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "dock-pick-concept-{}",
+                            concept.concept_id
+                        )))
+                        .debug_selector({
+                            let concept_id = concept.concept_id.clone();
+                            move || format!("dock-pick-concept:{concept_id}")
+                        })
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .cursor_pointer()
+                        .text_color(theme.foreground)
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(gpui::px(0.))
+                                .child(theme::ellipsis_line().child(concept.title.clone())),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(chat) = this.chat_tabs.get_mut(&session_for_click) {
+                                chat.dock_picker = false;
+                            }
+                            this.open_concept_in_chat_reader(&session_for_click, &concept_id, cx);
+                        })),
+                );
+            }
+            Some(list.into_any_element())
+        };
         v_flex()
             .w_full()
-            .max_h(gpui::px(240.))
+            .max_h(gpui::px(280.))
             .id("dock-material-picker")
             .debug_selector(|| "dock-material-picker".to_string())
             .overflow_y_scroll()
@@ -1157,6 +1212,7 @@ impl WorkspaceView {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .text_xs()
+            .when_some(concepts_block, |this, block| this.child(block))
             .when(rows.is_empty(), |this| {
                 this.child(
                     div()
@@ -1437,6 +1493,43 @@ impl WorkspaceView {
     }
 
     /// 打开（或切到）这个对话阅读面板里的一个材料。
+    /// 在**这段对话自己的**阅读面板里打开一个概念（可看可改）。
+    ///
+    /// 只有这条路径的保存会被记进 `session_concept_edits`（`ReaderHost::Chat`），
+    /// 下一轮提问时告诉 agent（用户 2026-12-10）。
+    pub(crate) fn open_concept_in_chat_reader(
+        &mut self,
+        session: &str,
+        concept_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(concept) = self.knowledge.get_concept(concept_id).ok().flatten() else {
+            self.status = "这条概念不在了（可能已被删除）".into();
+            cx.notify();
+            return false;
+        };
+        let title = concept.title.clone();
+        let Some(pane) = self.reader_pane_of(Some(session)) else {
+            return false;
+        };
+        let _ = self
+            .material
+            .store()
+            .touch_session_concept(session, concept_id, None, &title);
+        pane.update(cx, |pane, _| {
+            pane.state.open(
+                crate::app::reader_state::ReaderTab::concept(concept_id, &title),
+                0,
+            );
+        });
+        if let Some(chat) = self.chat_tabs.get_mut(session) {
+            chat.reader_collapsed = false;
+        }
+        self.status = format!("已在对话里打开「{title}」");
+        cx.notify();
+        true
+    }
+
     pub(crate) fn open_in_chat_reader(
         &mut self,
         session: &str,

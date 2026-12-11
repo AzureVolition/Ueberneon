@@ -171,13 +171,20 @@ pub struct CreateConcept {
     /// 对话选的项目（可以多个）。落点是它们中间的一个：只选了一个就用它，
     /// 选了多个就得在参数里说清楚（`project`），不猜。
     project_ids: Vec<String>,
+    /// 这段对话的 id：碰过的概念记进 `session_concepts`（对话里的概念列表）。
+    session: Option<String>,
 }
 
 impl CreateConcept {
-    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
+    pub fn new(
+        knowledge: Arc<SqliteKnowledgeService>,
+        project_ids: Vec<String>,
+        session: Option<String>,
+    ) -> Self {
         Self {
             knowledge,
             project_ids,
+            session,
         }
     }
 
@@ -267,6 +274,17 @@ impl CreateConcept {
             )
             .map_err(|e| format!("写正文失败：{e}"))?;
 
+        if let Ok(Some(page)) = first_page(&self.knowledge, &concept.id)
+            && let Some(session) = self.session.as_deref()
+        {
+            // 让对话知道"我碰过这条"：下一轮它出现在概念列表里（0025）。
+            let _ = self.knowledge.store().touch_session_concept(
+                session,
+                &concept.id,
+                Some(&page.id),
+                &title,
+            );
+        }
         Ok(format!(
             "已建概念「{title}」（状态：{status}）\n概念 id：{id}\n正文 {lines} 行\n{NO_SAVE_HINT}",
             title = title,
@@ -344,13 +362,20 @@ pub struct EditConcept {
     knowledge: Arc<SqliteKnowledgeService>,
     /// 会话选的项目（可以多个）：解析与改写都只在这些里面进行。
     project_ids: Vec<String>,
+    /// 这段对话的 id：碰过的概念记进 `session_concepts`。
+    session: Option<String>,
 }
 
 impl EditConcept {
-    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
+    pub fn new(
+        knowledge: Arc<SqliteKnowledgeService>,
+        project_ids: Vec<String>,
+        session: Option<String>,
+    ) -> Self {
         Self {
             knowledge,
             project_ids,
+            session,
         }
     }
 
@@ -414,6 +439,14 @@ impl EditConcept {
             false
         };
 
+        if let Some(session) = self.session.as_deref() {
+            let _ = self.knowledge.store().touch_session_concept(
+                session,
+                &concept.id,
+                Some(&page.id),
+                &concept.title,
+            );
+        }
         let head = if dropped {
             format!(
                 "已改「{}」——它原来是已保存的，改动后回到修改中。\n",
@@ -892,6 +925,7 @@ pub fn register_concept_tools(
     registry: &Registry,
     knowledge: Arc<SqliteKnowledgeService>,
     project_ids: Vec<String>,
+    session: Option<String>,
 ) {
     // 读工具排前面：不知道库里有啥，写也就无从谈起。
     registry.add(Box::new(SearchConcepts::new(
@@ -905,8 +939,13 @@ pub fn register_concept_tools(
     registry.add(Box::new(EditConcept::new(
         knowledge.clone(),
         project_ids.clone(),
+        session.clone(),
     )));
-    registry.add(Box::new(CreateConcept::new(knowledge, project_ids)));
+    registry.add(Box::new(CreateConcept::new(
+        knowledge,
+        project_ids,
+        session,
+    )));
 }
 
 #[cfg(test)]
@@ -1105,7 +1144,7 @@ mod tests {
 
         // 只留下第一节：会删掉「例子」——拒绝。
         let error = call(
-            &EditConcept::new(svc.clone(), vec![a.clone()]),
+            &EditConcept::new(svc.clone(), vec![a.clone()], None),
             serde_json::json!({"concept": "群", "body": format!("# 群\n\n## 定义\n\n改过了\n")}),
         )
         .await
@@ -1115,7 +1154,7 @@ mod tests {
 
         // 显式允许：可以删。
         call(
-            &EditConcept::new(svc.clone(), vec![a.clone()]),
+            &EditConcept::new(svc.clone(), vec![a.clone()], None),
             serde_json::json!({
                 "concept": "群",
                 "body": "# 群\n\n## 定义\n\n改过了\n",
@@ -1174,7 +1213,7 @@ mod tests {
 
         // 在项目 B 的对话里改 B 的概念：成功。
         call(
-            &EditConcept::new(svc.clone(), vec![b.clone()]),
+            &EditConcept::new(svc.clone(), vec![b.clone()], None),
             serde_json::json!({"concept": "基本群", "body": "B 改过了"}),
         )
         .await
@@ -1188,7 +1227,7 @@ mod tests {
 
         // 同一个对话里按标题找 A 的概念：找不到，不会改错人。
         let error = call(
-            &EditConcept::new(svc.clone(), vec![b.clone()]),
+            &EditConcept::new(svc.clone(), vec![b.clone()], None),
             serde_json::json!({"concept": "伽罗瓦群", "body": "改错了"}),
         )
         .await
@@ -1208,7 +1247,7 @@ mod tests {
 
         // 在项目 B 的对话里按 id 点 A 的概念：拒绝，并说明它在哪个项目。
         let error = call(
-            &EditConcept::new(svc.clone(), vec![b.clone()]),
+            &EditConcept::new(svc.clone(), vec![b.clone()], None),
             serde_json::json!({"concept": in_a.id, "body": "偷偷改掉"}),
         )
         .await
@@ -1226,7 +1265,7 @@ mod tests {
     async fn creating_a_concept_writes_editing_and_its_body() {
         let (svc, project, dir) = svc_with_project("create");
         let out = call(
-            &CreateConcept::new(svc.clone(), vec![project]),
+            &CreateConcept::new(svc.clone(), vec![project], None),
             serde_json::json!({
                 "title": "Galois 群",
                 "body": "# Galois 群\n\n保持 F 逐点不动的自同构全体。",
@@ -1247,10 +1286,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 建/改概念都记进「这段对话碰过它」——对话里的概念列表靠它。
+    #[tokio::test]
+    async fn creating_and_editing_record_the_concept_on_the_conversation() {
+        let (svc, project, dir) = svc_with_project("session-touch");
+        let session = "session-touch-1";
+        call(
+            &CreateConcept::new(svc.clone(), vec![project.clone()], Some(session.into())),
+            serde_json::json!({"title": "群", "body": "# 群\n\n正文\n"}),
+        )
+        .await
+        .unwrap();
+        let rows = svc.store().session_concepts(session).unwrap();
+        assert_eq!(rows.len(), 1, "建完要记一行：{rows:?}");
+        assert_eq!(rows[0].title, "群");
+        assert!(rows[0].page_id.is_some(), "要记下正文页");
+
+        // 改一次：还是那一行（同一个概念不重复记）。
+        call(
+            &EditConcept::new(svc.clone(), vec![project.clone()], Some(session.into())),
+            serde_json::json!({"concept": "群", "body": "# 群\n\n改过\n"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(svc.store().session_concepts(session).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_duplicate_title_points_at_edit_instead() {
         let (svc, project, dir) = svc_with_project("dup");
-        let tool = CreateConcept::new(svc.clone(), vec![project]);
+        let tool = CreateConcept::new(svc.clone(), vec![project], None);
         let args = serde_json::json!({"title": "域扩张", "body": "a"});
         call(&tool, args.clone()).await.unwrap();
         let err = call(&tool, args).await.expect_err("重名要报错");
@@ -1273,7 +1339,7 @@ mod tests {
             .unwrap();
 
         let out = call(
-            &EditConcept::new(svc.clone(), Vec::new()),
+            &EditConcept::new(svc.clone(), Vec::new(), None),
             serde_json::json!({
                 "concept": "可分多项式",
                 "body": "# 可分多项式\n\n没有重根。\n\n等价于与导数互素。",
@@ -1304,7 +1370,7 @@ mod tests {
             .unwrap();
 
         let out = call(
-            &EditConcept::new(svc, Vec::new()),
+            &EditConcept::new(svc, Vec::new(), None),
             serde_json::json!({"concept": "正规扩张", "body": "# 正规扩张\n\n固定的东西。"}),
         )
         .await
@@ -1317,7 +1383,7 @@ mod tests {
     async fn no_tool_writes_the_saved_status() {
         let (svc, project, dir) = svc_with_project("saved");
         call(
-            &CreateConcept::new(svc.clone(), vec![project.clone()]),
+            &CreateConcept::new(svc.clone(), vec![project.clone()], None),
             serde_json::json!({"title": "特征子群", "body": "x"}),
         )
         .await
@@ -1326,7 +1392,7 @@ mod tests {
         svc.set_concept_status(&concept.id, ConceptStatus::Saved)
             .unwrap();
         call(
-            &EditConcept::new(svc.clone(), Vec::new()),
+            &EditConcept::new(svc.clone(), Vec::new(), None),
             serde_json::json!({"concept": "特征子群", "body": "y"}),
         )
         .await
