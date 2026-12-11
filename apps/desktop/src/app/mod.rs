@@ -1117,6 +1117,8 @@ pub struct WorkspaceView {
     concept_path: Entity<InputState>,
     /// 概念摘要（一行）。它写进正文的 frontmatter，是权威（2026-12-10）。
     concept_description: Entity<InputState>,
+    /// 新建分组时输入的名字（**只有名字**；地址由左栏选中的父分组决定）。
+    new_group: Entity<InputState>,
     /// 「新建项目」的名称与目录。
     project_name: Entity<InputState>,
     project_root: Entity<InputState>,
@@ -1412,6 +1414,7 @@ impl WorkspaceView {
             picker_name: cx.new(|cx| InputState::new(window, cx)),
             concept_path: cx.new(|cx| InputState::new(window, cx)),
             concept_description: cx.new(|cx| InputState::new(window, cx)),
+            new_group: cx.new(|cx| InputState::new(window, cx)),
             project_name: cx.new(|cx| InputState::new(window, cx)),
             project_root: cx.new(|cx| InputState::new(window, cx)),
             viewport_width: 1280.0,

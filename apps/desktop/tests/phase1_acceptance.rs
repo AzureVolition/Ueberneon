@@ -86,7 +86,10 @@ fn builds_a_linear_algebra_wiki_and_survives_restart() {
         assert_eq!(pages[0].version, 1);
 
         let edited = "# 线性映射\n\n## Definition\n\n保持线性结构的映射。\n";
-        assert_eq!(knowledge.save_page_content(&page_id, edited, None).unwrap(), 2);
+        assert_eq!(
+            knowledge.save_page_content(&page_id, edited, None).unwrap(),
+            2
+        );
         assert_eq!(knowledge.get_page_content(&page_id).unwrap(), edited);
 
         // 6. Learner state starts unknown; no badge until evidence exists.

@@ -1167,8 +1167,10 @@ mod tests {
         let in_b = svc.create_concept_in(&b, "", "基本群").unwrap();
         let page_a = first_page(&svc, &in_a.id).unwrap().unwrap();
         let page_b = first_page(&svc, &in_b.id).unwrap().unwrap();
-        svc.save_page_content(&page_a.id, "甲项目里的正文", None).unwrap();
-        svc.save_page_content(&page_b.id, "乙项目里的正文", None).unwrap();
+        svc.save_page_content(&page_a.id, "甲项目里的正文", None)
+            .unwrap();
+        svc.save_page_content(&page_b.id, "乙项目里的正文", None)
+            .unwrap();
 
         // 在项目 B 的对话里改 B 的概念：成功。
         call(
@@ -1201,7 +1203,8 @@ mod tests {
         let (svc, a, b, dir) = two_projects();
         let in_a = svc.create_concept_in(&a, "", "伽罗瓦群").unwrap();
         let page_a = first_page(&svc, &in_a.id).unwrap().unwrap();
-        svc.save_page_content(&page_a.id, "原来的正文", None).unwrap();
+        svc.save_page_content(&page_a.id, "原来的正文", None)
+            .unwrap();
 
         // 在项目 B 的对话里按 id 点 A 的概念：拒绝，并说明它在哪个项目。
         let error = call(

@@ -744,21 +744,14 @@ pub(in crate::app) fn dialog_overlay(
                         .child(Input::new(&view.new_concept).small()),
                 )
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted())
-                                .child("位置（项目内的相对目录，可以是新目录）"),
-                        )
-                        .child(Input::new(&view.concept_path).small()),
-                )
-                .child(
                     div()
+                        .debug_selector(|| "kn-dialog-target".to_string())
                         .text_xs()
                         .text_color(theme.text_muted())
-                        .child(format!("会落在 {project_root}/<位置>/<名称>.md")),
+                        .child(match view.current_group.clone() {
+                            Some(group) => format!("会落在 {project_root}/{group}/<名称>.md"),
+                            None => format!("会落在 {project_root}/<名称>.md（左栏选中的是项目根）"),
+                        }),
                 )
                 .child(
                     h_flex()
@@ -841,13 +834,17 @@ pub(in crate::app) fn dialog_overlay(
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.text_muted())
-                            .child("分组路径（相对项目根，可以多级，如 math/algebra）"),
-                    )
-                    .child(Input::new(&view.concept_path).small()),
+                    .child(div().text_xs().text_color(theme.text_muted()).child("名称"))
+                    .child(Input::new(&view.new_group).small()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child(match view.current_group.clone() {
+                        Some(parent) => format!("会建在「{parent}」下面"),
+                        None => "会建在项目根下面".to_string(),
+                    }),
             )
             .child(
                 div()

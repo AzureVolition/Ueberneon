@@ -1197,11 +1197,7 @@ mod tests {
             .create_page_for_concept(&concept.id, "特征值")
             .unwrap();
         f.knowledge
-            .save_page_content(
-                &page.id,
-                "# 特征值\n\n## Definition\n\nA v = λ v。\n",
-                None,
-            )
+            .save_page_content(&page.id, "# 特征值\n\n## Definition\n\nA v = λ v。\n", None)
             .unwrap();
 
         let sources = build_context(

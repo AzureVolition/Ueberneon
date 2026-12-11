@@ -155,16 +155,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 落点 = 左栏当前选中的分组（选中概念不改变它，用户 2026-12-10）。
-        let default_dir = self
-            .current_group
-            .as_deref()
-            .map(|group| format!("{group}/"))
-            .unwrap_or_default();
+        // 只要名字：落点就是左栏选中的分组（用户 2026-12-10）。
         self.new_concept
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.concept_path
-            .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
         self.knowledge_dialog = Some(super::KnowledgeDialog::NewConcept);
         self.knowledge_error = None;
         // 打开就把光标放进名称框：不聚焦的话用户敲字没人接，
@@ -188,13 +181,8 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let rel_dir = self
-            .concept_path
-            .read(cx)
-            .value()
-            .trim()
-            .trim_matches('/')
-            .to_string();
+        // 地址由选中的父分组决定，对话框里不再手填。
+        let rel_dir = self.current_group.clone().unwrap_or_default();
         match self
             .knowledge
             .create_concept_in(&project_id, &rel_dir, &title)
@@ -316,17 +304,12 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 子分组：在当前选中的分组下面建。
-        let default_dir = self
-            .current_group
-            .as_deref()
-            .map(|group| format!("{group}/"))
-            .unwrap_or_default();
-        self.concept_path
-            .update(cx, |state, cx| state.set_value(&default_dir, window, cx));
+        // 只要名字：父分组就是左栏选中的那个。
+        self.new_group
+            .update(cx, |state, cx| state.set_value("", window, cx));
         self.knowledge_dialog = Some(super::KnowledgeDialog::NewGroup);
         self.knowledge_error = None;
-        window.focus(&self.concept_path.read(cx).focus_handle(cx), cx);
+        window.focus(&self.new_group.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -339,13 +322,22 @@ impl WorkspaceView {
         let Some(project_id) = self.current_project.clone() else {
             return;
         };
-        let rel_dir = self
-            .concept_path
+        let name = self
+            .new_group
             .read(cx)
             .value()
             .trim()
             .trim_matches('/')
             .to_string();
+        if name.is_empty() {
+            self.knowledge_error = Some("分组名不能为空".into());
+            cx.notify();
+            return;
+        }
+        let rel_dir = match self.current_group.as_deref() {
+            Some(parent) => format!("{parent}/{name}"),
+            None => name.clone(),
+        };
         match self.knowledge.create_group(&project_id, &rel_dir) {
             Ok(group) => {
                 self.knowledge_dialog = None;

@@ -7345,6 +7345,21 @@ fn enter_scratch_project(
     project.id
 }
 
+/// 在某个分组下建一个分组（对话框只收名字；父分组由左栏选中决定）。
+fn create_group_via_dialog(
+    view: &mut WorkspaceView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<WorkspaceView>,
+    parent: Option<&str>,
+    name: &str,
+) {
+    view.select_group(parent.map(|p| p.to_string()), cx);
+    view.open_new_group_dialog(window, cx);
+    view.new_group
+        .update(cx, |state, cx| state.set_value(name, window, cx));
+    view.create_group_from_dialog(window, cx);
+}
+
 /// 知识页有自己的页签条，窗口那条在这里不画（`docs/decisions/0012`）。
 #[test]
 fn the_knowledge_page_draws_no_window_tabs() {
@@ -7491,10 +7506,9 @@ fn creating_from_the_dialog_writes_into_the_chosen_folder() {
                 view.knowledge_dialog,
                 Some(super::KnowledgeDialog::NewConcept)
             );
+            view.select_group(Some("math/algebra".into()), cx);
             view.new_concept
                 .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
-            view.concept_path
-                .update(cx, |state, cx| state.set_value("math/algebra/", window, cx));
             view.create_concept_in_project(window, cx);
             assert!(view.knowledge_dialog.is_none(), "创建完要关掉弹框");
         })
@@ -7611,9 +7625,11 @@ fn creating_a_group_lists_it_even_when_empty() {
                 view.knowledge_dialog,
                 Some(super::KnowledgeDialog::NewGroup)
             );
-            view.concept_path
-                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.new_group
+                .update(cx, |state, cx| state.set_value("math", window, cx));
             view.create_group_from_dialog(window, cx);
+            // 子分组：接着选中 math 再建 algebra。
+            create_group_via_dialog(view, window, cx, Some("math"), "algebra");
             assert!(view.knowledge_dialog.is_none());
             assert!(
                 view.group_rows.iter().any(|group| group == "math/algebra"),
@@ -7639,17 +7655,11 @@ fn creating_a_group_twice_reports_it_exists() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
-            view.open_new_group_dialog(window, cx);
-            view.concept_path
-                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
-            view.create_group_from_dialog(window, cx);
+            create_group_via_dialog(view, window, cx, None, "algebra");
             assert!(view.knowledge_dialog.is_none(), "第一次该成功");
 
             // 同名再来一次。
-            view.open_new_group_dialog(window, cx);
-            view.concept_path
-                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
-            view.create_group_from_dialog(window, cx);
+            create_group_via_dialog(view, window, cx, None, "algebra");
 
             assert_eq!(
                 view.knowledge_dialog,
@@ -7698,11 +7708,10 @@ fn selecting_a_group_does_not_open_a_concept() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
-            for (title, path) in [("伽罗瓦群", "代数"), ("基", "代数")] {
+            view.select_group(Some("代数".into()), cx);
+            for title in ["伽罗瓦群", "基"] {
                 view.new_concept
                     .update(cx, |state, cx| state.set_value(title, window, cx));
-                view.concept_path
-                    .update(cx, |state, cx| state.set_value(path, window, cx));
                 view.create_concept_in_project(window, cx);
             }
             view.open_concept(0, window, cx);
@@ -7721,13 +7730,9 @@ fn selecting_a_group_does_not_open_a_concept() {
             assert_eq!(view.knowledge_active, opened, "页签不跟着走");
             assert_eq!(view.editor.read(cx).value().to_string(), body, "正文不动");
 
-            // 新建的落点就是这里。
+            // 新建的落点就是这里（对话框只要名字，地址跟着选中的分组）。
             view.open_new_concept_dialog(window, cx);
-            assert_eq!(
-                view.concept_path.read(cx).value().to_string(),
-                "拓扑/",
-                "新建概念的默认位置 = 选中的分组"
-            );
+            assert_eq!(view.current_group.as_deref(), Some("拓扑"));
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -7743,11 +7748,8 @@ fn sibling_groups_at_the_same_depth_are_both_clickable() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
-            for path in ["math/algebra", "physics/optics"] {
-                view.open_new_group_dialog(window, cx);
-                view.concept_path
-                    .update(cx, |state, cx| state.set_value(path, window, cx));
-                view.create_group_from_dialog(window, cx);
+            for (parent, name) in [(None, "math"), (Some("math"), "algebra"), (None, "physics")] {
+                create_group_via_dialog(view, window, cx, parent, name);
             }
             view.select_group(None, cx);
         })
@@ -7783,8 +7785,7 @@ fn clicking_a_group_row_selects_it() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
-            view.open_new_group_dialog(window, cx);
-            view.concept_path
+            view.new_group
                 .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
             view.create_group_from_dialog(window, cx);
             view.select_group(None, cx);
@@ -7818,8 +7819,7 @@ fn a_collapsed_group_hides_its_children() {
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
-            view.open_new_group_dialog(window, cx);
-            view.concept_path
+            view.new_group
                 .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
             view.create_group_from_dialog(window, cx);
             view.toggle_group_collapsed("math", cx);
@@ -7850,10 +7850,9 @@ fn clicking_create_in_the_dialog_actually_creates() {
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
             view.open_new_concept_dialog(window, cx);
+            view.select_group(Some("math/algebra".into()), cx);
             view.new_concept
                 .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
-            view.concept_path
-                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
         })
         .unwrap();
     paint(handle, &mut cx);
