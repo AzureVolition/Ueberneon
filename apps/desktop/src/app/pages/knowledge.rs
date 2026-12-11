@@ -75,11 +75,11 @@ pub(in crate::app) fn render(
                                 view.selected_row().map(|r| r.evidence_count).unwrap_or(0)
                             )),
                     )
-                    .when(view.dirty, |this| {
+                    .when(view.page_dirty(cx), |this| {
                         this.child(div().text_xs().text_color(theme.warning).child("未保存"))
                     })
                     .child(h_flex().ml_auto().gap_1().when(
-                        view.dirty || view.page_mode == PageMode::Edit,
+                        view.page_dirty(cx) || view.page_mode == PageMode::Edit,
                         |this| {
                             this.child(
                                 Button::new("knowledge-save")

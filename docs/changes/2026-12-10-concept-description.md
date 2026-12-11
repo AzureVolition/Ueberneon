@@ -170,3 +170,30 @@ cargo test  --workspace      760 passed / 0 failed
 测试跟着改：新增 `create_group_via_dialog(view, window, cx, parent, name)` 辅助，
 所有建分组的用例都改成「先选父分组、再填名字」；建概念同样先 `select_group` 再填名称。
 `creating_a_group_lists_it_even_when_empty` 改成两层对话框建出 `math/algebra`。
+
+## 10. 改摘要 = 一次改动：退回「修改中」＋提示保存（2026-12-10）
+
+用户：「更了摘要是不是也要变成修改中啊,得提示用户保存」。是。
+
+**为什么算改动**：摘要写在同一份 `.md` 的 frontmatter 里，它是概念的一部分。
+「已保存」的意思是「这就是我确认过的那句话」（`docs/decisions/0009`），
+改了两个字段中的任何一个，这句话就不再是原来那句。
+
+**怎么实现（三处，各管一件事）**
+
+1. **退回修改中**：`save_page` 里，保存**真的写盘了**（返回的版本号 ≠ 行上的版本号）
+   且这一行原来是 `saved` → `set_concept_status(Editing)`，并把行里的状态改掉
+   （徽标立刻变）。状态栏顺带说明：「已保存 v3（摘要或正文改过，已退回「修改中」）」。
+   Agent 侧 `EditConcept` 早就是这个规矩，人自己改字同理。
+2. **提示保存**：`page_dirty(cx)` = 正文脏过 **或** 摘要 ≠ 载入时的值。
+   头部「未保存」与保存按钮都看它（`apps/desktop/src/app/pages/knowledge.rs:78-95`）。
+3. **为什么不能只靠事件**：`InputState::set_value` **不发** `InputEvent::Change`
+   （gpui-component `input/search.rs:148` 自己写了这句）。所以除了订阅事件
+   （打字时立刻生效），还要比一次值——否则「程序里设的值」不会让保存按钮出现，
+   测试也就测不到。
+
+**已知取舍**：`.swp` 草稿只保正文，不保摘要。崩溃时最后改的那句摘要会丢。
+要保就把 `SwapDraft` 扩成 `{ body, description }`——这次没做，写在这里。
+
+测试：`typing_a_description_marks_the_page_unsaved`、
+`changing_the_description_drops_a_saved_concept_to_editing`。

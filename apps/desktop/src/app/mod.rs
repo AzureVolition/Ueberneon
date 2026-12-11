@@ -1157,6 +1157,12 @@ pub struct WorkspaceView {
     dirty: bool,
     /// 正在编辑的这一页在磁盘上的 mtime（ms）。写草稿时记进 `base-mtime`。
     page_base_mtime: u64,
+    /// 载入页面时磁盘上的摘要。和当前输入框不一致 = 有未保存的改动。
+    ///
+    /// `InputState::set_value` **不会**发 `InputEvent::Change`（gpui-component
+    /// `input/search.rs:148` 自己也这么说），所以光靠订阅事件不够：面板上
+    /// 「未保存」与保存按钮还得比一次值。
+    page_description_loaded: String,
     /// 去抖写草稿的任务。新的输入会把它丢掉，也就取消上一次等待
     /// （`Task` 一 drop 就取消）。
     swap_task: Option<gpui::Task<()>>,
@@ -1435,6 +1441,7 @@ impl WorkspaceView {
             status: String::new(),
             dirty: false,
             page_base_mtime: 0,
+            page_description_loaded: String::new(),
             swap_task: None,
             pending_swap: None,
         };
@@ -1529,6 +1536,19 @@ impl WorkspaceView {
                     this.page_render = None;
                     // 草稿落盘：崩了、关窗口了，字还在（`.swp`，D10）。
                     this.schedule_swap(cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
+        // 摘要也是一个会被保存的字段：改它要算「未保存」，否则保存按钮根本不出现。
+        cx.subscribe_in(
+            &view.concept_description,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.dirty = true;
                     cx.notify();
                 }
             },

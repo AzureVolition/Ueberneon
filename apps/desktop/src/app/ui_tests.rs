@@ -4018,6 +4018,82 @@ fn editing_writes_a_swap_file_and_saving_removes_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 改摘要也算「未保存」：保存按钮要出现，否则人根本不知道要存。
+#[test]
+fn typing_a_description_marks_the_page_unsaved() {
+    let (mut cx, handle, dir) = ui("desc-dirty");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            assert!(!view.dirty, "刚打开是干净的");
+
+            view.concept_description
+                .update(cx, |state, cx| state.set_value("一句摘要", window, cx));
+            assert!(
+                view.page_dirty(cx),
+                "改了摘要要算未保存（`set_value` 不发 Change，所以要比值）"
+            );
+
+            // 存过之后又回到干净。
+            view.save_page(cx);
+            assert!(!view.page_dirty(cx), "保存之后基线跟着走");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 已保存的概念被改了摘要 → 退回「修改中」（和 Agent 改字一样的规矩）。
+#[test]
+fn changing_the_description_drops_a_saved_concept_to_editing() {
+    let (mut cx, handle, dir) = ui("desc-drop");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n正文\n", window, cx)
+            });
+            view.save_page(cx);
+
+            // 人把它定稿了。
+            let concept_id = view.rows[0].concept.id.clone();
+            view.knowledge
+                .set_concept_status(&concept_id, ueberneon_domain::ConceptStatus::Saved)
+                .unwrap();
+            view.rows[0].concept.status = ueberneon_domain::ConceptStatus::Saved;
+
+            // 只动摘要。
+            view.concept_description
+                .update(cx, |state, cx| state.set_value("新写的摘要", window, cx));
+            view.save_page(cx);
+
+            assert_eq!(
+                view.rows[0].concept.status,
+                ueberneon_domain::ConceptStatus::Editing,
+                "改过就不再是「人确认过的那句话」"
+            );
+            assert_eq!(
+                view.knowledge
+                    .get_concept(&concept_id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                ueberneon_domain::ConceptStatus::Editing,
+                "库里也要退回"
+            );
+            assert!(view.status.contains("修改中"), "{}", view.status);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 没改动点「保存」：不写盘、不升版本（用户 2026-12-10 报）。
 #[test]
 fn saving_without_changes_keeps_the_version() {

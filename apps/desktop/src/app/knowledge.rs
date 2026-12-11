@@ -443,6 +443,7 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|p| self.knowledge.page_description(&p.id).ok().flatten())
             .unwrap_or_default();
+        self.page_description_loaded = description.clone();
         self.concept_description
             .update(cx, |state, cx| state.set_value(&description, window, cx));
 
@@ -621,22 +622,55 @@ impl WorkspaceView {
                     .page_mtime_ms(&page.id)
                     .unwrap_or(self.page_base_mtime);
                 self.swap_task = None;
+                self.page_description_loaded = description.clone();
                 // 没改动就不升版本，也不说「已保存」——那句话会让人以为自己存了什么。
                 if version == page.version {
                     self.status = format!("「{}」没有改动", page.title);
                     cx.notify();
                     return;
                 }
-                self.status = format!("已保存「{}」 v{version}", page.title);
-                if let Some(row) = self.rows.get_mut(ix)
-                    && let Some(p) = row.page.as_mut()
+                // 正文或摘要变过就不再是「人确认过的那句话」→ 退回修改中。
+                // Agent 改概念已经这样了（`EditConcept`），人自己改字同理：
+                // 「已保存」只能由人再点一次（`docs/decisions/0009`）。
+                let mut dropped = false;
+                if let Some(row) = self.rows.get(ix)
+                    && row.concept.status == ueberneon_domain::ConceptStatus::Saved
                 {
-                    p.version = version;
+                    dropped = self
+                        .knowledge
+                        .set_concept_status(
+                            &row.concept.id,
+                            ueberneon_domain::ConceptStatus::Editing,
+                        )
+                        .is_ok();
+                }
+                if dropped {
+                    self.status = format!(
+                        "已保存「{}」 v{version}（摘要或正文改过，已退回「修改中」）",
+                        page.title
+                    );
+                } else {
+                    self.status = format!("已保存「{}」 v{version}", page.title);
+                }
+                if let Some(row) = self.rows.get_mut(ix) {
+                    if let Some(p) = row.page.as_mut() {
+                        p.version = version;
+                    }
+                    if dropped {
+                        row.concept.status = ueberneon_domain::ConceptStatus::Editing;
+                    }
                 }
             }
             Err(e) => self.status = format!("保存失败: {e}"),
         }
         cx.notify();
+    }
+
+    /// 这一页有没有未保存的改动：正文脏过，或者摘要与载入时不同。
+    pub(in crate::app) fn page_dirty(&self, cx: &Context<Self>) -> bool {
+        self.dirty
+            || self.concept_description.read(cx).value().trim()
+                != self.page_description_loaded.trim()
     }
 
     pub(in crate::app) fn page_source(&self, cx: &mut Context<Self>) -> String {
