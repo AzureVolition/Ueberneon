@@ -120,3 +120,45 @@ scripts/dev-desktop.sh
 
 知识页打开一个概念 → 「在阅读窗口打开」→ 滚动读完一篇长正文（不分页）→ 切编辑改一句 →
 保存 → 回到知识页看是不是同一份文字；顺带确认阅读窗口里找不到状态切换。
+
+## 9. 实际结果（实施后回写，2026-12-10）
+
+用户追加了一条更窄的规则：**只有「对话内打开的概念编辑器」里的改动要送进上下文，
+知识页 / 独立阅读窗口的修改不送。**
+
+| 位置 | 改动 |
+|---|---|
+| `apps/desktop/src/app/reader_state.rs` | `ReaderTab` 多一个 `target_kind`（`material` / `concept`）、`ReaderTab::concept()`、`active_is_concept` / `active_concept_id` |
+| `apps/desktop/src/app/reader_pane.rs` | 概念页签的渲染分支（预览用 `markdown_with_formulas`，编辑用 `Textarea`）、载入/脏标记/保存；保存时**只有 `ReaderHost::Chat` 才**把改动记进 `session_concept_edits` |
+| `apps/desktop/src/app/shell/mod.rs` | `open_concept_in_reader`：复用已开的阅读窗口，没有就新开一个 |
+| `apps/desktop/src/app/pages/knowledge.rs` | 知识页页签条右侧「在阅读窗口打开」 |
+| `migrations/0024` + `store` | `session_concept_edits`（一次性事件）、`add_session_concept_edit` / `take_session_concept_edits`（取走即删） |
+| `crates/agent/src/chat.rs` | `SourceKind::ConceptEdited` + `concept_edits_as_source`：小改动给 diff（≤40 行），大改动给改后的全文（≤4000 字符） |
+| `apps/desktop/src/app/agent_loop.rs` | 提问时先把这轮攒下的改动取出来插在 sources 最前面，编号重排 |
+
+### 两个实现上的坑（都写进代码注释了）
+
+1. **草稿对话也能改概念**：`session_concept_edits.session_id` 一开始挂了
+   `REFERENCES agent_sessions(id)`，于是还没落库的草稿对话里保存会被**静默丢掉**
+   （外键失败 + 我们忽略了错误）。改成不挂外键，删会话时显式清。
+2. **`save_concept` 不碰 shell**：测试里从宿主更新里调进来，`set_status` 会重入
+   同一个借用直接 panic。改成返回 `Result<i64>`，状态栏那句话由监听器说。
+
+### 与计划的偏差
+
+- 计划里写「抽出共享的 `concept_doc_view`」，实际先在阅读面板里落了一份概念视图，
+  知识页那份没动。两处的差别是**可接受的**（阅读器没有状态切换、没有依据区），
+  但「同一份 UI 写两份」的账记在这里，下次动概念视图要一起看。
+- 概念页签的正文不分页、不检索、不显示依据——阅读器里只是"读和改这一篇"。
+
+### 验证
+
+```
+cargo check --workspace      0 error
+cargo test  --workspace      771 passed / 0 failed
+```
+
+新增测试：`a_concept_opens_in_the_reader_pane_and_saves_edits`、
+`the_reader_concept_view_offers_no_status_switch`（源码守卫）、
+`only_the_chat_hosted_reader_reports_concept_edits`、
+`session_concept_edits_are_taken_once`、`concept_edits_become_one_source_with_a_diff`。

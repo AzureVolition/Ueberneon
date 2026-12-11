@@ -37,6 +37,9 @@ impl WorkspaceView {
         let reading_positions = self.reader_pane.read(cx).state.reading_positions.clone();
         let library = self.reader_pane.read(cx).library.clone();
         let svc = (*self.material).clone();
+        let knowledge_for_pane = self.knowledge.clone();
+        let math_for_pane = self.math.clone();
+        let store_for_pane = self.material.store_arc();
         let workspace_root = self.workspace_root.clone();
         let pane_session = session_id.to_string();
         let reader_pane = cx.new(|cx| {
@@ -44,6 +47,9 @@ impl WorkspaceView {
                 shell,
                 crate::app::reader_state::ReaderHost::Chat(pane_session),
                 svc,
+                knowledge_for_pane,
+                store_for_pane,
+                math_for_pane,
                 reading_positions,
                 workspace_root,
                 window,
@@ -981,6 +987,9 @@ impl WorkspaceView {
                                                 ),
                                                 SourceKind::LearnerState => {
                                                     format!("[{}] 学习者档案", source.index)
+                                                }
+                                                SourceKind::ConceptEdited => {
+                                                    format!("[{}] 你改过的", source.index)
                                                 }
                                                 SourceKind::LearningContext => {
                                                     format!("[{}] 学习计划", source.index)

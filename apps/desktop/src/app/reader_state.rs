@@ -32,6 +32,7 @@ impl ReaderTab {
     pub(in crate::app) fn from_row(row: &MaterialRow) -> Self {
         Self {
             material_id: row.material.id.clone(),
+            target_kind: "material".to_string(),
             title: row.material.title.clone(),
             pages: row.pages,
             kind: row.material.material_type.clone(),
@@ -40,8 +41,12 @@ impl ReaderTab {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ReaderTab {
+    /// 页签指向的东西的 id：材料 id，或概念 id（看 `target_kind`）。
     pub material_id: String,
+    /// `material` 或 `concept`。概念页签只给"一整个 md"，没有页、没有块。
+    pub target_kind: String,
     pub title: String,
     /// 页数。**存在页签上**，于是阅读核心不依赖材料库：库没刷新、材料刚在别处
     /// 导入、甚至行已不在列表里，翻页与跳转都还知道这本书几页。
@@ -51,6 +56,24 @@ pub(crate) struct ReaderTab {
     pub kind: String,
     /// 段落数，只给工具栏那个计数用。
     pub blocks: i64,
+}
+
+impl ReaderTab {
+    /// 一个概念页签：整篇 md 一屏滚到底，没有页。
+    pub(in crate::app) fn concept(concept_id: &str, title: &str) -> Self {
+        Self {
+            material_id: concept_id.to_string(),
+            target_kind: "concept".to_string(),
+            title: title.to_string(),
+            pages: 0,
+            kind: "concept".to_string(),
+            blocks: 0,
+        }
+    }
+
+    pub(in crate::app) fn is_concept(&self) -> bool {
+        self.target_kind == "concept"
+    }
 }
 
 pub(crate) struct ReaderState {
@@ -371,6 +394,21 @@ impl ReaderState {
     /// 当前这本的标题（来自页签，不查库）。
     pub(crate) fn active_title(&self) -> Option<&str> {
         self.tabs.get(self.active).map(|tab| tab.title.as_str())
+    }
+
+    /// 现在打开的是不是概念（不是材料）。
+    pub(crate) fn active_is_concept(&self) -> bool {
+        self.tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.is_concept())
+    }
+
+    /// 当前概念的 id（不是概念就 `None`）。
+    pub(crate) fn active_concept_id(&self) -> Option<&str> {
+        self.tabs
+            .get(self.active)
+            .filter(|tab| tab.is_concept())
+            .map(|tab| tab.material_id.as_str())
     }
 
     /// 当前这本的材料类型（来自页签，不查库）。

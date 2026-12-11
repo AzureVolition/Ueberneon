@@ -2402,6 +2402,33 @@ mod tests {
         assert!(!s.session_exists("session-nope").unwrap());
     }
 
+    /// 对话里改过的概念：攒着、取走即删。
+    #[test]
+    fn session_concept_edits_are_taken_once() {
+        let s = store();
+        let session = s.new_session("改概念").unwrap();
+        assert!(s.take_session_concept_edits(&session).unwrap().is_empty());
+
+        s.add_session_concept_edit(&session, "pg-1", "群", "旧", "新")
+            .unwrap();
+        let taken = s.take_session_concept_edits(&session).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].title, "群");
+        assert_eq!(taken[0].before_body, "旧");
+        assert_eq!(taken[0].after_body, "新");
+        assert!(
+            s.take_session_concept_edits(&session).unwrap().is_empty(),
+            "取走即删"
+        );
+
+        // 别的会话看不见。
+        let other = s.new_session("另一个").unwrap();
+        s.add_session_concept_edit(&session, "pg-1", "群", "旧", "新")
+            .unwrap();
+        assert!(s.take_session_concept_edits(&other).unwrap().is_empty());
+        assert_eq!(s.take_session_concept_edits(&session).unwrap().len(), 1);
+    }
+
     /// 会话可以绑多个项目；删项目只是少一个绑定，对话还在。
     #[test]
     fn a_session_remembers_its_projects() {
@@ -5646,6 +5673,62 @@ impl Store {
         Ok(())
     }
 
+    // ── 对话里改过的概念（一次性事件，下一轮送进上下文） ──────────────────
+
+    /// 记一条「在对话里改了这条概念」。只由**对话内**的概念编辑器调。
+    pub fn add_session_concept_edit(
+        &self,
+        session_id: &str,
+        page_id: &str,
+        title: &str,
+        before_body: &str,
+        after_body: &str,
+    ) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO session_concept_edits
+                (id,session_id,page_id,title,before_body,after_body,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                new_id("edit"),
+                session_id,
+                page_id,
+                title,
+                before_body,
+                after_body,
+                ts(now())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 取走这个会话攒下的改动（取走即删：一次提问只带一遍）。
+    pub fn take_session_concept_edits(&self, session_id: &str) -> Result<Vec<SessionConceptEdit>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT page_id,title,before_body,after_body FROM session_concept_edits
+                 WHERE session_id = ?1 ORDER BY created_at",
+            )?;
+            stmt.query_map(params![session_id], |row| {
+                Ok(SessionConceptEdit {
+                    page_id: row.get(0)?,
+                    title: row.get(1)?,
+                    before_body: row.get(2)?,
+                    after_body: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute(
+            "DELETE FROM session_concept_edits WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
     /// 这个会话绑了哪些项目（按名字排，稳定顺序）。空 = 未绑定。
     ///
     /// 用户 2026-12-10：项目在对话题里选，可以选多个——所以这里是一组，不是一个。
@@ -5883,6 +5966,11 @@ impl Store {
             "SELECT COUNT(*) FROM agent_messages WHERE session_id = ?1",
             params![session_id],
             |r| r.get(0),
+        )?;
+        // 这张表没挂外键（草稿对话也能写），删会话时自己清。
+        tx.execute(
+            "DELETE FROM session_concept_edits WHERE session_id = ?1",
+            params![session_id],
         )?;
         let removed = tx.execute(
             "DELETE FROM agent_sessions WHERE id = ?1",
@@ -6436,6 +6524,14 @@ pub struct NewBlock<'a> {
 
 /// 概念的一条依据：指向某个材料的某一段原文。
 #[derive(Debug, Clone, PartialEq)]
+/// 对话里改过的一条概念（一次性事件，下一轮提问时被取走）。
+pub struct SessionConceptEdit {
+    pub page_id: String,
+    pub title: String,
+    pub before_body: String,
+    pub after_body: String,
+}
+
 pub struct ConceptEvidenceRow {
     pub block_id: String,
     pub material_id: String,

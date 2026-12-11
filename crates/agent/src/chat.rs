@@ -18,6 +18,7 @@ use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use ueberneon_domain::LearnerStatus;
 use ueberneon_knowledge::KnowledgeService;
+use ueberneon_knowledge::diff;
 use ueberneon_storage::Store;
 
 // ── Context ────────────────────────────────────────────────────────────────
@@ -33,6 +34,8 @@ pub enum SourceKind {
     LearnerState,
     /// 当前学习计划 / 任务（阅读器上下文联动）
     LearningContext,
+    /// 你刚在**对话里**改过的概念（一次性事件，下一轮就送走）
+    ConceptEdited,
 }
 
 impl SourceKind {
@@ -42,6 +45,7 @@ impl SourceKind {
             SourceKind::MaterialPage => "材料",
             SourceKind::LearnerState => "学习者",
             SourceKind::LearningContext => "学习计划",
+            SourceKind::ConceptEdited => "你改过的",
         }
     }
 }
@@ -105,6 +109,63 @@ impl Default for ContextOptions {
             max_snippet_chars: 700,
         }
     }
+}
+
+/// 把「对话里改过的概念」变成一条上下文来源。
+///
+/// 用户 2026-12-10：只有**在对话内打开的概念里做的编辑**要送进上下文；
+/// 知识页或独立阅读窗口的修改不送。所以这里拿到的是一组一次性事件
+/// （`Store::take_session_concept_edits` 取完就删）。
+///
+/// 改动小给 diff，改动大给改后的全文——两者都标明"这是他改的，不是你说的"。
+pub fn concept_edits_as_source(
+    edits: &[ueberneon_storage::store::SessionConceptEdit],
+) -> Option<ContextSource> {
+    const MAX_DIFF_LINES: usize = 40;
+    const MAX_FULL_CHARS: usize = 4000;
+    let edits = edits.iter().take(3).collect::<Vec<_>>();
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for edit in &edits {
+        let lines = diff::lines(&edit.before_body, &edit.after_body);
+        let changed: Vec<_> = lines
+            .iter()
+            .filter(|line| line.kind != diff::DiffKind::Equal)
+            .collect();
+        out.push_str(&format!("## {}\n", edit.title));
+        if changed.len() <= MAX_DIFF_LINES {
+            out.push_str("（他改动的行）\n");
+            for line in changed {
+                let sign = if line.kind == diff::DiffKind::Added {
+                    "+"
+                } else {
+                    "-"
+                };
+                out.push_str(&format!("{sign} {}\n", line.text.trim_end()));
+            }
+        } else if edit.after_body.chars().count() <= MAX_FULL_CHARS {
+            out.push_str("（改动很大，这是他改后的全文）\n");
+            out.push_str(edit.after_body.trim_end());
+            out.push('\n');
+        } else {
+            out.push_str(&format!(
+                "（改动 {} 行，太长没放进来；需要时用 ReadConcept 读正文）\n",
+                changed.len()
+            ));
+        }
+    }
+    Some(ContextSource {
+        index: 1,
+        kind: SourceKind::ConceptEdited,
+        title: format!("你在对话里改过 {} 条概念", edits.len()),
+        snippet: out,
+        material_id: None,
+        page: None,
+        concept_id: None,
+        span: None,
+    })
 }
 
 /// Assemble numbered sources for a question.
@@ -1141,6 +1202,38 @@ mod tests {
     }
 
     #[test]
+    /// 对话里改过的概念：小改动给 diff，大改动给全文，空事件不产出来源。
+    #[test]
+    fn concept_edits_become_one_source_with_a_diff() {
+        use ueberneon_storage::store::SessionConceptEdit;
+        assert!(concept_edits_as_source(&[]).is_none());
+
+        let edits = vec![SessionConceptEdit {
+            page_id: "pg1".into(),
+            title: "伽罗瓦群".into(),
+            before_body: "旧的一行\n".into(),
+            after_body: "新的一行\n".into(),
+        }];
+        let source = concept_edits_as_source(&edits).expect("要有来源");
+        assert_eq!(source.kind, SourceKind::ConceptEdited);
+        assert!(source.snippet.contains("- 旧的一行"), "{}", source.snippet);
+        assert!(source.snippet.contains("+ 新的一行"), "{}", source.snippet);
+        assert!(source.title.contains("1 条"), "{}", source.title);
+
+        // 改动很大：给改后的全文，而不是几百行 diff。
+        let big_before = (0..80).map(|i| format!("旧{i}\n")).collect::<String>();
+        let big_after = (0..80).map(|i| format!("新{i}\n")).collect::<String>();
+        let source = concept_edits_as_source(&[SessionConceptEdit {
+            page_id: "pg1".into(),
+            title: "大改".into(),
+            before_body: big_before,
+            after_body: big_after,
+        }])
+        .expect("要有来源");
+        assert!(source.snippet.contains("改后的全文"), "{}", source.snippet);
+        assert!(source.snippet.contains("新0"), "{}", source.snippet);
+    }
+
     fn learning_context_anchors_the_answer() {
         let f = fixture();
         let mut focus = focus_on(&f, 125);

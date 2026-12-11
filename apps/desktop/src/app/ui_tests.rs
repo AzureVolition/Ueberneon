@@ -7585,6 +7585,203 @@ fn create_group_via_dialog(
     view.create_group_from_dialog(window, cx);
 }
 
+/// 阅读面板能开一个概念：读得到正文，改得动，存得上，**改不了状态**。
+#[test]
+fn a_concept_opens_in_the_reader_pane_and_saves_edits() {
+    let (mut cx, handle, dir) = ui("reader-concept");
+    let mut concept_id = String::new();
+    let mut page_id = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            concept_id = view.rows[0].concept.id.clone();
+            page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n磁盘上的正文\n", window, cx)
+            });
+            view.save_page(cx);
+            // 人确认过了：之后阅读器里改字不许把它退回「修改中」。
+            let status_before = view
+                .knowledge
+                .get_concept(&concept_id)
+                .unwrap()
+                .unwrap()
+                .status;
+            assert_eq!(status_before, ueberneon_domain::ConceptStatus::Saved);
+
+            let pane = view.reader_pane.clone();
+            pane.update(cx, |pane, cx| {
+                pane.state.open(
+                    crate::app::reader_state::ReaderTab::concept(&concept_id, "群"),
+                    0,
+                );
+                pane.ensure_concept_loaded(window, cx);
+                assert_eq!(
+                    pane.concept_body.read(cx).value().to_string(),
+                    "# 群\n\n磁盘上的正文\n",
+                    "阅读面板要读得到正文"
+                );
+                assert!(!pane.concept_dirty(cx), "刚载入是干净的");
+
+                pane.concept_edit = true;
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n阅读器里改的\n", window, cx)
+                });
+                assert!(pane.concept_dirty(cx));
+                let saved = pane.save_concept(cx).expect("保存要成功");
+                assert!(saved >= 2, "版本号要涨：{saved}");
+                assert!(!pane.concept_dirty(cx), "保存后回到干净");
+            });
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(
+                view.knowledge.get_page_content(&page_id).unwrap().trim(),
+                "# 群\n\n阅读器里改的",
+                "写盘了"
+            );
+            assert_eq!(
+                view.knowledge
+                    .get_concept(&concept_id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                ueberneon_domain::ConceptStatus::Saved,
+                "阅读器里改字不许动状态"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 只有**对话内**的概念编辑才攒给下一轮；知识页/独立阅读窗口的修改不攒。
+#[test]
+fn only_the_chat_hosted_reader_reports_concept_edits() {
+    let (mut cx, handle, dir) = ui("reader-concept-edits");
+    let mut concept_id = String::new();
+    let mut session = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            concept_id = view.rows[0].concept.id.clone();
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n正文\n", window, cx)
+            });
+            view.save_page(cx);
+
+            // ① 独立阅读窗口那份面板（host = Window）：改了**不**记。
+            let pane = view.reader_pane.clone();
+            pane.update(cx, |pane, cx| {
+                pane.state.open(
+                    crate::app::reader_state::ReaderTab::concept(&concept_id, "群"),
+                    0,
+                );
+                pane.ensure_concept_loaded(window, cx);
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n窗口里改的\n", window, cx)
+                });
+                pane.save_concept(cx).unwrap();
+            });
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            session = view.active_chat.clone().expect("启动就有对话");
+            assert!(
+                view.material
+                    .store()
+                    .take_session_concept_edits(&session)
+                    .unwrap()
+                    .is_empty(),
+                "独立阅读窗口里的修改不许进上下文"
+            );
+        })
+        .unwrap();
+
+    // ② 某个对话自己的阅读面板（host = Chat）：改了要记。
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("对话有自己的阅读面板");
+            pane.update(cx, |pane, cx| {
+                pane.state.open(
+                    crate::app::reader_state::ReaderTab::concept(&concept_id, "群"),
+                    0,
+                );
+                pane.ensure_concept_loaded(window, cx);
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n对话里改的\n", window, cx)
+                });
+                pane.save_concept(cx).unwrap();
+                assert!(
+                    matches!(
+                        pane.state.host,
+                        crate::app::reader_state::ReaderHost::Chat(_)
+                    ),
+                    "这个面板应该是对话宿主"
+                );
+                assert!(
+                    !pane.concept_dirty(cx),
+                    "保存后应回到干净（否则说明没写进去）"
+                );
+            });
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            let edits = view
+                .material
+                .store()
+                .take_session_concept_edits(&session)
+                .unwrap();
+            assert_eq!(edits.len(), 1, "对话里的编辑要攒下来");
+            assert!(
+                edits[0].after_body.contains("对话里改的"),
+                "{:?}",
+                edits[0].after_body
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 阅读器里的概念视图**没有**状态切换：状态只在知识页改（D-layout 的权限切分）。
+///
+/// 源码级守卫：写行为断言要真开第二个窗口；这条只锁"那一块视图里没有状态动作"。
+#[test]
+fn the_reader_concept_view_offers_no_status_switch() {
+    let src = include_str!("reader_pane.rs");
+    let start = src.find("fn concept_view(").expect("阅读器的概念视图还在");
+    let body = &src[start..];
+    for forbidden in [
+        "promote_concept",
+        "mark_concept_saved",
+        "set_concept_status",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "阅读器里不许出现 `{forbidden}`——状态只能在知识页改"
+        );
+    }
+}
+
 /// 知识页有自己的页签条，窗口那条在这里不画（`docs/decisions/0012`）。
 #[test]
 fn the_knowledge_page_draws_no_window_tabs() {

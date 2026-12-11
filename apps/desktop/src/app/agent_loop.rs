@@ -165,6 +165,18 @@ pub async fn ask_with_provider(
         &input.options,
         &project_ids,
     )?;
+    // 0.5 你在**对话里**改过的概念：一次性事件，取走就删（0024）。
+    // 知识页 / 独立阅读窗口里的修改不在这里——它们根本不写这张表。
+    let edits = store
+        .take_session_concept_edits(&input.session_id)
+        .unwrap_or_default();
+    if let Some(source) = chat::concept_edits_as_source(&edits) {
+        sources.insert(0, source);
+    }
+    for (ix, source) in sources.iter_mut().enumerate() {
+        source.index = ix + 1;
+    }
+
     // 引用排在候选之前：它们是人挑的，优先级高于检索猜的。
     if !input.quotes.is_empty() {
         let mut quoted = crate::app::chat_quotes::quotes_as_sources(&input.quotes, 0);

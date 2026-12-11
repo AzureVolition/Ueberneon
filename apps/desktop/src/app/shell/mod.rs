@@ -437,6 +437,7 @@ impl WorkspaceView {
             .map(crate::app::reader_state::ReaderTab::from_row)
             .unwrap_or_else(|| crate::app::reader_state::ReaderTab {
                 material_id: material_id.to_string(),
+                target_kind: "material".to_string(),
                 title: title.to_string(),
                 pages: 0,
                 kind: String::new(),
@@ -681,6 +682,68 @@ impl WorkspaceView {
                 let prefs = super::prefs::load(&root_in);
                 view.restore_reader_tabs(&prefs.reader_tabs, prefs.reader_active, window, cx);
                 view.open_reader_tab(&id, &title_in, Some(page), window, cx);
+            });
+            view
+        });
+        match opened {
+            Ok(handle) => {
+                self.reader_window = Some(handle);
+                self.status = format!("已在新窗口打开「{title}」");
+            }
+            Err(e) => self.status = format!("打开阅读窗口失败：{e}"),
+        }
+        cx.notify();
+    }
+
+    /// 在阅读窗口里打开一个概念（整篇 md，可预览可编辑）。
+    ///
+    /// 用户 2026-12-10：阅读器要能打开、编辑概念。**改不了状态**——状态只在知识页改。
+    pub(crate) fn open_concept_in_reader(
+        &mut self,
+        concept_id: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = crate::app::reader_state::ReaderTab::concept(concept_id, title);
+        let id = concept_id.to_string();
+
+        // 阅读窗口已经开着：就地开一个概念页签。
+        if let Some(handle) = self.reader_window {
+            if handle
+                .update(cx, |view, window, cx| {
+                    let pane = view.reader_pane.clone();
+                    pane.update(cx, |pane, cx| pane.state.open(tab.clone(), 0));
+                    view.persist_ui(cx);
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                self.status = format!("已在阅读窗口打开「{title}」");
+                cx.notify();
+                return;
+            }
+            self.reader_window = None;
+        }
+
+        let services = self.fork_services();
+        let root_in = self.workspace_root.clone();
+        let options = super::frameless_window_options("阅读");
+        let title_in = title.to_string();
+        let tab_in = crate::app::reader_state::ReaderTab::concept(&id, &title_in);
+        let opened = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = WorkspaceView::new(services, window, cx);
+                view.chrome = super::ViewChrome::Reader;
+                view.is_secondary_window = true;
+                view.tabs.clear();
+                view.active_tab = 0;
+                view
+            });
+            view.update(cx, |view, cx| {
+                let prefs = super::prefs::load(&root_in);
+                view.restore_reader_tabs(&prefs.reader_tabs, prefs.reader_active, window, cx);
+                let pane = view.reader_pane.clone();
+                pane.update(cx, |pane, cx| pane.state.open(tab_in, 0));
             });
             view
         });

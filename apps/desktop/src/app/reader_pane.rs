@@ -15,6 +15,16 @@
 use super::reader_state::{Excerpt, ReaderCapabilities, ReaderHost, ReaderState, ReaderTab};
 use super::*;
 
+/// 概念在"改动"里的样子：摘要 + 正文拼成一段，diff 才看得见摘要的变化。
+fn compose_concept(description: &str, body: &str) -> String {
+    let description = description.trim();
+    if description.is_empty() {
+        body.to_string()
+    } else {
+        format!("摘要：{description}\n\n{body}")
+    }
+}
+
 /// 面板交给宿主的请求。**都是面板做不了的事**：换书要动材料库与文档页签、
 /// 引用要动对话、偏好要写 `ui.json`。
 ///
@@ -110,6 +120,22 @@ pub(crate) struct ReaderPane {
         std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// 页面缓存与 PDF 打开都落在这个工作区目录下。
     pub(in crate::app) workspace_root: String,
+    // ── 概念页签（阅读窗口也能开概念，用户 2026-12-10） ──────────────────
+    /// 读正文、写正文要走知识服务。
+    pub(in crate::app) knowledge: Arc<dyn ueberneon_knowledge::KnowledgeService>,
+    /// 记「在对话里改了概念」用（只有对话宿主的保存才记，见 `save_concept`）。
+    pub(in crate::app) store: Arc<ueberneon_storage::Store>,
+    /// 公式渲染器：和知识页预览同一套，阅读器里看概念不该比那边差。
+    pub(in crate::app) math: Arc<std::sync::Mutex<Box<dyn MathRenderer>>>,
+    pub(in crate::app) concept_body: Entity<TextareaState>,
+    pub(in crate::app) concept_description: Entity<InputState>,
+    /// 现在载入的是哪一页概念（page id）。
+    pub(in crate::app) concept_page: Option<String>,
+    /// 载入时的正文与摘要：和它们不一致 = 有未保存的改动。
+    pub(in crate::app) concept_loaded_body: String,
+    pub(in crate::app) concept_loaded_desc: String,
+    /// 预览还是编辑。默认预览：阅读窗口的主角是读。
+    pub(in crate::app) concept_edit: bool,
 }
 
 impl ReaderPane {
@@ -117,6 +143,9 @@ impl ReaderPane {
         shell: gpui::WeakEntity<WorkspaceView>,
         host: ReaderHost,
         svc: ueberneon_material::MaterialService,
+        knowledge: Arc<dyn ueberneon_knowledge::KnowledgeService>,
+        store: Arc<ueberneon_storage::Store>,
+        math: Arc<std::sync::Mutex<Box<dyn MathRenderer>>>,
         reading_positions: std::collections::HashMap<String, u32>,
         workspace_root: String,
         window: &mut Window,
@@ -162,6 +191,9 @@ impl ReaderPane {
         )
         .detach();
 
+        let concept_body = cx.new(|cx| TextareaState::new(window, cx));
+        let concept_description = cx.new(|cx| InputState::new(window, cx));
+
         Self {
             state: ReaderState::new(host, svc, reading_positions, page_jump),
             shell,
@@ -171,6 +203,15 @@ impl ReaderPane {
             library: std::collections::HashMap::new(),
             pane_bounds: Default::default(),
             workspace_root,
+            knowledge,
+            store,
+            math,
+            concept_body,
+            concept_description,
+            concept_page: None,
+            concept_loaded_body: String::new(),
+            concept_loaded_desc: String::new(),
+            concept_edit: false,
         }
     }
 
@@ -247,6 +288,181 @@ impl ReaderPane {
 
     // ── 渲染 ────────────────────────────────────────────────────────────────
 
+    // ── 概念页签：整篇 md，一屏滚到底 ───────────────────────────────────────
+
+    /// 换了一条概念就重新读；同一条不重复灌（否则会把没保存的字冲掉）。
+    pub(in crate::app) fn ensure_concept_loaded(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(concept_id) = self.state.active_concept_id().map(str::to_string) else {
+            return;
+        };
+        let page = self
+            .knowledge
+            .pages_for_concept(&concept_id)
+            .ok()
+            .and_then(|pages| pages.into_iter().next());
+        let Some(page) = page else {
+            self.concept_page = None;
+            return;
+        };
+        if self.concept_page.as_deref() == Some(page.id.as_str()) {
+            return;
+        }
+        let body = self
+            .knowledge
+            .get_page_content(&page.id)
+            .unwrap_or_default();
+        let description = self
+            .knowledge
+            .page_description(&page.id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.concept_body
+            .update(cx, |state, cx| state.set_value(&body, window, cx));
+        self.concept_description
+            .update(cx, |state, cx| state.set_value(&description, window, cx));
+        self.concept_loaded_body = body;
+        self.concept_loaded_desc = description;
+        self.concept_page = Some(page.id);
+        self.concept_edit = false;
+    }
+
+    /// 有没有未保存的改动（正文或摘要与载入时不同）。
+    pub(in crate::app) fn concept_dirty(&self, cx: &Context<Self>) -> bool {
+        self.concept_body.read(cx).value().to_string() != self.concept_loaded_body
+            || self.concept_description.read(cx).value().trim() != self.concept_loaded_desc.trim()
+    }
+
+    /// 保存：写盘，然后刷新基线。**不改状态**——状态只在知识页改（D-layout）。
+    /// 写盘并刷新基线。返回版本号（调用方去说状态栏那句）。
+    ///
+    /// **不碰 shell**：宿主可能正好在被借用（测试里就是从宿主更新里调进来的）。
+    pub(in crate::app) fn save_concept(&mut self, cx: &mut Context<Self>) -> Result<i64, String> {
+        let Some(page_id) = self.concept_page.clone() else {
+            return Err("还没载入概念".to_string());
+        };
+        let body = self.concept_body.read(cx).value().to_string();
+        let description = self.concept_description.read(cx).value().trim().to_string();
+        let before = compose_concept(&self.concept_loaded_desc, &self.concept_loaded_body);
+        let after = compose_concept(&description, &body);
+        let version = self
+            .knowledge
+            .save_page_content(&page_id, &body, Some(&description))
+            .map_err(|error| format!("保存失败：{error}"))?;
+
+        // **只有对话宿主**才把改动攒给下一轮：知识页 / 独立阅读窗口的修改不送
+        // （用户 2026-12-10）。攒的是"改了什么"，所以存前后两份。
+        if let ReaderHost::Chat(session) = &self.state.host
+            && before != after
+        {
+            let title = self.state.active_title().unwrap_or("概念").to_string();
+            let _ = self
+                .store
+                .add_session_concept_edit(session, &page_id, &title, &before, &after);
+        }
+
+        self.concept_loaded_body = body;
+        self.concept_loaded_desc = description;
+        Ok(version)
+    }
+
+    pub(in crate::app) fn concept_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.ensure_concept_loaded(window, cx);
+        let theme = cx.theme().clone();
+        let title = self.state.active_title().unwrap_or("概念").to_string();
+        let dirty = self.concept_dirty(cx);
+        let edit = self.concept_edit;
+
+        let _ = window;
+        let body: AnyElement = if edit {
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .p_2()
+                .debug_selector(|| "reader-concept-editor".to_string())
+                .child(Textarea::new(&self.concept_body).h_full())
+                .into_any_element()
+        } else {
+            let source =
+                super::renderable_body(&self.concept_body.read(cx).value().to_string()).to_string();
+            let color = super::color_hex(cx.theme().foreground);
+            let (markdown, images, _formulas, _rendered) = {
+                let mut renderer = match self.math.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                super::markdown_with_formulas(&mut **renderer, &source, &color)
+            };
+            div()
+                .id("reader-concept-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .p_4()
+                .debug_selector(|| "reader-concept-preview".to_string())
+                .child(super::chat_markdown_element(
+                    "reader-concept-markdown".to_string(),
+                    markdown,
+                    Arc::new(images),
+                ))
+                .into_any_element()
+        };
+
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .bg(theme.background)
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().text_sm().font_semibold().child(title))
+                    .when(dirty, |this| {
+                        this.child(div().text_xs().text_color(theme.warning).child("未保存"))
+                    })
+                    .child(
+                        h_flex()
+                            .ml_auto()
+                            .gap_1()
+                            .child(
+                                Button::new("reader-concept-mode")
+                                    .debug_selector(|| "reader-concept-mode".to_string())
+                                    .xsmall()
+                                    .ghost()
+                                    .label(if edit { "预览" } else { "编辑" })
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.concept_edit = !pane.concept_edit;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("reader-concept-save")
+                                    .debug_selector(|| "reader-concept-save".to_string())
+                                    .xsmall()
+                                    .label("保存")
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.save_concept(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
     /// 阅读面板本体：工具栏 + 检索条 + 大纲 + 正文 + （独立窗口的）底栏 + 右键浮层。
     ///
     /// 两个宿主调的是**这一个**函数，区别只有构造时声明的 `caps`。
@@ -255,6 +471,10 @@ impl ReaderPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // 概念页签走另一条渲染：整篇 md，没有页、没有检索条、没有大纲。
+        if self.state.active_is_concept() {
+            return self.concept_view(window, cx);
+        }
         let theme = cx.theme().clone();
         let caps = self.caps();
         // 全靠页签上的信息：阅读核心不回头查材料库。

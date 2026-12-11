@@ -1279,6 +1279,7 @@ impl WorkspaceView {
         let verifier_handle = services.verifier.clone();
         let verifier_label = services.verifier_label.clone();
         let math_handle = services.math.clone();
+        let self_store_for_pane = services.material.store_arc();
         let math_label = services.math_label.clone();
         let shell = cx.entity().downgrade();
         let reader_pane = cx.new(|cx| {
@@ -1286,6 +1287,9 @@ impl WorkspaceView {
                 shell,
                 reader_state::ReaderHost::Window,
                 (*services.material).clone(),
+                services.knowledge.clone(),
+                self_store_for_pane,
+                services.math.clone(),
                 reading_positions,
                 services.workspace_root.clone(),
                 window,
