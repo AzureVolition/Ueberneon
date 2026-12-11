@@ -144,3 +144,34 @@ scripts/dev-desktop.sh
 
 问一句「知识库里关于伽罗瓦群写了什么」，看它是否先 `SearchConcepts` 再 `ReadConcept`；
 拿一篇三千字以上的长概念，看它是先拿目录再按节读，而不是一口气把整篇倒出来。
+
+## 9. 实际结果（实施后回写）
+
+一个 `feat(agent)` commit 落完：两个读工具 + `EditConcept` 的结构保护 + 工具清单。
+
+| 位置 | 改动 |
+|---|---|
+| `crates/agent/src/tools/concept.rs` | `sections()` / `parse_heading()` / `outline()` / `cut_part()`；`SearchConcepts`、`ReadConcept`；`EditConcept` 的 `allow_removing_headings` |
+| `crates/agent/src/chat.rs` | 系统提示第 1 条改成「材料正文一律不在上下文里」，与 2026-12-10 的收窄对齐 |
+| `apps/desktop/src/app/agent_loop.rs` | 工具清单 9 → 11（`ReadConcept` / `SearchConcepts`） |
+
+### 分工
+
+- ≤4000 字符 → 全文。
+- 更长且**有标题** → 目录（H1–H3，带每节字数）+ 第一节；`section` 取某一节（标题或序号）。
+- 单节 >4000 字符 → `第 k/N 块`，`part` 取下一块。
+- 更长且**没标题** → 整篇按 4000 字符切块。
+- 目录只列到 H3；更深的标题留在节内正文里。
+
+### 与计划的偏差
+
+1. **`EditConcept` 的结构保护只比对 H1/H2**（计划里写 H1/H2，落地一致）。
+2. **`SearchConcepts` 一次最多列 30 条**，其余只报总数（计划里没定）。
+3. **`ReadConcept` 的 `section` 同时接受序号与标题**（计划里两种都提了，实现都收）。
+
+### 验证
+
+```
+cargo check --workspace      0 error
+cargo test  --workspace      756 passed / 0 failed
+```
