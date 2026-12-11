@@ -595,11 +595,10 @@ pub struct RenderedTurn {
 pub struct ChatState {
     pub messages: Vec<RenderedTurn>,
     pub input: Entity<InputState>,
-    /// 这个对话属于哪个知识库项目（`0022`）。
+    /// 这个对话选了哪些知识库项目（`0023`，可以多个）。
     ///
-    /// 检索与写概念都在它里面进行。老会话没有绑定时是 `None`：那时按全局检索，
-    /// 与绑之前的行一致——不自动猜一个项目。
-    pub project_id: Option<String>,
+    /// 检索与写概念都在它们里面进行。空 = 没选：那时按全局检索（老会话的行为）。
+    pub project_ids: Vec<String>,
     /// 库里有没有这个会话行。
     ///
     /// `false` = 草稿：点了「新建对话」但还没真的提问。草稿**不写库**
@@ -1103,6 +1102,8 @@ pub struct WorkspaceView {
     collapsed_groups: std::collections::HashSet<String>,
     /// 左栏「＋」的菜单开着时记下锚点（新建概念 / 新建分组）。
     new_menu_at: Option<gpui::Point<gpui::Pixels>>,
+    /// 对话头部的项目多选菜单开着时记下锚点。
+    chat_projects_menu_at: Option<gpui::Point<gpui::Pixels>>,
     /// 知识页的弹框（新建概念 / 新建项目）。
     knowledge_dialog: Option<KnowledgeDialog>,
     /// 目录选择器（通用件，见 `folder_picker.rs`）。
@@ -1402,6 +1403,7 @@ impl WorkspaceView {
             current_group: ui_prefs.knowledge_group.clone(),
             collapsed_groups: ui_prefs.collapsed_groups.iter().cloned().collect(),
             new_menu_at: None,
+            chat_projects_menu_at: None,
             knowledge_dialog: None,
             knowledge_error: None,
             picker: None,

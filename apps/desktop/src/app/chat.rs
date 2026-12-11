@@ -69,8 +69,8 @@ impl WorkspaceView {
             ChatState {
                 messages,
                 input,
-                // 草稿从界面上「当前项目」起步；老会话从库里读回来（见 `open_chat_session`）。
-                project_id: if self
+                // 草稿从界面上「当前项目」起步；已有会话从库里读回来。
+                project_ids: if self
                     .material
                     .store()
                     .session_exists(session_id)
@@ -78,10 +78,10 @@ impl WorkspaceView {
                 {
                     self.material
                         .store()
-                        .session_project(session_id)
-                        .unwrap_or(None)
+                        .session_projects(session_id)
+                        .unwrap_or_default()
                 } else {
-                    self.current_project.clone()
+                    self.current_project.clone().into_iter().collect()
                 },
                 persisted,
                 asking: false,
@@ -349,18 +349,19 @@ impl WorkspaceView {
         {
             return true;
         }
-        let project = self
+        let projects = self
             .chat_tabs
             .get(session_id)
-            .and_then(|chat| chat.project_id.clone());
+            .map(|chat| chat.project_ids.clone())
+            .unwrap_or_default();
         match self.material.store().create_session(session_id, title) {
             Ok(()) => {
-                // 会话第一次落库时把项目一起写上：之后每轮都从库里读（`0022`）。
-                if let Some(project) = project.as_deref() {
+                // 会话第一次落库时把项目一起写上：之后每轮都从库里读（`0023`）。
+                if !projects.is_empty() {
                     let _ = self
                         .material
                         .store()
-                        .set_session_project(session_id, Some(project));
+                        .set_session_projects(session_id, &projects);
                 }
                 if let Some(chat) = self.chat_tabs.get_mut(session_id) {
                     chat.persisted = true;
@@ -425,10 +426,9 @@ impl WorkspaceView {
         if self
             .chat_tabs
             .get(&session_id)
-            .is_none_or(|chat| chat.project_id.is_none())
+            .is_none_or(|chat| chat.project_ids.is_empty())
         {
-            self.status =
-                "这个对话还没绑项目：先在知识页选一个项目，或在对话菜单里「绑定当前项目」".into();
+            self.status = "这个对话还没选项目：点对话头部的「＋项目」选一个（可以多选）".into();
             cx.notify();
             return;
         }
@@ -707,10 +707,26 @@ impl WorkspaceView {
                     .border_color(theme.border)
                     .text_xs()
                     .child(
-                        div()
-                            .debug_selector(|| "chat-project".to_string())
-                            .text_color(theme.muted_foreground)
-                            .child(self.chat_project_label()),
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(|| "chat-project".to_string())
+                                    .text_color(theme.muted_foreground)
+                                    .child(self.chat_project_label()),
+                            )
+                            // 在对话里选项目（可多选）。知识页的当前项目只决定新建对话的默认值。
+                            .child(
+                                Button::new("chat-project-add")
+                                    .debug_selector(|| "chat-project-add".to_string())
+                                    .xsmall()
+                                    .ghost()
+                                    .label("＋项目")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.chat_projects_menu_at = Some(window.mouse_position());
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()

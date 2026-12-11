@@ -26,25 +26,29 @@ const MAX_DIFF_LINES: usize = 20;
 fn resolve_concept(
     svc: &SqliteKnowledgeService,
     key: &str,
-    project_id: Option<&str>,
+    project_ids: &[String],
 ) -> Result<Concept, String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("concept 不能为空：给概念 id 或标题".into());
     }
-    // 会话绑了项目就只在这个项目里认人：别的项目的概念不许被这个对话改
-    // （用户 2026-12-10：概念查询只在本项目范围内）。
-    let in_scope: Vec<Concept> = match project_id {
-        Some(project) => svc
-            .list_concepts_in_project(project)
-            .map_err(|e| format!("读项目里的概念失败：{e}"))?,
-        None => svc
-            .list_concepts()
-            .map_err(|e| format!("读概念列表失败：{e}"))?,
+    // 会话绑了项目（可能多个）就只在这些项目里认人：别的项目的概念不许被这个对话改
+    // （用户 2026-12-10：概念查询只在对话选定的项目范围内）。
+    let in_scope: Vec<Concept> = if project_ids.is_empty() {
+        svc.list_concepts()
+            .map_err(|e| format!("读概念列表失败：{e}"))?
+    } else {
+        let mut all = Vec::new();
+        for project in project_ids {
+            all.extend(
+                svc.list_concepts_in_project(project)
+                    .map_err(|e| format!("读项目里的概念失败：{e}"))?,
+            );
+        }
+        all
     };
 
     let is_hit = |c: &Concept| c.title == key || c.aliases.iter().any(|a| a == key);
-    // id 先认：但也要在这个范围里。
     if let Some(concept) = in_scope.iter().find(|c| c.id == key) {
         return Ok(concept.clone());
     }
@@ -52,8 +56,8 @@ fn resolve_concept(
     match hits.len() {
         1 => Ok(hits.into_iter().next().expect("len checked")),
         0 => {
-            // 别处有？那要说清在哪儿，而不是「知识库里没有」。
-            if let Some(project) = project_id {
+            // 绑定范围里没有，但库里别处有：说清它在哪儿，而不是「知识库里没有」。
+            if !project_ids.is_empty() {
                 let elsewhere = svc
                     .get_concept(key)
                     .ok()
@@ -68,9 +72,8 @@ fn resolve_concept(
                         .and_then(|id| svc.store().get_project(&id).ok().flatten())
                         .map(|p| p.name)
                         .unwrap_or_else(|| "另一个项目".into());
-                    let _ = project;
                     return Err(format!(
-                        "「{}」在项目「{owner}」里，不在这个对话的项目里。去那个项目的对话改它。",
+                        "「{}」在项目「{owner}」里，不在这个对话选的项目里。把它加进对话的项目，或去那个项目的对话改它。",
                         concept.title
                     ));
                 }
@@ -147,6 +150,12 @@ pub struct CreateConceptParams {
         description = "Markdown body of the concept page. Keep it short and concrete; the user will edit it with you"
     )]
     pub body: String,
+    /// 落在哪个项目（项目名或 id）。对话只选了一个项目时可省略；
+    /// 选了多个时必须给，否则会报错列出现有项目。
+    #[schemars(
+        description = "Target project name or id. Omit when the conversation has exactly one project"
+    )]
+    pub project: Option<String>,
 }
 
 static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -156,16 +165,56 @@ static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
 /// create_concept —— 建一个「修改中」的概念。
 pub struct CreateConcept {
     knowledge: Arc<SqliteKnowledgeService>,
-    /// 当前项目：概念要落在它的目录里。`None` 只在没有打开项目的对话里出现，
-    /// 那种情况退回老路径（项目之前的 `pages/page-<id>.md`）。
-    project_id: Option<String>,
+    /// 对话选的项目（可以多个）。落点是它们中间的一个：只选了一个就用它，
+    /// 选了多个就得在参数里说清楚（`project`），不猜。
+    project_ids: Vec<String>,
 }
 
 impl CreateConcept {
-    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_id: Option<String>) -> Self {
+    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
         Self {
             knowledge,
-            project_id,
+            project_ids,
+        }
+    }
+
+    /// 这次要落在哪个项目：没绑 → 报错；绑一个 → 就是它；绑多个 → 必须指定。
+    fn target_project(&self, wanted: Option<&str>) -> Result<String, String> {
+        match self.project_ids.len() {
+            0 => Err("这个对话还没选项目：先在对话头部选一个知识库项目".into()),
+            1 => Ok(self.project_ids[0].clone()),
+            _ => {
+                let names: Vec<String> = self
+                    .project_ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.knowledge
+                            .store()
+                            .get_project(id)
+                            .ok()
+                            .flatten()
+                            .map(|p| format!("{}（{}）", p.name, p.id))
+                    })
+                    .collect();
+                let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) else {
+                    return Err(format!(
+                        "这个对话选了多个项目，请用 project 参数指定落在哪个：{}",
+                        names.join("、")
+                    ));
+                };
+                for id in &self.project_ids {
+                    let Ok(Some(project)) = self.knowledge.store().get_project(id) else {
+                        continue;
+                    };
+                    if project.name == wanted || project.id == wanted {
+                        return Ok(project.id);
+                    }
+                }
+                Err(format!(
+                    "「{wanted}」不在这个对话选的项目里：{}",
+                    names.join("、")
+                ))
+            }
         }
     }
 
@@ -193,34 +242,19 @@ impl CreateConcept {
             ));
         }
 
-        // 有当前项目就落在项目里的 `概念/` 分组下；没有才退回老路径。
-        let (concept, page) = match self.project_id.as_deref() {
-            Some(project_id) => {
-                let concept = self
-                    .knowledge
-                    .create_concept_in(project_id, "", &title)
-                    .map_err(|e| format!("建概念失败：{e}"))?;
-                let page = self
-                    .knowledge
-                    .pages_for_concept(&concept.id)
-                    .map_err(|e| format!("读页面失败：{e}"))?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| "概念建好了但没有正文页".to_string())?;
-                (concept, page)
-            }
-            None => {
-                let concept = self
-                    .knowledge
-                    .create_concept(&title, None)
-                    .map_err(|e| format!("建概念失败：{e}"))?;
-                let page = self
-                    .knowledge
-                    .create_page_for_concept(&concept.id, &title)
-                    .map_err(|e| format!("建页面失败：{e}"))?;
-                (concept, page)
-            }
-        };
+        // 落在对话选定的项目里（选一个就是它；选多个要在参数里指定）。
+        let project_id = self.target_project(params.project.as_deref())?;
+        let concept = self
+            .knowledge
+            .create_concept_in(&project_id, "", &title)
+            .map_err(|e| format!("建概念失败：{e}"))?;
+        let page = self
+            .knowledge
+            .pages_for_concept(&concept.id)
+            .map_err(|e| format!("读页面失败：{e}"))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "概念建好了但没有正文页".to_string())?;
         // 模板页先落一版，再写正文：版本历史里能看出"从模板开始"。
         self.knowledge
             .save_page_content(&page.id, params.body.trim_end())
@@ -295,21 +329,20 @@ static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
 /// edit_concept —— 改一条概念的正文。已保存的会被退回「修改中」。
 pub struct EditConcept {
     knowledge: Arc<SqliteKnowledgeService>,
-    /// 会话所在的项目：解析与改写都只在这里面进行。
-    project_id: Option<String>,
+    /// 会话选的项目（可以多个）：解析与改写都只在这些里面进行。
+    project_ids: Vec<String>,
 }
 
 impl EditConcept {
-    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_id: Option<String>) -> Self {
+    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
         Self {
             knowledge,
-            project_id,
+            project_ids,
         }
     }
 
     fn run(&self, params: EditConceptParams) -> Result<String, String> {
-        let concept =
-            resolve_concept(&self.knowledge, &params.concept, self.project_id.as_deref())?;
+        let concept = resolve_concept(&self.knowledge, &params.concept, &self.project_ids)?;
         let page = first_page(&self.knowledge, &concept.id)?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
         let old = self
@@ -397,13 +430,13 @@ fn status_label(status: ConceptStatus) -> &'static str {
 pub fn register_concept_tools(
     registry: &Registry,
     knowledge: Arc<SqliteKnowledgeService>,
-    project_id: Option<String>,
+    project_ids: Vec<String>,
 ) {
     registry.add(Box::new(EditConcept::new(
         knowledge.clone(),
-        project_id.clone(),
+        project_ids.clone(),
     )));
-    registry.add(Box::new(CreateConcept::new(knowledge, project_id)));
+    registry.add(Box::new(CreateConcept::new(knowledge, project_ids)));
 }
 
 #[cfg(test)]
@@ -422,6 +455,26 @@ mod tests {
             project_id: None,
             cancel_token: None,
         }
+    }
+
+    /// 带一个真实项目的知识服务：概念现在必须落在对话选定的项目里。
+    fn svc_with_project(label: &str) -> (Arc<SqliteKnowledgeService>, String, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("ueberneon-tools-{label}-{}", Store::next_id("t")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let store = Arc::new(Store::open(ws).unwrap());
+        let root = dir.join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let project = store
+            .create_project("代数", &root.to_string_lossy())
+            .unwrap();
+        (
+            Arc::new(SqliteKnowledgeService::new(store)),
+            project.id,
+            dir,
+        )
     }
 
     fn svc() -> Arc<SqliteKnowledgeService> {
@@ -484,7 +537,7 @@ mod tests {
 
         // 在项目 B 的对话里改 B 的概念：成功。
         call(
-            &EditConcept::new(svc.clone(), Some(b.clone())),
+            &EditConcept::new(svc.clone(), vec![b.clone()]),
             serde_json::json!({"concept": "基本群", "body": "B 改过了"}),
         )
         .await
@@ -498,7 +551,7 @@ mod tests {
 
         // 同一个对话里按标题找 A 的概念：找不到，不会改错人。
         let error = call(
-            &EditConcept::new(svc.clone(), Some(b.clone())),
+            &EditConcept::new(svc.clone(), vec![b.clone()]),
             serde_json::json!({"concept": "伽罗瓦群", "body": "改错了"}),
         )
         .await
@@ -517,7 +570,7 @@ mod tests {
 
         // 在项目 B 的对话里按 id 点 A 的概念：拒绝，并说明它在哪个项目。
         let error = call(
-            &EditConcept::new(svc.clone(), Some(b.clone())),
+            &EditConcept::new(svc.clone(), vec![b.clone()]),
             serde_json::json!({"concept": in_a.id, "body": "偷偷改掉"}),
         )
         .await
@@ -533,9 +586,9 @@ mod tests {
 
     #[tokio::test]
     async fn creating_a_concept_writes_editing_and_its_body() {
-        let svc = svc();
+        let (svc, project, dir) = svc_with_project("create");
         let out = call(
-            &CreateConcept::new(svc.clone(), None),
+            &CreateConcept::new(svc.clone(), vec![project]),
             serde_json::json!({
                 "title": "Galois 群",
                 "body": "# Galois 群\n\n保持 F 逐点不动的自同构全体。",
@@ -553,12 +606,13 @@ mod tests {
         );
         assert!(body_of(&svc, &concept.id).contains("自同构全体"));
         assert!(out.output.contains("修改中"), "结果里要报状态：{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_duplicate_title_points_at_edit_instead() {
-        let svc = svc();
-        let tool = CreateConcept::new(svc.clone(), None);
+        let (svc, project, dir) = svc_with_project("dup");
+        let tool = CreateConcept::new(svc.clone(), vec![project]);
         let args = serde_json::json!({"title": "域扩张", "body": "a"});
         call(&tool, args.clone()).await.unwrap();
         let err = call(&tool, args).await.expect_err("重名要报错");
@@ -581,7 +635,7 @@ mod tests {
             .unwrap();
 
         let out = call(
-            &EditConcept::new(svc.clone(), None),
+            &EditConcept::new(svc.clone(), Vec::new()),
             serde_json::json!({
                 "concept": "可分多项式",
                 "body": "# 可分多项式\n\n没有重根。\n\n等价于与导数互素。",
@@ -612,7 +666,7 @@ mod tests {
             .unwrap();
 
         let out = call(
-            &EditConcept::new(svc, None),
+            &EditConcept::new(svc, Vec::new()),
             serde_json::json!({"concept": "正规扩张", "body": "# 正规扩张\n\n固定的东西。"}),
         )
         .await
@@ -623,9 +677,9 @@ mod tests {
     /// 两个写工具都不会把概念置成「已保存」。
     #[tokio::test]
     async fn no_tool_writes_the_saved_status() {
-        let svc = svc();
+        let (svc, project, dir) = svc_with_project("saved");
         call(
-            &CreateConcept::new(svc.clone(), None),
+            &CreateConcept::new(svc.clone(), vec![project.clone()]),
             serde_json::json!({"title": "特征子群", "body": "x"}),
         )
         .await
@@ -634,7 +688,7 @@ mod tests {
         svc.set_concept_status(&concept.id, ConceptStatus::Saved)
             .unwrap();
         call(
-            &EditConcept::new(svc.clone(), None),
+            &EditConcept::new(svc.clone(), Vec::new()),
             serde_json::json!({"concept": "特征子群", "body": "y"}),
         )
         .await
@@ -642,5 +696,6 @@ mod tests {
 
         let after = svc.get_concept(&concept.id).unwrap().unwrap();
         assert_eq!(after.status, ConceptStatus::Editing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

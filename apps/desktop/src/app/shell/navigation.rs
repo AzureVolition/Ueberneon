@@ -412,21 +412,6 @@ pub(super) fn session_menu_overlay(
                         }))
                         .into_any_element()
                 })
-                // 会话绑项目：老会话（0022 之前）没有绑定，这里补一次；
-                // 想换个项目范围也是点它。历史消息不重写，只影响后续检索。
-                .child(
-                    Button::new("chat-menu-bind-project")
-                        .small()
-                        .ghost()
-                        .label("绑定当前项目")
-                        .on_click(cx.listener({
-                            let session_id = session_id.clone();
-                            move |this, _, _, cx| {
-                                this.chat_menu = None;
-                                this.bind_chat_session_to_current_project(&session_id, cx);
-                            }
-                        })),
-                )
                 .child(if armed {
                     Button::new("chat-menu-delete-armed")
                         .small()
@@ -457,6 +442,76 @@ pub(super) fn session_menu_overlay(
                 })
                 .into_any_element()
         },
+    )
+}
+
+/// 对话头部的「＋」：勾选这个对话要用哪些项目（可以多选）。
+///
+/// 用户 2026-12-10：项目应该在对话题里选，而且可以选多个——知识页的「当前项目」
+/// 只决定新建对话的默认值，不再左右任何已有对话的范围。
+pub(in crate::app) fn chat_projects_overlay(
+    view: &WorkspaceView,
+    window: &gpui::Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(at) = view.chat_projects_menu_at else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let chosen = view.chat_projects();
+    let mut items = v_flex().child(
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child("这个对话用哪些项目（可多选）"),
+    );
+    if view.projects.is_empty() {
+        items = items.child(
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.text_muted())
+                .child("还没有项目：先去知识页建一个"),
+        );
+    }
+    for project in view.projects.clone() {
+        let on = chosen.iter().any(|id| id == &project.id);
+        let id = project.id.clone();
+        items = items.child(
+            Button::new(gpui::SharedString::from(format!(
+                "chat-project-toggle:{}",
+                project.id
+            )))
+            .debug_selector({
+                let id = project.id.clone();
+                move || format!("chat-project-toggle:{id}")
+            })
+            .small()
+            .ghost()
+            .label(format!("{} {}", if on { "✓" } else { "　" }, project.name))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_chat_project(&id, cx);
+            })),
+        );
+    }
+    AnchoredMenu::new(
+        "chat-projects-menu",
+        "chat-projects-dismiss",
+        at,
+        px(240.),
+        px(220.),
+    )
+    .build(
+        window,
+        cx,
+        cx.listener(|this, _, _, cx| {
+            this.chat_projects_menu_at = None;
+            cx.notify();
+        }),
+        move || items.into_any_element(),
     )
 }
 

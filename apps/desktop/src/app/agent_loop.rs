@@ -153,16 +153,17 @@ pub async fn ask_with_provider(
     //
     //    以前这个值来自界面的全局 `current_project`——在知识页切一下项目，
     //    所有对话的检索范围跟着换，而对话本身不记得自己属于谁。
-    let project_id = store.session_project(&input.session_id).unwrap_or(None);
+    let project_ids: Vec<String> = store
+        .session_projects(&input.session_id)
+        .unwrap_or_default();
 
     // 1. 本地上下文：和老路径（`chat::ask`）用同一份拼装逻辑，不另写一套。
     let mut sources = chat::build_context(
-        &store,
         knowledge.as_ref(),
         &input.question,
         &input.focus,
         &input.options,
-        project_id.as_deref(),
+        &project_ids,
     )?;
     // 引用排在候选之前：它们是人挑的，优先级高于检索猜的。
     if !input.quotes.is_empty() {
@@ -203,7 +204,7 @@ pub async fn ask_with_provider(
         Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
             store.clone(),
         )),
-        project_id.clone(),
+        project_ids.clone(),
     );
     debug_assert!(
         registry.get("WebSearch").is_some()
@@ -364,7 +365,7 @@ pub fn tool_names(store: Arc<Store>) -> Vec<String> {
         Arc::new(ueberneon_knowledge::SqliteKnowledgeService::new(
             store.clone(),
         )),
-        None,
+        Vec::new(),
     );
     register_material_tools(&registry, store);
     registry

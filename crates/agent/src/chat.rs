@@ -114,15 +114,14 @@ impl Default for ContextOptions {
 /// 永远 0 命中），而模型自己能选词、能换语言，所以「读材料」这件事属于
 /// `SearchMaterial` 工具调用，不属于预检索（`docs/decisions/0005`）。
 ///
-/// Ordering matters: the focused page first (the user is looking at it), then
-/// wiki concepts, then learner state.
+/// 顺序：学习计划 → wiki 概念 → 学习者档案。**材料不在里面**——读材料只有工具一条路
+/// （`docs/decisions/0005` 的 2026-12-10 收窄）。
 pub fn build_context(
-    store: &Store,
     knowledge: &dyn KnowledgeService,
     question: &str,
     focus: &Focus,
     options: &ContextOptions,
-    project_id: Option<&str>,
+    project_ids: &[String],
 ) -> Result<Vec<ContextSource>> {
     let mut sources: Vec<ContextSource> = Vec::new();
 
@@ -143,40 +142,10 @@ pub fn build_context(
         });
     }
 
-    // 1. The page the user is reading (or the selection, which is more precise).
-    if let (Some(material_id), Some(page)) = (&focus.material_id, focus.page)
-        && sources.len() < options.max_sources
-    {
-        // Only this page's blocks: loading the whole book to pick one page
-        // out of it was the most expensive thing the chat path did.
-        let text = store
-            .blocks_in_page(material_id, page)?
-            .into_iter()
-            .filter_map(|b| b.content)
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let snippet = focus
-            .selection
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(text);
-        if !snippet.trim().is_empty() {
-            sources.push(ContextSource {
-                index: sources.len() + 1,
-                kind: SourceKind::MaterialPage,
-                title: format!(
-                    "{} 第 {} 页（当前阅读）",
-                    focus.material_title.as_deref().unwrap_or("材料"),
-                    page
-                ),
-                snippet: truncate_chars(&snippet, options.max_snippet_chars),
-                material_id: Some(material_id.clone()),
-                page: Some(page),
-                concept_id: None,
-                span: None,
-            });
-        }
-    }
+    // 1. **材料正文不进上下文**（用户 2026-12-10）：读材料只有一条路——模型自己调
+    //    `SearchMaterial` / `ReadMaterial`。这里曾经把「当前阅读页」的整页正文塞进来，
+    //    那是 `docs/decisions/0005` §1 允许的「当前页/选区」；现在收紧成
+    //    「用户亲手挑的引用才进」（见 `chat_quotes`），其余一律走工具。
 
     // 2. Curated wiki concepts matching the question.
     let mut query_terms = keywords(question);
@@ -187,12 +156,21 @@ pub fn build_context(
         if sources.len() >= options.max_sources {
             break;
         }
-        // 会话绑了项目就只在这个项目里找：别的项目的同名概念不该混进上下文。
-        let hits = match project_id {
-            Some(project) => knowledge.search_concepts_in_project(project, term),
-            None => knowledge.search_concepts(term),
+        // 会话绑了项目（可能多个）就只在这些项目里找：别的项目的同名概念不该混进上下文。
+        let hits: Vec<_> = if project_ids.is_empty() {
+            knowledge.search_concepts(term).unwrap_or_default()
+        } else {
+            let mut all = Vec::new();
+            for project in project_ids {
+                all.extend(
+                    knowledge
+                        .search_concepts_in_project(project, term)
+                        .unwrap_or_default(),
+                );
+            }
+            all
         };
-        for concept in hits.unwrap_or_default() {
+        for concept in hits {
             if sources.len() >= options.max_sources {
                 break;
             }
@@ -599,7 +577,7 @@ pub async fn ask(
         return Err(anyhow!("问题是空的"));
     }
     // 老路径（`chat::ask`）不带项目：它没有会话上下文可用。
-    let sources = build_context(&store, knowledge.as_ref(), question, focus, options, None)?;
+    let sources = build_context(knowledge.as_ref(), question, focus, options, &[])?;
     let request = with_no_tools_rule(build_chat_request(question, &sources, history, 2000));
     let answer = complete(provider.as_ref(), &request).await?;
     let used_all_sources = sources.len();
@@ -1167,60 +1145,46 @@ mod tests {
         let mut focus = focus_on(&f, 125);
         focus.learning_context = Some("学习计划「线性代数系统学习」".into());
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征值",
             &focus,
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(sources[0].kind, SourceKind::LearningContext);
         assert!(sources[0].snippet.contains("线性代数系统学习"));
         assert_eq!(sources[0].index, 1);
-        // The page is still present, just after the plan context.
-        assert!(sources.iter().any(|s| s.kind == SourceKind::MaterialPage));
+        // 材料不再跟进上下文（2026-12-10）：读材料只有工具一条路。
+        assert!(!sources.iter().any(|s| s.kind == SourceKind::MaterialPage));
     }
 
+    /// 材料正文一律不进上下文——哪怕用户正停在第 125 页、哪怕选中了一段。
+    ///
+    /// 读材料只有 `SearchMaterial` / `ReadMaterial` 一条路（用户 2026-12-10 收紧；
+    /// `docs/decisions/0005` §1 原来允许「当前页/选区」直接进）。
     #[test]
-    fn context_puts_the_focused_page_first() {
-        let f = fixture();
-        let sources = build_context(
-            &f.store,
-            f.knowledge.as_ref(),
-            "特征值",
-            &focus_on(&f, 125),
-            &ContextOptions::default(),
-            None,
-        )
-        .unwrap();
-
-        assert!(!sources.is_empty());
-        assert_eq!(sources[0].page, Some(125), "current page must come first");
-        assert_eq!(sources[0].kind, SourceKind::MaterialPage);
-        assert_eq!(sources[0].index, 1);
-        // Every source is numbered consecutively from 1.
-        for (i, source) in sources.iter().enumerate() {
-            assert_eq!(source.index, i + 1);
-        }
-    }
-
-    /// A selection is more precise than the whole page, so it wins.
-    #[test]
-    fn selection_replaces_the_page_text() {
+    fn materials_never_enter_the_context() {
         let f = fixture();
         let mut focus = focus_on(&f, 125);
         focus.selection = Some("Av = λv".into());
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
-            "这段什么意思",
+            "特征值",
             &focus,
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
-        assert_eq!(sources[0].snippet, "Av = λv");
+        assert!(
+            !sources.iter().any(|s| s.kind == SourceKind::MaterialPage),
+            "材料正文只能由工具取：{:?}",
+            sources.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
+        // 编号仍然从 1 连续。
+        for (i, source) in sources.iter().enumerate() {
+            assert_eq!(source.index, i + 1);
+        }
     }
 
     #[test]
@@ -1236,12 +1200,11 @@ mod tests {
             .unwrap();
 
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征值是什么",
             &Focus::default(),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
 
@@ -1273,12 +1236,11 @@ mod tests {
             .unwrap();
 
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征值",
             &Focus::default(),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         let learner = sources
@@ -1300,12 +1262,11 @@ mod tests {
         let f = fixture();
         f.knowledge.create_concept("特征值", None).unwrap();
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征值",
             &Focus::default(),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         assert!(
@@ -1327,12 +1288,11 @@ mod tests {
             ..Default::default()
         };
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征值",
             &Focus::default(),
             &options,
-            None,
+            &[],
         )
         .unwrap();
         assert!(sources.len() <= 3, "budget exceeded: {}", sources.len());
@@ -1342,12 +1302,11 @@ mod tests {
     fn context_is_empty_for_an_unrelated_question() {
         let f = fixture();
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "量子色动力学",
             &Focus::default(),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         assert!(
@@ -1364,12 +1323,11 @@ mod tests {
     fn the_first_round_carries_no_material_hits() {
         let f = fixture();
         let sources = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征向量", // 材料块里确实有这四个字
             &Focus::default(),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         assert!(
@@ -1378,20 +1336,20 @@ mod tests {
             sources.iter().map(|s| &s.title).collect::<Vec<_>>()
         );
 
+        // 盯着第 125 页也一样：当前页不再自动带上（用户 2026-12-10）。
         let with_focus = build_context(
-            &f.store,
             f.knowledge.as_ref(),
             "特征向量",
             &focus_on(&f, 125),
             &ContextOptions::default(),
-            None,
+            &[],
         )
         .unwrap();
         assert!(
-            with_focus
+            !with_focus
                 .iter()
-                .any(|s| s.kind == SourceKind::MaterialPage && s.page == Some(125)),
-            "当前阅读页仍然要带上"
+                .any(|s| s.kind == SourceKind::MaterialPage),
+            "当前阅读页也不许自动带上"
         );
     }
 

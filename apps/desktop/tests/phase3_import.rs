@@ -126,7 +126,7 @@ fn chat_turns_persist_with_clickable_citations() {
         ChatReply, ContextOptions, Focus, SourceKind, build_context, cited_sources,
         parse_citations, save_turn,
     };
-    use ueberneon_knowledge::SqliteKnowledgeService;
+    use ueberneon_knowledge::{KnowledgeService as _, SqliteKnowledgeService};
 
     let dir = temp_ws();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -138,7 +138,14 @@ fn chat_turns_persist_with_clickable_citations() {
         .import(std::path::Path::new(FIXTURE))
         .expect("import");
 
-    // Context: the page the user is looking at must be source #1.
+    // 上下文里只剩确定性的东西（材料正文只走工具）：这里用一条 wiki 概念当来源。
+    let concept = knowledge.create_concept("群论", None).unwrap();
+    let page = knowledge
+        .create_page_for_concept(&concept.id, "群论")
+        .unwrap();
+    knowledge
+        .save_page_content(&page.id, "群是一组元素加上一个满足结合律的运算。")
+        .unwrap();
     let focus = Focus {
         material_id: Some(report.material.id.clone()),
         material_title: Some(report.material.title.clone()),
@@ -147,29 +154,35 @@ fn chat_turns_persist_with_clickable_citations() {
         learning_context: None,
     };
     let sources = build_context(
-        &store,
         &knowledge,
-        "这页讲了什么",
+        "群论是什么",
         &focus,
         &ContextOptions::default(),
-        None,
+        &[],
     )
     .unwrap();
-    assert!(!sources.is_empty(), "imported material must yield context");
-    assert_eq!(sources[0].page, Some(1));
-    assert_eq!(sources[0].kind, SourceKind::MaterialPage);
+    assert!(
+        !sources.iter().any(|s| s.kind == SourceKind::MaterialPage),
+        "材料不许出现在上下文里：{:?}",
+        sources.iter().map(|s| &s.title).collect::<Vec<_>>()
+    );
+    let wiki = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::WikiConcept)
+        .expect("wiki 概念要进上下文")
+        .clone();
+    assert_eq!(wiki.concept_id.as_deref(), Some(concept.id.as_str()));
 
-    // A model answer citing only source #2 is renumbered to chip 1.
-    let answer = if sources.len() > 1 {
-        "结论…[2]"
-    } else {
-        "结论…[1]"
-    };
-    let cited = cited_sources(answer, &sources);
+    let answer = format!("结论…[{}]", wiki.index);
+    let cited = cited_sources(&answer, &sources);
     assert_eq!(cited.len(), 1);
     assert_eq!(cited[0].index, 1, "chips are renumbered for the UI");
-    assert!(cited[0].page.is_some(), "chip must be able to jump");
-    assert_eq!(parse_citations(answer).len(), 1);
+    assert!(
+        cited[0].concept_id.is_some(),
+        "chip 要能跳到概念：{:?}",
+        cited[0]
+    );
+    assert_eq!(parse_citations(&answer).len(), 1);
 
     // Persist the turn; citations survive as JSON.
     let session = store.new_session(&report.material.title).unwrap();
@@ -186,10 +199,7 @@ fn chat_turns_persist_with_clickable_citations() {
     let stored: Vec<ueberneon_agent::chat::ContextSource> =
         serde_json::from_str(&messages[1].citations_json).unwrap();
     assert_eq!(stored.len(), 1);
-    assert_eq!(
-        stored[0].material_id.as_deref(),
-        Some(report.material.id.as_str())
-    );
+    assert_eq!(stored[0].concept_id.as_deref(), Some(concept.id.as_str()));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

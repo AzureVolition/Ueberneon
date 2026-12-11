@@ -3607,9 +3607,9 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
                 .expect("对话页签");
             assert_eq!(view.tabs[pos].title, "新对话");
 
-            // 对话属于一个项目（0022）：先绑上，否则「没绑项目就不发」会提前拦住。
-            enter_scratch_project(view, window, cx, &dir);
-            view.bind_chat_to_current_project(cx);
+            // 对话要选项目（0023）：先选上，否则「没选项目就不发」会提前拦住。
+            let project = enter_scratch_project(view, window, cx, &dir);
+            view.toggle_chat_project(&project, cx);
 
             // 只验改名这一段：把提问直接写进输入框，然后走 ask 之前的改名逻辑。
             view.chat_mut().unwrap().input.update(cx, |state, cx| {
@@ -3636,8 +3636,8 @@ fn an_unbound_chat_refuses_to_send() {
             assert!(
                 view.chat_tabs
                     .get(&session)
-                    .is_none_or(|chat| chat.project_id.is_none()),
-                "干净的工作区里没有项目，草稿也就没有项目"
+                    .is_none_or(|chat| chat.project_ids.is_empty()),
+                "干净的工作区里没有项目，草稿也就没选项目"
             );
             view.chat_mut()
                 .unwrap()
@@ -3645,7 +3645,7 @@ fn an_unbound_chat_refuses_to_send() {
                 .update(cx, |state, cx| state.set_value("这页讲了什么", window, cx));
             view.ask(window, cx);
             assert!(
-                view.status.contains("还没绑项目"),
+                view.status.contains("还没选项目"),
                 "要说清楚为什么发不出去：{}",
                 view.status
             );
@@ -7330,7 +7330,7 @@ fn enter_scratch_project(
     window: &mut gpui::Window,
     cx: &mut gpui::Context<WorkspaceView>,
     dir: &std::path::Path,
-) {
+) -> String {
     let root = dir.join("vault");
     std::fs::create_dir_all(&root).unwrap();
     let project = view
@@ -7342,6 +7342,7 @@ fn enter_scratch_project(
     view.go_to(super::WorkspacePage::Knowledge, window, cx);
     view.reload_projects();
     view.enter_project(&project.id, window, cx);
+    project.id
 }
 
 /// 知识页有自己的页签条，窗口那条在这里不画（`docs/decisions/0012`）。

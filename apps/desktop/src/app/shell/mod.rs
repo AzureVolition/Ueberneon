@@ -1215,6 +1215,10 @@ impl WorkspaceView {
             .child(super::shell::navigation::session_menu_overlay(
                 self, window, cx,
             ))
+            // 对话的项目多选菜单：同样挂顶层。
+            .child(super::shell::navigation::chat_projects_overlay(
+                self, window, cx,
+            ))
             // 标签栏菜单同理：浮在最上层，才不会被标签行的横滚裁掉。
             .child(tabs::tab_menu_overlay(
                 self,

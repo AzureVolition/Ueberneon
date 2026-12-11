@@ -91,67 +91,70 @@ impl WorkspaceView {
             .unwrap_or_else(|| "对话".into())
     }
 
-    /// 对话属于哪个项目，给头部和菜单看。
-    pub(crate) fn chat_project(&self) -> Option<String> {
-        let session = self.active_chat.as_deref()?;
+    /// 这个对话选了哪些项目。
+    pub(crate) fn chat_projects(&self) -> Vec<String> {
+        let Some(session) = self.active_chat.as_deref() else {
+            return Vec::new();
+        };
         self.chat_tabs
             .get(session)
-            .and_then(|chat| chat.project_id.clone())
+            .map(|chat| chat.project_ids.clone())
+            .unwrap_or_default()
     }
 
-    /// 头部那一格：「项目：代数」或「项目：未绑定」。
+    /// 头部那一格：「项目：代数 / 拓扑」或「项目：未选」。
     pub(crate) fn chat_project_label(&self) -> String {
-        match self.chat_project() {
-            Some(id) => {
-                let name = self
-                    .projects
-                    .iter()
-                    .find(|project| project.id == id)
-                    .map(|project| project.name.clone())
-                    .unwrap_or_else(|| id.clone());
-                format!("项目：{name}")
-            }
-            None => "项目：未绑定".to_string(),
+        let ids = self.chat_projects();
+        if ids.is_empty() {
+            return "项目：未选".to_string();
         }
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                self.projects
+                    .iter()
+                    .find(|project| project.id == *id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| id.clone())
+            })
+            .collect();
+        format!("项目：{}", names.join(" / "))
     }
 
-    /// 把某个对话绑到知识页正在看的那个项目（老会话补绑、菜单里换项目都走这里）。
-    pub(crate) fn bind_chat_session_to_current_project(
-        &mut self,
-        session: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.current_project.clone() else {
-            self.status = "知识页还没打开项目，没法绑".into();
-            cx.notify();
+    /// 勾上/取消一个项目（对话里的多选）。已落库的立刻写库，草稿等落库时写。
+    pub(crate) fn toggle_chat_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.active_chat.clone() else {
             return;
         };
-        let session = session.to_string();
-        if let Some(chat) = self.chat_tabs.get_mut(&session) {
-            chat.project_id = Some(project.clone());
+        let Some(chat) = self.chat_tabs.get_mut(&session) else {
+            return;
+        };
+        if let Some(pos) = chat.project_ids.iter().position(|id| id == project_id) {
+            chat.project_ids.remove(pos);
+        } else {
+            chat.project_ids.push(project_id.to_string());
         }
-        // 已落库的会话立刻写库；草稿等它第一次提问时由 `persist_chat` 写。
+        // 顺序跟着 projects 走，界面上不跳。
+        let order: Vec<String> = self.projects.iter().map(|p| p.id.clone()).collect();
+        let mut ids = self.chat_tabs[&session].project_ids.clone();
+        ids.sort_by_key(|id| order.iter().position(|p| p == id).unwrap_or(usize::MAX));
+        if let Some(chat) = self.chat_tabs.get_mut(&session) {
+            chat.project_ids = ids.clone();
+        }
         if self
             .material
             .store()
             .session_exists(&session)
             .unwrap_or(false)
         {
-            let _ = self
-                .material
-                .store()
-                .set_session_project(&session, Some(&project));
+            let _ = self.material.store().set_session_projects(&session, &ids);
         }
-        self.status = format!("这个对话已绑到项目「{}」", project);
-        cx.notify();
-    }
-
-    /// 当前对话补绑（头部的「未绑定」也可以点这里）。
-    pub(crate) fn bind_chat_to_current_project(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.active_chat.clone() else {
-            return;
+        self.status = if ids.is_empty() {
+            "这个对话没选项目：概念检索与写概念都用不了".to_string()
+        } else {
+            format!("这个对话的项目：{} 个", ids.len())
         };
-        self.bind_chat_session_to_current_project(&session, cx);
+        cx.notify();
     }
 
     /// 确保有一个对话页签并切过去；已经有就切过去，不新开会话。
