@@ -133,3 +133,48 @@ scripts/dev-desktop.sh
 1. 打开一个概念 → 切「编辑」→ 敲几个字 → `ls` 项目目录，看到 `X.md.swp`；
 2. 点「保存」→ `.swp` 消失、`.md` 里是新内容；
 3. 不保存直接 `kill` 应用 → 重开 → 打开那个概念 → 出现「恢复 / 丢弃」→ 点恢复，字还在。
+
+## 9. 实际结果（实施后回写）
+
+| commit | 内容 |
+|---|---|
+| `a97afcd` | **计划外的阻塞修复**：项目页面的正文读写落在项目根（见下） |
+| `a83244b` | `.swp` 的读写（markdown + store） |
+| `97cdcb5` | 知识服务的草稿接口（`page_swap` / `page_mtime_ms` / `write_page_swap` / `discard_page_swap`） |
+| `2d8cf32` | 桌面端：去抖写、保存后删、发现草稿时问「恢复 / 丢弃」 |
+| `1edd531` | watcher 不把草稿当页面的行为测试 |
+| `5eebca3` | capabilities 一行 + 旧文档偏差表回写 |
+
+### 计划外发现：项目页面的正文读写一直落在库目录
+
+`page_body` / `save_page_body` 不看 `project_id`，一律拼
+`<workspace>/knowledge/<path>`（修复前 `crates/storage/src/store.rs:1509-1518`）。
+项目页面的 `path` 是相对**项目根**的，于是：
+
+- 「保存」写的是库里一个影子文件，项目目录里那份原件永远不变；
+- 编辑器读回来的也是影子。
+
+这条是 `.swp` 的前置：草稿必须躺在**真正的** `.md` 旁边，否则恢复的是一份
+没人看的文件。已单独一个 `fix(storage)` commit 修掉，并带
+`a_project_page_reads_and_writes_inside_the_project_root`。
+
+### 与计划的偏差
+
+1. **步骤 3 与 4 合成一个 commit**：写草稿与「恢复 / 丢弃」是同一个行为的两个面，
+   拆开会让中间那个 commit 的一半功能没法用（写了草稿却没人问）。
+2. **多了一个 `feat(knowledge)` commit**：知识页只持有 `dyn KnowledgeService`，
+   草稿要经它转发，不能直接摸 `Store`。
+3. **`PendingSwap` 不带 `disk_changed`**：那份信息只在弹框里用，重复一份会腐烂。
+4. **`stash_knowledge_draft` 里先 flush**：知识页的页签切换本来靠内存草稿
+   （`knowledge_drafts`），不 flush 的话切换前最后 400ms 的字只在内存里。
+
+### 验证
+
+```
+cargo test -p ueberneon-storage     110 passed / 0 failed
+cargo test -p ueberneon-desktop     327 passed / 2 ignored / 0 failed
+cargo test -p ueberneon-desktop --test capabilities_evidence   1 passed
+```
+
+**只能人眼看的部分（尚未验证）**：见 §8 的三步手动清单。`可用` 的门槛是用户亲手留痕，
+`capabilities.md` 现在标的是 `半通`。
