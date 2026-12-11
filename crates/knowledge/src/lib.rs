@@ -128,6 +128,25 @@ pub trait KnowledgeService: Send + Sync {
     /// Save page body and bump its version.
     fn save_page_content(&self, page_id: &str, body: &str) -> anyhow::Result<i64>;
 
+    /// 页面的未保存草稿（`.swp`）。没有就是 `None`。
+    fn page_swap(
+        &self,
+        page_id: &str,
+    ) -> anyhow::Result<Option<ueberneon_storage::markdown::SwapDraft>>;
+
+    /// 页面正文的 mtime（毫秒）：写草稿时记进 `base-mtime`。
+    fn page_mtime_ms(&self, page_id: &str) -> anyhow::Result<u64>;
+
+    /// 写草稿。只写 `.swp`，不动正文。
+    fn write_page_swap(
+        &self,
+        page_id: &str,
+        draft: &ueberneon_storage::markdown::SwapDraft,
+    ) -> anyhow::Result<()>;
+
+    /// 删草稿（保存成功后调；没有草稿也不算错）。
+    fn discard_page_swap(&self, page_id: &str) -> anyhow::Result<()>;
+
     /// Learner state for the sidebar badge, if any.
     fn learner_state(&self, concept_id: &str) -> anyhow::Result<Option<LearnerState>>;
 
@@ -452,6 +471,45 @@ impl KnowledgeService for SqliteKnowledgeService {
             .get_page(page_id)?
             .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
         self.store.save_page_body(&page, body)
+    }
+
+    fn page_swap(
+        &self,
+        page_id: &str,
+    ) -> anyhow::Result<Option<ueberneon_storage::markdown::SwapDraft>> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
+        self.store.page_swap(&page)
+    }
+
+    fn page_mtime_ms(&self, page_id: &str) -> anyhow::Result<u64> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
+        self.store.page_mtime_ms(&page)
+    }
+
+    fn write_page_swap(
+        &self,
+        page_id: &str,
+        draft: &ueberneon_storage::markdown::SwapDraft,
+    ) -> anyhow::Result<()> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
+        self.store.write_page_swap(&page, draft)
+    }
+
+    fn discard_page_swap(&self, page_id: &str) -> anyhow::Result<()> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在: {page_id}"))?;
+        self.store.discard_page_swap(&page)
     }
 
     fn learner_state(&self, concept_id: &str) -> anyhow::Result<Option<LearnerState>> {
