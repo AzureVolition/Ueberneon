@@ -434,6 +434,76 @@ pub(in crate::app) fn row_menu_overlay(
     )
 }
 
+/// 左栏「＋」的菜单：新建概念 / 新建分组，两者都落在**当前选中的分组**下面。
+///
+/// 以前这两个入口是两个按钮（一个在顶上、一个吊在列表最底下），
+/// 用户 2026-12-10 要求合成一个 ＋，落点跟着左栏选中的分组走。
+pub(in crate::app) fn new_menu_overlay(
+    view: &WorkspaceView,
+    window: &gpui::Window,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let Some(at) = view.new_menu_at else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let group = view.current_group.clone().unwrap_or_default();
+    let where_to = if group.is_empty() {
+        "项目根".to_string()
+    } else {
+        group.clone()
+    };
+
+    AnchoredMenu::new(
+        "new-menu",
+        "new-menu-dismiss",
+        at,
+        // 宽 220、高约 110：只用于靠边翻转。
+        px(220.),
+        px(110.),
+    )
+    .build(
+        window,
+        cx,
+        cx.listener(|this, _, _, cx| {
+            this.new_menu_at = None;
+            cx.notify();
+        }),
+        || {
+            v_flex()
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("建在「{where_to}」下面")),
+                )
+                .child(
+                    Button::new("new-concept-menu")
+                        .debug_selector(|| "new-concept-menu".to_string())
+                        .small()
+                        .label("新建概念")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_menu_at = None;
+                            this.open_new_concept_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("new-group-menu")
+                        .debug_selector(|| "new-group-menu".to_string())
+                        .small()
+                        .label("新建分组")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_menu_at = None;
+                            this.open_new_group_dialog(window, cx);
+                        })),
+                )
+                .into_any_element()
+        },
+    )
+}
+
 /// 知识页自己的页签条：开着哪些概念。
 ///
 /// 这是**知识页内部**的页签，不是窗口页签（窗口那条在知识页不画，

@@ -4,21 +4,341 @@
 //! 所以这里只换文件、不换数据归属。
 
 use super::*;
+use gpui_kit::component::Theme;
+
+/// 左栏最多画到第几层分组（用户 2026-12-10：上限 4 层）。
+///
+/// 更深的目录不丢：概念挂到第 4 层的那个节点下面，仍然看得见；
+/// 新建时用的还是真实路径。
+pub(in crate::app) const MAX_GROUP_DEPTH: usize = 4;
+
+/// 项目根在左栏里的名字。
+const ROOT_GROUP_LABEL: &str = "未分类";
+
+/// 概念所在的分组（项目内相对目录）。根 = `None`。
+pub(in crate::app) fn group_path_of(row: &crate::app::ConceptRow) -> Option<String> {
+    row.page
+        .as_ref()
+        .and_then(|page| std::path::Path::new(&page.path).parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+}
+
+/// 概念在树里挂到哪个**画得出来**的节点下。根 = `""`。
+pub(in crate::app) fn rendered_group(group: Option<&str>) -> String {
+    let Some(group) = group else {
+        return String::new();
+    };
+    group
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .take(MAX_GROUP_DEPTH)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `math/algebra` → `math`；`math` 与根都 → `""`。
+fn parent_of(path: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((head, _)) => head.to_string(),
+        None => String::new(),
+    }
+}
 
 impl WorkspaceView {
-    pub(in crate::app) fn knowledge_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        // 分组**从磁盘读**（`group_rows`，空目录也算），再并上概念自己所在的目录。
-        // 空分组必须能看见——"先建分类再往里填概念"是正常用法。
-        let mut groups: Vec<String> = self.group_rows.clone();
+    /// 左栏要画的分组：磁盘目录 + 概念所在目录，补上所有祖先，截到 4 层。
+    ///
+    /// 磁盘目录也算——空分组必须能看见（"先建分类再往里填概念"是正常用法）。
+    pub(in crate::app) fn group_paths(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        let mut add = |raw: &str| {
+            let parts: Vec<&str> = raw.split('/').filter(|part| !part.is_empty()).collect();
+            for depth in 1..=parts.len().min(MAX_GROUP_DEPTH) {
+                set.insert(parts[..depth].join("/"));
+            }
+        };
+        for group in &self.group_rows {
+            add(group);
+        }
         for row in &self.rows {
-            let group = group_of(row);
-            if !groups.contains(&group) {
-                groups.push(group);
+            if let Some(group) = group_path_of(row) {
+                add(&group);
             }
         }
-        // 「未分类」永远排最后：它是兜底，不是一类分组。
-        groups.sort_by_key(|group| (group == "未分类", group.clone()));
+        set.into_iter().collect()
+    }
+
+    /// 这个节点上面有没有折叠着的祖先（折叠的组连标题都不画）。
+    fn ancestor_collapsed(&self, node: &str) -> bool {
+        if !node.is_empty() && self.collapsed_groups.contains("") {
+            return true;
+        }
+        let mut path = parent_of(node);
+        while !path.is_empty() {
+            if self.collapsed_groups.contains(&path) {
+                return true;
+            }
+            path = parent_of(&path);
+        }
+        false
+    }
+
+    /// 点一个分组：它成为「新建落点」并高亮。**不打开正文**——分组没有正文。
+    pub(in crate::app) fn select_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        self.current_group = group;
+        self.new_menu_at = None;
+        cx.notify();
+    }
+
+    pub(in crate::app) fn toggle_group_collapsed(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_groups.insert(path.to_string()) {
+            self.collapsed_groups.remove(path);
+        }
+        cx.notify();
+    }
+
+    /// 左栏「＋」：弹出「新建概念 / 新建分组」两项。
+    pub(in crate::app) fn open_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_menu_at = Some(window.mouse_position());
+        cx.notify();
+    }
+
+    pub(in crate::app) fn close_new_menu(&mut self, cx: &mut Context<Self>) {
+        if self.new_menu_at.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 一个分组行（也包括根节点）。
+    fn group_row(
+        &self,
+        path: &str,
+        label: &str,
+        depth: usize,
+        has_children: bool,
+        theme: &Theme,
+        current: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = current == path;
+        let collapsed = self.collapsed_groups.contains(path);
+        let target = path.to_string();
+        let selector = path.to_string();
+        let toggle = path.to_string();
+        let arrow = if !has_children {
+            " "
+        } else if collapsed {
+            "▸"
+        } else {
+            "▾"
+        };
+        h_flex()
+            .id(("group", depth))
+            .debug_selector(move || format!("group-row:{selector}"))
+            .w_full()
+            .pl(px(6. + depth as f32 * 12.))
+            .pr_2()
+            .py_1()
+            .gap_1()
+            .text_sm()
+            .cursor_pointer()
+            .when(active, |this| this.bg(theme.muted))
+            .child(
+                div()
+                    .id(("group-toggle", depth))
+                    .w(px(12.))
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .cursor_pointer()
+                    .child(arrow)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_group_collapsed(&toggle, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .font_semibold()
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.text_muted()
+                    })
+                    .child(label.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let target = if target.is_empty() {
+                    None
+                } else {
+                    Some(target.clone())
+                };
+                this.select_group(target, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// 一条概念行。缩进跟着它在树里的深度走。
+    fn concept_row(
+        &self,
+        ix: usize,
+        depth: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = &self.rows[ix];
+        let selected = self.selected == Some(ix);
+        let badge = status_badge(row.status, cx);
+        let vers = row.page.as_ref().map(|p| p.version);
+        let concept = row.concept.clone();
+        let evidence = row.evidence_count;
+        // 只标「修改中」。「已保存」是默认状态，标出来等于每行都挂一个
+        // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
+        let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
+        let theme = theme.clone();
+        v_flex()
+            .relative()
+            .child(
+                h_flex()
+                    .id(("concept", ix))
+                    .w_full()
+                    .pl(px(6. + depth as f32 * 12. + 14.))
+                    .pr_3()
+                    .py_1()
+                    .gap_2()
+                    .justify_between()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(theme.muted))
+                    .child(
+                        // 星点 = 依据数：亮的是"依据多"，不是"我选中了它"。
+                        crate::app::theme::star_dot(evidence),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w(px(0.))
+                            .child(div().child(concept.title.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                match (vers, evidence) {
+                                    (Some(v), n) => format!("v{v} · 依据 {n}"),
+                                    (None, n) => format!("依据 {n}"),
+                                },
+                            )),
+                    )
+                    .when(editing, |this| {
+                        // 规格 §6.7：`修改中` = 暖色浅底 + 暖光字。
+                        this.child(
+                            div()
+                                .text_xs()
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .bg(theme.learner_soft())
+                                .text_color(theme.learner())
+                                .child("修改中"),
+                        )
+                    })
+                    .when_some(badge, |this, (label, color)| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .px_1p5()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(color)
+                                .text_color(color)
+                                .child(label),
+                        )
+                    })
+                    .child(
+                        Button::new(("concept-menu", ix))
+                            .small()
+                            .label("⋯")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // 子元素点击必须阻止冒泡，否则行的 on_click
+                                // 会立刻把菜单关掉并跳到概念页。
+                                cx.stop_propagation();
+                                this.open_row_menu(ix, window, cx);
+                            })),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_row_menu(ix, window, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.row_menu = None;
+                        this.open_concept(ix, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(in crate::app) fn knowledge_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let groups = self.group_paths();
+
+        // 概念按「树上画得出来的那个节点」归堆，行顺序沿用 `rows`。
+        let mut by_group: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+        for (ix, row) in self.rows.iter().enumerate() {
+            by_group
+                .entry(rendered_group(group_path_of(row).as_deref()))
+                .or_default()
+                .push(ix);
+        }
+        // 哪些节点下面有东西（决定画不画那个折叠箭头）。
+        let mut has_child: std::collections::HashSet<String> = Default::default();
+        for path in &groups {
+            if !path.is_empty() {
+                has_child.insert(parent_of(path));
+            }
+        }
+        for (node, rows) in &by_group {
+            if !rows.is_empty() {
+                has_child.insert(node.clone());
+            }
+        }
+
+        let current = self.current_group.clone().unwrap_or_default();
+        let mut list: Vec<AnyElement> = Vec::new();
+
+        // 根节点：项目根（历史上叫「未分类」）。
+        list.push(self.group_row(
+            "",
+            ROOT_GROUP_LABEL,
+            0,
+            has_child.contains(""),
+            &theme,
+            &current,
+            cx,
+        ));
+        if !self.collapsed_groups.contains("") {
+            for ix in by_group.get("").cloned().unwrap_or_default() {
+                list.push(self.concept_row(ix, 1, &theme, cx));
+            }
+        }
+
+        for path in groups.iter() {
+            if self.ancestor_collapsed(path) {
+                continue;
+            }
+            let depth = path.split('/').filter(|part| !part.is_empty()).count();
+            let label = path.rsplit('/').next().unwrap_or(path).to_string();
+            list.push(self.group_row(
+                path,
+                &label,
+                depth,
+                has_child.contains(path),
+                &theme,
+                &current,
+                cx,
+            ));
+            if !self.collapsed_groups.contains(path) {
+                for ix in by_group.get(path).cloned().unwrap_or_default() {
+                    list.push(self.concept_row(ix, depth + 1, &theme, cx));
+                }
+            }
+        }
 
         v_flex()
             .debug_selector(|| "knowledge-page".to_string())
@@ -31,15 +351,15 @@ impl WorkspaceView {
                     .gap_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    // 一行：搜索 + ＋。新建走弹框（名称 + 位置），
-                    // 列表头上不再摆第二个输入框（用户 2026-12-09）。
+                    // 一行：搜索 + ＋。新建走菜单（概念 / 分组），
+                    // 落点是左栏选中的那个分组（用户 2026-12-10）。
                     .child(
                         h_flex()
                             .gap_1()
                             .child(div().flex_1().child(Input::new(&self.search).small()))
                             .child(Button::new("create-concept").small().label("＋").on_click(
                                 cx.listener(|this, _, window, cx| {
-                                    this.open_new_concept_dialog(window, cx);
+                                    this.open_new_menu(window, cx);
                                 }),
                             )),
                     ),
@@ -50,139 +370,7 @@ impl WorkspaceView {
                     .flex_1()
                     .overflow_y_scroll()
                     .py_1()
-                    .children(groups.iter().flat_map(|group| {
-                        let mut out: Vec<AnyElement> = Vec::new();
-                        out.push(
-                            div()
-                                .px_3()
-                                .pt_2()
-                                .pb_1()
-                                .text_size(px(10.))
-                                .font_semibold()
-                                .text_color(theme.text_muted())
-                                .child(group.clone())
-                                .into_any_element(),
-                        );
-                        for (ix, row) in self.rows.iter().enumerate() {
-                            if &group_of(row) != group {
-                                continue;
-                            }
-                            let selected = self.selected == Some(ix);
-                            let badge = status_badge(row.status, cx);
-                            let vers = row.page.as_ref().map(|p| p.version);
-                            let concept = row.concept.clone();
-                            let evidence = row.evidence_count;
-                            // 只标「修改中」。「已保存」是默认状态，标出来等于每行都挂一个
-                            // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
-                            let editing =
-                                concept.status == ueberneon_domain::ConceptStatus::Editing;
-                            let theme = theme.clone();
-                            out.push(
-                                v_flex()
-                                    .relative()
-                                    .child(
-                                        h_flex()
-                                            .id(("concept", ix))
-                                            .w_full()
-                                            .px_3()
-                                            .py_1()
-                                            .gap_2()
-                                            .justify_between()
-                                            .text_sm()
-                                            .cursor_pointer()
-                                            .when(selected, |this| this.bg(theme.muted))
-                                            .child(
-                                                // 星点 = 依据数：亮的是"依据多"，不是"我选中了它"。
-                                                crate::app::theme::star_dot(evidence),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .min_w(px(0.))
-                                                    .child(div().child(concept.title.clone()))
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(match (vers, evidence) {
-                                                                (Some(v), n) => {
-                                                                    format!("v{v} · 依据 {n}")
-                                                                }
-                                                                (None, n) => format!("依据 {n}"),
-                                                            }),
-                                                    ),
-                                            )
-                                            .when(editing, |this| {
-                                                // 规格 §6.7：`修改中` = 暖色浅底 + 暖光字。
-                                                this.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .px_1p5()
-                                                        .rounded(px(4.))
-                                                        .bg(theme.learner_soft())
-                                                        .text_color(theme.learner())
-                                                        .child("修改中"),
-                                                )
-                                            })
-                                            .when_some(badge, |this, (label, color)| {
-                                                this.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .px_1p5()
-                                                        .rounded(px(4.))
-                                                        .border_1()
-                                                        .border_color(color)
-                                                        .text_color(color)
-                                                        .child(label),
-                                                )
-                                            })
-                                            .child(
-                                                Button::new(("concept-menu", ix))
-                                                    .small()
-                                                    .label("⋯")
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            // 子元素点击必须阻止冒泡，否则行的 on_click
-                                                            // 会立刻把菜单关掉并跳到概念页。
-                                                            cx.stop_propagation();
-                                                            this.open_row_menu(ix, window, cx);
-                                                        },
-                                                    )),
-                                            )
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Right,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.open_row_menu(ix, window, cx);
-                                                }),
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.row_menu = None;
-                                                this.open_concept(ix, window, cx);
-                                            })),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                        out
-                    }))
-                    .child(
-                        // 建分类也得有入口：目录建了就出现在树里，哪怕还没有概念。
-                        div()
-                            .debug_selector(|| "new-group".to_string())
-                            .id("new-group")
-                            .mx_3()
-                            .my_1()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .text_xs()
-                            .text_color(theme.text_muted())
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.muted))
-                            .child("＋ 新建分组")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_group_dialog(window, cx);
-                            })),
-                    )
+                    .children(list)
                     .when(self.rows.is_empty(), |this| {
                         this.child(
                             div()
@@ -640,11 +828,5 @@ impl WorkspaceView {
 /// 没有页面（项目之前的老数据）就归「未分类」——宁可把它们放在一起，
 /// 也不按概念标题编一个假目录。
 pub(in crate::app) fn group_of(row: &crate::app::ConceptRow) -> String {
-    let Some(page) = row.page.as_ref() else {
-        return "未分类".into();
-    };
-    match std::path::Path::new(&page.path).parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_string_lossy().to_string(),
-        _ => "未分类".into(),
-    }
+    group_path_of(row).unwrap_or_else(|| ROOT_GROUP_LABEL.to_string())
 }

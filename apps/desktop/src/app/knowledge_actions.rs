@@ -155,10 +155,10 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 落点 = 左栏当前选中的分组（选中概念不改变它，用户 2026-12-10）。
         let default_dir = self
-            .selected_row()
-            .map(super::knowledge::group_of)
-            .filter(|group| group != "未分类")
+            .current_group
+            .as_deref()
             .map(|group| format!("{group}/"))
             .unwrap_or_default();
         self.new_concept
@@ -316,10 +316,10 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 子分组：在当前选中的分组下面建。
         let default_dir = self
-            .selected_row()
-            .map(super::knowledge::group_of)
-            .filter(|group| group != "未分类")
+            .current_group
+            .as_deref()
             .map(|group| format!("{group}/"))
             .unwrap_or_default();
         self.concept_path
@@ -350,6 +350,8 @@ impl WorkspaceView {
             Ok(group) => {
                 self.knowledge_dialog = None;
                 self.status = format!("已建分组「{group}」");
+                // 刚建完就选中它：接着点 ＋ 就是往这里放东西。
+                self.current_group = Some(group.clone());
                 self.reload(window, cx);
             }
             Err(error) => {

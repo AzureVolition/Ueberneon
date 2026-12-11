@@ -520,6 +520,9 @@ impl WorkspaceView {
             }
             None => self.open_kind(super::TabKind::Knowledge, "知识空间", window, cx),
         }
+        // 打开概念 = 左栏的当前分组跟着走到它所在的分组：
+        // 接着点 ＋ 新建，直觉上就该落在这里（用户 2026-12-10）。
+        self.current_group = super::knowledge::group_path_of(&self.rows[ix]);
         self.open_concept_tab(&id, ix, window, cx);
     }
 
@@ -1206,6 +1209,8 @@ impl WorkspaceView {
             .child(super::pages::settings::select_overlay(self, cx))
             // 行级菜单也在顶层：挂在行里会被滚动容器裁剪、被后面的行盖住。
             .child(super::pages::knowledge::row_menu_overlay(self, window, cx))
+            // 左栏 ＋ 的菜单：同样挂顶层，别被滚动容器裁掉。
+            .child(super::pages::knowledge::new_menu_overlay(self, window, cx))
             // 会话行菜单同理：挂在顶层，才不会被导航的滚动容器裁掉。
             .child(super::shell::navigation::session_menu_overlay(
                 self, window, cx,

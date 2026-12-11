@@ -66,6 +66,12 @@ pub struct UiPrefs {
     pub knowledge_active: Option<String>,
     /// 知识页当前在哪个项目里（None = 项目列表）。
     pub knowledge_project: Option<String>,
+    /// 左栏当前选中的分组（项目内相对目录；None = 项目根）。
+    ///
+    /// 它只决定「新建落在哪」，与选中的概念、打开的概念页签互不干扰。
+    pub knowledge_group: Option<String>,
+    /// 左栏折叠起来的分组（相对目录，`""` 表示项目根那一层）。
+    pub collapsed_groups: Vec<String>,
 }
 
 impl Default for UiPrefs {
@@ -83,6 +89,8 @@ impl Default for UiPrefs {
             knowledge_tabs: Vec::new(),
             knowledge_active: None,
             knowledge_project: None,
+            knowledge_group: None,
+            collapsed_groups: Vec::new(),
         }
     }
 }
@@ -178,6 +186,8 @@ mod tests {
             knowledge_tabs: vec!["c1".into(), "c2".into()],
             knowledge_active: Some("c2".into()),
             knowledge_project: Some("p1".into()),
+            knowledge_group: Some("math/algebra".into()),
+            collapsed_groups: vec!["math".into()],
         };
         save(root, &prefs);
         assert_eq!(load(root), prefs);

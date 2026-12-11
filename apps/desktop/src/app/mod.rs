@@ -1090,6 +1090,14 @@ pub struct WorkspaceView {
     group_rows: Vec<String>,
     /// 当前在哪个项目里（`None` = 停在项目列表）。
     current_project: Option<String>,
+    /// 左栏当前选中的分组（项目内相对目录；`None` = 项目根）。
+    ///
+    /// 它只决定「＋ 新建落哪」，不是「选中了哪条概念」——分组没有正文。
+    current_group: Option<String>,
+    /// 左栏折叠起来的分组（相对目录；`""` = 根那一层）。
+    collapsed_groups: std::collections::HashSet<String>,
+    /// 左栏「＋」的菜单开着时记下锚点（新建概念 / 新建分组）。
+    new_menu_at: Option<gpui::Point<gpui::Pixels>>,
     /// 知识页的弹框（新建概念 / 新建项目）。
     knowledge_dialog: Option<KnowledgeDialog>,
     /// 目录选择器（通用件，见 `folder_picker.rs`）。
@@ -1386,6 +1394,9 @@ impl WorkspaceView {
             projects: Vec::new(),
             group_rows: Vec::new(),
             current_project: ui_prefs.knowledge_project.clone(),
+            current_group: ui_prefs.knowledge_group.clone(),
+            collapsed_groups: ui_prefs.collapsed_groups.iter().cloned().collect(),
+            new_menu_at: None,
             knowledge_dialog: None,
             knowledge_error: None,
             picker: None,
@@ -1854,6 +1865,8 @@ impl WorkspaceView {
             knowledge_tabs: self.knowledge_tabs.clone(),
             knowledge_active: self.knowledge_active.clone(),
             knowledge_project: self.current_project.clone(),
+            knowledge_group: self.current_group.clone(),
+            collapsed_groups: self.collapsed_groups.iter().cloned().collect(),
         };
         prefs::save(&self.workspace_root, &prefs);
     }

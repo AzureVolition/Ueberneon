@@ -7586,10 +7586,107 @@ fn creating_a_group_lists_it_even_when_empty() {
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
-        visual.debug_bounds("new-group").is_some(),
-        "左栏要有「＋ 新建分组」入口"
+        visual.debug_bounds("group-row:math/algebra").is_some(),
+        "空分组也要画在树里"
     );
     assert!(dir.join("vault/math/algebra").is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 左栏「＋」是一个菜单，两项都在；删掉的那个尾部入口不该回来。
+#[test]
+fn the_plus_opens_a_menu_with_concept_and_group() {
+    let (mut cx, handle, dir) = ui("kn-plus-menu");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_menu(window, cx);
+            assert!(view.new_menu_at.is_some(), "＋ 要弹出菜单");
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("new-concept-menu").is_some(),
+        "菜单里要有「新建概念」"
+    );
+    assert!(
+        visual.debug_bounds("new-group-menu").is_some(),
+        "菜单里要有「新建分组」"
+    );
+    assert!(
+        visual.debug_bounds("new-group").is_none(),
+        "列表尾部那个「＋ 新建分组」应该已经删掉"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 点分组只改「新建落点」：不打开概念、不动正文、不关页签。
+#[test]
+fn selecting_a_group_does_not_open_a_concept() {
+    let (mut cx, handle, dir) = ui("kn-group-select");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            for (title, path) in [("伽罗瓦群", "代数"), ("基", "代数")] {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value(title, window, cx));
+                view.concept_path
+                    .update(cx, |state, cx| state.set_value(path, window, cx));
+                view.create_concept_in_project(window, cx);
+            }
+            view.open_concept(0, window, cx);
+            let opened = view.knowledge_active.clone();
+            let selected = view.selected;
+            let body = view.editor.read(cx).value().to_string();
+            assert_eq!(
+                view.current_group.as_deref(),
+                Some("代数"),
+                "打开概念会同步分组"
+            );
+
+            view.select_group(Some("拓扑".into()), cx);
+            assert_eq!(view.current_group.as_deref(), Some("拓扑"));
+            assert_eq!(view.selected, selected, "选中行不跟着走");
+            assert_eq!(view.knowledge_active, opened, "页签不跟着走");
+            assert_eq!(view.editor.read(cx).value().to_string(), body, "正文不动");
+
+            // 新建的落点就是这里。
+            view.open_new_concept_dialog(window, cx);
+            assert_eq!(
+                view.concept_path.read(cx).value().to_string(),
+                "拓扑/",
+                "新建概念的默认位置 = 选中的分组"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 折叠一个分组：它的子分组与概念都不画；解开的祖先仍画着。
+#[test]
+fn a_collapsed_group_hides_its_children() {
+    let (mut cx, handle, dir) = ui("kn-group-collapse");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_group_dialog(window, cx);
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.create_group_from_dialog(window, cx);
+            view.toggle_group_collapsed("math", cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("group-row:math").is_some(),
+        "被折叠的那一层自己还画着"
+    );
+    assert!(
+        visual.debug_bounds("group-row:math/algebra").is_none(),
+        "折叠之后子分组不画"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
