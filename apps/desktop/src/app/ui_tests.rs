@@ -4018,6 +4018,61 @@ fn editing_writes_a_swap_file_and_saving_removes_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 「保存」只写盘，不定稿：保存完还是「修改中」，要人再点「定稿」。
+///
+/// 用户 2026-12-10 报「改了保存还是修改中」——那是两个动作：
+/// 写盘（保存）与确认（定稿）。定稿按钮现在贴着徽标，不用翻菜单。
+#[test]
+fn saving_the_text_keeps_the_concept_editing_until_finalized() {
+    let (mut cx, handle, dir) = ui("kn-finalize");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            let concept_id = view.rows[0].concept.id.clone();
+
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n改过的正文\n", window, cx)
+            });
+            view.save_page(cx);
+            assert_eq!(
+                view.rows[0].concept.status,
+                ueberneon_domain::ConceptStatus::Editing,
+                "写盘 ≠ 定稿"
+            );
+            assert_eq!(
+                view.knowledge
+                    .get_concept(&concept_id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                ueberneon_domain::ConceptStatus::Editing
+            );
+
+            // 定稿：徽标旁边那个按钮。
+            let ix = view.selected.expect("有选中行");
+            view.promote_concept_at(ix, cx);
+            assert_eq!(
+                view.rows[0].concept.status,
+                ueberneon_domain::ConceptStatus::Saved,
+                "人点「定稿」之后才是已保存"
+            );
+            assert_eq!(
+                view.knowledge
+                    .get_concept(&concept_id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                ueberneon_domain::ConceptStatus::Saved
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 改摘要也算「未保存」：保存按钮要出现，否则人根本不知道要存。
 #[test]
 fn typing_a_description_marks_the_page_unsaved() {

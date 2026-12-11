@@ -200,3 +200,20 @@ cargo test  --workspace      760 passed / 0 failed
 
 测试：`typing_a_description_marks_the_page_unsaved`、
 `changing_the_description_drops_a_saved_concept_to_editing`。
+
+## 11. 「保存」有两个意思，界面把它们分开了（2026-12-10）
+
+用户：「改了保存还是修改中」。这不是 bug，是**两个动作共用一个词**：
+
+| 动作 | 在哪 | 做了什么 |
+|---|---|---|
+| **保存** | 正文页头部 | 写盘（md + 版本号）；**不改状态** |
+| **定稿** | 行菜单，或徽标旁边的「定稿」 | 状态 `修改中` → `已保存`；**不写盘** |
+
+「已保存」的含义是「这就是人确认过的那句话」（`docs/decisions/0009`），
+所以写盘不该顺带定稿；但把定稿藏在行菜单里也不好找。
+
+改动：`修改中` 徽标右边加一个 `定稿` 按钮（`concept-finalize`），
+行菜单那一项从「保存」改名「定稿（标为已保存）」。
+
+测试：`saving_the_text_keeps_the_concept_editing_until_finalized`。
