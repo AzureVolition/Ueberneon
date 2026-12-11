@@ -93,6 +93,8 @@ struct DiskDoc {
     rel_path: String,
     id: Option<String>,
     title: String,
+    /// frontmatter 里的摘要（`description:`）。它是权威，SQLite 那列是派生索引。
+    description: Option<String>,
 }
 
 /// 把库对齐到磁盘。**只认路径和 front-matter 的 id，不读正文**。
@@ -149,6 +151,14 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
         outcome.added += 1;
     }
 
+    // 摘要（md 是权威）同步进 `concepts.description`：外部编辑器改了 md 也要跟上。
+    for doc in &disk {
+        let Some(page) = by_path.get(&doc.rel_path) else {
+            continue;
+        };
+        store.sync_concept_description(page, doc.description.as_deref())?;
+    }
+
     // 磁盘上已经没有的 → missing；之前 missing 但文件回来了 → active。
     let on_disk: Vec<&str> = disk.iter().map(|doc| doc.rel_path.as_str()).collect();
     for page in &existing {
@@ -188,6 +198,7 @@ fn read_disk(root: &Path) -> Vec<DiskDoc> {
         out.push(DiskDoc {
             rel_path,
             id: front.and_then(frontmatter_value("id")),
+            description: front.and_then(frontmatter_value("description")),
             title,
         });
     }

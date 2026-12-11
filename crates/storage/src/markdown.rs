@@ -24,6 +24,16 @@ pub fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
     (Some(front), body)
 }
 
+/// 从 frontmatter 里取一个键的值（去引号、空值当没有）。
+pub fn frontmatter_field(front: &str, key: &str) -> Option<String> {
+    front.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.trim() == key)
+            .then(|| value.trim().trim_matches('"').to_string())
+            .filter(|value| !value.is_empty())
+    })
+}
+
 pub fn read_page(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }

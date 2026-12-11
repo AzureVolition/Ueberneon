@@ -1522,31 +1522,134 @@ impl Store {
         Ok(body.trim_start_matches('\n').to_string())
     }
 
+    /// 页面在 frontmatter 里写的摘要（`description:`）。没有就是 `None`。
+    ///
+    /// **md 是权威**：SQLite 的 `concepts.description` 只是它的派生索引
+    /// （`docs/changes/2026-12-10-concept-description.md`）。
+    pub fn page_description(&self, page: &WikiPage) -> Result<Option<String>> {
+        let abs = self.page_abs_path(page)?;
+        let raw = markdown::read_page(&abs)?;
+        let (front, _) = markdown::split_frontmatter(&raw);
+        Ok(front.and_then(|front| markdown::frontmatter_field(front, "description")))
+    }
+
     /// Write page body, keeping frontmatter, and bump the version.
     ///
-    /// **没改动就不是一次保存**：正文与磁盘上一致时什么也不写、版本号不升，
+    /// **没改动就不是一次保存**：正文与摘要都与磁盘一致时什么也不写、版本号不升，
     /// 只把当前版本号还回去。否则每点一次「保存」版本就涨一格，版本号就不再
     /// 表示「改过几次」了（2026-12-10 用户报）。
-    pub fn save_page_body(&self, page: &WikiPage, body: &str) -> Result<i64> {
+    ///
+    /// `description` 写进 frontmatter，并同步到 `concepts.description`（派生索引）。
+    pub fn save_page_body(
+        &self,
+        page: &WikiPage,
+        body: &str,
+        description: Option<&str>,
+    ) -> Result<i64> {
         let current = self.page_body(page).unwrap_or_default();
-        if current == body {
-            return Ok(page.version);
+        let current_description = self.page_description(page).unwrap_or(None);
+        let wanted = description.map(str::trim).filter(|value| !value.is_empty());
+        if current == body && current_description.as_deref() == wanted {
+            // 还**库里**的版本号：调用方手里的 `page` 可能是旧快照，
+            // 直接返回 `page.version` 会让界面看到"保存了但版本没动"。
+            let conn = self.conn();
+            let version: i64 = conn.query_row(
+                "SELECT version FROM wiki_pages WHERE id=?1",
+                params![page.id],
+                |r| r.get(0),
+            )?;
+            return Ok(version);
         }
+
         let abs = self.page_abs_path(page)?;
-        let front = format!("---\nid: {}\ntitle: {}\n---\n\n", page.id, page.title);
+        let mut front = format!("---\nid: {}\ntitle: {}\n", page.id, page.title);
+        if let Some(description) = wanted {
+            front.push_str(&format!("description: {description}\n"));
+        }
+        front.push_str("---\n\n");
         markdown::write_page_atomic(&abs, &format!("{front}{body}"))?;
 
+        {
+            let conn = self.conn();
+            conn.execute(
+                "UPDATE wiki_pages SET version = version + 1, updated_at = ?2 WHERE id = ?1",
+                params![page.id, ts(now())],
+            )?;
+            // 派生索引跟着 md 走：一个页面可以挂在多个概念上，全都要对齐。
+            conn.execute(
+                "UPDATE concepts SET description = ?2, updated_at = ?3
+                 WHERE id IN (SELECT concept_id FROM page_concepts WHERE page_id = ?1)",
+                params![page.id, wanted, ts(now())],
+            )?;
+        }
         let conn = self.conn();
-        conn.execute(
-            "UPDATE wiki_pages SET version = version + 1, updated_at = ?2 WHERE id = ?1",
-            params![page.id, ts(now())],
-        )?;
         let version: i64 = conn.query_row(
             "SELECT version FROM wiki_pages WHERE id=?1",
             params![page.id],
             |r| r.get(0),
         )?;
         Ok(version)
+    }
+
+    /// 把磁盘上的摘要同步进 `concepts.description`（派生索引），返回是否改过。
+    ///
+    /// - frontmatter 有摘要 → 以它为准。
+    /// - frontmatter 没有、库里也没有 → **一次性回填**：取正文第一个非标题段落，
+    ///   截到 120 字符（不足 20 字符不填）。**只写库，不回写 md**。
+    /// - frontmatter 没有但库里有 → 不动（外部编辑器删了摘要，不代表要清空知识）。
+    pub fn sync_concept_description(
+        &self,
+        page: &WikiPage,
+        disk_description: Option<&str>,
+    ) -> Result<bool> {
+        let concept_ids: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt =
+                conn.prepare("SELECT concept_id FROM page_concepts WHERE page_id = ?1")?;
+            let rows = stmt
+                .query_map(params![page.id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if concept_ids.is_empty() {
+            return Ok(false);
+        }
+
+        let wanted = match disk_description.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(description) => Some(description.to_string()),
+            None => {
+                let body = self.page_body(page).unwrap_or_default();
+                derive_description(&body)
+            }
+        };
+        let Some(wanted) = wanted else {
+            return Ok(false);
+        };
+
+        let mut changed = false;
+        for concept_id in concept_ids {
+            let current = {
+                let conn = self.conn();
+                conn.query_row(
+                    "SELECT description FROM concepts WHERE id = ?1",
+                    params![concept_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+            };
+            // 已经是它，或者库里有更具体的东西，就不覆盖。
+            if current.as_deref() == Some(wanted.as_str()) || current.is_some() {
+                continue;
+            }
+            let conn = self.conn();
+            conn.execute(
+                "UPDATE concepts SET description = ?2, updated_at = ?3 WHERE id = ?1",
+                params![concept_id, wanted, ts(now())],
+            )?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     // ── 编辑草稿（vim 式 `.swp`） ─────────────────────────────────────────
@@ -1852,6 +1955,20 @@ fn clean_rel_dir(rel: &str) -> Result<PathBuf> {
 }
 
 /// 从 front-matter 的一段文本里取 `key: value`。
+/// 从正文里取一句摘要：第一个非空、非标题、非分隔线的段落，截到 120 字符。
+/// 不足 20 字符就不算摘要（「定义：」这种半句没有信息量）。
+fn derive_description(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("---") {
+            continue;
+        }
+        let text: String = line.chars().take(120).collect();
+        return (text.chars().count() >= 20).then_some(text);
+    }
+    None
+}
+
 fn frontmatter_value(key: &'static str) -> impl Fn(&str) -> Option<String> {
     move |front: &str| {
         front.lines().find_map(|line| {
@@ -2596,6 +2713,145 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 摘要写进 frontmatter，并同步到派生列。
+    #[test]
+    fn saving_writes_the_description_into_frontmatter() {
+        let (s, dir, root) = project_store("desc-save");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "", "伽罗瓦群", "正文", "knowledge")
+            .unwrap();
+        let concept = s.create_concept("伽罗瓦群", None).unwrap();
+        s.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+
+        let version = s
+            .save_page_body(&page, "正文", Some("衡量扩张「有多对称」"))
+            .unwrap();
+        assert_eq!(version, 2);
+
+        let abs = s.page_abs_path(&page).unwrap();
+        let raw = std::fs::read_to_string(&abs).unwrap();
+        assert!(
+            raw.contains("description: 衡量扩张「有多对称」"),
+            "摘要要在 frontmatter 里：{raw}"
+        );
+        assert_eq!(
+            s.page_description(&page).unwrap().as_deref(),
+            Some("衡量扩张「有多对称」")
+        );
+        assert_eq!(
+            s.get_concept(&concept.id)
+                .unwrap()
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("衡量扩张「有多对称」"),
+            "派生列要跟着 md 变"
+        );
+
+        // 正文与摘要都没变：不写、不升版本。
+        let again = s
+            .save_page_body(&page, "正文", Some("衡量扩张「有多对称」"))
+            .unwrap();
+        assert_eq!(again, 2, "没有改动就不该升版本");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// md 是权威：外部把 frontmatter 的摘要改了，对账要读回来。
+    #[test]
+    fn reconcile_reads_the_description_back_into_sqlite() {
+        let (s, dir, root) = project_store("desc-reconcile");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "", "基", "正文", "knowledge")
+            .unwrap();
+        let concept = s.create_concept("基", None).unwrap();
+        s.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+
+        let abs = s.page_abs_path(&page).unwrap();
+        std::fs::write(
+            &abs,
+            format!(
+                "---\nid: {}\ntitle: 基\ndescription: 外部编辑器写的摘要\n---\n\n正文",
+                page.id
+            ),
+        )
+        .unwrap();
+
+        let outcome = crate::watch::reconcile_project(&s, &project).unwrap();
+        assert_eq!(outcome.added, 0, "路径没变，不算新增：{outcome:?}");
+        assert_eq!(
+            s.get_concept(&concept.id)
+                .unwrap()
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("外部编辑器写的摘要")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// frontmatter 没有摘要：用正文首段一次性回填进库，**不改 md**。
+    #[test]
+    fn a_missing_description_is_backfilled_into_sqlite_only() {
+        let (s, dir, root) = project_store("desc-backfill");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(
+                &project.id,
+                "",
+                "群",
+                "# 群\n\n群是一组元素再加上一个满足结合律的二元运算。\n\n更多。",
+                "knowledge",
+            )
+            .unwrap();
+        let concept = s.create_concept("群", None).unwrap();
+        s.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+
+        let abs = s.page_abs_path(&page).unwrap();
+        let before = std::fs::read_to_string(&abs).unwrap();
+        crate::watch::reconcile_project(&s, &project).unwrap();
+
+        assert_eq!(
+            s.get_concept(&concept.id)
+                .unwrap()
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("群是一组元素再加上一个满足结合律的二元运算。"),
+            "回填取正文第一个非标题段落"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&abs).unwrap(),
+            before,
+            "回填只进库，不许改用户的文件"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 摘要参与检索。
+    #[test]
+    fn searching_hits_the_description() {
+        let (s, dir, root) = project_store("desc-search");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "", "G", "正文", "knowledge")
+            .unwrap();
+        let concept = s.create_concept("G", None).unwrap();
+        s.link_page_concept(&page.id, &concept.id, "describes")
+            .unwrap();
+        s.save_page_body(&page, "正文", Some("对称性的度量"))
+            .unwrap();
+
+        let hits = s.search_concepts_in_project(&project.id, "对称").unwrap();
+        assert_eq!(hits.len(), 1, "摘要要能搜到：{hits:?}");
+        assert_eq!(hits[0].id, concept.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 没改动点「保存」：不写盘、不升版本。
     #[test]
     fn saving_an_unchanged_body_keeps_the_version() {
@@ -2606,11 +2862,11 @@ mod tests {
             .unwrap();
         assert_eq!(page.version, 1);
 
-        let same = s.save_page_body(&page, "正文\n").unwrap();
+        let same = s.save_page_body(&page, "正文\n", None).unwrap();
         assert_eq!(same, 1, "正文没变就不该升版本");
         assert_eq!(s.get_page(&page.id).unwrap().unwrap().version, 1);
 
-        let bumped = s.save_page_body(&page, "改过\n").unwrap();
+        let bumped = s.save_page_body(&page, "改过\n", None).unwrap();
         assert_eq!(bumped, 2, "真改了才升");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2632,7 +2888,7 @@ mod tests {
         assert!(abs.starts_with(&root), "正文在项目根下：{}", abs.display());
         assert_eq!(s.page_body(&page).unwrap().trim(), "旧正文");
 
-        s.save_page_body(&page, "新正文").unwrap();
+        s.save_page_body(&page, "新正文", None).unwrap();
         let raw = std::fs::read_to_string(&abs).unwrap();
         assert!(
             raw.contains("新正文"),
@@ -2694,7 +2950,7 @@ mod tests {
 
         // Saving bumps version and replaces the body.
         let v = s
-            .save_page_body(&page, "## Definition\n\n更新后的定义。")
+            .save_page_body(&page, "## Definition\n\n更新后的定义。", None)
             .unwrap();
         assert_eq!(v, 2);
         let reloaded = s.get_page(&page.id).unwrap().unwrap();
