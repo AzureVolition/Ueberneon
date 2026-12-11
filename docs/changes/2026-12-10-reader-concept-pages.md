@@ -186,3 +186,21 @@ cargo test  --workspace      771 passed / 0 failed
 `the_dock_lists_the_concepts_this_conversation_touched`（真去点列表项，断言不开独立窗口）、
 `only_the_chat_hosted_reader_reports_concept_edits`、
 `concept_edits_become_one_source_with_a_diff`（改成清单断言）。
+
+## 11. 没点保存就发消息：先把对话里的改动落盘（2026-12-10）
+
+用户：「我没有保存,他回复 能看到当前保存的正文,看不到编辑历史」。
+
+原来只有**点保存**才记一条改动事件。于是"改了没存就发消息"这种最自然的动作下，
+agent 读到的还是旧正文，而清单里什么都没有——用户看到的正是这句。
+
+改法：`ask` 在发送前调 `flush_chat_concept_edits`——
+
+- 只看**对话自己的**阅读面板，而且只在那条是概念页签且 `concept_dirty` 时动手；
+- 落盘（`save_concept`，它自己会在 Chat 宿主上记一条改动事件）；
+- 状态栏说一句「已保存你在对话里改的「X」 vN」。
+
+知识页、独立阅读窗口里的未保存改动**不动**——它们本来就不该进对话。
+
+测试：`sending_flushes_the_concept_edited_inside_the_conversation`、
+`ask_flushes_concept_edits_before_running`（源码守卫：这一步真的挂在 `ask` 上）。

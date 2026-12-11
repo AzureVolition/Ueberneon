@@ -338,6 +338,31 @@ impl WorkspaceView {
             .unwrap_or(true)
     }
 
+    /// 发消息之前：把对话里那个概念编辑器的未保存改动**落盘并记账**。
+    ///
+    /// 用户 2026-12-10：「我没有保存，他回复 能看到当前保存的正文，看不到编辑历史」。
+    /// 没保存的话 agent 读到的还是旧正文，而清单又说"他改过"——两边打架。
+    /// 所以发送 = 顺手保存（只针对对话里打开的那条概念；知识页的编辑不动）。
+    pub(in crate::app) fn flush_chat_concept_edits(
+        &mut self,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.reader_pane_of(Some(session)) else {
+            return;
+        };
+        let saved = pane.update(cx, |pane, cx| {
+            if !pane.state.active_is_concept() || !pane.concept_dirty(cx) {
+                return None;
+            }
+            let title = pane.state.active_title().unwrap_or("概念").to_string();
+            pane.save_concept(cx).ok().map(|version| (title, version))
+        });
+        if let Some((title, version)) = saved {
+            self.status = format!("已保存你在对话里改的「{title}」 v{version}");
+        }
+    }
+
     /// 把草稿对话落库（第一次提问之前调）。返回能不能继续发问。
     ///
     /// 落库之后**立刻**重读会话列表：条目要跟着"你开始问了"出现，而不是跟着回答
@@ -450,6 +475,10 @@ impl WorkspaceView {
         if !self.persist_chat(&session_id, &truncate(question.trim(), 60), cx) {
             return;
         }
+
+        // 发出去了就先把"你在对话里改过的概念"落盘：不然 agent 读到的还是旧正文，
+        // 而清单却说「他改过」——两边打架（用户 2026-12-10：没点保存就发消息）。
+        self.flush_chat_concept_edits(&session_id, cx);
 
         let focus = self.chat_focus(cx);
 

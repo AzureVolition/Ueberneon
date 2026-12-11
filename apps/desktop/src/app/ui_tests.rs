@@ -7661,6 +7661,88 @@ fn a_concept_opens_in_the_reader_pane_and_saves_edits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 没点保存就发消息：对话里那条概念的改动先落盘、并记进这一轮要告诉 agent 的清单。
+///
+/// 用户 2026-12-10：「我没有保存，他回复 能看到当前保存的正文，看不到编辑历史」。
+#[test]
+fn sending_flushes_the_concept_edited_inside_the_conversation() {
+    let (mut cx, handle, dir) = ui("chat-flush-concept");
+    let mut session = String::new();
+    let mut page_id = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            let concept_id = view.rows[0].concept.id.clone();
+            page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n磁盘上的正文\n", window, cx)
+            });
+            view.save_page(cx);
+            session = view.active_chat.clone().expect("启动就有对话");
+
+            // 对话里打开这条概念，改字但**不点保存**。
+            view.open_concept_in_chat_reader(&session, &concept_id, cx);
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("对话有阅读面板");
+            pane.update(cx, |pane, cx| {
+                pane.ensure_concept_loaded(window, cx);
+                pane.concept_edit = true;
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n对话里改的，还没保存\n", window, cx)
+                });
+                assert!(pane.concept_dirty(cx));
+            });
+
+            // 发送前的这一步由 `ask` 调；这里直接调它验行为。
+            view.flush_chat_concept_edits(&session, cx);
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(
+                view.knowledge.get_page_content(&page_id).unwrap().trim(),
+                "# 群\n\n对话里改的，还没保存",
+                "发消息就等于把这条落盘"
+            );
+            let edits = view
+                .material
+                .store()
+                .take_session_concept_edits(&session)
+                .unwrap();
+            assert_eq!(edits.len(), 1, "要记进这一轮告诉 agent 的清单");
+            assert!(
+                view.status.contains("已保存你在对话里改的"),
+                "{}",
+                view.status
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 发送前那一步必须真的挂在 `ask` 上（源码守卫：不能只留个没人调的方法）。
+#[test]
+fn ask_flushes_concept_edits_before_running() {
+    let src = include_str!("chat.rs");
+    let body = src
+        .split("pub(in crate::app) fn ask(")
+        .nth(1)
+        .expect("ask 还在");
+    assert!(
+        body.contains("flush_chat_concept_edits(&session_id, cx)"),
+        "ask 要在发送前把对话里的概念改动落盘"
+    );
+}
+
 /// 对话里的概念列表：这段对话碰过的概念都在，点开落在**对话自己的**阅读面板。
 #[test]
 fn the_dock_lists_the_concepts_this_conversation_touched() {
