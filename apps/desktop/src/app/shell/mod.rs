@@ -544,6 +544,8 @@ impl WorkspaceView {
 
     /// 收起当前概念的未保存草稿（切页签、关窗口之前调用）。
     pub(crate) fn stash_knowledge_draft(&mut self, cx: &mut Context<Self>) {
+        // 先把还没落盘的草稿写下去：去抖还在等的话，切页签会把它丢掉。
+        self.flush_swap(cx);
         let Some(id) = self.knowledge_active.clone() else {
             return;
         };

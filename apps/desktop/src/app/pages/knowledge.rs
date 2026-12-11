@@ -839,6 +839,46 @@ pub(in crate::app) fn dialog_overlay(
                     ),
             )
             .into_any_element(),
+        crate::app::KnowledgeDialog::RestoreSwap { title, disk_changed, .. } => v_flex()
+            .gap_2()
+            .child(div().text_sm().font_semibold().child("上次有未保存的修改"))
+            .child(div().text_xs().text_color(theme.text_muted()).child(format!(
+                "「{title}」旁边还留着上次的编辑草稿（.swp）。恢复会把它放回编辑器，不会直接写盘——你仍需要点「保存」。"
+            )))
+            .when(disk_changed, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child("注意：磁盘上的文件在那之后也被改过（外部编辑器？）。恢复会以草稿为准。"),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("kn-swap-discard")
+                            .debug_selector(|| "kn-swap-discard".to_string())
+                            .small()
+                            .outline()
+                            .label("丢弃")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.discard_swap(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("kn-swap-restore")
+                            .debug_selector(|| "kn-swap-restore".to_string())
+                            .small()
+                            .primary()
+                            .label("恢复")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restore_swap(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
         crate::app::KnowledgeDialog::NewProject => v_flex()
             .gap_2()
             .child(div().text_sm().font_semibold().child("新建项目"))

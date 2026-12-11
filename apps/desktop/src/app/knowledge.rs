@@ -205,6 +205,8 @@ impl WorkspaceView {
         if ix >= self.rows.len() {
             return;
         }
+        // 切页之前先把还没落盘的草稿写下去：去抖还在等的话，那几百毫秒的输入就丢了。
+        self.flush_swap(cx);
         self.selected = Some(ix);
         self.dirty = false;
         self.load_into_editor(ix, window, cx);
@@ -235,12 +237,115 @@ impl WorkspaceView {
             .and_then(|p| self.knowledge.get_page_content(&p.id).ok())
             .unwrap_or_default();
         self.editor
-            .update(cx, |state, cx| state.set_value(body, window, cx));
+            .update(cx, |state, cx| state.set_value(body.clone(), window, cx));
         self.dirty = false;
+        self.page_base_mtime = row
+            .page
+            .as_ref()
+            .and_then(|p| self.knowledge.page_mtime_ms(&p.id).ok())
+            .unwrap_or(0);
+
+        // 上次有没保存的修改？问，不静默盖（`2026-12-09` D10）。
+        self.pending_swap = None;
+        if let Some(page) = row.page.as_ref()
+            && let Ok(Some(draft)) = self.knowledge.page_swap(&page.id)
+            && draft.body.trim() != body.trim()
+        {
+            let disk_changed = self.page_base_mtime != 0
+                && draft.base_mtime_ms != 0
+                && draft.base_mtime_ms != self.page_base_mtime;
+            self.pending_swap = Some(PendingSwap {
+                page_id: page.id.clone(),
+                title: page.title.clone(),
+            });
+            self.knowledge_dialog = Some(KnowledgeDialog::RestoreSwap {
+                page_id: page.id.clone(),
+                title: page.title.clone(),
+                disk_changed,
+            });
+        }
+
         self.selected_evidence = self
             .knowledge
             .concept_evidence(&self.rows[ix].concept.id)
             .unwrap_or_default();
+    }
+
+    /// 去抖 400ms 后把编辑器内容写成 `.swp`。
+    ///
+    /// 每敲一个字就落盘没必要，但「点保存才写」也不够——崩溃和直接关窗口都会丢。
+    /// 400ms 是这两者之间的折中（用户 2026-12-10 拍了「按推荐」）。
+    pub(in crate::app) fn schedule_swap(&mut self, cx: &mut Context<Self>) {
+        self.swap_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| this.write_swap(cx));
+        }));
+    }
+
+    /// 现在就写草稿（不等去抖）。切页、失焦、关闭之前都走它。
+    pub(in crate::app) fn flush_swap(&mut self, cx: &mut Context<Self>) {
+        self.swap_task = None;
+        self.write_swap(cx);
+    }
+
+    fn write_swap(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty {
+            return;
+        }
+        let Some(row) = self.selected.and_then(|ix| self.rows.get(ix)) else {
+            return;
+        };
+        let Some(page) = row.page.as_ref() else {
+            return;
+        };
+        let body = self.editor.read(cx).value().to_string();
+        let draft = ueberneon_storage::markdown::SwapDraft {
+            base_mtime_ms: self.page_base_mtime,
+            body,
+        };
+        if self.knowledge.write_page_swap(&page.id, &draft).is_err() {
+            // 草稿没能落盘不阻塞编辑，但要说出来：界面上的「未保存」变成「没保护」。
+            self.status = "草稿没能落盘（目录可能只读）".into();
+            cx.notify();
+        }
+    }
+
+    /// 「恢复」：把草稿放回编辑器。**不写盘**——保存仍然是人的动作。
+    pub(in crate::app) fn restore_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_swap.clone() else {
+            return;
+        };
+        let Ok(Some(draft)) = self.knowledge.page_swap(&pending.page_id) else {
+            self.knowledge_dialog = None;
+            self.pending_swap = None;
+            cx.notify();
+            return;
+        };
+        let body = draft.body.clone();
+        self.editor
+            .update(cx, |state, cx| state.set_value(body, window, cx));
+        self.dirty = true;
+        self.page_mode = PageMode::Edit;
+        self.page_render = None;
+        self.swap_task = None;
+        self.status = format!("已恢复「{}」的未保存修改（还没写盘）", pending.title);
+        self.knowledge_dialog = None;
+        self.pending_swap = None;
+        cx.notify();
+    }
+
+    /// 「丢弃」：删掉草稿，编辑器留着磁盘上的版本。
+    pub(in crate::app) fn discard_swap(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_swap.clone() else {
+            return;
+        };
+        let _ = self.knowledge.discard_page_swap(&pending.page_id);
+        self.status = format!("已丢弃「{}」的未保存修改", pending.title);
+        self.knowledge_dialog = None;
+        self.pending_swap = None;
+        cx.notify();
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -286,6 +391,14 @@ impl WorkspaceView {
         match self.knowledge.save_page_content(&page.id, &body) {
             Ok(version) => {
                 self.dirty = false;
+                // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：
+                // 写失败了草稿还在，下次打开还能恢复。
+                let _ = self.knowledge.discard_page_swap(&page.id);
+                self.page_base_mtime = self
+                    .knowledge
+                    .page_mtime_ms(&page.id)
+                    .unwrap_or(self.page_base_mtime);
+                self.swap_task = None;
                 self.status = format!("已保存「{}」 v{version}", page.title);
                 if let Some(row) = self.rows.get_mut(ix)
                     && let Some(p) = row.page.as_mut()

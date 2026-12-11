@@ -500,6 +500,20 @@ pub(in crate::app) enum KnowledgeDialog {
     MoveConcept { concept_id: String },
     /// 建一个空分组（= 在项目根下建目录）。
     NewGroup,
+    /// 打开时发现上次没保存的草稿（`.swp`）：恢复还是丢弃。
+    RestoreSwap {
+        page_id: String,
+        title: String,
+        /// 磁盘上的文件在那一会儿也被改过（草稿的 `base-mtime` 对不上）。
+        disk_changed: bool,
+    },
+}
+
+/// 正在等用户拍板的那份草稿。正文本身在磁盘上，这里只记「要问的是哪一页」。
+#[derive(Clone)]
+pub(in crate::app) struct PendingSwap {
+    pub page_id: String,
+    pub title: String,
 }
 
 pub struct ConceptRow {
@@ -1123,6 +1137,13 @@ pub struct WorkspaceView {
     page_mode: PageMode,
     status: String,
     dirty: bool,
+    /// 正在编辑的这一页在磁盘上的 mtime（ms）。写草稿时记进 `base-mtime`。
+    page_base_mtime: u64,
+    /// 去抖写草稿的任务。新的输入会把它丢掉，也就取消上一次等待
+    /// （`Task` 一 drop 就取消）。
+    swap_task: Option<gpui::Task<()>>,
+    /// 打开页面时发现有未保存的草稿，等用户选择「恢复 / 丢弃」。
+    pending_swap: Option<PendingSwap>,
 }
 
 impl WorkspaceView {
@@ -1389,6 +1410,9 @@ impl WorkspaceView {
             reader_window: None,
             status: String::new(),
             dirty: false,
+            page_base_mtime: 0,
+            swap_task: None,
+            pending_swap: None,
         };
 
         // 拖拽结束后才发 Resized（不是每一帧），所以这里写文件不会打断拖动。
@@ -1479,6 +1503,8 @@ impl WorkspaceView {
                     this.dirty = true;
                     // The preview (and its formulas) must follow the text.
                     this.page_render = None;
+                    // 草稿落盘：崩了、关窗口了，字还在（`.swp`，D10）。
+                    this.schedule_swap(cx);
                     cx.notify();
                 }
             },

@@ -3939,6 +3939,178 @@ fn document_tabs_keep_their_own_draft() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 未保存的编辑落在正文旁边的 `.swp` 里；保存成功后草稿消失。
+///
+/// 崩溃恢复靠的是这个文件，不是 SQLite（`2026-12-09` D10）。原来的实现只做了
+/// 「忽略 .swp」那半边，写的那半边不存在——界面上的「未保存」一旦进程死掉就没了。
+#[test]
+fn editing_writes_a_swap_file_and_saving_removes_it() {
+    let (mut cx, handle, dir) = ui("swap-write");
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.create_concept(window, cx);
+            view.open_concept(0, window, cx);
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+
+            view.editor
+                .update(cx, |state, cx| state.set_value("# 改了一半\n", window, cx));
+            view.dirty = true;
+            view.flush_swap(cx);
+
+            let draft = view
+                .knowledge
+                .page_swap(&page_id)
+                .unwrap()
+                .expect("草稿要落盘");
+            assert_eq!(draft.body, "# 改了一半\n", "草稿就是编辑器里那段字");
+            assert!(draft.base_mtime_ms > 0, "要记下正文的 mtime");
+
+            view.save_page(cx);
+            assert!(
+                view.knowledge.page_swap(&page_id).unwrap().is_none(),
+                "保存成功后草稿该删掉"
+            );
+            assert!(!view.dirty);
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 打开一个有草稿的页面：先问，不静默覆盖；「恢复」只放进编辑器，磁盘不动。
+#[test]
+fn opening_a_page_with_a_swap_asks_before_using_it() {
+    let (mut cx, handle, dir) = ui("swap-restore");
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.create_concept(window, cx);
+            view.open_concept(0, window, cx);
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+
+            // 磁盘上先有一版正文。
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 磁盘上的正文\n", window, cx)
+            });
+            view.save_page(cx);
+            let base = view.knowledge.page_mtime_ms(&page_id).unwrap();
+
+            // 模拟上次崩在保存之前：正文旁边留着一份草稿。
+            view.knowledge
+                .write_page_swap(
+                    &page_id,
+                    &ueberneon_storage::markdown::SwapDraft {
+                        base_mtime_ms: base,
+                        body: "# 草稿里的正文\n".into(),
+                    },
+                )
+                .unwrap();
+
+            view.select(0, window, cx);
+            assert_eq!(
+                view.editor.read(cx).value().to_string(),
+                "# 磁盘上的正文\n",
+                "没问之前用磁盘上的版本"
+            );
+            match &view.knowledge_dialog {
+                Some(KnowledgeDialog::RestoreSwap {
+                    title,
+                    disk_changed,
+                    ..
+                }) => {
+                    assert_eq!(title, "伽罗瓦群");
+                    assert!(!disk_changed, "这段时间磁盘没被动过");
+                }
+                _ => panic!("发现草稿就该问「恢复 / 丢弃」"),
+            }
+            assert!(
+                view.knowledge.page_swap(&page_id).unwrap().is_some(),
+                "问了但还没选，草稿不能自己消失"
+            );
+
+            // 恢复 = 只把草稿放进编辑器，磁盘一个字都不改。
+            view.restore_swap(window, cx);
+            assert_eq!(
+                view.editor.read(cx).value().to_string(),
+                "# 草稿里的正文\n",
+                "恢复 = 把草稿放回编辑器"
+            );
+            assert_eq!(
+                view.knowledge.get_page_content(&page_id).unwrap().trim(),
+                "# 磁盘上的正文",
+                "恢复不写盘：保存仍然是人的动作"
+            );
+            assert!(
+                view.knowledge.page_swap(&page_id).unwrap().is_some(),
+                "恢复之后草稿留着，等保存时再删"
+            );
+            assert!(view.knowledge_dialog.is_none(), "选完就关掉询问");
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 草稿的基线对不上磁盘：询问里要带「磁盘上也被改过」的警告；丢弃会删掉草稿。
+#[test]
+fn a_swap_written_before_a_disk_change_is_flagged() {
+    let (mut cx, handle, dir) = ui("swap-stale");
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("伽罗瓦群", window, cx));
+            view.create_concept(window, cx);
+            view.open_concept(0, window, cx);
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+
+            view.editor
+                .update(cx, |state, cx| state.set_value("# 第一版\n", window, cx));
+            view.save_page(cx);
+            let base = view.knowledge.page_mtime_ms(&page_id).unwrap();
+
+            // 伪造一份「写完之后磁盘又被改过」的草稿：基线比当前 mtime 老。
+            // 真去改文件的话会走 save_page，而保存本来就该删草稿。
+            view.knowledge
+                .write_page_swap(
+                    &page_id,
+                    &ueberneon_storage::markdown::SwapDraft {
+                        base_mtime_ms: base.saturating_sub(1),
+                        body: "# 草稿\n".into(),
+                    },
+                )
+                .unwrap();
+
+            view.select(0, window, cx);
+            match &view.knowledge_dialog {
+                Some(KnowledgeDialog::RestoreSwap { disk_changed, .. }) => {
+                    assert!(disk_changed, "基线对不上就该提醒「磁盘上也被改过」");
+                }
+                _ => panic!("该弹恢复询问"),
+            }
+
+            // 丢弃：草稿删掉，编辑器留着磁盘上的版本。
+            view.discard_swap(cx);
+            assert!(
+                view.knowledge.page_swap(&page_id).unwrap().is_none(),
+                "丢弃就是删掉草稿"
+            );
+            assert_eq!(
+                view.editor.read(cx).value().to_string(),
+                "# 第一版\n",
+                "丢弃之后编辑器里是磁盘上的版本"
+            );
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 材料标签记住自己的页码；切到概念再切回来仍在同一页。
 /// 完成跳转时**不许回读可见页**。
 ///
