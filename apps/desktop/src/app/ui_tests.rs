@@ -4141,6 +4141,57 @@ fn saving_without_changes_keeps_the_version() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 只改摘要也会落草稿；恢复时摘要一起回来。
+///
+/// 只保正文的话，崩溃恢复出来的是「正文新的、摘要旧的」这种半新半旧的文档。
+#[test]
+fn a_description_only_change_goes_into_the_swap_and_comes_back() {
+    let (mut cx, handle, dir) = ui("swap-desc");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            view.editor.update(cx, |state, cx| {
+                state.set_value("# 群\n\n正文\n", window, cx)
+            });
+            view.concept_description
+                .update(cx, |state, cx| state.set_value("原摘要", window, cx));
+            view.save_page(cx);
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
+
+            // 只改摘要 → flush 到草稿。
+            view.concept_description
+                .update(cx, |state, cx| state.set_value("改过的摘要", window, cx));
+            view.flush_swap(cx);
+            let draft = view
+                .knowledge
+                .page_swap(&page_id)
+                .unwrap()
+                .expect("摘要改了也要有草稿");
+            assert_eq!(draft.description.as_deref(), Some("改过的摘要"));
+            assert_eq!(draft.body, "# 群\n\n正文\n", "正文原样带进去");
+
+            // 重新打开：问恢复；恢复之后摘要回到输入框。
+            view.select(0, window, cx);
+            view.restore_swap(window, cx);
+            assert_eq!(
+                view.concept_description.read(cx).value().to_string(),
+                "改过的摘要",
+                "恢复要把摘要一起放回去"
+            );
+            assert_eq!(
+                view.knowledge.get_page_content(&page_id).unwrap().trim(),
+                "# 群\n\n正文",
+                "恢复不写盘"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 打开一个有草稿的页面：先问，不静默覆盖；「恢复」只放进编辑器，磁盘不动。
 #[test]
 fn opening_a_page_with_a_swap_asks_before_using_it() {
@@ -4168,6 +4219,7 @@ fn opening_a_page_with_a_swap_asks_before_using_it() {
                     &ueberneon_storage::markdown::SwapDraft {
                         base_mtime_ms: base,
                         body: "# 草稿里的正文\n".into(),
+                        description: None,
                     },
                 )
                 .unwrap();
@@ -4243,6 +4295,7 @@ fn a_swap_written_before_a_disk_change_is_flagged() {
                     &ueberneon_storage::markdown::SwapDraft {
                         base_mtime_ms: base.saturating_sub(1),
                         body: "# 草稿\n".into(),
+                        description: None,
                     },
                 )
                 .unwrap();

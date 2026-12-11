@@ -451,7 +451,9 @@ impl WorkspaceView {
         self.pending_swap = None;
         if let Some(page) = row.page.as_ref()
             && let Ok(Some(draft)) = self.knowledge.page_swap(&page.id)
-            && draft.body.trim() != body.trim()
+            // 正文或摘要**任一处**不同都算有草稿：只改摘要也是没保存的改动。
+            && (draft.body.trim() != body.trim()
+                || draft.description.as_deref().map(str::trim) != Some(description.trim()))
         {
             let disk_changed = self.page_base_mtime != 0
                 && draft.base_mtime_ms != 0
@@ -493,7 +495,7 @@ impl WorkspaceView {
     }
 
     fn write_swap(&mut self, cx: &mut Context<Self>) {
-        if !self.dirty {
+        if !self.page_dirty(cx) {
             return;
         }
         let Some(row) = self.selected.and_then(|ix| self.rows.get(ix)) else {
@@ -503,9 +505,11 @@ impl WorkspaceView {
             return;
         };
         let body = self.editor.read(cx).value().to_string();
+        let description = self.concept_description.read(cx).value().trim().to_string();
         let draft = ueberneon_storage::markdown::SwapDraft {
             base_mtime_ms: self.page_base_mtime,
             body,
+            description: Some(description),
         };
         if self.knowledge.write_page_swap(&page.id, &draft).is_err() {
             // 草稿没能落盘不阻塞编辑，但要说出来：界面上的「未保存」变成「没保护」。
@@ -526,8 +530,11 @@ impl WorkspaceView {
             return;
         };
         let body = draft.body.clone();
+        let description = draft.description.clone().unwrap_or_default();
         self.editor
             .update(cx, |state, cx| state.set_value(body, window, cx));
+        self.concept_description
+            .update(cx, |state, cx| state.set_value(&description, window, cx));
         self.dirty = true;
         self.page_mode = PageMode::Edit;
         self.page_render = None;
