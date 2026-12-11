@@ -630,41 +630,32 @@ impl WorkspaceView {
                     .unwrap_or(self.page_base_mtime);
                 self.swap_task = None;
                 self.page_description_loaded = description.clone();
-                // 没改动就不升版本，也不说「已保存」——那句话会让人以为自己存了什么。
-                if version == page.version {
-                    self.status = format!("「{}」没有改动", page.title);
-                    cx.notify();
-                    return;
+                // 一个动作：**写盘 + 定稿**（用户 2026-12-10：「这两个动作应该变成一个」）。
+                //
+                // 「已保存」的含义是「这就是人确认过的那句话」；人亲手点保存，
+                // 就是那次确认。Agent 改过的概念仍然是「修改中」，人点一次保存即可定稿
+                // ——哪怕正文没变（`docs/decisions/0009`）。
+                let concept_id = self.rows.get(ix).map(|row| row.concept.id.clone());
+                let was_editing = self.rows.get(ix).is_some_and(|row| {
+                    row.concept.status == ueberneon_domain::ConceptStatus::Editing
+                });
+                let mut finalized = false;
+                if let (Some(concept_id), true) = (concept_id.as_deref(), was_editing) {
+                    finalized = self.knowledge.mark_concept_saved(concept_id).is_ok();
                 }
-                // 正文或摘要变过就不再是「人确认过的那句话」→ 退回修改中。
-                // Agent 改概念已经这样了（`EditConcept`），人自己改字同理：
-                // 「已保存」只能由人再点一次（`docs/decisions/0009`）。
-                let mut dropped = false;
-                if let Some(row) = self.rows.get(ix)
-                    && row.concept.status == ueberneon_domain::ConceptStatus::Saved
-                {
-                    dropped = self
-                        .knowledge
-                        .set_concept_status(
-                            &row.concept.id,
-                            ueberneon_domain::ConceptStatus::Editing,
-                        )
-                        .is_ok();
-                }
-                if dropped {
-                    self.status = format!(
-                        "已保存「{}」 v{version}（摘要或正文改过，已退回「修改中」）",
-                        page.title
-                    );
-                } else {
-                    self.status = format!("已保存「{}」 v{version}", page.title);
-                }
+                let changed = version != page.version;
+                self.status = match (changed, finalized) {
+                    (true, true) => format!("已保存「{}」 v{version}，已定稿", page.title),
+                    (true, false) => format!("已保存「{}」 v{version}", page.title),
+                    (false, true) => format!("「{}」没有改动，已保存", page.title),
+                    (false, false) => format!("「{}」没有改动", page.title),
+                };
                 if let Some(row) = self.rows.get_mut(ix) {
                     if let Some(p) = row.page.as_mut() {
                         p.version = version;
                     }
-                    if dropped {
-                        row.concept.status = ueberneon_domain::ConceptStatus::Editing;
+                    if finalized {
+                        row.concept.status = ueberneon_domain::ConceptStatus::Saved;
                     }
                 }
             }

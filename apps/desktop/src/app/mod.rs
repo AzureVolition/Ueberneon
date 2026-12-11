@@ -1617,29 +1617,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 把**第 `ix` 行**的概念定稿（人工动作；不检查依据）。
-    ///
-    /// 按行身份而不是"当前选中"：行级菜单可以开在没被选中的那一行上，
-    /// 用 `selected` 会把别的概念定稿（评审 P0-1）。
-    pub(crate) fn promote_concept_at(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(ix) else { return };
-        let id = row.concept.id.clone();
-        let title = self.rows[ix].concept.title.clone();
-        match self.knowledge.mark_concept_saved(&id) {
-            Ok(()) => {
-                self.status = format!("「{title}」已保存");
-                if let Ok(c) = self.knowledge.get_concept(&id) {
-                    if let Some(c) = c {
-                        self.rows[ix].concept = c;
-                    }
-                }
-            }
-            Err(e) => self.status = format!("没能保存：{e}"),
-        }
-        self.row_menu = None;
-        cx.notify();
-    }
-
     // ── Materials ──────────────────────────────────────────────────────────
 
     /// The whole import pipeline, triggered by the button, the path field, or

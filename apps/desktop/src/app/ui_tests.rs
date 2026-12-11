@@ -4018,12 +4018,12 @@ fn editing_writes_a_swap_file_and_saving_removes_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 「保存」只写盘，不定稿：保存完还是「修改中」，要人再点「定稿」。
+/// 「保存」= 写盘 + 定稿，一个动作（用户 2026-12-10）。
 ///
-/// 用户 2026-12-10 报「改了保存还是修改中」——那是两个动作：
-/// 写盘（保存）与确认（定稿）。定稿按钮现在贴着徽标，不用翻菜单。
+/// 曾经是两个动作（写盘 vs 定稿），共用一个词让人以为按钮坏了。
+/// Agent 改过的概念仍是「修改中」：人点一次保存（哪怕没改字）就定稿。
 #[test]
-fn saving_the_text_keeps_the_concept_editing_until_finalized() {
+fn saving_writes_the_text_and_finalizes_in_one_action() {
     let (mut cx, handle, dir) = ui("kn-finalize");
     handle
         .update(&mut cx, |view, window, cx| {
@@ -4040,25 +4040,8 @@ fn saving_the_text_keeps_the_concept_editing_until_finalized() {
             view.save_page(cx);
             assert_eq!(
                 view.rows[0].concept.status,
-                ueberneon_domain::ConceptStatus::Editing,
-                "写盘 ≠ 定稿"
-            );
-            assert_eq!(
-                view.knowledge
-                    .get_concept(&concept_id)
-                    .unwrap()
-                    .unwrap()
-                    .status,
-                ueberneon_domain::ConceptStatus::Editing
-            );
-
-            // 定稿：徽标旁边那个按钮。
-            let ix = view.selected.expect("有选中行");
-            view.promote_concept_at(ix, cx);
-            assert_eq!(
-                view.rows[0].concept.status,
                 ueberneon_domain::ConceptStatus::Saved,
-                "人点「定稿」之后才是已保存"
+                "保存 = 写盘 + 定稿，一个动作"
             );
             assert_eq!(
                 view.knowledge
@@ -4101,10 +4084,13 @@ fn typing_a_description_marks_the_page_unsaved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 已保存的概念被改了摘要 → 退回「修改中」（和 Agent 改字一样的规矩）。
+/// 改摘要 + 保存 = 一次动作：还是「已保存」，摘要真的落盘。
+///
+/// 曾经是「改过就退回修改中、再点一次定稿」；合成一个动作之后，
+/// 人点保存就是那次确认（用户 2026-12-10）。
 #[test]
-fn changing_the_description_drops_a_saved_concept_to_editing() {
-    let (mut cx, handle, dir) = ui("desc-drop");
+fn saving_a_description_change_keeps_it_saved() {
+    let (mut cx, handle, dir) = ui("desc-save-final");
     handle
         .update(&mut cx, |view, window, cx| {
             enter_scratch_project(view, window, cx, &dir);
@@ -4112,27 +4098,30 @@ fn changing_the_description_drops_a_saved_concept_to_editing() {
                 .update(cx, |state, cx| state.set_value("群", window, cx));
             view.create_concept_in_project(window, cx);
             view.open_concept(0, window, cx);
+            let concept_id = view.rows[0].concept.id.clone();
+
             view.editor.update(cx, |state, cx| {
                 state.set_value("# 群\n\n正文\n", window, cx)
             });
             view.save_page(cx);
+            assert_eq!(
+                view.rows[0].concept.status,
+                ueberneon_domain::ConceptStatus::Saved
+            );
 
-            // 人把它定稿了。
-            let concept_id = view.rows[0].concept.id.clone();
-            view.knowledge
-                .set_concept_status(&concept_id, ueberneon_domain::ConceptStatus::Saved)
-                .unwrap();
-            view.rows[0].concept.status = ueberneon_domain::ConceptStatus::Saved;
-
-            // 只动摘要。
+            // 只动摘要，再保存一次。
             view.concept_description
                 .update(cx, |state, cx| state.set_value("新写的摘要", window, cx));
             view.save_page(cx);
 
+            let page_id = view.rows[0].page.as_ref().unwrap().id.clone();
             assert_eq!(
-                view.rows[0].concept.status,
-                ueberneon_domain::ConceptStatus::Editing,
-                "改过就不再是「人确认过的那句话」"
+                view.knowledge
+                    .page_description(&page_id)
+                    .unwrap()
+                    .as_deref(),
+                Some("新写的摘要"),
+                "摘要要真的写进 frontmatter"
             );
             assert_eq!(
                 view.knowledge
@@ -4140,10 +4129,10 @@ fn changing_the_description_drops_a_saved_concept_to_editing() {
                     .unwrap()
                     .unwrap()
                     .status,
-                ueberneon_domain::ConceptStatus::Editing,
-                "库里也要退回"
+                ueberneon_domain::ConceptStatus::Saved,
+                "保存 = 写盘 + 定稿"
             );
-            assert!(view.status.contains("修改中"), "{}", view.status);
+            assert!(!view.page_dirty(cx), "保存完是干净的");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -4504,19 +4493,20 @@ fn promoting_targets_the_row_not_the_selection() {
             attach_evidence(view, &second);
             view.reload(window, cx);
 
-            // 选中第 0 行（无依据），却对第 1 行执行转正式。
+            // 选中第 0 行，却从第 1 行的菜单保存：动作必须落在被点的那一行。
             view.selected = Some(0);
-            view.promote_concept_at(1, cx);
+            view.open_row_menu(1, window, cx);
+            view.save_page(cx);
 
             assert_eq!(
                 view.rows[0].concept.status,
                 ConceptStatus::Editing,
-                "第 0 行没有依据，不能因为被选中就被转正式"
+                "没被点的那一行不能因为被选中就被定稿"
             );
             assert_eq!(
                 view.rows[1].concept.status,
                 ConceptStatus::Saved,
-                "转正式必须命中被点的那一行"
+                "保存必须命中被点的那一行"
             );
         })
         .unwrap();
@@ -4596,7 +4586,7 @@ fn a_concept_is_saved_without_evidence() {
             assert_eq!(view.rows[0].evidence_count, 0, "一处依据都没有");
 
             view.selected = Some(0);
-            view.promote_concept_at(0, cx);
+            view.save_page(cx);
 
             assert_eq!(
                 view.rows[0].concept.status,

@@ -217,3 +217,23 @@ cargo test  --workspace      760 passed / 0 failed
 行菜单那一项从「保存」改名「定稿（标为已保存）」。
 
 测试：`saving_the_text_keeps_the_concept_editing_until_finalized`。
+
+## 12. 保存与定稿合成一个动作（2026-12-10）
+
+用户：「这两个动作应该变成一个」。
+
+- `save_page` 一次做完：写盘（md + 版本号）→ 若状态是 `修改中` 则 `mark_concept_saved`。
+  **没改动时点保存也定稿**（Agent 写过的概念，人确认一次即可）。
+- 删掉独立的「定稿」入口：徽标旁的按钮、行菜单里那一项都去掉；
+  行菜单改成同一个动作「保存（写盘并定稿）」，作用在被点的那一行。
+- `promote_concept_at` 随之删除（它只剩测试在调）。
+- 状态栏四种组合都说清楚：改了并定稿 / 只写盘 / 没改动但定稿 / 都没发生。
+
+行为契约跟着改（不是放宽）：
+- `saving_writes_the_text_and_finalizes_in_one_action`（替换「写盘 ≠ 定稿」那条）
+- `saving_a_description_change_keeps_it_saved`（替换「改摘要退回修改中」那条）
+- `a_concept_is_saved_without_evidence`：没有依据也能保存 → 现在走同一条保存路径
+- 行目标那条保留：`open_row_menu(1)` 之后保存，只作用于第 1 行
+
+`docs/decisions/0009` 加了「补充（2026-12-10）」一节：人这一侧合成一个动作；
+Agent 仍然不能定稿。

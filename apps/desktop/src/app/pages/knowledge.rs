@@ -49,7 +49,8 @@ pub(in crate::app) fn render(
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().text_sm().font_semibold().child(title))
-                    // 只在「修改中」时挂标记 + 定稿入口；已保存是默认状态，不标。
+                    // 只在「修改中」时挂标记；已保存是默认状态，不标。
+                    // 定稿不再是单独的动作：点「保存」= 写盘 + 定稿（2026-12-10）。
                     //
                     // 「保存」有两个意思，这里分开：头部的**保存**写盘、行菜单的**定稿**
                     // 改状态。只写盘不会定稿——「已保存」是人确认过那句话
@@ -67,25 +68,6 @@ pub(in crate::app) fn render(
                                     .bg(theme.text_muted())
                                     .text_color(theme.background)
                                     .child("修改中"),
-                            )
-                        },
-                    )
-                    .when_some(
-                        view.selected.filter(|ix| {
-                            view.rows.get(*ix).is_some_and(|row| {
-                                row.concept.status == ueberneon_domain::ConceptStatus::Editing
-                            })
-                        }),
-                        |this, ix| {
-                            this.child(
-                                Button::new("concept-finalize")
-                                    .debug_selector(|| "concept-finalize".to_string())
-                                    .xsmall()
-                                    .ghost()
-                                    .label("定稿")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.promote_concept_at(ix, cx);
-                                    })),
                             )
                         },
                     )
@@ -415,13 +397,16 @@ pub(in crate::app) fn row_menu_overlay(
                         .text_color(theme.muted_foreground)
                         .child(format!("{title} · 依据 {evidence}")),
                 )
-                // 保存不看依据：依据是属性，不是闸门（`docs/decisions/0009`）。
+                // 一个动作：保存 = 写盘 + 定稿（用户 2026-12-10）。
+                // 行菜单里也是同一个动作，作用在**被点的那一行**上。
                 .child(
-                    Button::new("promote-concept-menu")
+                    Button::new("save-concept-menu")
+                        .debug_selector(|| "save-concept-menu".to_string())
                         .small()
-                        .label("定稿（标为已保存）")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.promote_concept_at(ix, cx);
+                        .label("保存（写盘并定稿）")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.row_menu = None;
+                            this.save_page(cx);
                         })),
                 )
                 .into_any_element()
