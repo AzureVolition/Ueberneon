@@ -381,7 +381,23 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn save_page(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.selected else { return };
+        // 选中行不在时，退回到「当前打开的那个概念页签」：页签还开着而选中丢了，
+        // 点保存就什么也不发生是最坏的一种表现（看起来像按钮坏了）。
+        let ix = match self.selected {
+            Some(ix) if self.rows.get(ix).is_some() => ix,
+            _ => match self
+                .knowledge_active
+                .as_deref()
+                .and_then(|id| self.rows.iter().position(|row| row.concept.id == id))
+            {
+                Some(ix) => ix,
+                None => {
+                    self.status = "没有选中的概念".into();
+                    cx.notify();
+                    return;
+                }
+            },
+        };
         let Some(page) = self.rows.get(ix).and_then(|r| r.page.clone()) else {
             self.status = "当前概念还没有页面".into();
             cx.notify();
