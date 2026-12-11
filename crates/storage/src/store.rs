@@ -1506,8 +1506,12 @@ impl Store {
     }
 
     /// Read page body from disk (frontmatter stripped).
+    ///
+    /// 路径走 `page_abs_path`：项目里的页面正文在**项目根**下，不是库里的
+    /// `knowledge/`。曾经直接 `knowledge_dir().join(path)`，于是项目页面的读与写
+    /// 都落在库里的一个影子文件上，项目目录里那份原件始终不变（2026-12-10 修）。
     pub fn page_body(&self, page: &WikiPage) -> Result<String> {
-        let abs = self.workspace.knowledge_dir().join(&page.path);
+        let abs = self.page_abs_path(page)?;
         let raw = markdown::read_page(&abs)?;
         let (_, body) = markdown::split_frontmatter(&raw);
         Ok(body.trim_start_matches('\n').to_string())
@@ -1515,7 +1519,7 @@ impl Store {
 
     /// Write page body, keeping frontmatter, and bump the version.
     pub fn save_page_body(&self, page: &WikiPage, body: &str) -> Result<i64> {
-        let abs = self.workspace.knowledge_dir().join(&page.path);
+        let abs = self.page_abs_path(page)?;
         let front = format!("---\nid: {}\ntitle: {}\n---\n\n", page.id, page.title);
         markdown::write_page_atomic(&abs, &format!("{front}{body}"))?;
 
@@ -2474,6 +2478,42 @@ mod tests {
             s.create_page("保留", "# 保留\n", "knowledge").unwrap();
         }
         assert!(dir.is_dir(), "workspace must survive the store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 项目页面的正文读写必须落在**项目根**下。
+    ///
+    /// 2026-12-10 发现：`page_body` / `save_page_body` 曾经不看 `project_id`，
+    /// 一律写进 `<workspace>/knowledge/<path>`。于是「保存」写的是一个影子文件，
+    /// 项目目录里那份原件一直不变——崩溃草稿（`.swp`）也就无从谈起。
+    #[test]
+    fn a_project_page_reads_and_writes_inside_the_project_root() {
+        let (s, dir, root) = project_store("page-io");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "概念", "伽罗瓦群", "旧正文", "knowledge")
+            .unwrap();
+
+        let abs = s.page_abs_path(&page).unwrap();
+        assert!(abs.starts_with(&root), "正文在项目根下：{}", abs.display());
+        assert_eq!(s.page_body(&page).unwrap().trim(), "旧正文");
+
+        s.save_page_body(&page, "新正文").unwrap();
+        let raw = std::fs::read_to_string(&abs).unwrap();
+        assert!(
+            raw.contains("新正文"),
+            "项目里的文件要变：{}",
+            abs.display()
+        );
+        assert_eq!(s.page_body(&page).unwrap().trim(), "新正文");
+
+        // 库里不该多出一份影子文件。
+        let shadow = s.workspace().knowledge_dir().join(&page.path);
+        assert!(
+            !shadow.exists(),
+            "正文不能在库里留影子：{}",
+            shadow.display()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
