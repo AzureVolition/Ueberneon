@@ -90,14 +90,14 @@
 | 5 | `＋` 菜单两项 + 落点跟随 `current_group`；删掉尾部「新建分组」 | `feat(desktop): 在选中的分组下新建` |
 | 6 | 文档：capabilities 一行 | `docs: 分组树` |
 
-## 6. 需要你拍板
+## 6. 已拍板（用户 2026-12-10）
 
-1. **选中分组时右侧显示什么？**
-   (a) 什么也不变——正文区保持当前打开的概念（推荐，改动最小，也不打断阅读）；
-   (b) 显示分组空态：「这个分组里有 3 个概念，点左上 ＋ 新建」。
-2. **分组层级**：任意级（目录有几层就画几层，推荐）还是最多两层？
-3. **`＋` 是一个按钮带菜单，还是两个按钮并排**（＋概念 / ＋分组）？推荐一个 `＋` 带菜单。
-4. **「未分类」怎么画**：作为根节点（推荐），还是继续当成一个普通分组名？
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | 选中分组时右侧显示什么 | **什么也不变**：正文区保持当前打开的概念，不打开、不清空、不关页签 |
+| 2 | 分组层级 | **上限 4 层**；更深的目录不丢，概念并到第 4 层那个节点下面，新建仍用真实路径 |
+| 3 | `＋` 的形状 | **一个按钮带菜单**（新建概念 / 新建分组），删掉列表尾部的「＋ 新建分组」 |
+| 4 | 「未分类」 | **作为根节点**（`ROOT_GROUP_LABEL`），选中它 = 落在项目根 |
 
 ## 7. 验证
 
@@ -119,3 +119,37 @@ scripts/dev-desktop.sh
 2. 点 `＋` → 两项菜单 → 新建概念 → 概念落在刚选的分组里（左栏树里立刻可见）；
 3. 新建分组 → 出现在**选中分组下面**，不是列表最底下；建完它自动被选中；
 4. 折叠一个分组 → 关掉应用重开，还是折着。
+
+## 8. 实际结果（实施后回写）
+
+**一个 feat commit 落完这六步**：分组选中与「＋」菜单是同一个交互的两面——只做前者，
+用户能选中一个分组却没有任何入口往它里面放东西，那个状态交付出去没有意义。
+
+| 位置 | 改动 |
+|---|---|
+| `apps/desktop/src/app/prefs.rs` | `knowledge_group`（当前分组）+ `collapsed_groups`（折叠），进 `ui.json`，`#[serde(default)]` 兼容旧文件 |
+| `apps/desktop/src/app/mod.rs` | `current_group` / `collapsed_groups` / `new_menu_at` 三个字段 + 初始化 + 持久化 |
+| `apps/desktop/src/app/knowledge.rs` | `group_paths()`（磁盘目录 + 概念目录，补祖先、截 4 层、排序）、`rendered_group()`、`group_row()`、`concept_row()`、`select_group()`、`toggle_group_collapsed()` |
+| `apps/desktop/src/app/shell/mod.rs` | 打开概念时把 `current_group` 同步成它所在分组 |
+| `apps/desktop/src/app/knowledge_actions.rs` | 两个对话框的默认落点改成 `current_group`；建完分组自动选中它 |
+| `apps/desktop/src/app/pages/knowledge.rs` | `new_menu_overlay()`（＋ 菜单两项）、给分组行与菜单项挂 `debug_selector` |
+
+### 与计划的偏差
+
+1. **`group_of` 保留**：面包屑与两个对话框仍在用它（根显示成「未分类」）。
+   它现在只是 `group_path_of(row).unwrap_or("未分类")`，不再自己解析路径。
+2. **折叠状态按节点路径存**（`""` = 根），不按行号：行号会随搜索变化漂。
+3. **删掉了尾部「＋ 新建分组」入口**，旧测试 `creating_a_group_lists_it_even_when_empty`
+   改成断言分组画在树上、并新增一条断言它不该再出现。
+
+### 验证
+
+```
+cargo test -p ueberneon-desktop     327 passed / 2 ignored / 0 failed
+```
+
+新增四条测试：`creating_a_group_lists_it_even_when_empty`（改写）、
+`the_plus_opens_a_menu_with_concept_and_group`、`selecting_a_group_does_not_open_a_concept`、
+`a_collapsed_group_hides_its_children`。
+
+**只能人眼看的部分**（见 §7）：树的缩进、高亮、折叠箭头的观感；`可用` 由你亲手点过再填。
