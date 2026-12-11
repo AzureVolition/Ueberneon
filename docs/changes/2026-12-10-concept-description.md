@@ -1,0 +1,125 @@
+# 2026-12-10 · 概念摘要（description）随正文归 Markdown
+
+- 分支：`agent/concept-description`
+- 状态：**待确认**
+- 上游：`docs/decisions/0012-project-as-directory.md`（三种权威的分界）、`AGENTS.md §2.2`
+
+## 0. 一句话
+
+概念现在有一列 `description`，但**全库都是 `NULL`**（建概念时写死 `None`），
+所以「按描述搜」对 Agent 和人建的概念从来没生效过。这一票把摘要变成**正文的一部分**
+——写进 `.md` 的 frontmatter，由它当权威，SQLite 那列降为派生索引，
+于是搜索、对话上下文、列表摘要都用同一个来源。
+
+## 1. 目标与验收标准
+
+| 验收项 | 判定 | 证法 |
+|---|---|---|
+| 摘要落在 md 里 | 保存后 `.md` 的 frontmatter 有 `description:` 键，值就是人/Agent 写的那句 | `saving_writes_the_description_into_frontmatter` |
+| md 是权威 | 手改 frontmatter 的 `description` → 对账后 SQLite 那列跟着变 | `scan_reads_the_description_back_into_sqlite` |
+| 摘要在搜索里生效 | `search_concepts("群")` 命中「标题不含群但描述含群」的概念 | `searching_hits_the_description` |
+| 空摘要不编造 | 不填就是空，界面与工具都显示「没有摘要」，不拿正文首段冒充 | `an_empty_description_stays_empty` |
+| 存量回填只进库 | 老概念（md 无该键、库为空）对账后库里有了取自正文首段的摘要，**md 不被改写** | `backfill_never_rewrites_the_markdown` |
+| 摘要不进渲染 | 阅读页/预览里看不到 frontmatter | 现有 `rendered_page_never_contains_its_frontmatter`（`apps/desktop/src/app/ui_tests.rs:4444`） |
+
+## 2. 设计
+
+- **存储**：`.md` frontmatter 多一个键：
+  ```
+  ---
+  id: c-3f2a
+  title: 伽罗瓦群
+  description: 一个域扩张的自同构群，衡量该扩张「有多对称」
+  ---
+  ```
+- **权威**：frontmatter 的 `description` 为权威，`concepts.description` 为派生索引。
+  `crates/storage/src/markdown.rs:1-6` 现在写的是「元数据以 SQLite 为权威，frontmatter 只是镜像」，
+  这条要改成「正文与摘要归 md，结构（id / 路径 / 状态 / 关系）归 SQLite」——ADR 0012 补一段。
+- **写路径唯一**：`save_page_body` 现在是 `frontmatter(id,title) + body`
+  （`crates/storage/src/store.rs:1517-1520`），改成接受摘要一并写出；
+  文件写成功后同一条路径 UPDATE `concepts.description`。两处写不能分叉。
+- **读路径**：`scan_project` 已经解析 frontmatter 的 `title` / `id`（`store.rs:1366-1380`），
+  加一行解析 `description` 回填即可；watcher 对账走的就是它，外部编辑器改了也会同步。
+- **存量回填**：md 里没有这个键、库里也为空时，取正文**第一个非标题段落**、截 120 字符，
+  **只写库，不回写 md**——不替用户改文件。
+- **界面**：知识页正文上方加一行「摘要」单行输入，与正文一起保存；新建概念对话框加一个可选摘要。
+- **Agent**：`CreateConcept` 增加可选 `description`；`EditConcept` 也加可选 `description`
+  （缺省 = 不改摘要）。不加这个参数的话，Agent 建的概念永远是空摘要。
+- **搜索**：`search_concepts` 已经在 LIKE `description`（`store.rs:598-614`），本票落地后自动生效，
+  SQL 一行不改。
+
+## 3. 范围 / 非目标
+
+**范围内**：`crates/storage/src/store.rs`（`save_page_body` 签名、`scan_project` 解析、回填）、
+`crates/knowledge/src/lib.rs`（`save_page_content` 透传摘要）、
+`crates/domain`（无字段变化）、`crates/agent/src/tools/concept.rs`（两个工具加参数）、
+`apps/desktop/src/app/knowledge.rs`（摘要输入行）、`docs/decisions/0012`（权威分界补一句）、
+`docs/capabilities.md` 一行。
+
+**非目标**：
+
+- **不搜正文**（另记缺口）。摘要只是让「搜得到」多一点面，不改变检索能力的本质。
+- 不做摘要自动生成（不调模型写摘要）。
+- 不加迁移：`concepts.description` 列本来就存在（`migrations/0001_init.sql:11` 一带），
+  `0021` 只删了 `domain`。
+- 不动 `build_context` 的「正文优先于摘要」顺序（`crates/agent/src/chat.rs:198-215`）。
+
+## 4. 现状核对（`path:line`，全部 `rg` 过）
+
+- 列在：`concepts.description`（`migrations/0001_init.sql`）；领域字段 `Concept.description`
+  （`crates/domain/src/lib.rs:56`）。
+- **没人写**：`create_concept_in` 传死 `None`（`crates/knowledge/src/lib.rs:353`）；
+  界面新建对话框没有摘要字段（`apps/desktop/src/app/knowledge.rs:240-270` 的创建分支）；
+  Agent 的 `CreateConceptParams` 只有 `title` / `body`（`crates/agent/src/tools/concept.rs:103-110`）。
+- frontmatter 只写 id 与 title：`crates/storage/src/store.rs:1517-1520`。
+- 对账已能读回 frontmatter 的 title / id：`store.rs:1366-1380`（`scan_project`）。
+- 搜索已经 LIKE 描述列：`store.rs:598-614`。
+- 对话上下文「正文优先，摘要兜底」：`crates/agent/src/chat.rs:198-215`。
+
+## 5. 计划步骤
+
+| # | 步骤 | 提交信息 |
+|---|---|---|
+| 1 | 本文件 | `docs(scope): 概念摘要归 md` |
+| 2 | `save_page_body` 写/读摘要 + 测试（含「md 是权威」） | `feat(storage): 摘要写进 frontmatter` |
+| 3 | `scan_project` 解析摘要 + 存量回填（只进库） | `feat(storage): 摘要对账与回填` |
+| 4 | `save_page_content` 透传摘要 | `feat(knowledge): 保存带摘要` |
+| 5 | 知识页摘要输入行 + 新建对话框字段 | `feat(desktop): 概念的摘要输入` |
+| 6 | `CreateConcept` / `EditConcept` 的 `description?` | `feat(agent): 建与改概念时带摘要` |
+| 7 | 文档：ADR 0012 权威分界、capabilities 一行 | `docs: 摘要是正文的一部分` |
+
+## 6. 风险与回滚
+
+| 风险 | 处理 |
+|---|---|
+| 两处写（md 与 SQL）不同步 | 只有一条写路径 `save_page_body`；写盘成功后才 UPDATE 库 |
+| 外部编辑器删掉摘要键 | 对账把它当作「空摘要」，不猜、不回填（回填只做一次性的存量场景） |
+| frontmatter 被渲染进正文 | 已有测试守着（`ui_tests.rs:4444`） |
+| 改 `save_page_body` 签名波及多处 | 一次改完，`cargo check --workspace` 兜住 |
+
+回滚：摘要在 md 里，回滚只影响解析侧；`.md` 里多出的键对旧代码无影响（`split_frontmatter` 忽略未知键）。
+
+## 7. 待确认的小决定
+
+1. **摘要长度上限**：建议 200 字符（超出报错，不做截断）。
+2. **回填阈值**：正文首段不足 20 字符就不填（「定义：」这种半句没有摘要价值）。
+3. **`EditConcept` 的 `description` 缺省语义**：不传 = **不改**（不是清空）。
+
+## 8. 验证
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/concept-description
+cargo fmt -p ueberneon-storage -p ueberneon-knowledge -p ueberneon-agent -p ueberneon-desktop
+cargo check --workspace
+cargo test  -p ueberneon-storage -p ueberneon-knowledge -p ueberneon-agent -p ueberneon-desktop
+```
+
+只能人眼看的：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/concept-description
+scripts/dev-desktop.sh
+```
+
+打开一个概念 → 填摘要 → 保存 → 用 `cat 概念/xxx.md` 看 frontmatter 里有没有那一行；
+再用搜索框输摘要里的词，看能不能命中。
