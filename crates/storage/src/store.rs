@@ -1536,6 +1536,32 @@ impl Store {
         Ok(version)
     }
 
+    // ── 编辑草稿（vim 式 `.swp`） ─────────────────────────────────────────
+    //
+    // 草稿与正文同目录，不进 SQLite：崩溃恢复靠磁盘上那个文件，
+    // 而不是靠一张表（`docs/changes/2026-12-10-editor-swp-draft.md`）。
+
+    /// 页面的未保存草稿。没有交换文件时是 `None`（不是错误）。
+    pub fn page_swap(&self, page: &WikiPage) -> Result<Option<markdown::SwapDraft>> {
+        markdown::read_swap(&self.page_abs_path(page)?)
+    }
+
+    /// 页面正文的 mtime（毫秒）。写草稿时记进 `base-mtime`：
+    /// 以后对不上就说明「打开期间磁盘上也被外部改过」。
+    pub fn page_mtime_ms(&self, page: &WikiPage) -> Result<u64> {
+        markdown::modified_ms(&self.page_abs_path(page)?)
+    }
+
+    /// 写草稿。只写 `.swp`，**不动** `.md`。
+    pub fn write_page_swap(&self, page: &WikiPage, draft: &markdown::SwapDraft) -> Result<()> {
+        markdown::write_swap(&self.page_abs_path(page)?, draft)
+    }
+
+    /// 删草稿。保存成功后调它；没有草稿也不算错。
+    pub fn discard_page_swap(&self, page: &WikiPage) -> Result<()> {
+        markdown::remove_swap(&self.page_abs_path(page)?)
+    }
+
     // ── Learner ────────────────────────────────────────────────────────────
 
     /// Create or fetch the learner state row for a concept.
@@ -2478,6 +2504,41 @@ mod tests {
             s.create_page("保留", "# 保留\n", "knowledge").unwrap();
         }
         assert!(dir.is_dir(), "workspace must survive the store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 草稿落在正文旁边，且写草稿不碰正文。
+    #[test]
+    fn a_swap_sits_next_to_the_page_and_leaves_it_alone() {
+        let (s, dir, root) = project_store("swap");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = s
+            .create_page_in(&project.id, "概念", "伽罗瓦群", "磁盘上的正文", "knowledge")
+            .unwrap();
+
+        assert!(s.page_swap(&page).unwrap().is_none(), "一开始没有草稿");
+        let base = s.page_mtime_ms(&page).unwrap();
+
+        let draft = crate::markdown::SwapDraft {
+            base_mtime_ms: base,
+            body: "改了一半\n".into(),
+        };
+        s.write_page_swap(&page, &draft).unwrap();
+
+        let abs = s.page_abs_path(&page).unwrap();
+        assert!(
+            crate::markdown::swap_path_for(&abs).exists(),
+            "草稿与正文同目录"
+        );
+        assert_eq!(s.page_swap(&page).unwrap(), Some(draft));
+        assert_eq!(
+            s.page_body(&page).unwrap().trim(),
+            "磁盘上的正文",
+            "写草稿不能碰正文"
+        );
+
+        s.discard_page_swap(&page).unwrap();
+        assert!(s.page_swap(&page).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
