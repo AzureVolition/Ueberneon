@@ -69,6 +69,20 @@ impl WorkspaceView {
             ChatState {
                 messages,
                 input,
+                // 草稿从界面上「当前项目」起步；老会话从库里读回来（见 `open_chat_session`）。
+                project_id: if self
+                    .material
+                    .store()
+                    .session_exists(session_id)
+                    .unwrap_or(false)
+                {
+                    self.material
+                        .store()
+                        .session_project(session_id)
+                        .unwrap_or(None)
+                } else {
+                    self.current_project.clone()
+                },
                 persisted,
                 asking: false,
                 task: None,
@@ -335,8 +349,19 @@ impl WorkspaceView {
         {
             return true;
         }
+        let project = self
+            .chat_tabs
+            .get(session_id)
+            .and_then(|chat| chat.project_id.clone());
         match self.material.store().create_session(session_id, title) {
             Ok(()) => {
+                // 会话第一次落库时把项目一起写上：之后每轮都从库里读（`0022`）。
+                if let Some(project) = project.as_deref() {
+                    let _ = self
+                        .material
+                        .store()
+                        .set_session_project(session_id, Some(project));
+                }
                 if let Some(chat) = self.chat_tabs.get_mut(session_id) {
                     chat.persisted = true;
                 }
@@ -395,6 +420,18 @@ impl WorkspaceView {
         if question.is_empty() {
             return;
         }
+        // 对话属于一个项目：没绑就不发（用户 2026-12-10：概念查询在项目范围内）。
+        // 新对话从知识页的当前项目起步；老会话可以在这里补绑。
+        if self
+            .chat_tabs
+            .get(&session_id)
+            .is_none_or(|chat| chat.project_id.is_none())
+        {
+            self.status =
+                "这个对话还没绑项目：先在知识页选一个项目，或在对话菜单里「绑定当前项目」".into();
+            cx.notify();
+            return;
+        }
         let config = match self.llm_config(model::level_for(model::LlmAction::Ask), cx) {
             Some(c) => c,
             None => return,
@@ -414,8 +451,6 @@ impl WorkspaceView {
             .chat()
             .map(|chat| chat.quotes.clone())
             .unwrap_or_default();
-        // 当前项目：Agent 建的概念要落在这个项目的目录里。
-        let project_for_run = self.current_project.clone();
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             // 发送时收起阅读区：消息和回答回到满高。
@@ -477,7 +512,6 @@ impl WorkspaceView {
                         work_dir,
                         live: Some(live_for_run),
                         quotes: quotes_for_run,
-                        project_id: project_for_run,
                     };
                     let reply = runtime.block_on(agent_loop::ask(
                         config,
@@ -672,6 +706,12 @@ impl WorkspaceView {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_xs()
+                    .child(
+                        div()
+                            .debug_selector(|| "chat-project".to_string())
+                            .text_color(theme.muted_foreground)
+                            .child(self.chat_project_label()),
+                    )
                     .child(
                         div()
                             .text_color(theme.muted_foreground)

@@ -91,6 +91,69 @@ impl WorkspaceView {
             .unwrap_or_else(|| "对话".into())
     }
 
+    /// 对话属于哪个项目，给头部和菜单看。
+    pub(crate) fn chat_project(&self) -> Option<String> {
+        let session = self.active_chat.as_deref()?;
+        self.chat_tabs
+            .get(session)
+            .and_then(|chat| chat.project_id.clone())
+    }
+
+    /// 头部那一格：「项目：代数」或「项目：未绑定」。
+    pub(crate) fn chat_project_label(&self) -> String {
+        match self.chat_project() {
+            Some(id) => {
+                let name = self
+                    .projects
+                    .iter()
+                    .find(|project| project.id == id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                format!("项目：{name}")
+            }
+            None => "项目：未绑定".to_string(),
+        }
+    }
+
+    /// 把某个对话绑到知识页正在看的那个项目（老会话补绑、菜单里换项目都走这里）。
+    pub(crate) fn bind_chat_session_to_current_project(
+        &mut self,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.current_project.clone() else {
+            self.status = "知识页还没打开项目，没法绑".into();
+            cx.notify();
+            return;
+        };
+        let session = session.to_string();
+        if let Some(chat) = self.chat_tabs.get_mut(&session) {
+            chat.project_id = Some(project.clone());
+        }
+        // 已落库的会话立刻写库；草稿等它第一次提问时由 `persist_chat` 写。
+        if self
+            .material
+            .store()
+            .session_exists(&session)
+            .unwrap_or(false)
+        {
+            let _ = self
+                .material
+                .store()
+                .set_session_project(&session, Some(&project));
+        }
+        self.status = format!("这个对话已绑到项目「{}」", project);
+        cx.notify();
+    }
+
+    /// 当前对话补绑（头部的「未绑定」也可以点这里）。
+    pub(crate) fn bind_chat_to_current_project(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.active_chat.clone() else {
+            return;
+        };
+        self.bind_chat_session_to_current_project(&session, cx);
+    }
+
     /// 确保有一个对话页签并切过去；已经有就切过去，不新开会话。
     ///
     /// 启动落点、以及「引用到对话」这类旁路入口用它，避免点一次生一个空会话。

@@ -122,6 +122,7 @@ pub fn build_context(
     question: &str,
     focus: &Focus,
     options: &ContextOptions,
+    project_id: Option<&str>,
 ) -> Result<Vec<ContextSource>> {
     let mut sources: Vec<ContextSource> = Vec::new();
 
@@ -186,7 +187,12 @@ pub fn build_context(
         if sources.len() >= options.max_sources {
             break;
         }
-        for concept in knowledge.search_concepts(term).unwrap_or_default() {
+        // 会话绑了项目就只在这个项目里找：别的项目的同名概念不该混进上下文。
+        let hits = match project_id {
+            Some(project) => knowledge.search_concepts_in_project(project, term),
+            None => knowledge.search_concepts(term),
+        };
+        for concept in hits.unwrap_or_default() {
             if sources.len() >= options.max_sources {
                 break;
             }
@@ -592,7 +598,8 @@ pub async fn ask(
     if question.trim().is_empty() {
         return Err(anyhow!("问题是空的"));
     }
-    let sources = build_context(&store, knowledge.as_ref(), question, focus, options)?;
+    // 老路径（`chat::ask`）不带项目：它没有会话上下文可用。
+    let sources = build_context(&store, knowledge.as_ref(), question, focus, options, None)?;
     let request = with_no_tools_rule(build_chat_request(question, &sources, history, 2000));
     let answer = complete(provider.as_ref(), &request).await?;
     let used_all_sources = sources.len();
@@ -1165,6 +1172,7 @@ mod tests {
             "特征值",
             &focus,
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert_eq!(sources[0].kind, SourceKind::LearningContext);
@@ -1183,6 +1191,7 @@ mod tests {
             "特征值",
             &focus_on(&f, 125),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
 
@@ -1208,6 +1217,7 @@ mod tests {
             "这段什么意思",
             &focus,
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert_eq!(sources[0].snippet, "Av = λv");
@@ -1231,6 +1241,7 @@ mod tests {
             "特征值是什么",
             &Focus::default(),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
 
@@ -1267,6 +1278,7 @@ mod tests {
             "特征值",
             &Focus::default(),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         let learner = sources
@@ -1293,6 +1305,7 @@ mod tests {
             "特征值",
             &Focus::default(),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert!(
@@ -1319,6 +1332,7 @@ mod tests {
             "特征值",
             &Focus::default(),
             &options,
+            None,
         )
         .unwrap();
         assert!(sources.len() <= 3, "budget exceeded: {}", sources.len());
@@ -1333,6 +1347,7 @@ mod tests {
             "量子色动力学",
             &Focus::default(),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert!(
@@ -1354,6 +1369,7 @@ mod tests {
             "特征向量", // 材料块里确实有这四个字
             &Focus::default(),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert!(
@@ -1368,6 +1384,7 @@ mod tests {
             "特征向量",
             &focus_on(&f, 125),
             &ContextOptions::default(),
+            None,
         )
         .unwrap();
         assert!(

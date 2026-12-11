@@ -152,6 +152,7 @@ fn chat_turns_persist_with_clickable_citations() {
         "这页讲了什么",
         &focus,
         &ContextOptions::default(),
+        None,
     )
     .unwrap();
     assert!(!sources.is_empty(), "imported material must yield context");

@@ -595,6 +595,11 @@ pub struct RenderedTurn {
 pub struct ChatState {
     pub messages: Vec<RenderedTurn>,
     pub input: Entity<InputState>,
+    /// 这个对话属于哪个知识库项目（`0022`）。
+    ///
+    /// 检索与写概念都在它里面进行。老会话没有绑定时是 `None`：那时按全局检索，
+    /// 与绑之前的行一致——不自动猜一个项目。
+    pub project_id: Option<String>,
     /// 库里有没有这个会话行。
     ///
     /// `false` = 草稿：点了「新建对话」但还没真的提问。草稿**不写库**

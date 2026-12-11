@@ -412,6 +412,21 @@ pub(super) fn session_menu_overlay(
                         }))
                         .into_any_element()
                 })
+                // 会话绑项目：老会话（0022 之前）没有绑定，这里补一次；
+                // 想换个项目范围也是点它。历史消息不重写，只影响后续检索。
+                .child(
+                    Button::new("chat-menu-bind-project")
+                        .small()
+                        .ghost()
+                        .label("绑定当前项目")
+                        .on_click(cx.listener({
+                            let session_id = session_id.clone();
+                            move |this, _, _, cx| {
+                                this.chat_menu = None;
+                                this.bind_chat_session_to_current_project(&session_id, cx);
+                            }
+                        })),
+                )
                 .child(if armed {
                     Button::new("chat-menu-delete-armed")
                         .small()

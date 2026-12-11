@@ -3607,6 +3607,10 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
                 .expect("对话页签");
             assert_eq!(view.tabs[pos].title, "新对话");
 
+            // 对话属于一个项目（0022）：先绑上，否则「没绑项目就不发」会提前拦住。
+            enter_scratch_project(view, window, cx, &dir);
+            view.bind_chat_to_current_project(cx);
+
             // 只验改名这一段：把提问直接写进输入框，然后走 ask 之前的改名逻辑。
             view.chat_mut().unwrap().input.update(cx, |state, cx| {
                 state.set_value("向量空间的定义是什么", window, cx)
@@ -3617,6 +3621,40 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
                 view.tabs[pos].title, "向量空间的定义是什么",
                 "标题应当变成第一句提问"
             );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 没绑项目的对话不许发：概念检索要在项目范围内（用户 2026-12-10）。
+#[test]
+fn an_unbound_chat_refuses_to_send() {
+    let (mut cx, handle, dir) = ui("chat-no-project");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let session = view.active_chat.clone().expect("启动就有一个对话");
+            assert!(
+                view.chat_tabs
+                    .get(&session)
+                    .is_none_or(|chat| chat.project_id.is_none()),
+                "干净的工作区里没有项目，草稿也就没有项目"
+            );
+            view.chat_mut()
+                .unwrap()
+                .input
+                .update(cx, |state, cx| state.set_value("这页讲了什么", window, cx));
+            view.ask(window, cx);
+            assert!(
+                view.status.contains("还没绑项目"),
+                "要说清楚为什么发不出去：{}",
+                view.status
+            );
+            // 问题不能被吞掉。
+            assert_eq!(
+                view.chat().unwrap().input.read(cx).value().to_string(),
+                "这页讲了什么"
+            );
+            assert!(!view.chat().unwrap().asking, "没发出去就不该进入思考");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
