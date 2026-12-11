@@ -546,4 +546,42 @@ mod tests {
         drop(watch);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// 自己写 `.swp` 草稿不能触发对账。
+    ///
+    /// 编辑中的每一段停顿都会写一次草稿，如果它被当成 `.md` 收进来，用户会看到
+    /// 一堆「伽罗瓦群.md.swp」概念，而且每打一个字就来一次（D10 的另一半）。
+    #[test]
+    fn writing_a_swap_file_does_not_trigger_reconcile() {
+        let (store, project, root, dir) = project_fixture("swap");
+        let md = write_doc(&root, "代数/伽罗瓦群.md", "pg-swap", "伽罗瓦群", "正文");
+        let watch = ProjectWatch::start(Arc::clone(&store), vec![project.clone()]).unwrap();
+        // 先等正文被收进来，否则下面的「没变」说不清是忽略生效还是还没来得及跑。
+        for _ in 0..60 {
+            if store.get_page("pg-swap").unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let before = store.pages_for_project(&project.id).unwrap().len();
+
+        // 模拟编辑：草稿与正文同目录，写很多次。
+        for round in 0..3 {
+            std::fs::write(
+                crate::markdown::swap_path_for(&md),
+                format!("---\nbase-mtime: {round}\n---\n改了一半\n"),
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        let pages = store.pages_for_project(&project.id).unwrap();
+        assert_eq!(pages.len(), before, "草稿不是页面：{pages:?}");
+        assert!(
+            !pages.iter().any(|page| page.path.contains(".swp")),
+            "草稿被登记成了页面：{pages:?}"
+        );
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
