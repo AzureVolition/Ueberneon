@@ -1329,6 +1329,11 @@ impl Store {
             .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
         let dir = clean_rel_dir(rel_dir)?;
         let abs = PathBuf::from(&project.root_path).join(&dir);
+        // 同名分组要拒绝，不能当成功：`create_dir_all` 对已存在的目录是静默成功，
+        // 于是「已建分组「math」」这句话会出现第二次、第三次（2026-12-10 用户报）。
+        if abs.exists() {
+            return Err(anyhow!("分组「{}」已经存在", dir.display()));
+        }
         std::fs::create_dir_all(&abs).with_context(|| format!("建目录失败: {}", abs.display()))?;
         Ok(dir.to_string_lossy().to_string())
     }
@@ -2605,6 +2610,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 同名分组要拒绝：目录已经在了就是「已存在」，不是「建好了」。
+    #[test]
+    fn creating_a_group_twice_is_refused() {
+        let (s, dir, root) = project_store("group-dup");
+        let project = s.create_project("P", &root.to_string_lossy()).unwrap();
+        assert_eq!(
+            s.create_group(&project.id, "math/algebra").unwrap(),
+            "math/algebra"
+        );
+
+        let error = s
+            .create_group(&project.id, "math/algebra")
+            .expect_err("同名分组该被拒绝")
+            .to_string();
+        assert!(error.contains("已经存在"), "{error}");
+
+        // 同名的**概念**不受影响：分组是目录，概念是文件。
+        s.create_page_in(&project.id, "math/algebra", "基", "正文", "knowledge")
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn concept_page_and_markdown_persist_on_disk() {
         let s = store();
@@ -2903,11 +2930,10 @@ mod tests {
         assert!(groups.contains(&"math".to_string()), "{groups:?}");
         assert!(groups.contains(&"math/algebra".to_string()), "{groups:?}");
 
-        // 再建一次不算错（目录已存在）。
-        assert_eq!(
-            s.create_group(&project.id, "math/algebra").unwrap(),
-            "math/algebra"
-        );
+        // 再建一次要被拒（2026-12-10 用户：同名分组应该拒绝）。
+        // 曾经这里是「目录已存在也不算错」——那句话让界面报两次「已建分组」。
+        let error = s.create_group(&project.id, "math/algebra").unwrap_err();
+        assert!(error.to_string().contains("已经存在"), "{error}");
         // 借 .. 跑出项目根要被拒。
         let error = s.create_group(&project.id, "../外面").unwrap_err();
         assert!(error.to_string().contains("不能包含 `..`"), "{error}");

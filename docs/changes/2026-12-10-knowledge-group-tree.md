@@ -175,3 +175,20 @@ GPUI 的命中测试按 id 记账，撞了之后第二个同层分组收不到�
 - `＋` 再点一次收起菜单（原来只能点外面关）。
 - 删掉两处死代码（`pages/knowledge.rs::breadcrumb`、`knowledge.rs::group_of`），
   它们是树之前的「面包屑」，现在没有调用点。
+
+## 10. 同名分组：拒绝，不再静默成功
+
+用户 2026-12-10 追加：建同名分组要拒绝。
+
+原来 `Store::create_group` 直接 `create_dir_all`——目录已存在时它是**静默成功**，
+界面于是第二次、第三次说「已建分组「math/algebra」」，用户却什么也没新建出来。
+
+现在目录已存在就 `Err("分组「x」已经存在")`；界面把错误显示在弹框里并**留着弹框**
+（关掉会让人以为成了）。同名**概念**不受影响：分组是目录，概念是文件。
+
+测试：
+
+- `crates/storage/src/store.rs::creating_a_group_twice_is_refused`（含「同名概念照建」）
+- `an_empty_group_exists_as_a_directory_and_is_listed` 里那条「再建一次不算错」改成断言被拒
+- `apps/desktop/src/app/ui_tests.rs::creating_a_group_twice_reports_it_exists`
+  （弹框留着 + 错误里带「已经存在」）

@@ -7593,6 +7593,37 @@ fn creating_a_group_lists_it_even_when_empty() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 同名分组要被拒绝：弹框留着、给出原因，不能谎报「已建分组」。
+#[test]
+fn creating_a_group_twice_reports_it_exists() {
+    let (mut cx, handle, dir) = ui("kn-group-dup");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_group_dialog(window, cx);
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.create_group_from_dialog(window, cx);
+            assert!(view.knowledge_dialog.is_none(), "第一次该成功");
+
+            // 同名再来一次。
+            view.open_new_group_dialog(window, cx);
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.create_group_from_dialog(window, cx);
+
+            assert_eq!(
+                view.knowledge_dialog,
+                Some(super::KnowledgeDialog::NewGroup),
+                "失败时弹框要留着，不能关掉让人以为成了"
+            );
+            let error = view.knowledge_error.clone().unwrap_or_default();
+            assert!(error.contains("已经存在"), "{error}");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 左栏「＋」是一个菜单，两项都在；删掉的那个尾部入口不该回来。
 #[test]
 fn the_plus_opens_a_menu_with_concept_and_group() {
