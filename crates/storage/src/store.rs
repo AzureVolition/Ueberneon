@@ -2693,6 +2693,7 @@ mod tests {
         let draft = crate::markdown::SwapDraft {
             base_mtime_ms: base,
             body: "改了一半\n".into(),
+            description: None,
         };
         s.write_page_swap(&page, &draft).unwrap();
 

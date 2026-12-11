@@ -70,6 +70,12 @@ pub struct SwapDraft {
     /// 否则会把外部编辑器里的新内容盖掉。
     pub base_mtime_ms: u64,
     pub body: String,
+    /// 摘要（frontmatter 的 `description:`）。
+    ///
+    /// 摘要和正文一样是「人还没保存的那部分」，所以草稿必须一起收：只保正文的话，
+    /// 崩溃后恢复出来的是一份**半新半旧**的文档——正文是新的、摘要是磁盘上旧的，
+    /// 谁也判断不了哪一半对。旧草稿没有这个键，读回来就是 `None`（兼容）。
+    pub description: Option<String>,
 }
 
 /// `<文件名>.md` → `<文件名>.md.swp`。
@@ -92,10 +98,16 @@ pub fn modified_ms(path: &Path) -> Result<u64> {
 
 /// 写草稿。与正文一样是原子替换：崩在写草稿的半路，留下的要么是旧草稿，要么是新草稿。
 pub fn write_swap(md: &Path, draft: &SwapDraft) -> Result<()> {
-    let raw = format!(
-        "---\nbase-mtime: {}\n---\n{}",
-        draft.base_mtime_ms, draft.body
-    );
+    let mut raw = format!("---\nbase-mtime: {}\n", draft.base_mtime_ms);
+    if let Some(description) = draft
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        raw.push_str(&format!("description: {description}\n"));
+    }
+    raw.push_str(&format!("---\n{}", draft.body));
     write_page_atomic(&swap_path_for(md), &raw)
 }
 
@@ -120,6 +132,7 @@ pub fn read_swap(md: &Path) -> Result<Option<SwapDraft>> {
         .ok_or_else(|| anyhow::anyhow!("交换文件缺少 base-mtime：{}", path.display()))?;
     Ok(Some(SwapDraft {
         base_mtime_ms,
+        description: frontmatter_field(front, "description"),
         body: body.to_string(),
     }))
 }
@@ -161,6 +174,7 @@ mod tests {
         let draft = SwapDraft {
             base_mtime_ms: base,
             body: "改了一半的正文\n\n第二段\n".into(),
+            description: Some("改到一半的摘要".into()),
         };
         write_swap(&md, &draft).unwrap();
         assert_eq!(
@@ -177,6 +191,25 @@ mod tests {
 
         // 正文没被碰过。
         assert!(read_page(&md).unwrap().contains("旧正文"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旧草稿没有 description 键：读回来是 None，不是错误（兼容）。
+    #[test]
+    fn an_old_swap_without_a_description_still_reads() {
+        let dir = temp_dir("swap-old");
+        let md = dir.join("page.md");
+        write_page_atomic(&md, "正文\n").unwrap();
+        std::fs::write(
+            dir.join("page.md.swp"),
+            "---\nbase-mtime: 42\n---\n草稿正文\n",
+        )
+        .unwrap();
+
+        let draft = read_swap(&md).unwrap().expect("旧草稿要能读");
+        assert_eq!(draft.base_mtime_ms, 42);
+        assert_eq!(draft.description, None);
+        assert_eq!(draft.body, "草稿正文\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
