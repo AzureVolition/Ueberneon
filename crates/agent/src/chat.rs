@@ -566,7 +566,7 @@ const NO_TOOLS_CITATION_RULE: &str = "\
 /// 带工具的对话不走这里：桌面端用**老 agent 循环**（`ueberneon::state_agent`）驱动，
 /// 见 `apps/desktop/src/app/agent_loop.rs`。这个函数只做「没有工具的一次问答」。
 pub async fn ask(
-    store: Arc<Store>,
+    _store: Arc<Store>,
     knowledge: Arc<dyn KnowledgeService>,
     provider: Arc<dyn llm::Provider>,
     question: &str,

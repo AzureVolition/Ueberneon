@@ -392,13 +392,15 @@ mod tests {
                 "CreateConcept",
                 "EditConcept",
                 "ListMaterials",
+                "ReadConcept",
                 "ReadMaterial",
+                "SearchConcepts",
                 "SearchMaterial",
                 "SearchMaterials",
                 "WebFetch",
                 "WebSearch"
             ],
-            "读材料（含清单与全库检索）+ 写概念；bash / 文件编辑不属于这个对话"
+            "读材料 + 读知识（清单 / 按标题分节）+ 写概念；bash / 文件编辑不属于这个对话"
         );
     }
 

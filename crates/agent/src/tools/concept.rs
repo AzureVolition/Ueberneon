@@ -320,6 +320,9 @@ pub struct EditConceptParams {
         description = "New Markdown body, replacing the whole page. Read the current body first and keep what should stay"
     )]
     pub body: String,
+    /// 允许删掉原有的一级/二级标题（默认不许，防误删没读到的节）。
+    #[schemars(description = "Allow dropping existing H1/H2 headings. Default false")]
+    pub allow_removing_headings: Option<bool>,
 }
 
 static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -351,6 +354,35 @@ impl EditConcept {
             .map_err(|e| format!("读正文失败：{e}"))?;
 
         let new = params.body.trim_end();
+        // 结构保护：分页读让「没读到的节」变成真实风险，而整篇替换会把它静默抹掉。
+        // 原有的一级/二级标题必须都在，除非显式允许删（用户 2026-12-10）。
+        if !params.allow_removing_headings.unwrap_or(false) {
+            let before: Vec<String> = sections(&old)
+                .into_iter()
+                .filter(|s| s.level == 1 || s.level == 2)
+                .map(|s| s.title)
+                .collect();
+            let after: Vec<String> = sections(new)
+                .into_iter()
+                .filter(|s| s.level == 1 || s.level == 2)
+                .map(|s| s.title)
+                .collect();
+            let missing: Vec<&String> = before
+                .iter()
+                .filter(|title| !after.contains(title))
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "这次替换会删掉这些标题：{}。整篇替换容易把没读到的节一起删掉——\
+                     先 ReadConcept 把它们读完再来改；确实要删就传 allow_removing_headings: true。",
+                    missing
+                        .iter()
+                        .map(|title| format!("「{title}」"))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+        }
         if new.trim() == old.trim() {
             return Ok(format!(
                 "「{}」的正文没有变化，什么都没写。\n{NO_SAVE_HINT}",
@@ -426,12 +458,433 @@ fn status_label(status: ConceptStatus) -> &'static str {
     }
 }
 
-/// 把两个写概念的工具注册进循环。
+// ── 分节：长正文按标题读 ───────────────────────────────────────────────────
+
+/// 一节超过这么多字符就要再切块。
+const SECTION_LIMIT: usize = 4000;
+
+/// 目录里只列到第几级标题；更深的留在节内正文里。
+const OUTLINE_MAX_LEVEL: usize = 3;
+
+#[derive(Debug, Clone)]
+struct Section {
+    level: usize,
+    title: String,
+    /// 含标题行本身的全文。
+    text: String,
+}
+
+/// 按 ATX 标题（`#`…`######`）切节。没有标题时整篇算一节（title 为空）。
+fn sections(body: &str) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    let mut current: Option<Section> = None;
+    let mut preamble = String::new();
+
+    for line in body.lines() {
+        let heading = parse_heading(line);
+        match heading {
+            Some((level, title)) => {
+                if let Some(section) = current.take() {
+                    out.push(section);
+                }
+                current = Some(Section {
+                    level,
+                    title,
+                    text: format!("{line}\n"),
+                });
+            }
+            None => match current.as_mut() {
+                Some(section) => {
+                    section.text.push_str(line);
+                    section.text.push('\n');
+                }
+                None => {
+                    preamble.push_str(line);
+                    preamble.push('\n');
+                }
+            },
+        }
+    }
+    if let Some(section) = current {
+        out.push(section);
+    }
+    if !preamble.trim().is_empty() {
+        // 第一个标题之前的文字：当成「开头」一段，也算可读的一节。
+        out.insert(
+            0,
+            Section {
+                level: 0,
+                title: String::new(),
+                text: preamble,
+            },
+        );
+    }
+    out
+}
+
+/// `## 定义` → `(2, "定义")`。不是标题就 `None`。
+fn parse_heading(line: &str) -> Option<(usize, String)> {
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = line[hashes..].strip_prefix(' ')?;
+    let title = rest.trim().trim_end_matches('#').trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((hashes, title.to_string()))
+}
+
+/// 目录项：`(level, title, chars)`，只到 `OUTLINE_MAX_LEVEL` 级。
+fn outline(sections: &[Section]) -> Vec<(usize, String, usize)> {
+    sections
+        .iter()
+        .filter(|s| s.level >= 1 && s.level <= OUTLINE_MAX_LEVEL)
+        .map(|s| (s.level, s.title.clone(), s.text.chars().count()))
+        .collect()
+}
+
+/// 把一段长文本按字符切成 `part`（1 起）；返回 `(文本, 第几块, 共几块)`。
+fn cut_part(text: &str, part: usize) -> (String, usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= SECTION_LIMIT {
+        return (text.to_string(), 1, 1);
+    }
+    let total = chars.len().div_ceil(SECTION_LIMIT);
+    let index = part.clamp(1, total);
+    let start = (index - 1) * SECTION_LIMIT;
+    let end = (start + SECTION_LIMIT).min(chars.len());
+    (chars[start..end].iter().collect(), index, total)
+}
+
+fn status_label_of(status: ConceptStatus) -> &'static str {
+    match status {
+        ConceptStatus::Editing => "修改中",
+        ConceptStatus::Saved => "已保存",
+    }
+}
+
+// ── SearchConcepts ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SearchConceptsParams {
+    /// 关键词。空 = 列出这个对话选的项目里的全部概念。
+    #[schemars(
+        description = "Keyword matched against title / description / aliases. Empty lists every concept in scope"
+    )]
+    pub query: Option<String>,
+}
+
+static SEARCH_SCHEMA: LazyLock<String> = LazyLock::new(|| {
+    serde_json::to_string_pretty(&schemars::schema_for!(SearchConceptsParams)).unwrap_or_default()
+});
+
+/// search_concepts —— 在这个对话选定的项目里找概念。
+pub struct SearchConcepts {
+    knowledge: Arc<SqliteKnowledgeService>,
+    project_ids: Vec<String>,
+}
+
+impl SearchConcepts {
+    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
+        Self {
+            knowledge,
+            project_ids,
+        }
+    }
+
+    fn run(&self, params: SearchConceptsParams) -> Result<String, String> {
+        let query = params.query.unwrap_or_default().trim().to_string();
+        let mut concepts: Vec<Concept> = if self.project_ids.is_empty() {
+            self.knowledge
+                .list_concepts()
+                .map_err(|e| format!("读概念列表失败：{e}"))?
+        } else {
+            let mut all = Vec::new();
+            for project in &self.project_ids {
+                let hits = if query.is_empty() {
+                    self.knowledge.list_concepts_in_project(project)
+                } else {
+                    self.knowledge.search_concepts_in_project(project, &query)
+                };
+                all.extend(hits.map_err(|e| format!("读项目里的概念失败：{e}"))?);
+            }
+            all
+        };
+        // 同一个概念只出现一次（一个概念只属于一个项目，但防具重复绑定）。
+        let mut seen = std::collections::HashSet::new();
+        concepts.retain(|c| seen.insert(c.id.clone()));
+
+        if concepts.is_empty() {
+            return Ok(if query.is_empty() {
+                "这个对话选的项目里还没有概念。".to_string()
+            } else {
+                format!(
+                    "没有命中「{query}」。换同义词、换更短的词再搜；确实没有就用 CreateConcept 新建。"
+                )
+            });
+        }
+
+        let mut out = format!("命中 {} 条：\n", concepts.len());
+        let shown = concepts.len().min(30);
+        for concept in concepts.iter().take(shown) {
+            let path = self
+                .knowledge
+                .pages_for_concept(&concept.id)
+                .ok()
+                .and_then(|pages| pages.into_iter().next())
+                .map(|page| page.path)
+                .unwrap_or_else(|| "（还没有正文页）".to_string());
+            out.push_str(&format!(
+                "- {}（{}，{}）— {}\n",
+                concept.title,
+                concept.id,
+                status_label_of(concept.status),
+                path
+            ));
+        }
+        if concepts.len() > shown {
+            out.push_str(&format!(
+                "…… 共 {} 条，只列了前 {shown} 条；缩小关键词再搜。\n",
+                concepts.len()
+            ));
+        }
+        out.push_str("用 ReadConcept 读正文（长正文先拿目录，再按节读）。\n");
+        Ok(out)
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for SearchConcepts {
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult, String> {
+        let params: SearchConceptsParams = serde_json::from_value(args.clone())
+            .map_err(|error| format!("SearchConcepts 参数错误：{error}"))?;
+        self.run(params).map(ToolResult::ok)
+    }
+}
+
+impl llm::tool::ToolMeta for SearchConcepts {
+    fn name(&self) -> &str {
+        "SearchConcepts"
+    }
+    fn description(&self) -> &str {
+        "在这个对话选定的知识库项目里搜概念（标题 / 摘要 / 别名）。只读。\
+         空关键词 = 列出全部。被问「我库里有什么概念」、或要改一条概念却不知道 id 时先用它；\
+         命中里带 id 与磁盘路径，接着用 ReadConcept 读正文。"
+    }
+    fn schema_str_str(&self) -> &str {
+        SEARCH_SCHEMA.as_str()
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+impl CheckableTool for SearchConcepts {
+    fn check(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> Decision {
+        Decision::Allow
+    }
+}
+
+// ── ReadConcept ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReadConceptParams {
+    /// 概念 id 或标题。
+    #[schemars(description = "Concept id or exact title")]
+    pub concept: String,
+    /// 读哪一节（标题或序号）。长正文不传它会先给目录。
+    #[schemars(
+        description = "Section title (or 1-based index). Omit to get an outline of a long page"
+    )]
+    pub section: Option<String>,
+    /// 这一节的第几块（1 起）。一节超过 4000 字符时用。
+    #[schemars(description = "1-based chunk inside a section longer than 4000 characters")]
+    pub part: Option<u32>,
+}
+
+static READ_SCHEMA: LazyLock<String> = LazyLock::new(|| {
+    serde_json::to_string_pretty(&schemars::schema_for!(ReadConceptParams)).unwrap_or_default()
+});
+
+/// read_concept —— 读一条概念的正文；长正文按标题分节、按块给。
+pub struct ReadConcept {
+    knowledge: Arc<SqliteKnowledgeService>,
+    project_ids: Vec<String>,
+}
+
+impl ReadConcept {
+    pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
+        Self {
+            knowledge,
+            project_ids,
+        }
+    }
+
+    fn run(&self, params: ReadConceptParams) -> Result<String, String> {
+        let concept = resolve_concept(&self.knowledge, &params.concept, &self.project_ids)?;
+        let page = first_page(&self.knowledge, &concept.id)?
+            .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
+        let body = self
+            .knowledge
+            .get_page_content(&page.id)
+            .map_err(|e| format!("读正文失败：{e}"))?;
+        let evidence = self
+            .knowledge
+            .concept_evidence(&concept.id)
+            .map(|rows| rows.len())
+            .unwrap_or(0);
+        let prerequisites = self
+            .knowledge
+            .get_prerequisites(&concept.id)
+            .map(|list| list.len())
+            .unwrap_or(0);
+
+        let head = format!(
+            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n依据：{evidence} 处　前置：{prerequisites} 条\n",
+            concept.title,
+            concept.id,
+            status_label_of(concept.status),
+            body.chars().count(),
+            page.path
+        );
+
+        // 短正文直接给全文。
+        if body.chars().count() <= SECTION_LIMIT {
+            return Ok(format!("{head}---\n{}", body.trim_start_matches('\n')));
+        }
+
+        let sections = sections(&body);
+        let outline_items = outline(&sections);
+
+        // 指定了节：只给那一节（太长再切块）。
+        if let Some(wanted) = params
+            .section
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            // 序号是 1 起的；也接受标题（精确）。
+            let picked = wanted
+                .parse::<usize>()
+                .ok()
+                .filter(|index| *index >= 1)
+                .and_then(|index| outline_items.get(index - 1))
+                .or_else(|| outline_items.iter().find(|(_, title, _)| title == wanted));
+            let Some((_, title, _)) = picked else {
+                return Err(format!(
+                    "这条正文里没有叫「{wanted}」的节。现有：{}",
+                    outline_items
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, (_, title, _))| format!("{}．{title}", ix + 1))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            };
+            let text = sections
+                .iter()
+                .find(|s| s.level >= 1 && s.level <= OUTLINE_MAX_LEVEL && &s.title == title)
+                .map(|s| s.text.clone())
+                .unwrap_or_default();
+            let (chunk, index, total) = cut_part(&text, params.part.unwrap_or(1) as usize);
+            let note = if total > 1 {
+                format!("（「{title}」第 {index}/{total} 块；用 part 取下一块）\n---\n")
+            } else {
+                format!("（「{title}」全文）\n---\n")
+            };
+            return Ok(format!("{head}{note}{chunk}"));
+        }
+
+        // 没指定节：给目录 + 第一节（或按块切第一段文字）。
+        if outline_items.is_empty() {
+            let (chunk, index, total) = cut_part(body.trim_start_matches('\n'), 1);
+            return Ok(format!(
+                "{head}这篇没有标题，按 {SECTION_LIMIT} 字符分块：第 {index}/{total} 块。\n---\n{chunk}"
+            ));
+        }
+
+        let mut toc = String::from("目录（用 ReadConcept 的 section 取某一节）：\n");
+        for (ix, (level, title, chars)) in outline_items.iter().enumerate() {
+            toc.push_str(&format!("{}. [H{level}] {title} — {chars} 字符\n", ix + 1));
+        }
+        toc.push_str(&format!(
+            "共 {} 节 / {} 字符。下面是第一节。\n---\n",
+            outline_items.len(),
+            body.chars().count()
+        ));
+        let first_title = &outline_items[0].1;
+        let first_text = sections
+            .iter()
+            .find(|s| &s.title == first_title)
+            .map(|s| s.text.clone())
+            .unwrap_or_default();
+        let (chunk, index, total) = cut_part(&first_text, 1);
+        let tail = if total > 1 {
+            format!("（「{first_title}」第 {index}/{total} 块）\n")
+        } else {
+            String::new()
+        };
+        Ok(format!("{head}{toc}{chunk}{tail}"))
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ReadConcept {
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult, String> {
+        let params: ReadConceptParams = serde_json::from_value(args.clone())
+            .map_err(|error| format!("ReadConcept 参数错误：{error}"))?;
+        self.run(params).map(ToolResult::ok)
+    }
+}
+
+impl llm::tool::ToolMeta for ReadConcept {
+    fn name(&self) -> &str {
+        "ReadConcept"
+    }
+    fn description(&self) -> &str {
+        "读一条概念的正文，只读。短正文（≤4000 字符）一次给全；更长的先给目录（每节标题+字数）\
+         和第一节，再传 section 取某一节；单节仍超长就带 part 分块取。\
+         要改就先读——EditConcept 是整篇替换。"
+    }
+    fn schema_str_str(&self) -> &str {
+        READ_SCHEMA.as_str()
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+impl CheckableTool for ReadConcept {
+    fn check(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> Decision {
+        Decision::Allow
+    }
+}
+
+/// 把概念工具（两个读、两个写）注册进循环。
 pub fn register_concept_tools(
     registry: &Registry,
     knowledge: Arc<SqliteKnowledgeService>,
     project_ids: Vec<String>,
 ) {
+    // 读工具排前面：不知道库里有啥，写也就无从谈起。
+    registry.add(Box::new(SearchConcepts::new(
+        knowledge.clone(),
+        project_ids.clone(),
+    )));
+    registry.add(Box::new(ReadConcept::new(
+        knowledge.clone(),
+        project_ids.clone(),
+    )));
     registry.add(Box::new(EditConcept::new(
         knowledge.clone(),
         project_ids.clone(),
@@ -490,6 +943,171 @@ mod tests {
     fn body_of(svc: &SqliteKnowledgeService, concept_id: &str) -> String {
         let page = first_page(svc, concept_id).unwrap().expect("有页面");
         svc.get_page_content(&page.id).unwrap()
+    }
+
+    /// 建一条有正文的概念，返回概念 id。
+    fn concept_with_body(
+        svc: &Arc<SqliteKnowledgeService>,
+        project: &str,
+        title: &str,
+        body: &str,
+    ) -> String {
+        let concept = svc.create_concept_in(project, "", title).unwrap();
+        let page = first_page(svc, &concept.id).unwrap().unwrap();
+        svc.save_page_content(&page.id, body).unwrap();
+        concept.id
+    }
+
+    #[tokio::test]
+    async fn searching_lists_the_concepts_in_the_session_projects() {
+        let (svc, a, b, dir) = two_projects();
+        concept_with_body(&svc, &a, "伽罗瓦群", "# 伽罗瓦群\n\n正文");
+        concept_with_body(&svc, &b, "基本群", "# 基本群\n\n正文");
+
+        // 只选 A：看不到 B 的概念。
+        let only_a = call(
+            &SearchConcepts::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+        assert!(only_a.output.contains("伽罗瓦群"), "{}", only_a.output);
+        assert!(!only_a.output.contains("基本群"), "{}", only_a.output);
+
+        // 两个都选：两条都在。
+        let both = call(
+            &SearchConcepts::new(svc.clone(), vec![a.clone(), b.clone()]),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+        assert!(both.output.contains("伽罗瓦群") && both.output.contains("基本群"));
+
+        // 关键词没命中：给出下一步，而不是「库里没有」。
+        let miss = call(
+            &SearchConcepts::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"query": "不存在的词"}),
+        )
+        .await
+        .unwrap();
+        assert!(miss.output.contains("没有命中"), "{}", miss.output);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reading_a_short_concept_returns_the_whole_body() {
+        let (svc, a, dir) = svc_with_project("read-short");
+        concept_with_body(&svc, &a, "基", "# 基\n\n线性无关且张成。\n");
+
+        let out = call(
+            &ReadConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "基"}),
+        )
+        .await
+        .unwrap();
+        assert!(out.output.contains("线性无关且张成"), "{}", out.output);
+        assert!(
+            out.output.contains("修改中"),
+            "头信息要有状态：{}",
+            out.output
+        );
+        assert!(!out.output.contains("目录"), "短正文不该给目录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reading_a_long_concept_returns_an_outline_first() {
+        let (svc, a, dir) = svc_with_project("read-long");
+        let filler = "x".repeat(4500);
+        let body =
+            format!("# 伽罗瓦群\n\n## 定义\n\n{filler}\n\n## 例子\n\n{filler}\n\n### 小例\n\n短\n");
+        concept_with_body(&svc, &a, "伽罗瓦群", &body);
+
+        let out = call(
+            &ReadConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "伽罗瓦群"}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.output.contains("目录"),
+            "长正文先给目录：{}",
+            out.output
+        );
+        assert!(out.output.contains("定义") && out.output.contains("例子"));
+        assert!(out.output.contains("H2"), "目录里要标层级：{}", out.output);
+        assert!(out.output.contains("[H3] 小例"), "{}", out.output);
+
+        // 按序号取第三节（目录顺序：1 伽罗瓦群 / 2 定义 / 3 例子 / 4 小例）。
+        let section = call(
+            &ReadConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "伽罗瓦群", "section": "3"}),
+        )
+        .await
+        .unwrap();
+        assert!(section.output.contains("例子"), "{}", section.output);
+        assert!(
+            section.output.contains("第 1/"),
+            "一节超长要分块并说明：{}",
+            section.output
+        );
+        // 只返回那一节：不含「定义」正文。
+        assert!(!section.output.contains("## 定义"), "{}", section.output);
+
+        let part2 = call(
+            &ReadConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "伽罗瓦群", "section": "例子", "part": 2}),
+        )
+        .await
+        .unwrap();
+        assert!(part2.output.contains("第 2/"), "{}", part2.output);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reading_a_section_that_does_not_exist_lists_the_ones_that_do() {
+        let (svc, a, dir) = svc_with_project("read-miss");
+        let filler = "y".repeat(4200);
+        concept_with_body(&svc, &a, "群", &format!("# 群\n\n## 定义\n\n{filler}\n"));
+        let error = call(
+            &ReadConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "群", "section": "不存在的节"}),
+        )
+        .await
+        .expect_err("不该猜一节");
+        assert!(error.contains("定义"), "要把现有节列出来：{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn editing_refuses_to_drop_a_heading_it_never_read() {
+        let (svc, a, dir) = svc_with_project("edit-guard");
+        let filler = "z".repeat(3000);
+        let body = format!("# 群\n\n## 定义\n\n{filler}\n\n## 例子\n\n{filler}\n");
+        concept_with_body(&svc, &a, "群", &body);
+
+        // 只留下第一节：会删掉「例子」——拒绝。
+        let error = call(
+            &EditConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({"concept": "群", "body": format!("# 群\n\n## 定义\n\n改过了\n")}),
+        )
+        .await
+        .expect_err("删节要拦");
+        assert!(error.contains("例子"), "要说清删了哪一节：{error}");
+        assert!(error.contains("allow_removing_headings"), "{error}");
+
+        // 显式允许：可以删。
+        call(
+            &EditConcept::new(svc.clone(), vec![a.clone()]),
+            serde_json::json!({
+                "concept": "群",
+                "body": "# 群\n\n## 定义\n\n改过了\n",
+                "allow_removing_headings": true,
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 两个项目各有一条同名概念：编辑只能碰会话自己那个项目的。
