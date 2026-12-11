@@ -2285,36 +2285,44 @@ mod tests {
         assert!(!s.session_exists("session-nope").unwrap());
     }
 
-    /// 会话记得自己属于哪个项目；删项目只解绑，不删对话。
+    /// 会话可以绑多个项目；删项目只是少一个绑定，对话还在。
     #[test]
-    fn a_session_remembers_its_project() {
-        let (s, dir, root) = project_store("session-project");
-        let project = s.create_project("代数", &root.to_string_lossy()).unwrap();
-        let session = s.new_session("问代数").unwrap();
-        assert_eq!(s.session_project(&session).unwrap(), None, "新会话未绑定");
-
-        s.set_session_project(&session, Some(&project.id)).unwrap();
-        assert_eq!(
-            s.session_project(&session).unwrap(),
-            Some(project.id.clone())
+    fn a_session_remembers_its_projects() {
+        let (s, dir, root) = project_store("session-projects");
+        let a = s.create_project("代数", &root.to_string_lossy()).unwrap();
+        let b_root = dir.join("topology");
+        std::fs::create_dir_all(&b_root).unwrap();
+        let b = s.create_project("拓扑", &b_root.to_string_lossy()).unwrap();
+        let session = s.new_session("问代数与拓扑").unwrap();
+        assert!(
+            s.session_projects(&session).unwrap().is_empty(),
+            "新会话未绑定"
         );
 
-        // 不存在的项目：拒绝，不静默写空。
+        s.set_session_projects(&session, &[a.id.clone(), b.id.clone()])
+            .unwrap();
+        assert_eq!(
+            s.session_projects(&session).unwrap(),
+            vec![a.id.clone(), b.id.clone()],
+            "按项目名排序，两个都在"
+        );
+
+        // 不存在_的项目：拒绝，且不改掉原来的绑定。
         let error = s
-            .set_session_project(&session, Some("project-nope"))
+            .set_session_projects(&session, &["project-nope".to_string()])
             .unwrap_err()
             .to_string();
         assert!(error.contains("项目不存在"), "{error}");
-        assert_eq!(
-            s.session_project(&session).unwrap(),
-            Some(project.id.clone()),
-            "被拒时不能改掉原来的绑定"
-        );
+        assert_eq!(s.session_projects(&session).unwrap().len(), 2);
 
-        // 删项目：对话还在，只是解绑（ON DELETE SET NULL）。
-        s.delete_project(&project.id).unwrap();
+        // 整体替换：只留一个。
+        s.set_session_projects(&session, &[b.id.clone()]).unwrap();
+        assert_eq!(s.session_projects(&session).unwrap(), vec![b.id.clone()]);
+
+        // 删项目：绑定跟着消失，会话还在。
+        s.delete_project(&a.id).unwrap();
         assert!(s.session_exists(&session).unwrap(), "删项目不许删对话");
-        assert_eq!(s.session_project(&session).unwrap(), None);
+        assert_eq!(s.session_projects(&session).unwrap(), vec![b.id.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5381,34 +5389,63 @@ impl Store {
         Ok(())
     }
 
-    /// 这个会话属于哪个项目（`None` = 未绑定，老会话就是这样）。
-    pub fn session_project(&self, session_id: &str) -> Result<Option<String>> {
+    /// 这个会话绑了哪些项目（按名字排，稳定顺序）。空 = 未绑定。
+    ///
+    /// 用户 2026-12-10：项目在对话题里选，可以选多个——所以这里是一组，不是一个。
+    pub fn session_projects(&self, session_id: &str) -> Result<Vec<String>> {
         let conn = self.conn();
-        let project = conn
-            .query_row(
-                "SELECT project_id FROM agent_sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(project)
+        let mut stmt = conn.prepare(
+            "SELECT p.id FROM agent_session_projects sp
+             JOIN projects p ON p.id = sp.project_id
+             WHERE sp.session_id = ?1
+             ORDER BY p.name COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
-    /// 把会话绑到某个项目。只影响后续消息，不动已有消息——历史不重写。
-    pub fn set_session_project(&self, session_id: &str, project_id: Option<&str>) -> Result<()> {
-        if let Some(project) = project_id
-            && self.get_project(project)?.is_none()
-        {
-            return Err(anyhow!("项目不存在: {project}"));
+    /// 重新设定这个会话绑定的项目（整体替换）。只影响后续消息，历史不重写。
+    pub fn set_session_projects(&self, session_id: &str, project_ids: &[String]) -> Result<()> {
+        // 先校验：不存在的项目不许悄悄写进去。
+        for project in project_ids {
+            if self.get_project(project)?.is_none() {
+                return Err(anyhow!("项目不存在: {project}"));
+            }
         }
-        let conn = self.conn();
-        let changed = conn.execute(
-            "UPDATE agent_sessions SET project_id = ?2, updated_at = ?3 WHERE id = ?1",
-            params![session_id, project_id, ts(now())],
-        )?;
-        if changed == 0 {
-            return Err(anyhow!("会话不存在: {session_id}"));
+        {
+            let conn = self.conn();
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM agent_sessions WHERE id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(anyhow!("会话不存在: {session_id}"));
+            }
+        }
+        {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM agent_session_projects WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            for project in project_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO agent_session_projects (session_id, project_id)
+                     VALUES (?1, ?2)",
+                    params![session_id, project],
+                )?;
+            }
+            tx.execute(
+                "UPDATE agent_sessions SET updated_at = ?2 WHERE id = ?1",
+                params![session_id, ts(now())],
+            )?;
+            tx.commit()?;
         }
         Ok(())
     }
