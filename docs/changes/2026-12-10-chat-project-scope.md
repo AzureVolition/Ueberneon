@@ -165,3 +165,36 @@ cargo test --workspace      752 passed / 0 failed
 `an_unbound_chat_refuses_to_send`。
 
 **只能人眼看**：两个项目各开一个对话，看头部项目名、看两边问「我库里有什么概念」是否各答各的。
+
+## 10. 用户拍回两条之后的改法（2026-12-10）
+
+### ① 项目在对话里选，可以多选（原来的设计被推翻）
+
+| 原来 | 现在 |
+|---|---|
+| `agent_sessions.project_id` 单值；项目从知识页的「当前项目」来 | `agent_session_projects` 联结表；对话头部「＋项目」多选，**知识页的当前项目只决定新建对话的默认值** |
+| `session_project(session_id) -> Option<String>` | `session_projects(session_id) -> Vec<String>` / `set_session_projects(..)`（整体替换，先校验项目存在） |
+| `build_context(.., project_id: Option<&str>)` | `build_context(.., project_ids: &[String])`：在所有选定项目里检索，按概念 id 去重 |
+| `EditConcept` 单项目认人 | 在一整组项目里认人；别处的概念拒绝并说出它在哪个项目 |
+| `CreateConcept` 沿用会话项目 | 新增 `project` 参数：只选一个可省，选多个必须指定（不猜） |
+
+`0022` 已经在本机跑过，所以不重写它：`0023` 建联结表、搬旧值、删 `project_id` 列。
+
+### ② 材料正文不进上下文（推翻 0005 §1 的「当前页/选区」）
+
+- `build_context` 里注入「当前页整页正文」的整段删掉，`store` 参数也随之删掉。
+- 读材料只有一条路：模型自己调 `SearchMaterial` / `ReadMaterial`。
+- 用户亲手挑的引用（`chat_quotes`）仍在——那是人给的，不是检索。
+- `docs/decisions/0005` 加了「补充（2026-12-10）」一节记这次收窄。
+
+被改写的测试（行为变了，不是放宽）：`materials_never_enter_the_context`（替换
+`context_puts_the_focused_page_first` / `selection_replaces_the_page_text`）、
+`the_first_round_carries_no_material_hits` 的后半段；`apps/desktop/tests/phase3_import.rs`
+的引用链改成用 wiki 概念当来源。
+
+### 验证
+
+```
+cargo check --workspace      0 error
+cargo test  --workspace      751 passed / 0 failed
+```
