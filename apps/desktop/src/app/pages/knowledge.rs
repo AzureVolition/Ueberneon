@@ -248,52 +248,6 @@ fn address_row(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceVi
         .into_any_element()
 }
 
-fn breadcrumb(view: &WorkspaceView, theme: &Theme) -> AnyElement {
-    let Some(row) = view.selected_row() else {
-        return div()
-            .text_xs()
-            .text_color(theme.text_muted())
-            .child("未选择概念")
-            .into_any_element();
-    };
-    let mut out = h_flex().gap_1().items_center();
-    // 面包屑 = 文件所在目录的各级 + 标题。分组就是目录（`wiki_pages.path`）。
-    let domain = crate::app::knowledge::group_of(row);
-    for part in domain
-        .split('/')
-        .filter(|p| !p.is_empty() && *p != "未分类")
-    {
-        out = out.child(
-            div()
-                .text_xs()
-                .text_color(theme.text_muted())
-                .child(part.to_string()),
-        );
-        out = out.child(div().text_xs().text_color(theme.text_muted()).child("›"));
-    }
-    out.child(
-        div()
-            .text_sm()
-            .font_semibold()
-            .child(row.concept.title.clone()),
-    )
-    .when(
-        row.concept.status == ueberneon_domain::ConceptStatus::Editing,
-        |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .px_1p5()
-                    .rounded(px(4.))
-                    .bg(theme.text_muted())
-                    .text_color(theme.background)
-                    .child("修改中"),
-            )
-        },
-    )
-    .into_any_element()
-}
-
 fn evidence_section(
     view: &WorkspaceView,
     cx: &mut Context<WorkspaceView>,

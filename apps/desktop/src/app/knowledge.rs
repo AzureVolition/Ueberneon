@@ -99,6 +99,10 @@ impl WorkspaceView {
 
     /// 左栏「＋」：弹出「新建概念 / 新建分组」两项。
     pub(in crate::app) fn open_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_menu_at.is_some() {
+            self.close_new_menu(cx);
+            return;
+        }
         self.new_menu_at = Some(window.mouse_position());
         cx.notify();
     }
@@ -133,7 +137,9 @@ impl WorkspaceView {
             "▾"
         };
         h_flex()
-            .id(("group", depth))
+            // id 必须唯一：按深度取 id 会让同一层的两个分组撞在一起，
+            // 撞了之后第二个分组点不动（2026-12-10 用户报「无法点击分组」）。
+            .id(gpui::SharedString::from(format!("group:{path}")))
             .debug_selector(move || format!("group-row:{selector}"))
             .w_full()
             .pl(px(6. + depth as f32 * 12.))
@@ -145,7 +151,7 @@ impl WorkspaceView {
             .when(active, |this| this.bg(theme.muted))
             .child(
                 div()
-                    .id(("group-toggle", depth))
+                    .id(gpui::SharedString::from(format!("group-toggle:{path}")))
                     .w(px(12.))
                     .text_xs()
                     .text_color(theme.text_muted())
@@ -821,12 +827,4 @@ impl WorkspaceView {
         self.llm_edit_provider = None;
         self.persist(window, cx);
     }
-}
-
-/// 这一行属于哪个分组：正文文件所在的目录（`wiki_pages.path` 去掉文件名）。
-///
-/// 没有页面（项目之前的老数据）就归「未分类」——宁可把它们放在一起，
-/// 也不按概念标题编一个假目录。
-pub(in crate::app) fn group_of(row: &crate::app::ConceptRow) -> String {
-    group_path_of(row).unwrap_or_else(|| ROOT_GROUP_LABEL.to_string())
 }

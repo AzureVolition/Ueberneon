@@ -153,3 +153,25 @@ cargo test -p ueberneon-desktop     327 passed / 2 ignored / 0 failed
 `a_collapsed_group_hides_its_children`。
 
 **只能人眼看的部分**（见 §7）：树的缩进、高亮、折叠箭头的观感；`可用` 由你亲手点过再填。
+
+## 9. 试用后修的一个真 bug：同层第二个分组点不动
+
+用户 2026-12-10 报「无法点击分组」。原因是我给分组行取 id 时用了**深度**：
+
+```rust
+.id(("group", depth))            // 错：同层两个分组撞 id
+```
+
+GPUI 的命中测试按 id 记账，撞了之后第二个同层分组收不到点击。改成按路径取 id
+（`.id("group:<相对路径>")`，折叠箭头同理）。
+
+回归测试：`sibling_groups_at_the_same_depth_are_both_clickable`——建
+`math/algebra` 与 `physics/optics` 两组同层节点，真去点第二个。把 id 改回按深度，
+这条测试**必红**（已实测：FAILED）。
+
+顺带：
+
+- 左栏顶部加了一行「新建落点：xxx」，点分组行它跟着变——反馈不再只靠底色深浅。
+- `＋` 再点一次收起菜单（原来只能点外面关）。
+- 删掉两处死代码（`pages/knowledge.rs::breadcrumb`、`knowledge.rs::group_of`），
+  它们是树之前的「面包屑」，现在没有调用点。

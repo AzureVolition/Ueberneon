@@ -7663,6 +7663,84 @@ fn selecting_a_group_does_not_open_a_concept() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 同一层的两个分组都得能点。
+///
+/// 曾经按**深度**给分组行取 id（`("group", depth)`）：同一层有两个分组时 id
+/// 撞在一起，后画的那个点不动（用户 2026-12-10 报「无法点击分组」）。
+#[test]
+fn sibling_groups_at_the_same_depth_are_both_clickable() {
+    let (mut cx, handle, dir) = ui("kn-group-siblings");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            for path in ["math/algebra", "physics/optics"] {
+                view.open_new_group_dialog(window, cx);
+                view.concept_path
+                    .update(cx, |state, cx| state.set_value(path, window, cx));
+                view.create_group_from_dialog(window, cx);
+            }
+            view.select_group(None, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let physics = visual
+        .debug_bounds("group-row:physics")
+        .expect("第二个同层分组也要画出来");
+    visual.simulate_click(physics.center(), gpui::Modifiers::default());
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(
+                view.current_group.as_deref(),
+                Some("physics"),
+                "同层的第二个分组也得点得动"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 真去点分组行：它要能选中（不是只有函数能调）。
+///
+/// 用户 2026-12-10 报「无法点击分组」——直接调 `select_group` 的测试对这种事
+/// 完全不敏感，必须点到行上。
+#[test]
+fn clicking_a_group_row_selects_it() {
+    let (mut cx, handle, dir) = ui("kn-group-click");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.open_new_group_dialog(window, cx);
+            view.concept_path
+                .update(cx, |state, cx| state.set_value("math/algebra", window, cx));
+            view.create_group_from_dialog(window, cx);
+            view.select_group(None, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let bounds = visual
+        .debug_bounds("group-row:math")
+        .expect("分组行要带 debug_selector");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(
+                view.current_group.as_deref(),
+                Some("math"),
+                "点分组行要选中它"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 折叠一个分组：它的子分组与概念都不画；解开的祖先仍画着。
 #[test]
 fn a_collapsed_group_hides_its_children() {
