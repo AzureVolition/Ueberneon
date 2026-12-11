@@ -123,3 +123,36 @@ scripts/dev-desktop.sh
 
 打开一个概念 → 填摘要 → 保存 → 用 `cat 概念/xxx.md` 看 frontmatter 里有没有那一行；
 再用搜索框输摘要里的词，看能不能命中。
+
+## 8. 实际结果（实施后回写）
+
+| commit | 内容 |
+|---|---|
+| `e91a2e2` | `feat(storage)`：`save_page_body(page, body, description)`、`page_description`、`sync_concept_description`（对账 / 一次性回填）、watcher 读回 frontmatter 摘要 |
+| `e2903e4` | `feat`：knowledge 透传摘要、知识页「摘要」一行、`CreateConcept`/`EditConcept` 的 `description?`、`ReadConcept` 头信息显示摘要 |
+
+### 落地形状
+
+- frontmatter 多一行 `description:`，**md 是权威**；`concepts.description` 是派生索引，
+  保存与对账两条路都会同步。
+- 无改动判定改成「正文 + 摘要都没变」→ 不写、不升版本。**顺带修掉一个坑**：
+  原先无改动时返回调用方手里的 `page.version`（可能是旧快照），现在回库里查。
+- 回填只进库、不改文件；md 里删掉摘要不会清空库里已有的（外部编辑≠要求清空）。
+- 界面：知识页正文上方一行「摘要」，清空 = 去掉这个键。
+- `EditConcept` 的 `description` 缺省 = 不改（不是清空）。
+
+### 与计划的偏差
+
+1. **`save_page_content` 的签名变了**（多一个 `Option<&str>`），计划里没写这么细；
+   好处是「不改摘要」这件事在 API 上说清楚了，坏处是动了 trait 与 4 处调用。
+2. **回填阈值仍是 20 字符**：测试里那句摘要 19 个汉字被跳过，改成更长的句子；
+   想放宽就调 `derive_description` 一个数。
+
+### 验证
+
+```
+cargo check --workspace      0 error
+cargo test  --workspace      760 passed / 0 failed
+```
+
+**只能人眼看**：知识页填摘要 → `cat 概念/xxx.md` 看 frontmatter；用摘要里的词搜一次。
