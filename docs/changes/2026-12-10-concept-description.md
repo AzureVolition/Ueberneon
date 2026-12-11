@@ -192,8 +192,11 @@ cargo test  --workspace      760 passed / 0 failed
    （打字时立刻生效），还要比一次值——否则「程序里设的值」不会让保存按钮出现，
    测试也就测不到。
 
-**已知取舍**：`.swp` 草稿只保正文，不保摘要。崩溃时最后改的那句摘要会丢。
-要保就把 `SwapDraft` 扩成 `{ body, description }`——这次没做，写在这里。
+**草稿也带摘要**（用户 2026-12-10：「这样行为一致，代码干净些」）：
+`SwapDraft` 扩成 `{ base_mtime_ms, body, description }`，摘要写进草稿的 frontmatter。
+只保正文的话，崩溃恢复出来是「正文新的、摘要旧的」半新半旧文档。
+旧草稿没有这个键 → 读回来 `None`，兼容。
+顺带修掉一个同源的空洞：发现草稿的条件原先只比正文，只改摘要的草稿会被静默忽略。
 
 测试：`typing_a_description_marks_the_page_unsaved`、
 `changing_the_description_drops_a_saved_concept_to_editing`。
