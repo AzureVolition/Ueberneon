@@ -106,6 +106,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0021_drop_concepts_domain",
         include_str!("../../../migrations/0021_drop_concepts_domain.sql"),
     ),
+    (
+        "0022_agent_sessions_project",
+        include_str!("../../../migrations/0022_agent_sessions_project.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

@@ -2285,6 +2285,39 @@ mod tests {
         assert!(!s.session_exists("session-nope").unwrap());
     }
 
+    /// 会话记得自己属于哪个项目；删项目只解绑，不删对话。
+    #[test]
+    fn a_session_remembers_its_project() {
+        let (s, dir, root) = project_store("session-project");
+        let project = s.create_project("代数", &root.to_string_lossy()).unwrap();
+        let session = s.new_session("问代数").unwrap();
+        assert_eq!(s.session_project(&session).unwrap(), None, "新会话未绑定");
+
+        s.set_session_project(&session, Some(&project.id)).unwrap();
+        assert_eq!(
+            s.session_project(&session).unwrap(),
+            Some(project.id.clone())
+        );
+
+        // 不存在的项目：拒绝，不静默写空。
+        let error = s
+            .set_session_project(&session, Some("project-nope"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("项目不存在"), "{error}");
+        assert_eq!(
+            s.session_project(&session).unwrap(),
+            Some(project.id.clone()),
+            "被拒时不能改掉原来的绑定"
+        );
+
+        // 删项目：对话还在，只是解绑（ON DELETE SET NULL）。
+        s.delete_project(&project.id).unwrap();
+        assert!(s.session_exists(&session).unwrap(), "删项目不许删对话");
+        assert_eq!(s.session_project(&session).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 会话列表：最近更新的在前，带消息数（空会话也列出来）。
     #[test]
     fn sessions_are_listed_by_recency_with_message_counts() {
@@ -5345,6 +5378,38 @@ impl Store {
              ON CONFLICT(id) DO NOTHING",
             params![id, title, ts(now())],
         )?;
+        Ok(())
+    }
+
+    /// 这个会话属于哪个项目（`None` = 未绑定，老会话就是这样）。
+    pub fn session_project(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        let project = conn
+            .query_row(
+                "SELECT project_id FROM agent_sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(project)
+    }
+
+    /// 把会话绑到某个项目。只影响后续消息，不动已有消息——历史不重写。
+    pub fn set_session_project(&self, session_id: &str, project_id: Option<&str>) -> Result<()> {
+        if let Some(project) = project_id
+            && self.get_project(project)?.is_none()
+        {
+            return Err(anyhow!("项目不存在: {project}"));
+        }
+        let conn = self.conn();
+        let changed = conn.execute(
+            "UPDATE agent_sessions SET project_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![session_id, project_id, ts(now())],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("会话不存在: {session_id}"));
+        }
         Ok(())
     }
 
