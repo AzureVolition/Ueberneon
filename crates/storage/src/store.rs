@@ -5747,6 +5747,36 @@ impl Store {
         Ok(())
     }
 
+    /// 这个会话攒下的改动，**不删**。请求失败时下一轮还能再带一遍。
+    pub fn peek_session_concept_edits(&self, session_id: &str) -> Result<Vec<SessionConceptEdit>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT page_id,title,before_body,after_body FROM session_concept_edits
+             WHERE session_id = ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(SessionConceptEdit {
+                    page_id: row.get(0)?,
+                    title: row.get(1)?,
+                    before_body: row.get(2)?,
+                    after_body: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 这一轮真的发出去了，才把它们清掉（取走即删改成"成功才删"）。
+    pub fn clear_session_concept_edits(&self, session_id: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM session_concept_edits WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(())
+    }
+
     /// 取走这个会话攒下的改动（取走即删：一次提问只带一遍）。
     pub fn take_session_concept_edits(&self, session_id: &str) -> Result<Vec<SessionConceptEdit>> {
         let conn = self.conn();

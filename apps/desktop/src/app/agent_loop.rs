@@ -167,8 +167,9 @@ pub async fn ask_with_provider(
     )?;
     // 0.5 你在**对话里**改过的概念：一次性事件，取走就删（0024）。
     // 知识页 / 独立阅读窗口里的修改不在这里——它们根本不写这张表。
+    // 先"看"不"删"：请求失败时下一轮还得再带一遍。
     let edits = store
-        .take_session_concept_edits(&input.session_id)
+        .peek_session_concept_edits(&input.session_id)
         .unwrap_or_default();
     if let Some(source) = chat::concept_edits_as_source(&edits) {
         sources.insert(0, source);
@@ -298,6 +299,10 @@ pub async fn ask_with_provider(
             Err(anyhow!("模型没有给出回答（这一轮没有任何正文）"))
         };
     }
+
+    // 这一轮真的跑完了，才把「对话里改过的概念」清掉：
+    // 先删后跑的话，请求一失败（断网 / 没配好），这批改动就再也带不出去了。
+    let _ = store.clear_session_concept_edits(&input.session_id);
 
     // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
     let cited = chat::citations_from_messages(&core.messages);

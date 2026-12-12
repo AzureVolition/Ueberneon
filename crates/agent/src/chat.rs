@@ -1214,6 +1214,32 @@ mod tests {
     }
 
     #[test]
+    /// 这条来源要真的进到**发给模型的那个请求**里（不是只生成了一个字符串）。
+    #[test]
+    fn the_request_carries_the_edit_diff_but_not_the_whole_body() {
+        use ueberneon_storage::store::SessionConceptEdit;
+        let edit = SessionConceptEdit {
+            page_id: "pg1".into(),
+            title: "伽罗瓦群".into(),
+            before_body: "# 伽罗瓦群\n\n未改动的标记行\n\n旧的一行\n".into(),
+            after_body: "# 伽罗瓦群\n\n未改动的标记行\n\n新的一行\n".into(),
+        };
+        let source = concept_edits_as_source(&[edit]).expect("要有来源");
+        let request = build_chat_request("我刚才改了什么", &[source], &[], 2000);
+        let context = request
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .find(|text| text.starts_with("【材料片段】"))
+            .expect("第二条就是材料片段");
+        assert!(context.contains("- 旧的一行"), "{context}");
+        assert!(context.contains("+ 新的一行"), "{context}");
+        assert!(
+            !context.contains("未改动的标记行"),
+            "没变的正文不该灌进来：{context}"
+        );
+    }
+
     /// 对话里改过的概念：小改动给 diff，大改动给全文，空事件不产出来源。
     #[test]
     fn concept_edits_become_one_source_with_a_diff() {
