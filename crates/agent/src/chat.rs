@@ -45,7 +45,7 @@ impl SourceKind {
             SourceKind::MaterialPage => "材料",
             SourceKind::LearnerState => "学习者",
             SourceKind::LearningContext => "学习计划",
-            SourceKind::ConceptEdited => "你改过的",
+            SourceKind::ConceptEdited => "改动",
         }
     }
 }
@@ -128,7 +128,8 @@ pub fn concept_edits_as_source(
     if edits.is_empty() {
         return None;
     }
-    let mut out = String::from("他在这个对话里改过这些概念（正文用 ReadConcept 读最新版）：\n");
+    // 开头不再重复一句话：标题已经说了「N 条概念」，正文直接进列表。
+    let mut out = String::new();
     for (ix, edit) in edits.iter().take(8).enumerate() {
         let lines = diff::lines(&edit.before_body, &edit.after_body);
         let changed: Vec<_> = lines
@@ -143,19 +144,24 @@ pub fn concept_edits_as_source(
             .iter()
             .filter(|line| line.kind == diff::DiffKind::Removed)
             .count();
-        out.push_str(&format!("- {} （+{added} −{removed} 行）\n", edit.title));
+        out.push_str(&format!("- {}（+{added} −{removed} 行）\n", edit.title));
 
         // **带一小段 diff**：`ReadConcept` 只能读到改后的样子，读不到改前——
         // 用户问「我刚改了什么」时，没有这几行，模型就只能猜。
         // 但只给前几条、每条前几行：概念正文很短，真超了说明是大改。
+        // 行号让模型能说「第 7 行」这种话（`DiffLine` 自带 1 起的旧/新行号）。
         if ix < WITH_DIFF && !changed.is_empty() {
             for line in changed.iter().take(DIFF_LINES_PER_CONCEPT) {
-                let sign = if line.kind == diff::DiffKind::Added {
-                    "+"
+                let (sign, number) = if line.kind == diff::DiffKind::Added {
+                    ("+", line.new_line)
                 } else {
-                    "-"
+                    ("-", line.old_line)
                 };
-                out.push_str(&format!("    {sign} {}\n", line.text.trim_end()));
+                out.push_str(&format!(
+                    "    {sign}{} {}\n",
+                    number.unwrap_or(0),
+                    line.text.trim_end()
+                ));
             }
             if changed.len() > DIFF_LINES_PER_CONCEPT {
                 out.push_str(&format!(
@@ -168,10 +174,11 @@ pub fn concept_edits_as_source(
     if edits.len() > 8 {
         out.push_str(&format!("- 另外还有 {} 条\n", edits.len() - 8));
     }
+    out.push_str("（要完整正文就用 ReadConcept，它读的是最新版。）");
     Some(ContextSource {
         index: 1,
         kind: SourceKind::ConceptEdited,
-        title: format!("你在对话里改过 {} 条概念", edits.len()),
+        title: format!("{} 条概念", edits.len()),
         snippet: out,
         material_id: None,
         page: None,
@@ -1232,8 +1239,9 @@ mod tests {
             .filter_map(|message| message.content.as_deref())
             .find(|text| text.starts_with("【材料片段】"))
             .expect("第二条就是材料片段");
-        assert!(context.contains("- 旧的一行"), "{context}");
-        assert!(context.contains("+ 新的一行"), "{context}");
+        // 行号是**改前/改后各自的**行号：这两句都在第 5 行。
+        assert!(context.contains("-5 旧的一行"), "{context}");
+        assert!(context.contains("+5 新的一行"), "{context}");
         assert!(
             !context.contains("未改动的标记行"),
             "没变的正文不该灌进来：{context}"
@@ -1257,9 +1265,13 @@ mod tests {
         // 列表 + 一小段 diff：让模型知道"改了什么"，而不是只知道"改过"。
         assert!(source.snippet.contains("伽罗瓦群"), "{}", source.snippet);
         assert!(source.snippet.contains("+1 −1 行"), "{}", source.snippet);
-        assert!(source.snippet.contains("- 旧的一行"), "{}", source.snippet);
-        assert!(source.snippet.contains("+ 新的一行"), "{}", source.snippet);
-        assert!(source.title.contains("1 条"), "{}", source.title);
+        assert!(source.snippet.contains("-1 旧的一行"), "{}", source.snippet);
+        assert!(source.snippet.contains("+1 新的一行"), "{}", source.snippet);
+        assert_eq!(
+            source.title, "1 条概念",
+            "标题不重复一句话：{}",
+            source.title
+        );
 
         // 大改只给前 12 行 + 一句"还有多少行"，不把整篇灌进去。
         let big_before = (0..80).map(|i| format!("旧{i}\n")).collect::<String>();
