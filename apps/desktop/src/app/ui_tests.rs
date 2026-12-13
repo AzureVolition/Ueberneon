@@ -7905,6 +7905,112 @@ fn only_the_chat_hosted_reader_reports_concept_edits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 打开一个概念**不**往 `session_concepts` 写：那张表只记正文写入，
+/// 于是它的 `updated_at` 就是编辑时间（用户 2026-12-12）。
+///
+/// 以前 `open_concept_in_chat_reader` 会 `touch` 一行，结果「点开看一眼」也能
+/// 把一条顶到概念条最前面——这正是这次要拆掉的行为。
+#[test]
+fn opening_a_concept_does_not_touch_session_concepts() {
+    let (mut cx, handle, dir) = ui("concept-open-no-touch");
+    let mut concept_id = String::new();
+    let mut session = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            concept_id = view.rows[0].concept.id.clone();
+            session = view.active_chat.clone().expect("启动就有对话");
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+            assert!(
+                view.open_concept_in_chat_reader(&session, &concept_id, cx),
+                "概念应该能在对话阅读面板里打开"
+            );
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            let rows = view.material.store().session_concepts(&session).unwrap();
+            assert!(
+                rows.is_empty(),
+                "打开页签不许记账（否则排序被「碰过」污染）：{:?}",
+                rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 在对话阅读面板里**保存正文**才算"编辑过"：`session_concepts` 里它排到最前
+/// （表里 `updated_at` 就是编辑时间，概念条直接按它倒序 — 用户 2026-12-12）。
+#[test]
+fn editing_a_concept_in_the_chat_bumps_its_edit_time() {
+    let (mut cx, handle, dir) = ui("concept-edit-touch");
+    let mut concept_id = String::new();
+    let mut other_id = String::new();
+    let mut session = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            for title in ["群", "环"] {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value(title, window, cx));
+                view.create_concept_in_project(window, cx);
+            }
+            concept_id = view.rows[0].concept.id.clone();
+            other_id = view.rows[1].concept.id.clone();
+            session = view.active_chat.clone().expect("启动就有对话");
+            // 模拟 agent 早一步碰过另一条：它应该被这次编辑顶下去。
+            view.material
+                .store()
+                .touch_session_concept(&session, &other_id, None, "环")
+                .unwrap();
+        })
+        .unwrap();
+
+    // 两次写入必需隔开，否则同一时刻的 RFC3339 会打平。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("对话有自己的阅读面板");
+            pane.update(cx, |pane, cx| {
+                pane.state.open(
+                    crate::app::reader_state::ReaderTab::concept(&concept_id, "群"),
+                    0,
+                );
+                pane.ensure_concept_loaded(window, cx);
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n对话里改的\n", window, cx)
+                });
+                pane.save_concept(cx).unwrap();
+            });
+        })
+        .unwrap();
+
+    handle
+        .update(&mut cx, |view, _, _| {
+            let rows = view.material.store().session_concepts(&session).unwrap();
+            assert_eq!(rows.len(), 2, "保存之后表里应该有两条");
+            assert_eq!(
+                rows[0].concept_id, concept_id,
+                "刚编辑过的那条要排在最前（排序 = 编辑时间倒序）"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 阅读器里的概念视图**没有**状态切换：状态只在知识页改（D-layout 的权限切分）。
 ///
 /// 源码级守卫：写行为断言要真开第二个窗口；这条只锁"那一块视图里没有状态动作"。

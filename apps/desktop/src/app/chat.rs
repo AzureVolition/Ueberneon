@@ -1521,11 +1521,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 打开（或切到）这个对话阅读面板里的一个材料。
     /// 在**这段对话自己的**阅读面板里打开一个概念（可看可改）。
     ///
     /// 只有这条路径的保存会被记进 `session_concept_edits`（`ReaderHost::Chat`），
     /// 下一轮提问时告诉 agent（用户 2026-12-10）。
+    ///
+    /// **打开本身不记账**（用户 2026-12-12）：`session_concepts` 只记正文写入，
+    /// 于是它的 `updated_at` 就是「这条概念最后一次被编辑」，概念条直接按它倒序。
+    /// 以前这里会 `touch` 一行，结果「点开看一眼」也能把一条顶到最前面。
     pub(crate) fn open_concept_in_chat_reader(
         &mut self,
         session: &str,
@@ -1541,10 +1544,6 @@ impl WorkspaceView {
         let Some(pane) = self.reader_pane_of(Some(session)) else {
             return false;
         };
-        let _ = self
-            .material
-            .store()
-            .touch_session_concept(session, concept_id, None, &title);
         pane.update(cx, |pane, _| {
             pane.state.open(
                 crate::app::reader_state::ReaderTab::concept(concept_id, &title),

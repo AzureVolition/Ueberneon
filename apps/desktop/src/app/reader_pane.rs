@@ -363,6 +363,14 @@ impl ReaderPane {
             let _ = self
                 .store
                 .add_session_concept_edit(session, &page_id, &title, &before, &after);
+            // 顺便把"这条算这段对话编辑过的"记上：`session_concepts.updated_at`
+            // 就是它的编辑时间（打开页签不写这张表，见 `open_concept_in_chat_reader`）。
+            // 没有这一行，概念条永远停在他被 agent 建/改的那一刻。
+            if let Some(concept_id) = self.state.active_concept_id().map(str::to_string) {
+                let _ =
+                    self.store
+                        .touch_session_concept(session, &concept_id, Some(&page_id), &title);
+            }
         }
 
         self.concept_loaded_body = body;
