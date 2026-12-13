@@ -1255,8 +1255,12 @@ impl WorkspaceView {
     /// 打开材料的小列表：本对话已经开着的排在前面，其余按标题。
     ///
     /// 做成列表而不是复用材料库，是因为这里要回答的问题只有一句：
-    /// "往这个对话里加哪本书"。
-    fn dock_material_picker(
+    /// "把这个对话里再打开哪本书"。
+    ///
+    /// **这里只有材料**（用户 2026-12-12）：概念那条走 `chat_concept_strip`，
+    /// 因为材料是「你挑进来的」（一次动作），概念是「自己攒出来的」（状态），
+    /// 两件事共用一个下拉就是把它们混在一起的根源。
+    fn material_picker(
         &mut self,
         session: &str,
         theme: &gpui_kit::component::Theme,
@@ -1285,61 +1289,6 @@ impl WorkspaceView {
         });
         let total = rows.len();
         let session_owned = session.to_string();
-        // 这段对话动过的概念（Agent 建/改，或人在这里打开过）：
-        // 点开就能看、能改；只有在这里改的，下一轮才告诉 agent（用户 2026-12-10）。
-        let concepts = self
-            .material
-            .store()
-            .session_concepts(session)
-            .unwrap_or_default();
-        let concepts_block: Option<AnyElement> = if concepts.is_empty() {
-            None
-        } else {
-            let mut list = v_flex().child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_color(theme.text_muted())
-                    .child("这段对话里的概念"),
-            );
-            for concept in concepts {
-                let session_for_click = session_owned.clone();
-                let concept_id = concept.concept_id.clone();
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "dock-pick-concept-{}",
-                            concept.concept_id
-                        )))
-                        .debug_selector({
-                            let concept_id = concept.concept_id.clone();
-                            move || format!("dock-pick-concept:{concept_id}")
-                        })
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .cursor_pointer()
-                        .text_color(theme.foreground)
-                        .hover(|style| style.bg(theme.surface_hover()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(gpui::px(0.))
-                                .child(theme::ellipsis_line().child(concept.title.clone())),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(chat) = this.chat_tabs.get_mut(&session_for_click) {
-                                chat.dock_picker = false;
-                            }
-                            this.open_concept_in_chat_reader(&session_for_click, &concept_id, cx);
-                        })),
-                );
-            }
-            Some(list.into_any_element())
-        };
         v_flex()
             .w_full()
             .max_h(gpui::px(280.))
@@ -1350,7 +1299,16 @@ impl WorkspaceView {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .text_xs()
-            .when_some(concepts_block, |this, block| this.child(block))
+            // 「打开材料」四个字：这份清单只回答一件事，标题写出来就不会再有人
+            // 到这里找概念（用户 2026-12-12 定的词，见 GLOSSARY「引入」）。
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_color(theme.text_muted())
+                    .child("打开材料"),
+            )
             .when(rows.is_empty(), |this| {
                 this.child(
                     div()
@@ -1435,7 +1393,7 @@ impl WorkspaceView {
         // 「+」：打开材料小列表。列表里点一份就在这个对话里打开它（`open_in_chat_reader`
         // 会顺手展开阅读区）。放在发送那一块，是因为它回答的问题和发送一样：
         // "这一次要把什么带上去"。
-        let picker = picker_open.then(|| self.dock_material_picker(&session, theme, cx));
+        let picker = picker_open.then(|| self.material_picker(&session, theme, cx));
         let picker_theme = theme.clone();
         let session_for_plus = session.clone();
         v_flex()

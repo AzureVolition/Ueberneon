@@ -7743,9 +7743,10 @@ fn ask_flushes_concept_edits_before_running() {
     );
 }
 
-/// 对话里的概念列表：这段对话碰过的概念都在，点开落在**对话自己的**阅读面板。
+/// 概念已经不在那份材料清单里了（用户 2026-12-12）：它在自己那条上，
+/// 点开落在**对话自己的**阅读面板，不是独立窗口。
 #[test]
-fn the_dock_lists_the_concepts_this_conversation_touched() {
+fn the_concept_lane_opens_the_chat_hosted_reader() {
     let (mut cx, handle, dir) = ui("dock-concepts");
     let mut session = String::new();
     let mut concept_id = String::new();
@@ -7759,12 +7760,12 @@ fn the_dock_lists_the_concepts_this_conversation_touched() {
             view.open_concept(0, window, cx);
             concept_id = view.rows[0].concept.id.clone();
             session = view.active_chat.clone().expect("启动就有对话");
-            // 模拟 Agent 在对话里建过它（工具会写这一行）。
+            // 模拟 Agent 在对话里改过它（工具会写这一行）。
             view.material
                 .store()
                 .touch_session_concept(&session, &concept_id, None, "群")
                 .unwrap();
-            // 回到对话页（open_concept 把页面切到知识页了），再打开选择器。
+            // 回到对话页（open_concept 把页面切到知识页了），把清单也打开。
             view.go_to(super::WorkspacePage::Chat, window, cx);
             if let Some(chat) = view.chat_mut() {
                 chat.dock_picker = true;
@@ -7773,20 +7774,26 @@ fn the_dock_lists_the_concepts_this_conversation_touched() {
         })
         .unwrap();
     paint(handle, &mut cx);
-    let selector: &'static str =
+    paint(handle, &mut cx);
+    let lane: &'static str = Box::leak(format!("chat-concept-lane:{concept_id}").into_boxed_str());
+    let old_row: &'static str =
         Box::leak(format!("dock-pick-concept:{concept_id}").into_boxed_str());
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
         visual.debug_bounds("dock-material-picker").is_some(),
-        "选择器本身要在树里（否则后面的断言没有意义）"
+        "清单本身要在树里（否则后面的断言没有意义）"
     );
     assert!(
-        visual.debug_bounds(&selector).is_some(),
-        "对话里的概念列表要出现这一条"
+        visual.debug_bounds(old_row).is_none(),
+        "材料清单里不许再出现概念行"
+    );
+    assert!(
+        visual.debug_bounds("chat-concept-strip").is_some(),
+        "概念要在自己那条上"
     );
 
     // 点它：落在对话自己的阅读面板（host = Chat），不是独立窗口。
-    let target = visual.debug_bounds(&selector).expect("有这一条").center();
+    let target = visual.debug_bounds(lane).expect("有这一条").center();
     visual.simulate_click(target, gpui::Modifiers::default());
     visual.update(|window, cx| window.draw(cx).clear(cx));
     handle
