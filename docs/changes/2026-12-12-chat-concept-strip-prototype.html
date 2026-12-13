@@ -1,0 +1,82 @@
+<!-- 原型：对话里编辑过的概念（方案 C · 概念页签行）。2026-12-12 用户从 A/B/C 中选定 C。
+     一次性的东西：只用来对位置与密度，别当实现参考，也不要挂进产品路由。
+     打开方式：open docs/changes/2026-12-12-chat-concept-strip-prototype.html -->
+<meta charset="utf-8">
+<title>原型 · 概念页签行</title>
+<style>
+  body { margin: 0; padding: 24px; background: #06080F; font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+  .frame { position: relative; display: flex; height: 430px; background: #0A0E17; border: .5px solid #1A2334; border-radius: 12px; overflow: hidden; font-size: 12px; color: #D5DCEA; max-width: 1000px; }
+  .rail { width: 150px; flex: none; background: #05070D; border-right: .5px solid #1A2334; padding: 10px 8px; }
+  .rail-title { color: #6F7C92; font-size: 11px; padding: 0 6px 10px; }
+  .navitem { color: #6F7C92; padding: 6px 8px; border-radius: 6px; }
+  .navitem.on { background: #1B2438; color: #F2F5FB; }
+  .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .head { height: 44px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: .5px solid #1A2334; font-size: 11px; color: #6F7C92; }
+  .head .right { margin-left: auto; }
+  .head .model { color: #55627A; }
+  .msgs { flex: 1; min-height: 0; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .urow { display: flex; gap: 8px; align-items: flex-start; }
+  .who { color: #6F7C92; font-size: 11px; flex: none; width: 32px; padding-top: 5px; }
+  .bubble { background: #0C121E; border: .5px solid #1A2334; border-radius: 6px; padding: 8px 10px; line-height: 1.6; max-width: 420px; }
+  .bubble.you { background: #141C2C; }
+  .tabstrip { flex: none; height: 30px; display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; border-top: .5px solid #1A2334; background: #0C121E; }
+  .concept-row { background: #0A0E17; border-top: none; }
+  .rowlabel { color: #55627A; font-size: 11px; align-self: center; width: 34px; flex: none; }
+  .tab { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: .5px solid transparent; border-bottom: none; border-radius: 5px 5px 0 0; color: #6F7C92; font-size: 11px; }
+  .tab.on { background: #0A0E17; border-color: #1A2334; color: #F2F5FB; }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: #D9A441; display: inline-block; flex: none; }
+  .collapse { margin-left: auto; align-self: center; color: #6F7C92; padding: 0 4px; }
+  .composer { position: relative; flex: none; padding: 8px; }
+  .box { height: 38px; display: flex; align-items: center; padding: 0 10px; border: .5px solid #243049; border-radius: 8px; background: #0C121E; }
+  .ph { color: #55627A; flex: 1; }
+  .plus { color: #6F7C92; padding: 0 4px; cursor: pointer; }
+  .picker { display: none; position: absolute; right: 8px; bottom: 50px; width: 250px; background: #0C121E; border: .5px solid #1A2334; border-radius: 8px; padding: 6px 0; }
+  .pick-head { color: #55627A; font-size: 11px; padding: 2px 10px 6px; }
+  .pick { display: flex; align-items: center; padding: 5px 10px; color: #6F7C92; }
+  .pick.on { color: #F2F5FB; }
+  .pick span { margin-left: auto; color: #55627A; font-size: 11px; }
+  .note { color: #6F7C92; font-size: 12px; margin: 0 0 10px; max-width: 1000px; line-height: 1.7; }
+</style>
+<p class="note">方案 C：概念单独一条页签行（行首「概念」），贴在材料页签条上方；没编辑过整行不画。
+点输入框右侧「＋」看「打开材料」清单——概念那一段已经不在里面。</p>
+<div class="frame">
+  <div class="rail">
+    <div class="rail-title">抽象代数</div>
+    <div class="navitem">知识</div><div class="navitem">材料</div>
+    <div class="navitem on">对话</div><div class="navitem">学习计划</div>
+  </div>
+  <div class="pane">
+    <div class="head"><span>抽象代数 · 群论</span><span>第 3 轮</span><span class="right">对话 / 上下文</span><span class="model">claude-sonnet</span></div>
+    <div class="msgs">
+      <div class="urow"><span class="who">你</span><span class="bubble you">伽罗瓦群和可解群的关系我还没通</span></div>
+      <div class="urow"><span class="who">Agent</span><span class="bubble">先看你刚改过的那段：伽罗瓦群的定义里「固定基域」是关键，可解群说的则是根式解的存在条件。两者之间隔着一层对应。</span></div>
+    </div>
+    <div class="tabstrip concept-row">
+      <div class="rowlabel">概念</div>
+      <div class="tab">伽罗瓦群</div>
+      <div class="tab">群作用<i class="dot"></i></div>
+      <div class="tab">可分扩张</div>
+    </div>
+    <div class="tabstrip">
+      <div class="rowlabel">材料</div>
+      <div class="tab on">抽象代数</div><div class="tab">群论导引</div>
+      <div class="collapse">▾</div>
+    </div>
+    <div class="composer">
+      <div class="box"><span class="ph">问点什么…</span><span class="plus" id="plus">＋</span></div>
+      <div class="picker" id="picker">
+        <div class="pick-head">打开材料</div>
+        <div class="pick on">抽象代数<span>812 页 · 已打开</span></div>
+        <div class="pick on">群论导引<span>310 页 · 已打开</span></div>
+        <div class="pick">代数数论<span>420 页</span></div>
+        <div class="pick">交换代数<span>256 页</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  var plus = document.getElementById('plus'), picker = document.getElementById('picker');
+  plus.addEventListener('click', function () {
+    picker.style.display = picker.style.display === 'block' ? 'none' : 'block';
+  });
+</script>

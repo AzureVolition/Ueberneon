@@ -1,0 +1,217 @@
+# 对话里编辑过的概念：从「＋」清单里拆成独立一条
+
+日期：2026-12-12
+分支：`agent/chat-concept-strip`
+原型：同目录 `2026-12-12-chat-concept-strip-prototype.html`（方案 C，已经用户选定）
+
+## 1. 目标与验收标准
+
+**问题（用户 2026-12-12 原话）**：「对话里的引入文档是当前编辑过的概念和材料混在一起，
+我想把他俩分开」。grill 之后落在三件事上：界面里两者分开、清单里的概念只列"编辑过的"、
+发送给模型的上下文不再把不同种类的东西塞进同一条 message。
+
+验收标准（逐条可断言）：
+
+1. 对话页里，**编辑过的概念**占自己的一条页签行（行首标「概念」），贴在材料页签条**上方**；
+   材料仍在原来的页签条里。两条行互不共享滚动、互不共享点击语义。
+2. 这条行只在**这段对话真的写过正文**时出现；没写过就整行不存在（不占像素、不留空位、无引导语）。
+3. 行内按**最近一次正文写入时间**倒序（`session_concepts.updated_at DESC`），
+   只点开看过不算 —— 打开不再写表。
+4. 每行带 `+N −M 行` 与「改过但没保存」的小圆点；圆点只在当前激活页签是该概念且 `concept_dirty` 为真时出现。
+5. 「＋」打开的清单里**只有材料**，概念那一段整块消失；清单标题写「打开材料」。
+6. 模型收到的上下文是三条独立 system message：`【本轮改动】`、`【你引用的原文】`、`【材料片段】`；
+   规则 1（「【材料片段】里**只有**这几样…材料正文一律不在里面」）因此重新成为真话。
+
+## 2. 范围 / 非目标
+
+**范围内**：`apps/desktop/src/app/chat.rs`、`reader_pane.rs` 的界面与写入点；
+`crates/agent/src/chat.rs` 的 `build_chat_request` 形状；`GLOSSARY.md` 一条词、
+`docs/product/capabilities-spec.md` §2.8 一条、`docs/capabilities.md` 一行证据。
+
+**非目标**（明确不做，别顺手）：
+
+- **Agent 引入概念**（把一条已有概念带进对话而不改正文）。今天连工具都没有，只在词条里占一句"将来"。
+- **「打开材料」的行为**：点「＋」打开一本**仍然只是打开**，不进上下文。要改成"打开就带进上下文"
+  是 `chat_focus` 的行为变更（`apps/desktop/src/app/chat_tabs.rs:32-43` 明确把对话内面板排除在焦点外），
+  另开一轮。
+- **不新增 migration**。见 §3 第 3 条：去掉"打开写入"之后 `updated_at` 本身就是编辑时间，
+  原计划的 `0026 edited_at` 取消。
+- 概念页签的其它交互（关闭、拖排、右键菜单）不动。
+
+## 3. 现状核对（写入前逐条 `rg` 核过）
+
+1. **页签条与清单是两个东西，但概念只住在清单里。**
+   `chat_dock_tabs` 是材料页签条（`apps/desktop/src/app/shell/tabs.rs:396`），
+   它渲染的 `TabView` 只有 `title` / `pinned`（`shell/tabs.rs:72`），
+   概念页签与材料页签在它里面**长得完全一样**。
+   概念目前只在「＋」的下拉里出现（`apps/desktop/src/app/chat.rs:1150` `dock_material_picker`，
+   概念段在 `chat.rs:1180-1242`，材料在 `chat.rs:1253-1305`）——一个下拉装两种东西，
+   正是用户说的"混"。
+
+2. **合成链有三层，两处需要插行。**
+   对话视图：页签条 `chat.rs:1110`、输入区 `chat.rs:1112`；
+   阅读器视图：`chat.rs:1140-1142`（`.child(pane).child(strip).child(composer)`）。
+   概念行要插在这两处**页签条之前**。
+
+3. **排序今天是"最近被碰过"，不是"最近编辑过"。**
+   `session_concepts` 的写入点只有三处：Agent 建（`crates/agent/src/tools/concept.rs:281`）、
+   Agent 改（`concept.rs:443`）、**人在对话里打开**（`chat.rs:1547`）。
+   保存正文**不写**这张表（`apps/desktop/src/app/reader_pane.rs:344-371` 只写
+   `add_session_concept_edit`，那是取走即删的一次性事件，`crates/storage/src/store.rs:5781`
+   `take_session_concept_edits`，发一条消息就空了，**不能当列表数据源**）。
+   查询已经是 `ORDER BY updated_at DESC`（`store.rs:5703`，SQL 在 `:5707`）。
+
+4. **提示词在跟模型说假话。**
+   `crates/agent/src/chat.rs:354-358` 的规则 1 写「【材料片段】里**只有**这几样：学习计划、
+   wiki 概念、学习者档案。**材料正文一律不在里面**」。但同一段上下文里：
+   引用走 `SourceKind::MaterialPage`、`snippet` 是原文（`apps/desktop/src/app/chat_quotes.rs:55-81`，
+   kind 在 `:71`），改动的清单+diff 也被 `insert(0)` 塞进同一个数组（`apps/desktop/src/app/agent_loop.rs:172-180`），
+   最后统一由 `render_sources` 拼成一条 `【材料片段】`（`crates/agent/src/chat.rs:379-397`、`:432-439`）。
+
+5. **未保存状态已经有了，但只画在概念面板自己头上。**
+   `concept_dirty`（`reader_pane.rs:335`）→ 面板里那句「未保存」（`reader_pane.rs:434`），
+   页签条/清单行拿不到。
+
+## 4. 术语（写进 `GLOSSARY.md`）
+
+> **引入 (Intake)**:
+> 把一份材料或一个概念放进**某个对话的阅读面板**——此后它在这个对话里有一个页签。
+> 引入是动作，页签是它的结果。对话之间互不相通：在 A 对话引入的书，B 对话看不见。
+>
+> **引入不等于进上下文**：材料引入后只是能读，要进请求得选中原文「引用」；概念引入后
+> 改了正文，下一轮才带上。谁都不因为"开着"而自动送给模型（焦点只跟着主窗口那侧的材料页，
+> `apps/desktop/src/app/chat_tabs.rs:32-43`）。
+>
+> **将来**：Agent 也能引入概念（把一条已有概念带进对话而不改正文）。那与「对话里编辑的
+> 概念」是两件事，别混成一条。
+>
+> _Avoid_: 打开文档, 附件, 上下文条目, 挂载
+
+界面上：材料那侧的入口叫「**打开材料**」（清单标题同此）；概念那条的行首标签叫
+「**概念**」，它的全称是「对话里编辑的概念」。
+
+## 5. 计划步骤（每步一个 commit）
+
+### S1 `feat(desktop): 对话里编辑过的概念常驻一条页签行`
+
+- `chat.rs` 新增 `chat_concept_strip(&self, session, theme, cx) -> Option<AnyElement>`：
+  读 `store.session_concepts(session)`（`store.rs:5703`），空 → `None`（整行不画）；
+  否则一行：行首「概念」+ 每个概念一枚页签形状（标题 + `+N −M 行` + 可选圆点）。
+- 插入两处：`chat.rs:1110-1112`、`chat.rs:1140-1142`，都在**页签条之前**。
+- 圆点：仅当该概念是当前激活概念页签、且 `pane.read(cx).concept_dirty(cx)` 为真。
+  `concept_dirty` 已经是 `pub(in crate::app)`，不需要动可见性。
+- debug selector：`chat-concept-strip`、`chat-concept-tab:{concept_id}`（替掉
+  `chat.rs:1203`/`:1208` 的 `dock-pick-concept:*`）。
+- 点击：等价于今天的 `open_concept_in_chat_reader`（`chat.rs:1529`）——在对话自己的阅读面板打开；
+  已开着就激活该页签。
+
+### S2 `feat(storage): 打开不再记账，保存才记`
+
+- 删 `chat.rs:1547` 的 `touch_session_concept`（打开不写）。
+- `reader_pane.rs:363-366` 那个 `if let ReaderHost::Chat(session) … before != after` 分支里
+  补一行 `touch_session_concept(session, &page_id, None, &title)`（保存记一次编辑时间）。
+- 不动 schema、不新增 migration。
+- 测试：`editing_a_concept_in_the_chat_bumps_its_edit_time`（保存后 `session_concepts()` 第一条是它）、
+  `opening_a_concept_does_not_touch_session_concepts`（打开不新增行、不改时间）。
+
+### S3 `refactor(desktop): 「＋」清单只留材料`
+
+- 删 `chat.rs:1180-1242` 的概念段（含 `concepts_block` 与那句「这段对话里的概念」）。
+- `dock_material_picker` → `material_picker`（`chat.rs:1150`；调用点 `chat.rs:1328`）；
+  清单标题加「打开材料」（今天没有标题，只有一句空态文案 `chat.rs:1295-1300` 一带）。
+- 改测试 `the_dock_lists_the_concepts_this_conversation_touched`（`apps/desktop/src/app/ui_tests.rs:7748`）
+  → 拆成两条：清单里**不再有**概念、概念出现在新的条上。
+
+### S4 `refactor(agent): 上下文拆成三条 message`
+
+- `build_chat_request`（`crates/agent/src/chat.rs:407`）的入参从 `sources: &[ContextSource]`
+  改成三组（建议一个 `ChatContext { edits: Option<ContextSource>, quotes: Vec<ContextSource>, context: Vec<ContextSource> }`），
+  分别渲染成三条 system message，各自 `prompt::untrusted()` 围栏：
+  `【本轮改动】` / `【你引用的原文】` / `【材料片段】`。
+- 规则 1（`chat.rs:354-358`）**一个字不改**：拆完之后它描述的就是事实。
+- 测试：新增 `each_context_kind_gets_its_own_message`、`quotes_no_longer_ride_in_the_material_message`；
+  改 `concept_edits_become_one_source_with_a_diff`（`chat.rs:1240` 用「第二条就是材料片段」定位，
+  拆完就不成立）。
+
+### S5 `docs(scope): 术语与能力证据同步`
+
+- `GLOSSARY.md` 加 §4 的词条。
+- `docs/product/capabilities-spec.md` §2.8 补一条：概念也是一类能打开的东西；对话里编辑过的概念常驻一条。
+- `docs/capabilities.md`：行「对话内的阅读器打开并编辑概念」（`docs/capabilities.md:146`）
+  的入口变了（从「＋」清单变成常驻条）→ **状态退回 `半通`**，证据列加新测试名；
+  等用户在新入口上亲手开一条再回 `可用`。
+
+### S6 `chore: fmt / check / test`
+
+- `cargo fmt -p ueberneon-desktop -p ueberneon-agent -p ueberneon-storage`
+- 全量按 §8 跑完。
+
+## 6. 涉及文件
+
+| 文件 | 改什么 |
+|---|---|
+| `apps/desktop/src/app/chat.rs` | 概念行渲染与插入、清单去掉概念段、改名、删除打开时的 `touch` |
+| `apps/desktop/src/app/reader_pane.rs` | 保存时补 `touch_session_concept` |
+| `apps/desktop/src/app/ui_tests.rs` | 概念条三条新测试；清单那条改写 |
+| `crates/agent/src/chat.rs` | `build_chat_request` 三组来源 + 三条 message + 断言改写 |
+| `apps/desktop/src/app/agent_loop.rs` | 组来源的地方不再 `insert(0)` 到同一数组，改成三组传入 |
+| `GLOSSARY.md` / `docs/product/capabilities-spec.md` / `docs/capabilities.md` | 见 S5 |
+
+**数据**：无 schema 变化，无迁移文件。
+**crate**：`ueberneon-desktop`、`ueberneon-agent`；`ueberneon-storage` 只读既有 API，不改。
+
+## 7. 风险与回滚
+
+| 风险 | 方向 | 回滚 |
+|---|---|---|
+| 概念行插进两条合成链 → 对话区被压 24-26px | 先按原型 C 的 26px 做；`visual_lints` 里补一条"概念行存在时期望高度"，避免以后被写成 `absolute` 而"量得到尺寸但画不出来"（`AGENTS.md` 记的那次事故） | 单 commit 回退 S1 |
+| 「打开不记账」→ 你只读不写时概念行一直不出现 | 这正是本次要的语义；但若你觉得"点开过也该留痕"，回退 S2 的一行即可 | 回退 S2 |
+| `build_chat_request` 改签名会碰一批断言 | 预期红；逐个改成按三条 message 定位 | 回退 S4（独立于 S1-S3） |
+| 清单去掉概念段后，已经有习惯的人找不到入口 | 概念行常驻可见，比下拉更容易发现 | 回退 S3 |
+
+## 8. 验证
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/chat-concept-strip
+
+cargo fmt -p ueberneon-desktop -p ueberneon-agent -p ueberneon-storage
+cargo check --workspace
+cargo test -p ueberneon-storage
+cargo test -p ueberneon-agent
+cargo test -p ueberneon-desktop
+cargo test -p ueberneon-desktop --test capabilities_evidence
+cargo test -p ueberneon-desktop --test docs_hygiene
+```
+
+新增测试（名字先定死，实现时对得上）：
+
+- `the_concept_strip_lists_only_concepts_edited_here`
+- `no_edits_means_no_concept_strip`
+- `a_dirty_concept_tab_shows_the_dot`
+- `opening_a_concept_does_not_touch_session_concepts`
+- `editing_a_concept_in_the_chat_bumps_its_edit_time`
+- `each_context_kind_gets_its_own_message`
+- `quotes_no_longer_ride_in_the_material_message`
+
+## 9. 只能人眼看
+
+- 概念行的 26px 在真实字号下够不够高、圆点（5px、`theme.warning`）看不看得见；
+- 材料页签条被推高一行之后，输入区是否挤、消息区是否还有足够高度；
+- 概念行与材料页签条并排时，两者"是一类还是一类"的观感是否真的一眼分清。
+
+`debug_bounds` 只能证明它在树里、有尺寸，**不代表屏幕上有像素**；这三条交付时由用户跑：
+
+```bash
+cd /Users/linjiageng/code/rust/ueberneon/.worktrees/chat-concept-strip
+scripts/dev-desktop.sh
+```
+
+## 10. 需要你拍板的决策点
+
+| # | 问题 | 我的建议 |
+|---|---|---|
+| D1 | 要不要为"上下文拆三条 message"写 `docs/decisions/0013-chat-context-messages.md` | **写**。它难逆（签名变了、断言跟着变）、且后人一定会问"为什么不是一条"，属于 AGENTS.md 里 ADR 三条件全中的情况 |
+| D2 | `docs/capabilities.md:146` 是否退回 `半通` | **退**。入口从下拉换成了常驻行，用户 2026-12-12 的留痕覆盖的是旧入口 |
+| D3 | 概念行的点击是否就等同 `open_concept_in_chat_reader`（已开着则激活） | **是**，不新增第二种打开方式 |
+
+D1-D3 你没意见的话，我就按"建议"列执行；有意见直接说哪条。
