@@ -728,6 +728,7 @@ impl WorkspaceView {
         // 阅读器收起之后**只剩页签条**：它就是这块阅读区最小化后的样子。
         // 一本都没开（或全关了）就整条都不画——没有材料就没有阅读器。
         let session_for_strip = self.active_chat.clone().unwrap_or_default();
+        let concept_strip = self.chat_concept_strip(&session_for_strip, &theme, cx);
         let strip = (self.dock_tab_count(&session_for_strip, cx) > 0)
             .then(|| super::shell::tabs::chat_dock_tabs(self, &session_for_strip, true, cx));
 
@@ -1107,6 +1108,7 @@ impl WorkspaceView {
                         }),
                 )
             })
+            .when_some(concept_strip, |this, strip| this.child(strip))
             .when_some(strip, |this, strip| this.child(strip))
             .when(pane == ChatPane::Conversation, |this| {
                 this.child(composer)
@@ -1132,15 +1134,122 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let strip = super::shell::tabs::chat_dock_tabs(self, &session, false, cx);
+        let concept_strip = self.chat_concept_strip(&session, &theme, cx);
         let composer = self.chat_composer(&theme, cx);
         v_flex()
             .size_full()
             .min_h(gpui::px(0.))
             .relative()
             .child(pane)
+            .when_some(concept_strip, |this, strip| this.child(strip))
             .child(strip)
             .child(composer)
             .into_any_element()
+    }
+
+    /// 这段对话**编辑过**的概念。
+    ///
+    /// 用户 2026-12-12：概念不该藏在「＋」那份材料清单里——材料是**你挑进来的**
+    /// （一次动作），概念是**自己攒出来的**（正文被就写过就有），
+    /// 一个动作和一个状态共用同一个下拉，就是“混在一起”的根源。所以它单独占一条行，
+    /// 贴在材料页签条上方。
+    ///
+    /// 表里只有「正文写入」一种事件（打开页签不写，见 `open_concept_in_chat_reader`），
+    /// 所以 `session_concepts()` 给的顺序就是编辑时间倒序，这里不再排。
+    /// 一条都没有 → 整条不画：常驻的东西一出现就应该是有内容的。
+    fn chat_concept_strip(
+        &self,
+        session: &str,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let rows = self
+            .material
+            .store()
+            .session_concepts(session)
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return None;
+        }
+        // 圆点只说一件事：**这一条正开着，而且还有没保存的改动**。
+        // “改过”已经由出现在这条上表达了，不再重复。
+        let (active_concept, dirty) = match self.reader_pane_of(Some(session)) {
+            Some(pane) => {
+                let pane = pane.read(cx);
+                (
+                    pane.state.active_concept_id().map(str::to_string),
+                    pane.concept_dirty(cx),
+                )
+            }
+            None => (None, false),
+        };
+
+        let mut strip = h_flex()
+            .w_full()
+            .flex_none()
+            .h(px(26.))
+            .items_center()
+            .gap_1()
+            .px_2()
+            .debug_selector(|| "chat-concept-strip".to_string())
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_none()
+                    .pr_1()
+                    .text_xs()
+                    .text_color(theme.text_muted())
+                    .child("概念"),
+            );
+        for row in rows {
+            let is_active = active_concept.as_deref() == Some(row.concept_id.as_str());
+            let session_owned = session.to_string();
+            let concept_id = row.concept_id.clone();
+            let marker = row.concept_id.clone();
+            let dot_id = row.concept_id.clone();
+            let hover = theme.clone();
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "chat-concept-lane-{}",
+                        row.concept_id
+                    )))
+                    .debug_selector(move || format!("chat-concept-lane:{marker}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(px(20.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(if is_active {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .when(is_active, |this| this.bg(theme.muted))
+                    .hover(move |style| style.bg(hover.surface_hover()))
+                    .child(theme::ellipsis_line().child(row.title.clone()))
+                    .when(is_active && dirty, |this| {
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("chat-concept-dirty:{dot_id}"))
+                                .flex_none()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(theme.warning),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_concept_in_chat_reader(&session_owned, &concept_id, cx);
+                    })),
+            );
+        }
+        Some(strip.into_any_element())
     }
 
     /// 打开材料的小列表：本对话已经开着的排在前面，其余按标题。

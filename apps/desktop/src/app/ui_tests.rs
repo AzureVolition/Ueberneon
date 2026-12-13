@@ -8011,6 +8011,157 @@ fn editing_a_concept_in_the_chat_bumps_its_edit_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 没在这段对话里编辑过的概念 → 整条不存在（不占像素、不留空位、无引导语）。
+#[test]
+fn no_edits_means_no_concept_strip() {
+    let (mut cx, handle, dir) = ui("concept-strip-empty");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            // 概念存在、项目也有，但这段对话里没有任何一条正文被写过。
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-concept-strip").is_none(),
+        "没编辑过就该整条不画（常驻的东西一出现就应该是有内容的）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 概念条只列**这段对话编辑过**的那几条：没碰过的不出现（不是“项目里所有概念”）。
+#[test]
+fn the_concept_strip_lists_only_concepts_edited_here() {
+    let (mut cx, handle, dir) = ui("concept-strip-only-edited");
+    let mut edited = String::new();
+    let mut untouched = String::new();
+    let mut session = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            for title in ["群", "环"] {
+                view.new_concept
+                    .update(cx, |state, cx| state.set_value(title, window, cx));
+                view.create_concept_in_project(window, cx);
+            }
+            edited = view.rows[0].concept.id.clone();
+            untouched = view.rows[1].concept.id.clone();
+            session = view.active_chat.clone().expect("启动就有对话");
+            // 只让其中一条算“在这段对话里被写过”。
+            view.material
+                .store()
+                .touch_session_concept(&session, &edited, None, "群")
+                .unwrap();
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let edited_lane: &'static str =
+        Box::leak(format!("chat-concept-lane:{edited}").into_boxed_str());
+    let untouched_lane: &'static str =
+        Box::leak(format!("chat-concept-lane:{untouched}").into_boxed_str());
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-concept-strip").is_some(),
+        "有条目时这条要在树里"
+    );
+    assert!(
+        visual.debug_bounds(edited_lane).is_some(),
+        "编辑过的那条要出现"
+    );
+    assert!(
+        visual.debug_bounds(untouched_lane).is_none(),
+        "没碰过的概念不许上这条"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 圆点只说“这一条正开着、而且还有没保存的改动”；保存后它消失。
+#[test]
+fn a_dirty_concept_tab_shows_the_dot() {
+    let (mut cx, handle, dir) = ui("concept-strip-dirty-dot");
+    let mut concept_id = String::new();
+    let mut session = String::new();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            concept_id = view.rows[0].concept.id.clone();
+            session = view.active_chat.clone().expect("启动就有对话");
+            view.material
+                .store()
+                .touch_session_concept(&session, &concept_id, None, "群")
+                .unwrap();
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+            view.open_concept_in_chat_reader(&session, &concept_id, cx);
+            // 打开但没改：不该有圆点。
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let dot: &'static str = Box::leak(format!("chat-concept-dirty:{concept_id}").into_boxed_str());
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds(dot).is_none(),
+            "刚打开、还没改，不该有未保存圆点"
+        );
+    }
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("对话有自己的阅读面板");
+            pane.update(cx, |pane, cx| {
+                pane.concept_body.update(cx, |state, cx| {
+                    state.set_value("# 群\n\n改了还没存\n", window, cx)
+                });
+            });
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds(dot).is_some(),
+            "改了没保存，圆点要出现（这是这条上唯一能看出“改完没存”的地方）"
+        );
+    }
+
+    handle
+        .update(&mut cx, |view, _window, cx| {
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("对话有自己的阅读面板");
+            pane.update(cx, |pane, cx| {
+                pane.save_concept(cx).unwrap();
+            });
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds(dot).is_none(), "保存之后圆点就要消失");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 阅读器里的概念视图**没有**状态切换：状态只在知识页改（D-layout 的权限切分）。
 ///
 /// 源码级守卫：写行为断言要真开第二个窗口；这条只锁"那一块视图里没有状态动作"。

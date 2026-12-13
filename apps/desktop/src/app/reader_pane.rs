@@ -332,7 +332,11 @@ impl ReaderPane {
     }
 
     /// 有没有未保存的改动（正文或摘要与载入时不同）。
-    pub(in crate::app) fn concept_dirty(&self, cx: &Context<Self>) -> bool {
+    ///
+    /// 收 `&App` 而不是 `&Context<Self>`：宿主（对话页的概念条）也要问这一句，
+    /// 而它手里只有自己那个 `Context`（`apps/desktop/src/app/chat.rs` 的
+    /// `chat_concept_strip` 靠它决定要不要画那个圆点）。
+    pub(in crate::app) fn concept_dirty(&self, cx: &App) -> bool {
         self.concept_body.read(cx).value().to_string() != self.concept_loaded_body
             || self.concept_description.read(cx).value().trim() != self.concept_loaded_desc.trim()
     }
