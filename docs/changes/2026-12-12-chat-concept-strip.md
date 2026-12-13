@@ -224,4 +224,5 @@ D1-D3 你没意见的话，我就按"建议"列执行；有意见直接说哪条
 | S1 | 已提交 | 原型里的 `+N −M 行` 实现不了：diff 行数只在 `concept_edits_as_source` 里现算，而那是**取走即删**的一次性事件（`crates/storage/src/store.rs:5781`），已发送的编辑算不出行数。行上只留标题 + 未保存圆点 |
 | S3 | 已提交 | 测试 `the_dock_lists_the_concepts_this_conversation_touched` 改名为 `the_concept_lane_opens_the_chat_hosted_reader`：它现在同时守「清单里没有概念行」和「概念条能点进对话面板」 |
 | S4 | 已提交 | 三处偏差：① 空的组**不画 message**（旧行为是写一句「本次没有自动带入材料候选」，和「没有检索到」是同一个毛病：暗示这一轮跑过检索）；② 宿主按 `ChatContext::message_count()` 落几行 `context`——三组各落一行，否则「(改动) 1 条概念」那行会在视图里消失（`docs/capabilities.md:147` 是用户验过的）；③ 测试 `a_run_keeps_what_was_sent_and_what_came_back` 改成先写一条 concept edit，让它真的测到"context 行落库"这条 |
-| S5-S6 | 待做 | — |
+| S5 | 已提交 | D1 采纳（新增 `docs/decisions/0013-chat-context-messages.md`）、D2 采纳（`docs/capabilities.md` 那行退回 `半通`，留痕里注明它对应旧入口）、D3 采纳（概念行点击 = `open_concept_in_chat_reader`）。另加一行能力：「对话里编辑过的概念常驻一条」= `半通` |
+| S6 | 待做 | — |
