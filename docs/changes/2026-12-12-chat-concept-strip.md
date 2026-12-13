@@ -225,4 +225,39 @@ D1-D3 你没意见的话，我就按"建议"列执行；有意见直接说哪条
 | S3 | 已提交 | 测试 `the_dock_lists_the_concepts_this_conversation_touched` 改名为 `the_concept_lane_opens_the_chat_hosted_reader`：它现在同时守「清单里没有概念行」和「概念条能点进对话面板」 |
 | S4 | 已提交 | 三处偏差：① 空的组**不画 message**（旧行为是写一句「本次没有自动带入材料候选」，和「没有检索到」是同一个毛病：暗示这一轮跑过检索）；② 宿主按 `ChatContext::message_count()` 落几行 `context`——三组各落一行，否则「(改动) 1 条概念」那行会在视图里消失（`docs/capabilities.md:147` 是用户验过的）；③ 测试 `a_run_keeps_what_was_sent_and_what_came_back` 改成先写一条 concept edit，让它真的测到"context 行落库"这条 |
 | S5 | 已提交 | D1 采纳（新增 `docs/decisions/0013-chat-context-messages.md`）、D2 采纳（`docs/capabilities.md` 那行退回 `半通`，留痕里注明它对应旧入口）、D3 采纳（概念行点击 = `open_concept_in_chat_reader`）。另加一行能力：「对话里编辑过的概念常驻一条」= `半通` |
-| S6 | 待做 | — |
+| S6 | 已提交 | — |
+
+## 12. 收尾
+
+**实际改动**
+
+| 文件 | 改了什么 |
+|---|---|
+| `apps/desktop/src/app/chat.rs` | 新增 `chat_concept_strip`（概念页签行 + 未保存圆点）；两处合成链各插一层；`dock_material_picker` → `material_picker` 且只剩材料、加标题「打开材料」；`open_concept_in_chat_reader` 不再 `touch` |
+| `apps/desktop/src/app/reader_pane.rs` | `save_concept` 的 `ReaderHost::Chat` 分支补 `touch_session_concept`；`concept_dirty` 收 `&App`（宿主也要问这一句） |
+| `crates/agent/src/chat.rs` | `ChatContext { edits, quotes, context }` + `renumber` / `message_count` / `into_sources`；`push_context_message` 一组一条 message；`render_sources` 删除 |
+| `apps/desktop/src/app/agent_loop.rs` | 三组来源分别装配；按 `message_count()` 落 `context` 行 |
+| `GLOSSARY.md` / `docs/product/capabilities-spec.md` / `docs/capabilities.md` / `docs/decisions/0013-chat-context-messages.md` | 术语、规格、能力行（一行退 `半通`、一行新增）、ADR |
+
+**测试**：`cargo test --workspace` 41 个 target 全绿（desktop 351 passed / agent 81 /
+storage 120）。新增 7 条：`no_edits_means_no_concept_strip`、
+`the_concept_strip_lists_only_concepts_edited_here`、`a_dirty_concept_tab_shows_the_dot`、
+`the_concept_lane_opens_the_chat_hosted_reader`、
+`opening_a_concept_does_not_touch_session_concepts`、
+`editing_a_concept_in_the_chat_bumps_its_edit_time`、
+`each_context_kind_gets_its_own_message`、`quotes_no_longer_ride_in_the_material_message`。
+`capabilities_evidence` 与 `docs_hygiene` 都过。
+
+**未做**（明确留着，别当成漏掉）
+
+- 原型里的 `+N −M 行`：数据不存在（diff 只在取走即删的一次性事件里现算），行上只有标题 + 圆点。
+- Agent 引入概念、`【你引用的原文】` 免掉 `CiteMaterial`：都在 `0013` 的「未决」里。
+- 「打开材料」的行为没改：打开仍是打开，不进上下文。
+
+**后续建议**
+
+1. 先人眼验 §9 三条（26px 高度、5px 黄点、页签条被推高后的拥挤度），验完把
+   `docs/capabilities.md` 那两行从 `半通` 提到 `可用` 时**写明日期 + 点了什么 + 看到什么**。
+2. 概念条现在最多列全部条目、没有滚动与上限；一条对话动过几十条概念时才需要处理。
+3. `session_concepts.page_id` 现在只在 Agent 写入时才有值，人类在对话里保存走的是
+   `Some(&page_id)`——字段语义没变，但两种来源填的列不完全一样，值得以后统一。
