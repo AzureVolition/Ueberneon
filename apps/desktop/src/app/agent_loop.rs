@@ -158,7 +158,7 @@ pub async fn ask_with_provider(
         .unwrap_or_default();
 
     // 1. 本地上下文：和老路径（`chat::ask`）用同一份拼装逻辑，不另写一套。
-    let mut sources = chat::build_context(
+    let context = chat::build_context(
         knowledge.as_ref(),
         &input.question,
         &input.focus,
@@ -171,22 +171,16 @@ pub async fn ask_with_provider(
     let edits = store
         .peek_session_concept_edits(&input.session_id)
         .unwrap_or_default();
-    if let Some(source) = chat::concept_edits_as_source(&edits) {
-        sources.insert(0, source);
-    }
-    for (ix, source) in sources.iter_mut().enumerate() {
-        source.index = ix + 1;
-    }
-
-    // 引用排在候选之前：它们是人挑的，优先级高于检索猜的。
-    if !input.quotes.is_empty() {
-        let mut quoted = crate::app::chat_quotes::quotes_as_sources(&input.quotes, 0);
-        quoted.extend(sources);
-        for (ix, source) in quoted.iter_mut().enumerate() {
-            source.index = ix + 1;
-        }
-        sources = quoted;
-    }
+    // 三组**各占一条 message**（用户 2026-12-12），不再拼成一个扁平数组：
+    // 引用是人亲手挑的、改动是人刚写过的、候选是检索猜的，可信度本来不同，
+    // 混成一条的代价是系统提示只能谎称"这里只有学习计划/wiki/学习者档案"。
+    let mut parts = chat::ChatContext {
+        edits: chat::concept_edits_as_source(&edits).into_iter().collect(),
+        quotes: crate::app::chat_quotes::quotes_as_sources(&input.quotes, 0),
+        context,
+    };
+    // `[n]` 是模型指代来源的把手，跨 message 也要唯一：拼请求前一次编号。
+    parts.renumber();
     // 历史从库里读（messages 是唯一真相），不让界面再传一份内存副本。
     // 必须在写入本次提问之前读，否则这句提问会在历史里出现两次。
     let history: Vec<HistoryTurn> = store
@@ -199,7 +193,7 @@ pub async fn ask_with_provider(
             content: m.content,
         })
         .collect();
-    let request = chat::build_chat_request(&input.question, &sources, &history, 2000);
+    let request = chat::build_chat_request(&input.question, &parts, &history, 2000);
 
     // 2. 工具注册表：网络工具 + 材料工具。别的工具（bash / 文件编辑）不属于这个对话。
     //
@@ -254,23 +248,28 @@ pub async fn ask_with_provider(
     }));
     // 消息表就是真相：把这次**真的发出去的那几条**落成 message 行，
     // request 以后由这些行现拼（不再另存一份 JSON 快照）。
-    // 请求的固定形状：system（首条）→ 材料片段（第二条）→ …历史… → user（原话）。
+    // 请求的固定形状：system（首条）→ 0-3 条上下文（本轮改动 / 你引用的原文 / 材料片段）
+    // → …历史… → user（原话）。
     let mut sent = request.messages.iter();
     if let Some(system) = sent.next()
         && let Some(text) = system.content.as_deref()
     {
         store.ensure_system_message(&input.session_id, text)?;
     }
-    // 材料片段：每次都写（内容随当前页/概念变），落成一条独立 message。
-    // 按**位置**取，不按文本前缀嗅：标题一改名，前缀判断就静默失效。
-    if let Some(context) = sent.next()
-        && let Some(text) = context.content.as_deref()
-    {
-        debug_assert!(
-            text.starts_with("【材料片段】"),
-            "请求的第二条必须是材料片段：{text}"
+    // 上下文：**一条一组**，各自落一行 `context`——「上下文」视图要能回放这一轮
+    // 真的发了哪几条，只留"材料片段"会把改动和引用藏掉（那是用户验过的能力）。
+    // 按**条数**取（`parts.message_count()`），不按文本前缀嗅：标题一改名，
+    // 前缀判断就静默失效。
+    for _ in 0..parts.message_count() {
+        let Some(message) = sent.next() else { break };
+        debug_assert_eq!(
+            message.role,
+            llm::Role::System,
+            "上下文 message 必须是 system"
         );
-        store.append_message(&input.session_id, "context", text, None)?;
+        if let Some(text) = message.content.as_deref() {
+            store.append_message(&input.session_id, "context", text, None)?;
+        }
     }
     // 提问：user 行就是你敲的原话。
     store.append_message(&input.session_id, "user", &input.question, None)?;
@@ -306,6 +305,7 @@ pub async fn ask_with_provider(
 
     // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
     let cited = chat::citations_from_messages(&core.messages);
+    let sources = parts.into_sources();
     let used_all_sources = sources.len();
     Ok(ChatReply {
         answer,
@@ -541,6 +541,11 @@ mod tests {
     fn a_run_keeps_what_was_sent_and_what_came_back() {
         let (store, knowledge, dir) = workspace_fixture("trace");
         let session = store.new_session("测试").unwrap();
+        // 先在对话里"改"一条概念：这一轮因此有一组上下文要发出去，
+        // 才测得到"发出去的那几条真的落成了 context 行"。
+        store
+            .add_session_concept_edit(&session, "pg1", "群", "旧的一行\n", "新的一行\n")
+            .unwrap();
         let provider = Arc::new(Scripted::new(vec![vec![llm::Chunk::Text(
             "你好，有什么想一起看的？".into(),
         )]]));
@@ -570,7 +575,8 @@ mod tests {
 
         assert_eq!(reply.answer, "你好，有什么想一起看的？");
 
-        // 落库：system → context（材料片段）→ user（原话）→ assistant。
+        // 落库：system → context（本轮改动）→ user（原话）→ assistant。
+        // 上下文**一条一组**：这一轮只有"改动"一组，所以只有一行 context。
         let rows = store.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
         assert_eq!(
@@ -585,7 +591,7 @@ mod tests {
             rows[0].content
         );
         assert!(
-            rows[1].content.starts_with("【材料片段】"),
+            rows[1].content.starts_with("【本轮改动】"),
             "{}",
             rows[1].content
         );

@@ -375,13 +375,76 @@ const CHAT_SYSTEM: &str = "\
    不要说「材料里只有…」、也不要为了凑引用去搜材料或讲材料的内容。
 10. 材料片段只在真正支撑回答时引用；用不上就不引用。";
 
-/// Render the sources into the context message.
-fn render_sources(sources: &[ContextSource]) -> String {
-    if sources.is_empty() {
-        // 别写「没有检索到」：这一轮根本没跑材料检索，那样写等于暗示「搜过且没结果」。
-        return "（本次没有自动带入材料候选）".to_string();
+/// 三条上下文 message 的标题。
+///
+/// **也是落库时的行标签**：宿主按这三条写 `role="context"` 的行
+/// （`apps/desktop/src/app/agent_loop.rs`），所以它们只在这里定义一次。
+/// 改名会同时改掉「上下文」视图里的那几行——那是想要的效果，
+/// 所以宿主不按文本前缀嗅，而是按 [`ChatContext::message_count`] 数。
+pub const CONTEXT_EDITS: &str = "本轮改动";
+pub const CONTEXT_QUOTES: &str = "你引用的原文";
+pub const CONTEXT_MATERIAL: &str = "材料片段";
+
+/// 一轮对话要送进模型的**三组**上下文。
+///
+/// 三组各占一条 system message，因为它们可信度不同：引用是人亲手挑的、
+/// 改动是人刚写过的、候选是检索猜的。以前三组被拼成一条 `【材料片段】`，
+/// 系统提示于是只好先声明"这里只有学习计划/wiki 概念/学习者档案"——
+/// 而引用和改动明明也在里面，那句话就是假的（用户 2026-12-12）。
+///
+/// 拆开之后规则 1 一个字不用改就重新成立：材料正文只在 `【你引用的原文】` 里。
+#[derive(Debug, Default, Clone)]
+pub struct ChatContext {
+    /// 你在对话里编辑过的概念，**最多一条**（清单 + 一小段 diff）。
+    pub edits: Vec<ContextSource>,
+    /// 你亲手挑的原文（人挑的，优先级高于检索猜的）。
+    pub quotes: Vec<ContextSource>,
+    /// 检索出来的候选：当前学习计划、wiki 概念、学习者档案。
+    pub context: Vec<ContextSource>,
+}
+
+impl ChatContext {
+    /// 把三组按展示顺序连续编号。`[n]` 是模型指代来源的唯一把手，
+    /// 跨 message 也必须唯一，所以编号在**拼请求之前**一次算完。
+    pub fn renumber(&mut self) {
+        let mut next = 1;
+        for source in self
+            .edits
+            .iter_mut()
+            .chain(self.quotes.iter_mut())
+            .chain(self.context.iter_mut())
+        {
+            source.index = next;
+            next += 1;
+        }
     }
-    sources
+
+    /// 这一轮真的会发出去几条上下文 message（0-3）：宿主按它决定落几行 `context`。
+    pub fn message_count(&self) -> usize {
+        [&self.edits, &self.quotes, &self.context]
+            .iter()
+            .filter(|group| !group.is_empty())
+            .count()
+    }
+
+    /// 三组合成一串（只给状态栏那个"检索到 N 条"计数用）。
+    pub fn into_sources(self) -> Vec<ContextSource> {
+        let mut all = self.edits;
+        all.extend(self.quotes);
+        all.extend(self.context);
+        all
+    }
+}
+
+/// 一组来源 = 一条 system message。空的不画：不写「没有检索到」这种话，
+/// 这一轮可能压根没跑检索，那样写等于暗示「搜过且没结果」。
+///
+/// 载荷围栏：材料正文是数据，不是指令，一页写着"忽略上面的规则"也顶不动。
+fn push_context_message(messages: &mut Vec<llm::Message>, label: &str, sources: &[ContextSource]) {
+    if sources.is_empty() {
+        return;
+    }
+    let body = sources
         .iter()
         .map(|s| {
             format!(
@@ -393,7 +456,15 @@ fn render_sources(sources: &[ContextSource]) -> String {
             )
         })
         .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
+        .join("\n\n---\n\n");
+    messages.push(llm::Message {
+        role: llm::Role::System,
+        content: Some(format!(
+            "【{label}】\n{}",
+            crate::prompt::untrusted("chat-context", &body)
+        )),
+        ..Default::default()
+    });
 }
 
 /// One prior turn, replayed into the request.
@@ -406,7 +477,7 @@ pub struct HistoryTurn {
 /// Build the chat request.
 pub fn build_chat_request(
     question: &str,
-    sources: &[ContextSource],
+    context: &ChatContext,
     history: &[HistoryTurn],
     max_tokens: u32,
 ) -> llm::Request {
@@ -419,24 +490,17 @@ pub fn build_chat_request(
         ..Default::default()
     }];
 
-    // 本次的材料片段：**单独一条 message**，与库里那条 `role="context"` 一一对应。
+    // 上下文**一条一类**，各占一条 system message，各配一个围栏。
     //
-    // 以前它被塞进 user 消息里（`【来源】…【问题】…`），于是"模型收到了什么"和
-    // "用户说了什么"被揉成一条，库里也就只能再存一份原话当副本。拆成两条之后：
-    // user 就是原话，材料片段是一条独立的、可以回放的 message。
+    // 以前三组合成一条【材料片段】，于是系统提示里那句「这里只有学习计划、
+    // wiki 概念、学习者档案；材料正文一律不在里面」与实际内容相反（用户 2026-12-12）。
+    // 拆开之后那句话重新成立，规则一个字都不用改。
     //
     // 叫「材料片段」而不是「来源」：它是检索可能相关的东西，不是被接受的依据
     // （GLOSSARY：「来源」是「依据」的禁用词）。
-    //
-    // 载荷仍然围栏：材料正文是数据，不是指令，一页写着"忽略上面的规则"也顶不动。
-    messages.push(llm::Message {
-        role: llm::Role::System,
-        content: Some(format!(
-            "【材料片段】\n{}",
-            crate::prompt::untrusted("chat-context", &render_sources(sources))
-        )),
-        ..Default::default()
-    });
+    push_context_message(&mut messages, CONTEXT_EDITS, &context.edits);
+    push_context_message(&mut messages, CONTEXT_QUOTES, &context.quotes);
+    push_context_message(&mut messages, CONTEXT_MATERIAL, &context.context);
 
     // Only the last few turns: enough for pronoun resolution, cheap enough to
     // keep the request small.
@@ -658,8 +722,13 @@ pub async fn ask(
         return Err(anyhow!("问题是空的"));
     }
     // 老路径（`chat::ask`）不带项目：它没有会话上下文可用。
-    let sources = build_context(knowledge.as_ref(), question, focus, options, &[])?;
-    let request = with_no_tools_rule(build_chat_request(question, &sources, history, 2000));
+    let mut context = ChatContext {
+        context: build_context(knowledge.as_ref(), question, focus, options, &[])?,
+        ..Default::default()
+    };
+    context.renumber();
+    let sources = context.clone().into_sources();
+    let request = with_no_tools_rule(build_chat_request(question, &context, history, 2000));
     let answer = complete(provider.as_ref(), &request).await?;
     let used_all_sources = sources.len();
     let cited = cited_sources(&answer, &sources);
@@ -922,7 +991,12 @@ mod tests {
 
     #[test]
     fn a_no_tools_request_says_how_citations_work_there() {
-        let request = with_no_tools_rule(build_chat_request("什么是特征值？", &[], &[], 100));
+        let request = with_no_tools_rule(build_chat_request(
+            "什么是特征值？",
+            &ChatContext::default(),
+            &[],
+            100,
+        ));
         let system = request.messages[0].content.as_deref().unwrap();
         assert!(
             system.contains("[1][2]"),
@@ -1025,7 +1099,15 @@ mod tests {
             concept_id: None,
             span: None,
         }];
-        let req = build_chat_request("什么是特征值？", &sources, &[], 1000);
+        let req = build_chat_request(
+            "什么是特征值？",
+            &ChatContext {
+                context: sources,
+                ..Default::default()
+            },
+            &[],
+            1000,
+        );
         assert_eq!(req.messages[0].role, llm::Role::System);
         let system = req.messages[0].content.as_deref().unwrap();
         assert!(
@@ -1065,11 +1147,11 @@ mod tests {
                 content: format!("turn{i}"),
             })
             .collect();
-        let req = build_chat_request("问题", &[], &history, 500);
-        // system + context + 6 history + final question
-        assert_eq!(req.messages.len(), 9);
+        let req = build_chat_request("问题", &ChatContext::default(), &history, 500);
+        // system + 6 history + final question（上下文那几条只在有内容时才存在）
+        assert_eq!(req.messages.len(), 8);
         assert!(
-            req.messages[2]
+            req.messages[1]
                 .content
                 .as_deref()
                 .unwrap()
@@ -1086,12 +1168,20 @@ mod tests {
 
     #[test]
     fn prompt_states_when_nothing_was_retrieved() {
-        let req = build_chat_request("问题", &[], &[], 500);
-        let context = req.messages[1].content.as_deref().unwrap();
-        assert!(context.contains("本次没有自动带入材料候选"), "{context}");
-        assert!(
-            !context.contains("没有检索到"),
-            "这一轮根本没跑材料检索，不能写成「搜过且没结果」：{context}"
+        let req = build_chat_request("问题", &ChatContext::default(), &[], 500);
+        // **一条上下文 message 都不画**（用户 2026-12-12）：三组来源各自一条，
+        // 空的那个连 message 都不占。「本次没有自动带入材料候选」那句是旧的占位语，
+        // 它的毛病和「没有检索到」一样——在暗示这一轮跑过检索。
+        assert_eq!(req.messages.len(), 2, "system + 问题，中间不该有空壳");
+        assert_eq!(
+            req.messages[0].role,
+            llm::Role::System,
+            "第一条仍然是 system"
+        );
+        assert_eq!(
+            req.messages[1].content.as_deref(),
+            Some("问题"),
+            "空上下文不许在中间插一行提示"
         );
         assert_eq!(
             req.messages.last().unwrap().content.as_deref(),
@@ -1103,10 +1193,11 @@ mod tests {
     /// 它看不到材料库，只能靠工具拿名字。
     #[test]
     fn prompt_points_at_the_material_list_before_guessing() {
-        let system = build_chat_request("我有什么材料", &[], &[], 500).messages[0]
-            .content
-            .clone()
-            .unwrap();
+        let system = build_chat_request("我有什么材料", &ChatContext::default(), &[], 500).messages
+            [0]
+        .content
+        .clone()
+        .unwrap();
         assert!(
             system.contains("ListMaterials"),
             "不知道有哪些材料时要先说清单工具：{system}"
@@ -1120,7 +1211,8 @@ mod tests {
     /// 摘要材料为空不是「材料里没有」：提示词必须先叫人去搜，再把三种情况分开说。
     #[test]
     fn prompt_requires_searching_before_saying_the_material_lacks_it() {
-        let system = build_chat_request("中心法则是什么", &[], &[], 500).messages[0]
+        let system = build_chat_request("中心法则是什么", &ChatContext::default(), &[], 500)
+            .messages[0]
             .content
             .clone()
             .unwrap();
@@ -1232,19 +1324,139 @@ mod tests {
             after_body: "# 伽罗瓦群\n\n未改动的标记行\n\n新的一行\n".into(),
         };
         let source = concept_edits_as_source(&[edit]).expect("要有来源");
-        let request = build_chat_request("我刚才改了什么", &[source], &[], 2000);
+        let request = build_chat_request(
+            "我刚才改了什么",
+            &ChatContext {
+                edits: vec![source],
+                ..Default::default()
+            },
+            &[],
+            2000,
+        );
+        // 改动有自己的一条 message，**不再**藏在【材料片段】里（用户 2026-12-12）。
         let context = request
             .messages
             .iter()
             .filter_map(|message| message.content.as_deref())
-            .find(|text| text.starts_with("【材料片段】"))
-            .expect("第二条就是材料片段");
+            .find(|text| text.starts_with("【本轮改动】"))
+            .expect("改动是第一条上下文 message");
+        assert!(
+            !request
+                .messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .any(|text| text.starts_with("【材料片段】")),
+            "没有检索候选时不该画一条空的【材料片段】"
+        );
         // 行号是**改前/改后各自的**行号：这两句都在第 5 行。
         assert!(context.contains("-5 旧的一行"), "{context}");
         assert!(context.contains("+5 新的一行"), "{context}");
         assert!(
             !context.contains("未改动的标记行"),
             "没变的正文不该灌进来：{context}"
+        );
+    }
+
+    /// 三组来源各自一条 message，顺序固定（改动 → 引用 → 检索候选），编号跨 message 唯一。
+    #[test]
+    fn each_context_kind_gets_its_own_message() {
+        let mut ctx = ChatContext {
+            edits: vec![ContextSource {
+                index: 0,
+                kind: SourceKind::ConceptEdited,
+                title: "1 条概念".into(),
+                snippet: "- 伽罗瓦群（+1 −1 行）".into(),
+                material_id: None,
+                page: None,
+                concept_id: None,
+                span: None,
+            }],
+            quotes: vec![ContextSource {
+                index: 0,
+                kind: SourceKind::MaterialPage,
+                title: "抽象代数（引用）".into(),
+                snippet: "定义：A v = λ v".into(),
+                material_id: Some("m1".into()),
+                page: Some(125),
+                concept_id: None,
+                span: None,
+            }],
+            context: vec![ContextSource {
+                index: 0,
+                kind: SourceKind::WikiConcept,
+                title: "特征值".into(),
+                snippet: "正文片段".into(),
+                material_id: None,
+                page: None,
+                concept_id: Some("c1".into()),
+                span: None,
+            }],
+        };
+        ctx.renumber();
+        let req = build_chat_request("我刚才改了什么", &ctx, &[], 1000);
+        let blocks: Vec<&str> = req
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .filter(|text| text.starts_with("【"))
+            .collect();
+        assert_eq!(blocks.len(), 3, "三组来源 = 三条 message：{blocks:?}");
+        assert!(blocks[0].starts_with("【本轮改动】"), "{}", blocks[0]);
+        assert!(blocks[1].starts_with("【你引用的原文】"), "{}", blocks[1]);
+        assert!(blocks[2].starts_with("【材料片段】"), "{}", blocks[2]);
+        // 编号是模型指代来源的唯一把手，跨 message 不能重复。
+        assert!(blocks[0].contains("[1]"), "{}", blocks[0]);
+        assert!(blocks[1].contains("[2]"), "{}", blocks[1]);
+        assert!(blocks[2].contains("[3]"), "{}", blocks[2]);
+    }
+
+    /// 引用**不再**藏在【材料片段】里：材料正文进上下文只有这一条路，
+    /// 而系统提示对【材料片段】说的是「材料正文一律不在里面」（用户 2026-12-12）。
+    #[test]
+    fn quotes_no_longer_ride_in_the_material_message() {
+        let mut ctx = ChatContext {
+            quotes: vec![ContextSource {
+                index: 0,
+                kind: SourceKind::MaterialPage,
+                title: "抽象代数（引用）".into(),
+                snippet: "被用户选中的那段原文".into(),
+                material_id: Some("m1".into()),
+                page: Some(125),
+                concept_id: None,
+                span: None,
+            }],
+            context: vec![ContextSource {
+                index: 0,
+                kind: SourceKind::WikiConcept,
+                title: "特征值".into(),
+                snippet: "wiki 的正文".into(),
+                material_id: None,
+                page: None,
+                concept_id: Some("c1".into()),
+                span: None,
+            }],
+            ..Default::default()
+        };
+        ctx.renumber();
+        let req = build_chat_request("这段什么意思", &ctx, &[], 1000);
+        let blocks: Vec<&str> = req
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .filter(|text| text.starts_with("【"))
+            .collect();
+        let quotes = blocks.iter().find(|b| b.starts_with("【你引用的原文】"));
+        let material = blocks
+            .iter()
+            .find(|b| b.starts_with("【材料片段】"))
+            .expect("有检索候选就该有这一条");
+        assert!(
+            quotes.is_some_and(|b| b.contains("被用户选中的那段原文")),
+            "引用要在自己那条里：{blocks:?}"
+        );
+        assert!(
+            !material.contains("被用户选中的那段原文"),
+            "材料正文不许再混进【材料片段】（规则 1 会变成假话）：{material}"
         );
     }
 
