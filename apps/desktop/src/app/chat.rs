@@ -730,7 +730,7 @@ impl WorkspaceView {
         let session_for_strip = self.active_chat.clone().unwrap_or_default();
         let concept_strip = self.chat_concept_strip(&session_for_strip, &theme, false, cx);
         let strip = (self.dock_tab_count(&session_for_strip, cx) > 0)
-            .then(|| super::shell::tabs::chat_dock_tabs(self, &session_for_strip, true, cx));
+            .then(|| super::shell::tabs::chat_dock_strip(self, &session_for_strip, true, cx));
 
         v_flex()
             .size_full()
@@ -1137,7 +1137,7 @@ impl WorkspaceView {
         // 两边都没有时那句「收起」就交给概念条——它一直在（否则就收不回去了）。
         let has_materials = self.dock_tab_count(&session, cx) > 0;
         let strip =
-            has_materials.then(|| super::shell::tabs::chat_dock_tabs(self, &session, false, cx));
+            has_materials.then(|| super::shell::tabs::chat_dock_strip(self, &session, false, cx));
         let concept_strip = self.chat_concept_strip(&session, &theme, !has_materials, cx);
         let composer = self.chat_composer(&theme, cx);
         v_flex()

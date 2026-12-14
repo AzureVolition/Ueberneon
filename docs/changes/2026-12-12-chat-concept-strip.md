@@ -17,7 +17,8 @@
 2. 这条行只在**这段对话真的写过正文**时出现；没写过就整行不存在（不占像素、不留空位、无引导语）。
 3. 行内按**最近一次正文写入时间**倒序（`session_concepts.updated_at DESC`），
    只点开看过不算 —— 打开不再写表。
-4. 每行带 `+N −M 行` 与「改过但没保存」的小圆点；圆点只在当前激活页签是该概念且 `concept_dirty` 为真时出现。
+4. 每行带「改过但没保存」的小圆点；圆点只在当前激活页签是该概念且 `concept_dirty` 为真时出现。
+   （原计划的 `+N −M 行` **做不到**：diff 行数只在取走即删的一次性事件里现算，见 §11。）
 5. 「＋」打开的清单里**只有材料**，概念那一段整块消失；清单标题写「打开材料」。
 6. 模型收到的上下文是三条独立 system message：`【本轮改动】`、`【你引用的原文】`、`【材料片段】`；
    规则 1（「【材料片段】里**只有**这几样…材料正文一律不在里面」）因此重新成为真话。
@@ -290,7 +291,8 @@ S9 `fix(desktop): 标签菜单按弹出它的那条页签条分派`：
 - 阅读窗口那边同样改成不传 sink；`TabSink` 升为 `pub(crate)`、补 `Debug` 便于断言
 - 测试 `the_dock_tab_menu_acts_on_the_conversation_tabs`
 
-S8 保留（主动作没毛病，只是不是这次的主人），它的测试也留着。
+S8 的代码与测试在 §11.8 **已删除**：对话内那条不再有菜单，钉回 `active_tab`
+这件事没有入口了（结论仍成立，只是守卫的方式从"钉回去"变成"根本没有这个开关"）。
 
 ## 11.8 收敛：对话内那条不再有 `⋯`（S10）
 
@@ -311,6 +313,22 @@ S8 保留（主动作没毛病，只是不是这次的主人），它的测试�
   `the_dock_tab_menu_acts_on_the_conversation_tabs`；新增
   `the_dock_strip_has_no_tab_menu`；`closing_all_materials_keeps_open_concepts`
   改成用 `×` 一本本关（顺带仍守着"概念页签不被材料操作删掉"）。
+
+## 11.9 审查后的修正（S11）
+
+交付门代码审查（Spec + Standards 双轴）结论：**需修改后合并**。逐条处理：
+
+| 审查项 | 处理 |
+|---|---|
+| **B1** `the_dock_strip_has_no_tab_menu` 恒真（断言 `workspace-tabs-menu` 存在，主窗口那条恒满足） | 菜单按钮与页签条的 selector 改成按 sink 分前缀（`{main,reader,chat}-tabs-menu` / `{…}-tab-strip`）；测试改成断言 **`chat-tabs-menu` 不存在**、`main-tabs-menu` 存在。**已按审查要求反证**：把 `DOCK.menu` 改回 `true`，测试立刻红（`对话内的材料条不许再画 ⋯`），再改回来 |
+| **C2** `TabSink::Chat` 残留死分支、注释与实现不符 | `TabSink` 收窄成 `Main \| Reader`；`workspace_tabs` / `tab_item` / 菜单里的 `Chat` 分支全删 |
+| **C5**（后半）内层 `tab-strip` selector 三条共用 | 改成 `{sink}-tab-strip` |
+| **C2'**（拆开写）对话内那条仍借 `tab_strip` | 新增 `chat_dock_strip` + `chat_tab_row`：只读那个对话的 `ReaderState`，只有点选与关闭，物理上碰不到 `tab_menu_open`。`chat_dock_tabs` 改名 |
+| **新发现**（拆分时暴露） | 旧实现把整个 `tab_views()` 喂给材料条，概念页签也在里面——只是之前靠 `mode.concepts` 在**内层**过滤。拆开之后过滤改在取数处（`chat_dock_strip`），并换算 `active` 下标：当前打开的是概念时，材料条上没有选中项 |
+| **C1** 未保存圆点可能不实时刷新（宿主无 notify 路径） | **未修，记为未验证**：`concept_body` 没被 `observe`，保存按钮也 `notify` 不了宿主。`paint()` 全量重渲染掩盖了它。行为与面板内那句「未保存」同源，属既存问题；本次不扩大到 `ReaderPane` 的通知机制 |
+| **C3** `chat_concept_strip` 每帧查库 | **未修，记为后续**：`AGENTS.md §2.7` 说过跨线程争用会正常阻塞。条目多到需要缓存时再做 |
+| **C4** 老数据里"只因打开过"的行 | **未清理，写进 §12**：表上没有来源列，清不掉也分不清 |
+| **D-7/D-8** 文档口径 | `capabilities-spec.md` §2.8 明写"人写的或 Agent 在这段对话里写的都算" |
 
 ## 12. 收尾
 
@@ -338,6 +356,17 @@ storage 120）。新增 7 条：`no_edits_means_no_concept_strip`、
 - 原型里的 `+N −M 行`：数据不存在（diff 只在取走即删的一次性事件里现算），行上只有标题 + 圆点。
 - Agent 引入概念、`【你引用的原文】` 免掉 `CiteMaterial`：都在 `0013` 的「未决」里。
 - 「打开材料」的行为没改：打开仍是打开，不进上下文。
+
+**审查遗留（未做，别当已完成）**
+
+- **C1 圆点可能不实时刷新**：`ReaderPane` 的 `concept_body` / `concept_description`
+  没有 `observe` 到宿主，保存按钮也不通知宿主，所以"改完没保存"的黄点可能要到
+  下一次重绘才变。测试里 `paint()` 是全量重渲染，掩盖了这一层。**只能人眼看**：
+  在对话里打开一条概念，敲一个字不要保存，看黄点是否立刻出现；点保存，看它是否立刻消失。
+- **C3 每帧查库**：`chat_concept_strip` 每次渲染都调 `store.session_concepts()`。
+  概念条条目多到需要缓存时再处理。
+- **C4 老数据**：`session_concepts` 里"只因打开过"留下的行无法与"写过正文"区分
+  （表上没有来源列），升级后它们会出现在概念条上。
 
 **后续建议**
 

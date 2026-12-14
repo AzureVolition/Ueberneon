@@ -104,14 +104,13 @@ impl TabView {
 
 /// 页签上的动作落到**哪一份列表**上。
 ///
-/// 现在两个变体读的是同一张 `view.tabs`（主窗口与阅读窗口各自持有自己的那份），
-/// 差别只在语义；对话内页签条接进来时加一个 `ChatDock`，仍然走这一个 `match`。
+/// 只有窗口级两条：主窗口与阅读窗口，读的都是各自 `WorkspaceView` 的 `view.tabs`。
+/// 对话内那条材料条**不在这个枚举里**——它有自己的渲染（`chat_dock_strip`），
+/// 只碰那个对话的 `ReaderState`，碰不到任何窗口级状态。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum TabSink {
     Main,
     Reader,
-    /// 对话内页签条：动作落到那个对话的 `ReaderState` 上。
-    Chat(String),
 }
 
 impl TabSink {
@@ -121,7 +120,6 @@ impl TabSink {
         match self {
             TabSink::Main => "main",
             TabSink::Reader => "reader",
-            TabSink::Chat(_) => "chat",
         }
     }
 }
@@ -147,14 +145,6 @@ pub(super) fn workspace_tabs(
             let pane = view.reader_pane.read(cx);
             (pane.state.tab_views(), pane.state.active)
         }
-        TabSink::Chat(session) => view
-            .chat_tabs
-            .get(session.as_str())
-            .map(|chat| {
-                let pane = chat.reader_pane.read(cx);
-                (pane.state.tab_views(), pane.state.active)
-            })
-            .unwrap_or_default(),
     };
     tab_strip(tabs, active, mode, sink, &view.tab_scroll, cx)
 }
@@ -169,12 +159,17 @@ fn tab_strip(
     cx: &mut Context<WorkspaceView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
+    // 菜单按钮的 selector 带 sink 前缀：三条页签条同时活在树里，`debug_bounds`
+    // 按 selector 取单值，重复的 key 会互相覆盖——共用 `workspace-tabs-menu`
+    // 的话，"对话条上有没有 `⋯`"这件事根本量不出来（审查 B1）。
+    let menu_key = sink.key();
 
     // 外层不滚：`⋯` 菜单按钮必须一直留在右边缘。只有里面这条标签带横滚，
     // 否则标签一多，菜单就被推到窗口外面去（`the_tab_menu_button_stays_inside_the_window`）。
     h_flex()
         .id("workspace-tabs")
-        .debug_selector(|| "tab-strip".to_string())
+        // 同样带 sink 前缀：三条条同时活在树里，同名 selector 会互相覆盖。
+        .debug_selector(move || format!("{menu_key}-tab-strip"))
         .w_full()
         .h(px(mode.height))
         .flex_none()
@@ -218,7 +213,7 @@ fn tab_strip(
                 h_flex().flex_none().h_full().items_center().px_1().child(
                     div()
                         .id("tab-menu-button")
-                        .debug_selector(|| "workspace-tabs-menu".to_string())
+                        .debug_selector(move || format!("{menu_key}-tabs-menu"))
                         .px_2()
                         .rounded(px(4.))
                         .text_xs()
@@ -256,16 +251,12 @@ pub(super) fn tab_menu_overlay(
         return div().into_any_element();
     }
     let theme = cx.theme().clone();
-    // **只有窗口级那条有菜单**：对话内的页签条不画 `⋯`（`TabStripMode::DOCK.menu
-    // == false`），所以这里不必再按 sink 分派——没有对话那个分支。
-    // 上一版为了区分三条共用的 `tab_menu_open` 还专门加过一个 `tab_menu_sink`
-    // 字段；没了入口，那个字段和这条分支一起消失。
+    // **只有窗口级两条有菜单**：对话内的页签条不画 `⋯`（`TabStripMode::DOCK.menu
+    // == false`），所以这里只有两个分支——没有"对话"那一个。
     let sink = view.tab_menu_sink();
     let active = match &sink {
         TabSink::Main => view.active_tab,
         TabSink::Reader => view.reader_pane.read(cx).state.active,
-        // 对话那条没有菜单；理论上到不了这里，退回主窗口的选中项。
-        TabSink::Chat(_) => view.active_tab,
     };
 
     AnchoredMenu::new(
@@ -296,10 +287,6 @@ pub(super) fn tab_menu_overlay(
                             match &sink {
                                 TabSink::Main => this.close_other_tabs(active, window, cx),
                                 TabSink::Reader => this.close_other_reader_tabs(active, cx),
-                                // 对话内那条没有这个菜单（`mode.menu == false`）。
-                                TabSink::Chat(session) => {
-                                    let _ = session;
-                                }
                             }
                         }
                     }),
@@ -315,10 +302,6 @@ pub(super) fn tab_menu_overlay(
                             match &sink {
                                 TabSink::Main => this.close_all_tabs(window, cx),
                                 TabSink::Reader => this.close_all_reader_tabs(window, cx),
-                                // 同上：对话内那条只靠 `×` 关。
-                                TabSink::Chat(session) => {
-                                    let _ = session;
-                                }
                             }
                         }
                     }),
@@ -390,7 +373,6 @@ fn tab_item(
                     move |this, _, window, cx| match &sink {
                         TabSink::Main => this.activate_tab(ix, window, cx),
                         TabSink::Reader => this.activate_reader_tab(ix, cx),
-                        TabSink::Chat(session) => this.activate_chat_reader_tab(session, ix, cx),
                     }
                 }))
                 .when(mode.drag, |this| {
@@ -418,7 +400,6 @@ fn tab_item(
                         move |this, _, window, cx| match &sink {
                             TabSink::Main => this.close_tab_at(ix, window, cx),
                             TabSink::Reader => this.close_reader_tab(ix, window, cx),
-                            TabSink::Chat(session) => this.close_chat_reader_tab(session, ix, cx),
                         }
                     })),
             )
@@ -447,32 +428,55 @@ fn menu_action(
         .into_any_element()
 }
 
-/// 对话内页签条：页签 + 右端「收起」。
+/// 对话内材料条：**这个对话的阅读面板**开着哪几本书。
 ///
-/// 与两个窗口共用 `tab_strip`；这里只是把"列表从哪来"和"收起按钮"接上。
-/// **「打开材料」不在这一条上**：它属于输入区（`chat_composer`），回答的是
-/// "这一次要把什么带上去"，和"翻哪一本"是两件事。
-pub(crate) fn chat_dock_tabs(
+/// 它和窗口级那条（`workspace_tabs`）是两回事，所以**各写一份**：
+///
+/// - 数据只读那个对话的 `ReaderState`（`chat_tabs[session].reader_pane`），
+///   不碰 `view.tabs` / `view.active_tab` / `tab_menu_open`；
+/// - 没有 `⋯`：这里通常只开一两本书，`×` 就够；那个批处理菜单是窗口级那条的活；
+/// - 「打开材料」也不在这条上——它属于输入区（`chat_composer`），回答的是
+///   "这一次要把什么带上去"，和"翻哪一本"是两件事。
+///
+/// 曾经它和窗口那条共用 `tab_strip` + 一个窗口级的 `tab_menu_open`，
+/// 于是在这里点「关闭全部」会跑去关主窗口的页签（用户 2026-12-12）。
+/// 拆成两份之后，那种事在类型上就不可能发生。
+pub(crate) fn chat_dock_strip(
     view: &WorkspaceView,
     session: &str,
     collapsed: bool,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let strip = tab_strip(
-        view.chat_tabs
-            .get(session)
-            .map(|chat| chat.reader_pane.read(cx).state.tab_views())
-            .unwrap_or_default(),
-        view.chat_tabs
-            .get(session)
-            .map(|chat| chat.reader_pane.read(cx).state.active)
-            .unwrap_or(0),
-        TabStripMode::DOCK,
-        TabSink::Chat(session.to_string()),
-        &view.tab_scroll,
-        cx,
-    );
+    // **只列材料**：面板的 `tabs` 里也有概念页签（阅读区要靠它渲染），
+    // 但概念有自己那一条（`chat_concept_strip`），不该出现在材料条上。
+    // 以前"概念混进材料条"就是这么来的（用户 2026-12-12）。
+    let (rows, active) = view
+        .chat_tabs
+        .get(session)
+        .map(|chat| {
+            let pane = chat.reader_pane.read(cx);
+            let rows: Vec<TabView> = pane
+                .state
+                .tab_views()
+                .into_iter()
+                .filter(|tab| !tab.concept)
+                .collect();
+            // `active` 是 `state.tabs` 的下标，过滤后要换算成**材料条里的**下标：
+            // 当前打开的是概念时，材料条上没有选中项（给了也不许选错一条）。
+            let active = pane
+                .state
+                .tabs
+                .iter()
+                .take(pane.state.active + 1)
+                .filter(|tab| !tab.is_concept())
+                .count()
+                .checked_sub(1)
+                .unwrap_or(rows.len());
+            (rows, active)
+        })
+        .unwrap_or_default();
+    let strip = chat_tab_row(rows, active, session, theme.clone(), cx);
     let session_owned = session.to_string();
     h_flex()
         .w_full()
@@ -504,5 +508,67 @@ pub(crate) fn chat_dock_tabs(
                 ),
             )
         })
+        .into_any_element()
+}
+
+/// 对话内材料条的页签行：**只有点选与关闭**，不碰任何窗口级状态。
+fn chat_tab_row(
+    rows: Vec<TabView>,
+    active: usize,
+    session: &str,
+    theme: gpui_kit::component::Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    h_flex()
+        .id("chat-dock-tabs")
+        .debug_selector(|| "chat-tab-strip".to_string())
+        .w_full()
+        .h(px(TabStripMode::DOCK.height))
+        .items_center()
+        .px_1()
+        .gap_0p5()
+        .overflow_x_scroll()
+        .children(rows.iter().enumerate().map(|(ix, tab)| {
+            let is_active = ix == active;
+            let session_for_click = session.to_string();
+            let session_for_close = session.to_string();
+            h_flex()
+                .id(("chat-dock-tab", ix))
+                .debug_selector(move || format!("chat-dock-tab-{ix}"))
+                .flex_none()
+                .h(px(24.))
+                .px_2()
+                .gap_1()
+                .rounded(px(5.))
+                .text_xs()
+                .text_color(if is_active {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .when(is_active, |this| this.bg(theme.muted))
+                .when(!is_active, |this| {
+                    this.hover(|style| style.bg(theme.surface_hover()))
+                })
+                .child(tab_title(tab.title.clone()))
+                .child(
+                    div()
+                        .id(("chat-dock-tab-close", ix))
+                        .debug_selector(move || format!("chat-dock-tab-close-{ix}"))
+                        .px_1()
+                        .rounded(px(3.))
+                        .text_color(theme.text_muted())
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_chat_reader_tab(&session_for_close, ix, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate_chat_reader_tab(&session_for_click, ix, cx);
+                }))
+                .into_any_element()
+        }))
         .into_any_element()
 }

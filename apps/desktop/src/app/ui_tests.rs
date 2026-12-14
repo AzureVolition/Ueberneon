@@ -1564,7 +1564,7 @@ fn the_tab_menu_button_stays_inside_the_window() {
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     let viewport = visual.update(|window, _| window.viewport_size());
     let bounds = visual
-        .debug_bounds("workspace-tabs-menu")
+        .debug_bounds("main-tabs-menu")
         .expect("菜单按钮要带 debug_selector");
     assert!(
         bounds.right() <= viewport.width && bounds.left() >= gpui::px(0.),
@@ -1585,7 +1585,7 @@ fn the_tab_menu_opens_at_the_click_point() {
 
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     let button = visual
-        .debug_bounds("workspace-tabs-menu")
+        .debug_bounds("main-tabs-menu")
         .expect("菜单按钮要带 debug_selector");
     let click = button.center();
     visual.simulate_click(click, gpui::Modifiers::default());
@@ -6703,10 +6703,17 @@ fn a_concept_never_shows_up_in_the_material_strip() {
         visual.debug_bounds("chat-dock-strip").is_some(),
         "有材料就该有材料页签条"
     );
-    assert!(visual.debug_bounds("chat-tab-0").is_some(), "材料页签要在");
     assert!(
-        visual.debug_bounds("chat-tab-1").is_none(),
+        visual.debug_bounds("chat-dock-tab-0").is_some(),
+        "材料页签要在"
+    );
+    assert!(
+        visual.debug_bounds("chat-dock-tab-1").is_none(),
         "概念不许上材料页签条（它在自己那一条上）"
+    );
+    assert!(
+        visual.debug_bounds("chat-tabs-menu").is_none(),
+        "对话内那条不该有 ⋯（那是窗口级那条的活）"
     );
     assert!(visual.debug_bounds(lane).is_some(), "概念在自己那一条上");
     let _ = session;
@@ -6815,9 +6822,15 @@ fn the_dock_strip_has_no_tab_menu() {
         visual.debug_bounds("chat-dock-strip").is_some(),
         "材料条本身要在"
     );
-    // 主窗口顶部那条仍在（它才是真正需要批处理的地方）。
+    // **按 sink 分开量**：对话条上不许有 ⋯，主窗口那条的 ⋯ 不能跟着消失。
+    // 以前两处都只断"存在"，而 selector 是三条条共用的——把 DOCK.menu 改回
+    // true 这条测试照样绿，等于空守卫（审查 B1）。
     assert!(
-        visual.debug_bounds("workspace-tabs-menu").is_some(),
+        visual.debug_bounds("chat-tabs-menu").is_none(),
+        "对话内的材料条不许再画 ⋯"
+    );
+    assert!(
+        visual.debug_bounds("main-tabs-menu").is_some(),
         "窗口页签条上的 ⋯ 不能跟着消失"
     );
     let _ = std::fs::remove_dir_all(&dir);
