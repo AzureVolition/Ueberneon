@@ -79,7 +79,6 @@ pub(crate) fn render(
         .child(super::tabs::tab_menu_overlay(
             view,
             super::tabs::TabStripMode::READER,
-            super::tabs::TabSink::Reader,
             window,
             cx,
         ))

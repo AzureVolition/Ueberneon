@@ -6807,6 +6807,65 @@ fn closing_reader_tabs_keeps_the_window_tab() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 对话内页签条的 `⋯` 菜单必须落到**对话自己**的页签列表上。
+///
+/// 用户 2026-12-12：「在对话内阅读栏关闭全部会切换到新对话，或者是把当前对话给关了」。
+/// 第一版在窗口根上把菜单的 sink 写死成主窗口那条，于是「关闭全部」跑的是
+/// `close_all_tabs`——把当前对话页签一起关掉，落到「新对话」空态。
+#[test]
+fn the_dock_tab_menu_acts_on_the_conversation_tabs() {
+    let (mut cx, handle, dir) = ui("dock-tab-menu-sink");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+
+            // 点对话内那条的 `⋯`：把 sink 与落点记下来（这一步以前指向主窗口）。
+            view.tab_menu_open = true;
+            view.tab_menu_sink = Some(crate::app::shell::tabs::TabSink::Chat(session.clone()));
+            let tabs_before = view.tabs.len();
+            let active_before = view.active_tab;
+
+            // 菜单里的「关闭全部」按 sink 分派（与 `tab_menu_overlay` 同一个 match）。
+            let sink = view.tab_menu_sink();
+            assert!(
+                matches!(&sink, crate::app::shell::tabs::TabSink::Chat(id) if id == &session),
+                "对话页上的菜单必须落到对话那条，实际：{sink:?}"
+            );
+            view.close_all_chat_reader_tabs(&session, cx);
+
+            assert_eq!(
+                view.tabs.len(),
+                tabs_before,
+                "对话内页签条的菜单不许动窗口页签"
+            );
+            assert_eq!(view.active_tab, active_before, "窗口页签也不许跳");
+            assert_eq!(
+                view.active_chat.as_deref(),
+                Some(session.as_str()),
+                "还停在原来那个对话"
+            );
+            assert_eq!(view.dock_tab_count(&session, cx), 0, "对话里的材料都关了");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 收起后页签还在（收起不是关闭），再展开还是那本。
 #[test]
 fn collapsing_the_dock_keeps_its_tabs() {

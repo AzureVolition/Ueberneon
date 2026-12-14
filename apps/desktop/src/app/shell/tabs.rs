@@ -98,7 +98,7 @@ impl TabView {
 /// 现在两个变体读的是同一张 `view.tabs`（主窗口与阅读窗口各自持有自己的那份），
 /// 差别只在语义；对话内页签条接进来时加一个 `ChatDock`，仍然走这一个 `match`。
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) enum TabSink {
+pub(crate) enum TabSink {
     Main,
     Reader,
     /// 对话内页签条：动作落到那个对话的 `ReaderState` 上。
@@ -216,11 +216,17 @@ fn tab_strip(
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.surface_hover()))
                     .child("⋯")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        // 菜单浮在点击处：位置只能在这一刻拿到。
-                        this.tab_menu_at = window.mouse_position();
-                        this.tab_menu_open = !this.tab_menu_open;
-                        cx.notify();
+                    .on_click(cx.listener({
+                        let sink = sink.clone();
+                        move |this, _, window, cx| {
+                            // 菜单浮在点击处：位置只能在这一刻拿到。
+                            // **sink 也记在这一刻**：菜单是挂在窗口根上的一层，
+                            // 它得知道自己是哪条页签条弹出来的（见 `tab_menu_sink`）。
+                            this.tab_menu_at = window.mouse_position();
+                            this.tab_menu_sink = Some(sink.clone());
+                            this.tab_menu_open = !this.tab_menu_open;
+                            cx.notify();
+                        }
                     })),
             ),
         )
@@ -232,7 +238,6 @@ fn tab_strip(
 pub(super) fn tab_menu_overlay(
     view: &WorkspaceView,
     mode: TabStripMode,
-    sink: TabSink,
     window: &Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
@@ -240,7 +245,19 @@ pub(super) fn tab_menu_overlay(
         return div().into_any_element();
     }
     let theme = cx.theme().clone();
-    let active = view.active_tab;
+    let sink = view.tab_menu_sink();
+    // 菜单动作里的 `active` 是**那条条自己的**选中项：主窗口读窗口页签的
+    // `active_tab`，对话内那条读那个对话的 `ReaderState.active`。用错了就是
+    // 「在 A 上点关闭其他，关掉的是 B 里的一本」。
+    let active = match &sink {
+        TabSink::Main => view.active_tab,
+        TabSink::Reader => view.reader_pane.read(cx).state.active,
+        TabSink::Chat(session) => view
+            .chat_tabs
+            .get(session.as_str())
+            .map(|chat| chat.reader_pane.read(cx).state.active)
+            .unwrap_or(0),
+    };
 
     AnchoredMenu::new(
         "tab-menu",

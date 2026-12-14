@@ -267,6 +267,31 @@ S8 `fix(desktop): 关闭对话阅读栏的页签不再挪动窗口页签`：
 - 两个函数在动手前记下 `active_tab`，收尾时钉回去（并关掉 `tab_menu_open`）。
 - 测试 `closing_reader_tabs_keeps_the_window_tab`。
 
+## 11.7 第三处修正（S9，根因）
+
+用户 2026-12-12：「还是去了新对话，或者是把当前对话给关了」。S8 那版只在
+`close_chat_reader_tabs` 里把 `active_tab` 钉回去，方向错了——**它压根没被调用**。
+
+根因：标签菜单是挂在窗口根上的一层浮层，`tab_menu_overlay` 在
+`apps/desktop/src/app/shell/mod.rs:1236` 被调用时 **sink 写死成 `TabSink::Main`**。
+三条页签条（主窗口 / 阅读窗口 / 对话内）共用 `tab_menu_open` 与 `tab_menu_at`，
+所以在对话内那条上点「关闭全部」，跑的是主窗口的 `close_all_tabs`：它 retain 掉
+所有非固定页签（对话页签也在里面），然后 `ensure_chat_tab` 把你送到「新对话」。
+`close_all_chat_reader_tabs` 从头到尾没被叫到。
+
+S9 `fix(desktop): 标签菜单按弹出它的那条页签条分派`：
+
+- `tab_menu_overlay` 不再接 sink 参数，改为 `view.tab_menu_sink()`
+- 新增 `WorkspaceView::tab_menu_sink`（字段 `tab_menu_sink: Option<TabSink>`）：
+  点 `⋯` 那一刻记下是谁弹出的；记不下来按**位置**兜底（对话页 → 对话那条），
+  绝不兜底成 `Main`
+- 菜单的 `active` 也按 sink 取（主窗口 `active_tab` / 阅读窗口与对话各自
+  `ReaderState.active`）——用错就是「在 A 上点关闭其他，关掉的是 B 里的一本」
+- 阅读窗口那边同样改成不传 sink；`TabSink` 升为 `pub(crate)`、补 `Debug` 便于断言
+- 测试 `the_dock_tab_menu_acts_on_the_conversation_tabs`
+
+S8 保留（主动作没毛病，只是不是这次的主人），它的测试也留着。
+
 ## 12. 收尾
 
 **实际改动**

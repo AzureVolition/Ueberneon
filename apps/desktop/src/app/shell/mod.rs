@@ -1221,14 +1221,54 @@ impl WorkspaceView {
                 self, window, cx,
             ))
             // 标签栏菜单同理：浮在最上层，才不会被标签行的横滚裁掉。
+            //
+            // sink 由**点的是哪条页签条**决定：主窗口与对话内那条共用
+            // `tab_menu_open` / `tab_menu_at`，在这里写死 `Main` 的话，
+            // 在对话内那条上点「关闭全部」会跑去 `close_all_tabs`——把当前对话
+            // 页签一起关掉（用户 2026-12-12：「还是去了新对话，或者是把当前对话给关了」）。
             .child(tabs::tab_menu_overlay(
                 self,
                 tabs::TabStripMode::MAIN,
-                tabs::TabSink::Main,
                 window,
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// 标签菜单该落到**哪条页签条**上。
+    ///
+    /// 三条页签条（主窗口 / 阅读窗口 / 对话内）共用 `tab_menu_open` 与
+    /// `tab_menu_at`，而菜单挂在窗口根上做浮层——离它被点的位置很远。
+    /// 所以"谁弹出的"必须在点 `⋯` 那一刻记下来（`tab_menu_sink`）。
+    ///
+    /// 记不下来就按**位置**兜底：对话页上那条是对话自己的条，其余是窗口页签。
+    /// 这一步不能省——兜底成 `Main` 的后果是把对话页签一起关掉
+    /// （用户 2026-12-12：「还是去了新对话，或者是把当前对话给关了」）。
+    pub(crate) fn tab_menu_sink(&self) -> tabs::TabSink {
+        if let Some(sink) = &self.tab_menu_sink {
+            match sink {
+                tabs::TabSink::Reader if self.is_secondary_window => {
+                    return tabs::TabSink::Reader;
+                }
+                tabs::TabSink::Chat(session) if self.chat_tabs.contains_key(session) => {
+                    return tabs::TabSink::Chat(session.clone());
+                }
+                tabs::TabSink::Main if !self.is_secondary_window => return tabs::TabSink::Main,
+                _ => {}
+            }
+        }
+        if self.is_secondary_window {
+            return tabs::TabSink::Reader;
+        }
+        match self.page {
+            WorkspacePage::Chat => match self.active_chat.clone() {
+                Some(session) if self.chat_tabs.contains_key(&session) => {
+                    tabs::TabSink::Chat(session)
+                }
+                _ => tabs::TabSink::Main,
+            },
+            _ => tabs::TabSink::Main,
+        }
     }
 
     /// 主工作区：标签栏 + 当前页面。
