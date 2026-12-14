@@ -253,6 +253,20 @@ S7 `fix(desktop): 概念页签不再混进材料页签条`：
 测试：`a_concept_never_shows_up_in_the_material_strip`、
 `closing_all_materials_keeps_open_concepts`。
 
+## 11.6 第二处修正（S8）
+
+用户 2026-12-12：「在对话内阅读栏关闭全部会切换到新对话」。
+
+资料条上的「关闭其他 / 关闭全部」走的是 `close_other / close_all_chat_reader_tabs`，
+它们只该动**阅读面板**的页签。但收尾的 `persist_ui` 里第一句就是 `sync_active_tab`，
+而它按主窗口的 `active_tab` 去回写；对话内页签条与主窗口页签条共用 `tab_menu_open`，
+于是这条浮层状态把两层搅在一起——关掉阅读栏里的东西，窗口页签跟着动了。
+
+S8 `fix(desktop): 关闭对话阅读栏的页签不再挪动窗口页签`：
+
+- 两个函数在动手前记下 `active_tab`，收尾时钉回去（并关掉 `tab_menu_open`）。
+- 测试 `closing_reader_tabs_keeps_the_window_tab`。
+
 ## 12. 收尾
 
 **实际改动**

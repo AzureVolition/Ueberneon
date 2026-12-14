@@ -240,6 +240,11 @@ impl WorkspaceView {
         keep: usize,
         cx: &mut Context<Self>,
     ) {
+        // 这里动的是**阅读面板**的状态，不是窗口页签：记住动手前窗口停在哪，
+        // 收尾时钉回去。不钉的话 `persist_ui` 会顺手 `sync_active_tab`，
+        // 而那时主窗口的 `active_tab` 指向哪一条并不由这里决定（用户 2026-12-12：
+        // 「关闭全部」之后跳到了一个新对话）。
+        let pinned = self.active_tab;
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
@@ -251,11 +256,14 @@ impl WorkspaceView {
             .map(|tab| tab.material_id.clone());
         let Some(kept) = kept else { return };
         pane.update(cx, |pane, _| pane.state.close_material_tabs(Some(&kept)));
+        self.active_tab = pinned;
+        self.tab_menu_open = false;
         self.persist_ui(cx);
         cx.notify();
     }
 
     pub(crate) fn close_all_chat_reader_tabs(&mut self, session: &str, cx: &mut Context<Self>) {
+        let pinned = self.active_tab;
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
@@ -271,6 +279,10 @@ impl WorkspaceView {
                 chat.reader_collapsed = true;
             }
         }
+        // 窗口页签钉回原处（理由同 `close_other_chat_reader_tabs`），
+        // 顺手把菜单关掉：菜单是浮层，关完东西还挂在上面很怪。
+        self.active_tab = pinned;
+        self.tab_menu_open = false;
         self.persist_ui(cx);
         cx.notify();
     }

@@ -6763,6 +6763,50 @@ fn closing_all_materials_keeps_open_concepts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 材料条上点的「关闭其他/关闭全部」只能动阅读面板的页签，**不许跳页签**。
+///
+/// 用户 2026-12-12：「在对话内阅读条关闭全部会切换到新对话」。窗口页签是
+/// 另一层的状态，这里的收尾动作不该让它动；菜单是浮层，关完东西还挂着很怪，
+/// 跟着一起收掉。
+#[test]
+fn closing_reader_tabs_keeps_the_window_tab() {
+    let (mut cx, handle, dir) = ui("close-reader-tabs-keeps-window-tab");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+            view.tab_menu_open = true;
+            let before = view.active_tab;
+
+            view.close_all_chat_reader_tabs(&session, cx);
+
+            assert_eq!(view.active_tab, before, "关阅读栏不许改窗口页签");
+            assert!(!view.tab_menu_open, "关完东西，浮层菜单也跟着收起");
+            assert_eq!(
+                view.active_chat.as_deref(),
+                Some(session.as_str()),
+                "还停在原来那个对话"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 收起后页签还在（收起不是关闭），再展开还是那本。
 #[test]
 fn collapsing_the_dock_keeps_its_tabs() {
