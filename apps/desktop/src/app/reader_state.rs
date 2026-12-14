@@ -501,6 +501,24 @@ impl ReaderState {
         self.tabs.is_empty()
     }
 
+    /// 关掉**材料**页签，保留概念页签（`keep = None` 就是关掉所有材料）。
+    ///
+    /// 材料页签条上点的「关闭其他 / 关闭全部」只能动它自己看得见的东西：
+    /// 概念页签不在那条上，就不该被一个看不见的动作删掉（用户 2026-12-12）。
+    pub(crate) fn close_material_tabs(&mut self, keep: Option<&str>) {
+        let active_id = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.material_id.clone());
+        self.tabs.retain(|tab| {
+            tab.is_concept() || keep.is_some_and(|id| tab.material_id.as_str() == id)
+        });
+        // 关掉的可能正是当前这一条：按 id 找回它落在哪，找不到就落到第一个。
+        self.active = active_id
+            .and_then(|id| self.tabs.iter().position(|tab| tab.material_id == id))
+            .unwrap_or(0);
+    }
+
     /// 页签展示数据。页签栏只认 `TabView`，两种宿主都从这里取。
     pub(crate) fn tab_views(&self) -> Vec<crate::app::shell::tabs::TabView> {
         self.tabs
@@ -508,6 +526,7 @@ impl ReaderState {
             .map(|tab| crate::app::shell::tabs::TabView {
                 title: tab.title.clone(),
                 pinned: false,
+                concept: tab.is_concept(),
             })
             .collect()
     }

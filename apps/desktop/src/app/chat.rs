@@ -728,7 +728,7 @@ impl WorkspaceView {
         // 阅读器收起之后**只剩页签条**：它就是这块阅读区最小化后的样子。
         // 一本都没开（或全关了）就整条都不画——没有材料就没有阅读器。
         let session_for_strip = self.active_chat.clone().unwrap_or_default();
-        let concept_strip = self.chat_concept_strip(&session_for_strip, &theme, cx);
+        let concept_strip = self.chat_concept_strip(&session_for_strip, &theme, false, cx);
         let strip = (self.dock_tab_count(&session_for_strip, cx) > 0)
             .then(|| super::shell::tabs::chat_dock_tabs(self, &session_for_strip, true, cx));
 
@@ -1133,8 +1133,12 @@ impl WorkspaceView {
         let Some(pane) = self.reader_pane_of(Some(&session)) else {
             return div().into_any_element();
         };
-        let strip = super::shell::tabs::chat_dock_tabs(self, &session, false, cx);
-        let concept_strip = self.chat_concept_strip(&session, &theme, cx);
+        // 材料页签条只在**有材料**时画：概念有自己那一条，不该把材料条顶出来。
+        // 两边都没有时那句「收起」就交给概念条——它一直在（否则就收不回去了）。
+        let has_materials = self.dock_tab_count(&session, cx) > 0;
+        let strip =
+            has_materials.then(|| super::shell::tabs::chat_dock_tabs(self, &session, false, cx));
+        let concept_strip = self.chat_concept_strip(&session, &theme, !has_materials, cx);
         let composer = self.chat_composer(&theme, cx);
         v_flex()
             .size_full()
@@ -1142,7 +1146,7 @@ impl WorkspaceView {
             .relative()
             .child(pane)
             .when_some(concept_strip, |this, strip| this.child(strip))
-            .child(strip)
+            .when_some(strip, |this, strip| this.child(strip))
             .child(composer)
             .into_any_element()
     }
@@ -1157,10 +1161,14 @@ impl WorkspaceView {
     /// 表里只有「正文写入」一种事件（打开页签不写，见 `open_concept_in_chat_reader`），
     /// 所以 `session_concepts()` 给的顺序就是编辑时间倒序，这里不再排。
     /// 一条都没有 → 整条不画：常驻的东西一出现就应该是有内容的。
+    ///
+    /// `can_collapse`：阅读区展开、且没有材料页签条时，那句「收起」由这条出
+    /// （材料条不在，▾ 就没地方待；否则概念一打开就没法收回对话）。
     fn chat_concept_strip(
         &self,
         session: &str,
         theme: &gpui_kit::component::Theme,
+        can_collapse: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let rows = self
@@ -1246,6 +1254,29 @@ impl WorkspaceView {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_concept_in_chat_reader(&session_owned, &concept_id, cx);
+                    })),
+            );
+        }
+        if can_collapse {
+            let session_owned = session.to_string();
+            let hover = theme.clone();
+            strip = strip.child(div().flex_1()).child(
+                div()
+                    .id("chat-concept-collapse")
+                    .debug_selector(|| "chat-concept-collapse".to_string())
+                    .flex_none()
+                    .px_2()
+                    .rounded(px(4.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover.surface_hover()))
+                    .child("▾")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
+                            chat.reader_collapsed = true;
+                        }
+                        cx.notify();
                     })),
             );
         }

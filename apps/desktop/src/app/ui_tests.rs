@@ -6656,6 +6656,113 @@ fn each_conversation_keeps_its_own_reader_tabs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 打开概念**不会**在材料页签条上多出一条：概念有自己那一条
+/// （用户 2026-12-12：概念页签「进入了材料里头」）。
+#[test]
+fn a_concept_never_shows_up_in_the_material_strip() {
+    let (mut cx, handle, dir) = ui("concept-not-in-material-strip");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let (session, concept_id) = handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            let concept_id = view.rows[0].concept.id.clone();
+            view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("对话");
+            // 开一本材料 + 一个概念：两个都在面板的 `tabs` 里。
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+            view.material
+                .store()
+                .touch_session_concept(&session, &concept_id, None, "群")
+                .unwrap();
+            view.open_concept_in_chat_reader(&session, &concept_id, cx);
+            assert_eq!(view.dock_tab_count(&session, cx), 1, "材料条只数材料");
+            (session, concept_id)
+        })
+        .unwrap();
+
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let lane: &'static str = Box::leak(format!("chat-concept-lane:{concept_id}").into_boxed_str());
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-dock-strip").is_some(),
+        "有材料就该有材料页签条"
+    );
+    assert!(visual.debug_bounds("chat-tab-0").is_some(), "材料页签要在");
+    assert!(
+        visual.debug_bounds("chat-tab-1").is_none(),
+        "概念不许上材料页签条（它在自己那一条上）"
+    );
+    assert!(visual.debug_bounds(lane).is_some(), "概念在自己那一条上");
+    let _ = session;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 材料条上的「关闭全部」只关材料：概念页签不在那条上，就不该被它删掉。
+#[test]
+fn closing_all_materials_keeps_open_concepts() {
+    let (mut cx, handle, dir) = ui("close-all-keeps-concepts");
+    let pdf = PathBuf::from(SAMPLE_PDF);
+    handle
+        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            let concept_id = view.rows[0].concept.id.clone();
+            view.reload_materials(cx);
+            let pos = view
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
+                .expect("对话页签");
+            view.activate_tab(pos, window, cx);
+            let session = view.active_chat.clone().expect("对话");
+            let id = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &id, None, cx);
+            view.open_concept_in_chat_reader(&session, &concept_id, cx);
+
+            view.close_all_chat_reader_tabs(&session, cx);
+
+            let pane = view
+                .chat_tabs
+                .get(&session)
+                .map(|chat| chat.reader_pane.clone())
+                .expect("有阅读面板");
+            let concepts = pane
+                .read(cx)
+                .state
+                .tabs
+                .iter()
+                .filter(|tab| tab.is_concept())
+                .count();
+            assert_eq!(concepts, 1, "关闭全部材料之后概念页签还在");
+            assert_eq!(view.dock_tab_count(&session, cx), 0, "材料都关了");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 收起后页签还在（收起不是关闭），再展开还是那本。
 #[test]
 fn collapsing_the_dock_keeps_its_tabs() {

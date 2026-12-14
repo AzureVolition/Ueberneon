@@ -227,6 +227,32 @@ D1-D3 你没意见的话，我就按"建议"列执行；有意见直接说哪条
 | S5 | 已提交 | D1 采纳（新增 `docs/decisions/0013-chat-context-messages.md`）、D2 采纳（`docs/capabilities.md` 那行退回 `半通`，留痕里注明它对应旧入口）、D3 采纳（概念行点击 = `open_concept_in_chat_reader`）。另加一行能力：「对话里编辑过的概念常驻一条」= `半通` |
 | S6 | 已提交 | — |
 
+## 11.5 用户跑完之后的修正（S7）
+
+用户 2026-12-12 跑完第一版后：「编辑概念的页签进入了材料里头，它不是我主动打开的，
+因为现在＋还打不开概念，是打开概念那一栏后，放到了打开材料栏里了」。
+
+判明：概念页签一直住在 `ReaderState.tabs` 里（阅读面板要靠它渲染），而材料页签条
+`chat_dock_tabs` 渲染的是**整个** `tabs` 列表——所以从概念条点开一条概念，材料条上就
+凭空多出一条概念页签。第一版只做了入口分离，没做**列表分离**。
+
+S7 `fix(desktop): 概念页签不再混进材料页签条`：
+
+- `TabStripMode` 加 `concepts: bool`（`DOCK = false`，两个窗口仍是 true）；
+  `tab_strip` 渲染时跳过，**但保留 enumerate 出来的真实下标**——点击/关闭仍按
+  `pane.state.tabs` 的真下标回落，不会错位。
+- `dock_tab_count` 只数材料：概念开着不该把材料条顶出来。
+- 材料条不在时，那句「收起」（▾）改由概念条右端出，否则概念一打开就收不回对话。
+- `close_other / close_all_chat_reader_tabs` 只关材料（新增
+  `ReaderState::close_material_tabs`）：材料条上的「关闭全部」不该删掉一条它
+  看不见的概念页签。
+- `TabSink::key()` + 页签元素加 `{main,reader,chat}-tab-{ix}` 选择器：三条页签条
+  同时活在树里，共用 `workspace-tab-label-{ix}` 时分不清量到的是哪一条（这条是
+  写测试时才发现的）。
+
+测试：`a_concept_never_shows_up_in_the_material_strip`、
+`closing_all_materials_keeps_open_concepts`。
+
 ## 12. 收尾
 
 **实际改动**

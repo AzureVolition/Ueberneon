@@ -26,6 +26,10 @@ pub(super) struct TabStripMode {
     /// 页签条高度。主窗口与顶栏共用一条 34px 的带子；阅读窗口没有顶栏，
     /// 页签条就顶替顶栏的位置，取 APP_BAR 的高度——两个窗口的上边缘才对得齐。
     pub height: f32,
+    /// 这条上画不画**概念**页签。对话内的页签条只画材料：概念有自己那一条
+    /// （`apps/desktop/src/app/chat.rs::chat_concept_strip`），
+    /// 两个都画一遍就等于「概念混进材料」又回来了（用户 2026-12-12）。
+    pub concepts: bool,
 }
 
 impl TabStripMode {
@@ -33,17 +37,20 @@ impl TabStripMode {
         tear_off: true,
         drag: true,
         height: 34.,
+        concepts: true,
     };
     pub(super) const READER: Self = Self {
         tear_off: false,
         drag: false,
         height: crate::app::geometry::APP_BAR,
+        concepts: true,
     };
     /// 对话内页签条：贴在输入框上沿，比顶栏矮一档。
     pub(super) const DOCK: Self = Self {
         tear_off: false,
         drag: false,
         height: 30.,
+        concepts: false,
     };
 }
 
@@ -72,6 +79,8 @@ impl Render for TabDragPreview {
 pub(crate) struct TabView {
     pub title: String,
     pub pinned: bool,
+    /// 概念页签（整篇 md，没有页）。对话内的页签条靠它把概念挡在外面。
+    pub concept: bool,
 }
 
 impl TabView {
@@ -79,6 +88,7 @@ impl TabView {
         Self {
             title: tab.title.clone(),
             pinned: tab.kind.pinned(),
+            concept: false,
         }
     }
 }
@@ -93,6 +103,18 @@ pub(super) enum TabSink {
     Reader,
     /// 对话内页签条：动作落到那个对话的 `ReaderState` 上。
     Chat(String),
+}
+
+impl TabSink {
+    /// 页签元素的 debug 前缀。**三条页签条同时活在树里**（主窗口、阅读窗口、
+    /// 对话内），共用 `workspace-tab-label-{ix}` 的话，测试分不清量到的是哪一条。
+    fn key(&self) -> &'static str {
+        match self {
+            TabSink::Main => "main",
+            TabSink::Reader => "reader",
+            TabSink::Chat(_) => "chat",
+        }
+    }
 }
 
 /// 页签栏。两个窗口共用**同一条**（渲染传进来的那份列表与右端的 `⋯`）。
@@ -163,17 +185,24 @@ fn tab_strip(
                 .overflow_x_scroll()
                 // 开/切标签后把它滚进可视区，见 `WorkspaceView::reveal_tab`。
                 .track_scroll(scroll)
-                .children(tabs.iter().enumerate().map(|(ix, tab)| {
-                    tab_item(
-                        ix,
-                        tab.title.clone(),
-                        tab.pinned,
-                        ix == active,
-                        mode,
-                        sink.clone(),
-                        cx,
-                    )
-                })),
+                // `ix` 是**原列表的下标**，过滤不改它：点击/关闭都按真实下标回落，
+                // 概念被挡在外面之后，材料页签的 `ix` 不会错位。
+                .children(
+                    tabs.iter()
+                        .enumerate()
+                        .filter(|(_, tab)| mode.concepts || !tab.concept)
+                        .map(|(ix, tab)| {
+                            tab_item(
+                                ix,
+                                tab.title.clone(),
+                                tab.pinned,
+                                ix == active,
+                                mode,
+                                sink.clone(),
+                                cx,
+                            )
+                        }),
+                ),
         )
         .child(
             h_flex().flex_none().h_full().items_center().px_1().child(
@@ -300,9 +329,11 @@ fn tab_item(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let drag_label = title.clone();
+    let sink_key = sink.key();
 
     h_flex()
         .id(("workspace-tab", ix))
+        .debug_selector(move || format!("{sink_key}-tab-{ix}"))
         .flex_none()
         .h(px(28.))
         .px_2()

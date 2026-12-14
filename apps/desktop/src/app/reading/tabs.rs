@@ -22,11 +22,22 @@ impl WorkspaceView {
         }
     }
 
-    /// 这个对话的阅读器现在开着几本。0 = 没有阅读区（页签条也不画）。
+    /// 这个对话的阅读器现在开着几**本材料**。0 = 没有材料页签条（概念有自己那一条）。
+    ///
+    /// 只数材料：概念页签也在 `state.tabs` 里（阅读面板要靠它渲染），但它不上材料
+    /// 页签条，所以不该让那条条因为"有个概念开着"而冒出来（用户 2026-12-12）。
     pub(in crate::app) fn dock_tab_count(&self, session: &str, cx: &Context<Self>) -> usize {
         self.chat_tabs
             .get(session)
-            .map(|chat| chat.reader_pane.read(cx).state.tabs.len())
+            .map(|chat| {
+                chat.reader_pane
+                    .read(cx)
+                    .state
+                    .tabs
+                    .iter()
+                    .filter(|tab| !tab.is_concept())
+                    .count()
+            })
             .unwrap_or(0)
     }
 
@@ -232,14 +243,14 @@ impl WorkspaceView {
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
-        pane.update(cx, |pane, _| {
-            if keep >= pane.state.tabs.len() {
-                return;
-            }
-            let kept = pane.state.tabs.remove(keep);
-            pane.state.tabs = vec![kept];
-            pane.state.active = 0;
-        });
+        let kept = self
+            .chat_tabs
+            .get(session)
+            .map(|chat| chat.reader_pane.read(cx).state.tabs.get(keep))
+            .flatten()
+            .map(|tab| tab.material_id.clone());
+        let Some(kept) = kept else { return };
+        pane.update(cx, |pane, _| pane.state.close_material_tabs(Some(&kept)));
         self.persist_ui(cx);
         cx.notify();
     }
@@ -248,9 +259,10 @@ impl WorkspaceView {
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
+        // 「关闭全部」在材料条上点的，就只关材料：藏在它下面的概念页签
+        // 不该被一个看不见的动作删掉（用户 2026-12-12）。
         let empty = pane.update(cx, |pane, _| {
-            pane.state.tabs.clear();
-            pane.state.active = 0;
+            pane.state.close_material_tabs(None);
             pane.state.tabs.is_empty()
         });
         if empty {
