@@ -26,6 +26,12 @@ pub(super) struct TabStripMode {
     /// 页签条高度。主窗口与顶栏共用一条 34px 的带子；阅读窗口没有顶栏，
     /// 页签条就顶替顶栏的位置，取 APP_BAR 的高度——两个窗口的上边缘才对得齐。
     pub height: f32,
+    /// 这条上有没有右上角那个 `⋯`（关闭其他 / 关闭全部）。
+    ///
+    /// 对话内的条没有：它通常只开一两本书，`×` 已经够用；而给一条 1-3 项的条
+    /// 配一套批处理菜单，正是让它和窗口页签条长得一模一样的原因
+    /// （用户 2026-12-12：「我怎么感觉这么设计不对」）。
+    pub menu: bool,
     /// 这条上画不画**概念**页签。对话内的页签条只画材料：概念有自己那一条
     /// （`apps/desktop/src/app/chat.rs::chat_concept_strip`），
     /// 两个都画一遍就等于「概念混进材料」又回来了（用户 2026-12-12）。
@@ -37,12 +43,14 @@ impl TabStripMode {
         tear_off: true,
         drag: true,
         height: 34.,
+        menu: true,
         concepts: true,
     };
     pub(super) const READER: Self = Self {
         tear_off: false,
         drag: false,
         height: crate::app::geometry::APP_BAR,
+        menu: true,
         concepts: true,
     };
     /// 对话内页签条：贴在输入框上沿，比顶栏矮一档。
@@ -50,6 +58,7 @@ impl TabStripMode {
         tear_off: false,
         drag: false,
         height: 30.,
+        menu: false,
         concepts: false,
     };
 }
@@ -204,32 +213,34 @@ fn tab_strip(
                         }),
                 ),
         )
-        .child(
-            h_flex().flex_none().h_full().items_center().px_1().child(
-                div()
-                    .id("tab-menu-button")
-                    .debug_selector(|| "workspace-tabs-menu".to_string())
-                    .px_2()
-                    .rounded(px(4.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover()))
-                    .child("⋯")
-                    .on_click(cx.listener({
-                        let sink = sink.clone();
-                        move |this, _, window, cx| {
-                            // 菜单浮在点击处：位置只能在这一刻拿到。
-                            // **sink 也记在这一刻**：菜单是挂在窗口根上的一层，
-                            // 它得知道自己是哪条页签条弹出来的（见 `tab_menu_sink`）。
-                            this.tab_menu_at = window.mouse_position();
-                            this.tab_menu_sink = Some(sink.clone());
-                            this.tab_menu_open = !this.tab_menu_open;
-                            cx.notify();
-                        }
-                    })),
-            ),
-        )
+        .when(mode.menu, |this| {
+            this.child(
+                h_flex().flex_none().h_full().items_center().px_1().child(
+                    div()
+                        .id("tab-menu-button")
+                        .debug_selector(|| "workspace-tabs-menu".to_string())
+                        .px_2()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_hover()))
+                        .child("⋯")
+                        .on_click(cx.listener({
+                            let sink = sink.clone();
+                            move |this, _, window, cx| {
+                                // 菜单浮在点击处：位置只能在这一刻拿到。
+                                // **sink 也记在这一刻**：菜单是挂在窗口根上的一层，
+                                // 它得知道自己是哪条页签条弹出来的（见 `tab_menu_sink`）。
+                                this.tab_menu_at = window.mouse_position();
+                                this.tab_menu_sink = Some(sink.clone());
+                                this.tab_menu_open = !this.tab_menu_open;
+                                cx.notify();
+                            }
+                        })),
+                ),
+            )
+        })
 }
 
 /// 标签栏的「关闭其他 / 关闭全部」浮层。
@@ -245,18 +256,16 @@ pub(super) fn tab_menu_overlay(
         return div().into_any_element();
     }
     let theme = cx.theme().clone();
+    // **只有窗口级那条有菜单**：对话内的页签条不画 `⋯`（`TabStripMode::DOCK.menu
+    // == false`），所以这里不必再按 sink 分派——没有对话那个分支。
+    // 上一版为了区分三条共用的 `tab_menu_open` 还专门加过一个 `tab_menu_sink`
+    // 字段；没了入口，那个字段和这条分支一起消失。
     let sink = view.tab_menu_sink();
-    // 菜单动作里的 `active` 是**那条条自己的**选中项：主窗口读窗口页签的
-    // `active_tab`，对话内那条读那个对话的 `ReaderState.active`。用错了就是
-    // 「在 A 上点关闭其他，关掉的是 B 里的一本」。
     let active = match &sink {
         TabSink::Main => view.active_tab,
         TabSink::Reader => view.reader_pane.read(cx).state.active,
-        TabSink::Chat(session) => view
-            .chat_tabs
-            .get(session.as_str())
-            .map(|chat| chat.reader_pane.read(cx).state.active)
-            .unwrap_or(0),
+        // 对话那条没有菜单；理论上到不了这里，退回主窗口的选中项。
+        TabSink::Chat(_) => view.active_tab,
     };
 
     AnchoredMenu::new(
@@ -287,8 +296,9 @@ pub(super) fn tab_menu_overlay(
                             match &sink {
                                 TabSink::Main => this.close_other_tabs(active, window, cx),
                                 TabSink::Reader => this.close_other_reader_tabs(active, cx),
+                                // 对话内那条没有这个菜单（`mode.menu == false`）。
                                 TabSink::Chat(session) => {
-                                    this.close_other_chat_reader_tabs(session, active, cx)
+                                    let _ = session;
                                 }
                             }
                         }
@@ -305,8 +315,9 @@ pub(super) fn tab_menu_overlay(
                             match &sink {
                                 TabSink::Main => this.close_all_tabs(window, cx),
                                 TabSink::Reader => this.close_all_reader_tabs(window, cx),
+                                // 同上：对话内那条只靠 `×` 关。
                                 TabSink::Chat(session) => {
-                                    this.close_all_chat_reader_tabs(session, cx)
+                                    let _ = session;
                                 }
                             }
                         }

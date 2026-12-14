@@ -1143,10 +1143,11 @@ pub struct WorkspaceView {
     tab_scroll: gpui::ScrollHandle,
     /// 标签菜单的落点：点 `⋯` 时记下鼠标位置，菜单浮在那儿（靠边会向内翻）。
     tab_menu_at: gpui::Point<gpui::Pixels>,
-    /// 菜单是哪条页签条弹出来的（主窗口 / 阅读窗口 / 某个对话的页签条）。
+    /// 菜单是哪条页签条弹出来的（主窗口 / 阅读窗口）。
     ///
     /// 菜单挂在窗口根上（一层浮层），离它被点的位置很远，所以必须在这里记住
-    /// **动作该落到谁身上**；菜单里只放"关闭其他 / 关闭全部"两个动作，没有状态。
+    /// **动作该落到谁身上**。对话内那条页签条没有菜单（`TabStripMode::DOCK.menu
+    /// == false`），所以只有两种可能。
     tab_menu_sink: Option<crate::app::shell::tabs::TabSink>,
     /// 拆出去的副窗口不写标签列表，避免覆盖主窗口的标签偏好。
     is_secondary_window: bool,

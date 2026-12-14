@@ -1235,38 +1235,15 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// 标签菜单该落到**哪条页签条**上。
+    /// 标签菜单该落到**哪条页签条**上：只有窗口级两条有菜单，所以两种可能。
     ///
-    /// 三条页签条（主窗口 / 阅读窗口 / 对话内）共用 `tab_menu_open` 与
-    /// `tab_menu_at`，而菜单挂在窗口根上做浮层——离它被点的位置很远。
-    /// 所以"谁弹出的"必须在点 `⋯` 那一刻记下来（`tab_menu_sink`）。
-    ///
-    /// 记不下来就按**位置**兜底：对话页上那条是对话自己的条，其余是窗口页签。
-    /// 这一步不能省——兜底成 `Main` 的后果是把对话页签一起关掉
-    /// （用户 2026-12-12：「还是去了新对话，或者是把当前对话给关了」）。
+    /// 记住它是因为菜单挂在窗口根上做浮层，离被点的位置很远——动作得知道
+    /// 自己该动谁的页签列表。对话内那条不再画 `⋯`（`TabStripMode::DOCK.menu`），
+    /// 于是上一版为"三条共用"加的那套分派规则连同它的兜底一起消失。
     pub(crate) fn tab_menu_sink(&self) -> tabs::TabSink {
-        if let Some(sink) = &self.tab_menu_sink {
-            match sink {
-                tabs::TabSink::Reader if self.is_secondary_window => {
-                    return tabs::TabSink::Reader;
-                }
-                tabs::TabSink::Chat(session) if self.chat_tabs.contains_key(session) => {
-                    return tabs::TabSink::Chat(session.clone());
-                }
-                tabs::TabSink::Main if !self.is_secondary_window => return tabs::TabSink::Main,
-                _ => {}
-            }
-        }
-        if self.is_secondary_window {
-            return tabs::TabSink::Reader;
-        }
-        match self.page {
-            WorkspacePage::Chat => match self.active_chat.clone() {
-                Some(session) if self.chat_tabs.contains_key(&session) => {
-                    tabs::TabSink::Chat(session)
-                }
-                _ => tabs::TabSink::Main,
-            },
+        match &self.tab_menu_sink {
+            Some(tabs::TabSink::Reader) => tabs::TabSink::Reader,
+            _ if self.is_secondary_window => tabs::TabSink::Reader,
             _ => tabs::TabSink::Main,
         }
     }

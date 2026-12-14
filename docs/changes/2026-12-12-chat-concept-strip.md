@@ -292,6 +292,26 @@ S9 `fix(desktop): 标签菜单按弹出它的那条页签条分派`：
 
 S8 保留（主动作没毛病，只是不是这次的主人），它的测试也留着。
 
+## 11.8 收敛：对话内那条不再有 `⋯`（S10）
+
+用户 2026-12-12：「我怎么感觉这么设计不对」。grill 之后定性：不是"点错了菜单"，
+是**两条不同层次的条被做成了同一个控件**——对话内的材料条和主窗口顶部那条共用
+`tab_strip`、`⋯`、同一份「关闭其他 / 关闭全部」，还共用 `tab_menu_open` / `at`，
+于是只能靠"记住是谁点的"去猜（S9 加的 `tab_menu_sink`）。加字段是症状。
+
+三问三答后按推荐执行（Q1 ①减功能、Q2 保持区分、Q3 删死代码）：
+
+- `TabStripMode` 加 `menu: bool`（`DOCK = false`，两个窗口仍 true）：对话内那条
+  **不画 `⋯`**，材料只能靠页签上的 `×` 关。
+- `tab_menu_overlay` 不再有对话分支；`tab_menu_sink()` 收窄成"主窗口 / 阅读窗口"
+  两种可能（不再需要按位置兜底）。
+- 删掉 `close_other_chat_reader_tabs` / `close_all_chat_reader_tabs` /
+  `ReaderState::close_material_tabs`：没有入口的能力就是死代码。
+- 测试：删 `closing_reader_tabs_keeps_the_window_tab`、
+  `the_dock_tab_menu_acts_on_the_conversation_tabs`；新增
+  `the_dock_strip_has_no_tab_menu`；`closing_all_materials_keeps_open_concepts`
+  改成用 `×` 一本本关（顺带仍守着"概念页签不被材料操作删掉"）。
+
 ## 12. 收尾
 
 **实际改动**

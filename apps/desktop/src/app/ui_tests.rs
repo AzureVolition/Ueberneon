@@ -6742,7 +6742,23 @@ fn closing_all_materials_keeps_open_concepts() {
             view.open_in_chat_reader(&session, &id, None, cx);
             view.open_concept_in_chat_reader(&session, &concept_id, cx);
 
-            view.close_all_chat_reader_tabs(&session, cx);
+            // 对话内那条没有「关闭全部」了，材料只能靠 `×` 一本本关。
+            while view.dock_tab_count(&session, cx) > 0 {
+                let ix = view
+                    .chat_tabs
+                    .get(&session)
+                    .map(|chat| {
+                        chat.reader_pane
+                            .read(cx)
+                            .state
+                            .tabs
+                            .iter()
+                            .position(|tab| !tab.is_concept())
+                    })
+                    .flatten()
+                    .expect("还有材料");
+                view.close_chat_reader_tab(&session, ix, cx);
+            }
 
             let pane = view
                 .chat_tabs
@@ -6756,21 +6772,21 @@ fn closing_all_materials_keeps_open_concepts() {
                 .iter()
                 .filter(|tab| tab.is_concept())
                 .count();
-            assert_eq!(concepts, 1, "关闭全部材料之后概念页签还在");
+            assert_eq!(concepts, 1, "关掉材料之后概念页签还在");
             assert_eq!(view.dock_tab_count(&session, cx), 0, "材料都关了");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 材料条上点的「关闭其他/关闭全部」只能动阅读面板的页签，**不许跳页签**。
+/// 对话内的材料条**不画 `⋯`**：它是"这个对话开着哪几本书"，不是窗口页签条。
 ///
-/// 用户 2026-12-12：「在对话内阅读条关闭全部会切换到新对话」。窗口页签是
-/// 另一层的状态，这里的收尾动作不该让它动；菜单是浮层，关完东西还挂着很怪，
-/// 跟着一起收掉。
+/// 用户 2026-12-12：「我怎么感觉这么设计不对」。那个 `⋯` 是照抄窗口级那条的
+/// 批处理菜单（关闭其他 / 关闭全部），而对话里通常只开一两本，`×` 就够——
+/// 更要命的是它让两条条长得一模一样，还要靠 `tab_menu_sink` 去猜是谁点的。
 #[test]
-fn closing_reader_tabs_keeps_the_window_tab() {
-    let (mut cx, handle, dir) = ui("close-reader-tabs-keeps-window-tab");
+fn the_dock_strip_has_no_tab_menu() {
+    let (mut cx, handle, dir) = ui("dock-strip-no-menu");
     let pdf = PathBuf::from(SAMPLE_PDF);
     handle
         .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
@@ -6790,79 +6806,20 @@ fn closing_reader_tabs_keeps_the_window_tab() {
             let session = view.active_chat.clone().expect("对话");
             let id = view.materials[0].material.id.clone();
             view.open_in_chat_reader(&session, &id, None, cx);
-            view.tab_menu_open = true;
-            let before = view.active_tab;
-
-            view.close_all_chat_reader_tabs(&session, cx);
-
-            assert_eq!(view.active_tab, before, "关阅读栏不许改窗口页签");
-            assert!(!view.tab_menu_open, "关完东西，浮层菜单也跟着收起");
-            assert_eq!(
-                view.active_chat.as_deref(),
-                Some(session.as_str()),
-                "还停在原来那个对话"
-            );
         })
         .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 对话内页签条的 `⋯` 菜单必须落到**对话自己**的页签列表上。
-///
-/// 用户 2026-12-12：「在对话内阅读栏关闭全部会切换到新对话，或者是把当前对话给关了」。
-/// 第一版在窗口根上把菜单的 sink 写死成主窗口那条，于是「关闭全部」跑的是
-/// `close_all_tabs`——把当前对话页签一起关掉，落到「新对话」空态。
-#[test]
-fn the_dock_tab_menu_acts_on_the_conversation_tabs() {
-    let (mut cx, handle, dir) = ui("dock-tab-menu-sink");
-    let pdf = PathBuf::from(SAMPLE_PDF);
-    handle
-        .update(&mut cx, |view, _window, cx| view.import_file(pdf, cx))
-        .unwrap();
-    cx.run_until_parked();
-
-    handle
-        .update(&mut cx, |view, window, cx| {
-            enter_scratch_project(view, window, cx, &dir);
-            view.reload_materials(cx);
-            let pos = view
-                .tabs
-                .iter()
-                .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
-                .expect("对话页签");
-            view.activate_tab(pos, window, cx);
-            let session = view.active_chat.clone().expect("对话");
-            let id = view.materials[0].material.id.clone();
-            view.open_in_chat_reader(&session, &id, None, cx);
-
-            // 点对话内那条的 `⋯`：把 sink 与落点记下来（这一步以前指向主窗口）。
-            view.tab_menu_open = true;
-            view.tab_menu_sink = Some(crate::app::shell::tabs::TabSink::Chat(session.clone()));
-            let tabs_before = view.tabs.len();
-            let active_before = view.active_tab;
-
-            // 菜单里的「关闭全部」按 sink 分派（与 `tab_menu_overlay` 同一个 match）。
-            let sink = view.tab_menu_sink();
-            assert!(
-                matches!(&sink, crate::app::shell::tabs::TabSink::Chat(id) if id == &session),
-                "对话页上的菜单必须落到对话那条，实际：{sink:?}"
-            );
-            view.close_all_chat_reader_tabs(&session, cx);
-
-            assert_eq!(
-                view.tabs.len(),
-                tabs_before,
-                "对话内页签条的菜单不许动窗口页签"
-            );
-            assert_eq!(view.active_tab, active_before, "窗口页签也不许跳");
-            assert_eq!(
-                view.active_chat.as_deref(),
-                Some(session.as_str()),
-                "还停在原来那个对话"
-            );
-            assert_eq!(view.dock_tab_count(&session, cx), 0, "对话里的材料都关了");
-        })
-        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("chat-dock-strip").is_some(),
+        "材料条本身要在"
+    );
+    // 主窗口顶部那条仍在（它才是真正需要批处理的地方）。
+    assert!(
+        visual.debug_bounds("workspace-tabs-menu").is_some(),
+        "窗口页签条上的 ⋯ 不能跟着消失"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
