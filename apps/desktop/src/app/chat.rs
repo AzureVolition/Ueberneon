@@ -101,6 +101,7 @@ impl WorkspaceView {
                 reader_collapsed: true,
                 live: None,
                 pane: ChatPane::Conversation,
+                bubble_focus: cx.focus_handle(),
                 dialogue: Default::default(),
                 context_search,
                 context_open: std::collections::HashSet::new(),
@@ -1000,7 +1001,11 @@ impl WorkspaceView {
                     .max_h(relative(0.82))
                     .occlude()
                     .gap_2()
-                    .when(state.quiet, |el| el.opacity(0.59))
+                    .track_focus(&chat.bubble_focus)
+                    .when(
+                        state.quiet && !chat.bubble_focus.contains_focused(window, cx),
+                        |el| el.opacity(0.59),
+                    )
                     .on_hover(cx.listener(|this, hover: &bool, _, cx| {
                         if *hover
                             && let Some(chat) = this.chat_mut()
@@ -1156,6 +1161,27 @@ impl WorkspaceView {
                                 .text_color(theme.muted_foreground)
                                 .child(format!("第 {} 问", round)),
                         )
+                        .when(round > 1, |row| {
+                            row.child(
+                                Button::new(("previous-round", round))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("上一轮")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(chat) = this.chat()
+                                            && let Some((ix, _)) = chat
+                                                .messages
+                                                .iter()
+                                                .enumerate()
+                                                .filter(|(_, t)| t.role == "user")
+                                                .nth(round - 2)
+                                        {
+                                            chat.dialogue.discussion.scroll_to_top_of_item(ix);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
                         // 分叉的粒度是**一整轮**（提问 + 思考 + 工具 + 回答）：
                         // 单条分出去会毁掉 tool 配对。入口挂在提问那一行。
                         // 分叉不动原对话，所以不像删除那样要二次确认。
@@ -1296,6 +1322,29 @@ impl WorkspaceView {
                 } else {
                     this.child(self.reply(&turn.id, &turn.content, mini, false, cx))
                 }
+            })
+            .when(!mini && !is_user && !turn.content.trim().is_empty(), |el| {
+                let related = turn
+                    .citations
+                    .iter()
+                    .filter_map(|c| c.concept_id.clone())
+                    .collect::<std::collections::HashSet<_>>();
+                el.child(
+                    Button::new(SharedString::from(format!("related-{}", turn.id)))
+                        .xsmall()
+                        .ghost()
+                        .label("查看相关概念")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if related.len() == 1
+                                && let Some(id) = related.iter().next()
+                                && let Some(session) = this.active_chat.clone()
+                            {
+                                this.open_concept_in_chat_reader(&session, id, cx);
+                            } else {
+                                this.open_directory(directory::Kind::Concept, true, cx);
+                            }
+                        })),
+                )
             })
             .when(!turn.citations.is_empty(), |this| {
                 this.child(h_flex().flex_wrap().gap_1().children(

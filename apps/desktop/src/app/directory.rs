@@ -331,7 +331,7 @@ impl WorkspaceView {
         }
     }
 
-    fn open_directory(&mut self, kind: Kind, all: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_directory(&mut self, kind: Kind, all: bool, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat_mut() {
             let d = &mut chat.directory;
             d.open = Some(kind);
@@ -561,6 +561,9 @@ impl WorkspaceView {
                         this.open_directory(kind, if toc || related { all } else { !all }, cx)
                     })),
             );
+        if self.focus_mode || cx.reduce_motion() {
+            return panel.into_any_element();
+        }
         panel
             .with_animation(
                 "appear",

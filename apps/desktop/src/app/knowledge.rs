@@ -622,13 +622,12 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let body = self.editor.read(cx).value().to_string();
-        let description = self.concept_description.read(cx).value().trim().to_string();
-        let text = ConceptText {
-            body,
-            description,
-            english: self.concept_english.read(cx).value().trim().to_owned(),
-        };
+        let text = ConceptText::capture(
+            &self.editor,
+            &self.concept_description,
+            &self.concept_english,
+            cx,
+        );
         match text.save(self.knowledge.as_ref(), &page.id, &self.page_loaded) {
             Ok(version) => {
                 self.dirty = false;

@@ -9559,3 +9559,41 @@ fn wiki_links_resolve_from_the_source_and_stay_in_the_chat_project() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn save_key_only_writes_when_a_wiki_field_has_focus() {
+    let (mut cx, handle, dir) = ui("save-focus");
+    let id = handle
+        .update(&mut cx, |view, window, cx| {
+            cx.bind_keys([KeyBinding::new("cmd-s", SaveConcept, None)]);
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |s, cx| s.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            view.open_concept(0, window, cx);
+            view.concept_english
+                .update(cx, |s, cx| s.set_value("Group", window, cx));
+            window.focus(&view.global_search.read(cx).focus_handle(cx), cx);
+            view.rows[0].page.as_ref().unwrap().id.clone()
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    visual.simulate_keystrokes("cmd-s");
+    handle
+        .update(&mut cx, |view, w, cx| {
+            assert!(view.knowledge.page_english_name(&id).unwrap().is_none());
+            w.focus(&view.concept_english.read(cx).focus_handle(cx), cx);
+        })
+        .unwrap();
+    visual.simulate_keystrokes("cmd-s");
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(
+                view.knowledge.page_english_name(&id).unwrap().as_deref(),
+                Some("Group")
+            )
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

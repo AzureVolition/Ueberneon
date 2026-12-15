@@ -1210,16 +1210,34 @@ impl WorkspaceView {
         }
 
         root = root
-            .on_action(cx.listener(|this, _: &super::SaveConcept, _, cx| {
+            .on_action(cx.listener(|this, _: &super::SaveConcept, window, cx| {
                 match this.page {
                     WorkspacePage::Knowledge
-                        if this.knowledge_active.is_some() && this.knowledge_dialog.is_none() =>
+                        if this.knowledge_active.is_some()
+                            && this.knowledge_dialog.is_none()
+                            && super::ConceptText::focused(
+                                &this.editor,
+                                &this.concept_description,
+                                &this.concept_english,
+                                window,
+                                cx,
+                            ) =>
                     {
                         this.save_page(cx)
                     }
                     WorkspacePage::Chat
                         if this.chat().is_some_and(|chat| {
-                            !chat.reader_collapsed && chat.pane == super::ChatPane::Conversation
+                            let pane = chat.reader_pane.read(cx);
+                            !chat.reader_collapsed
+                                && chat.pane == super::ChatPane::Conversation
+                                && pane.state.active_is_concept()
+                                && super::ConceptText::focused(
+                                    &pane.concept_body,
+                                    &pane.concept_description,
+                                    &pane.concept_english,
+                                    window,
+                                    cx,
+                                )
                         }) =>
                     {
                         if let Some(id) = this.active_chat.clone() {

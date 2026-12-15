@@ -25,6 +25,18 @@ impl ConceptText {
         })
     }
 
+    pub fn focused(
+        body: &Entity<TextareaState>,
+        description: &Entity<InputState>,
+        english: &Entity<InputState>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        body.read(cx).focus_handle(cx).is_focused(window)
+            || description.read(cx).focus_handle(cx).is_focused(window)
+            || english.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub fn capture(
         body: &Entity<TextareaState>,
         description: &Entity<InputState>,

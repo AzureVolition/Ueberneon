@@ -635,6 +635,7 @@ pub struct ChatState {
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,
     /// 上下文里点开了全文的那些消息 id（默认全收起）。
+    bubble_focus: gpui::FocusHandle,
     dialogue: dialogue::Dialogue,
     context_search: Entity<InputState>,
     pub context_open: std::collections::HashSet<String>,
