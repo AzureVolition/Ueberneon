@@ -365,7 +365,7 @@ fn tab_item(
                             theme.ice(),
                             610,
                             1850,
-                            theme.is_dark(),
+                            theme.is_dark() && !cx.reduce_motion(),
                         )),
                 )
         })

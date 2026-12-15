@@ -17,6 +17,7 @@ pub(super) struct Directory {
     chapters: Option<String>,
     cursor: usize,
     scroll: ScrollHandle,
+    rows: dialogue::Rows,
     related: Option<HashSet<String>>,
     focus: Option<FocusHandle>,
 }
@@ -180,15 +181,16 @@ impl WorkspaceView {
                         continue;
                     }
                     for c in self
-                        .knowledge
-                        .list_concepts_in_project(&project.id)
+                        .material
+                        .store()
+                        .pages_for_project(&project.id)
                         .unwrap_or_default()
                     {
                         if d.related
                             .as_ref()
                             .is_none_or(|matches| matches.contains(&c.id))
                         {
-                            concepts.push((c.id, c.title, Some(project.id.clone())));
+                            concepts.push((c.id.clone(), c.title.clone(), Some(c)));
                         }
                     }
                 }
@@ -213,13 +215,13 @@ impl WorkspaceView {
                     }
                 }
             }
-            for (id, title, project) in concepts {
-                let scope = if project.is_some() {
-                    project.as_slice()
-                } else {
-                    &chat.project_ids
-                };
-                let page = self.knowledge.page_in_scope(&id, scope).ok().flatten();
+            for (id, title, page) in concepts {
+                let page = page.or_else(|| {
+                    self.knowledge
+                        .page_in_scope(&id, &chat.project_ids)
+                        .ok()
+                        .flatten()
+                });
                 if !chat.project_ids.is_empty()
                     && !page
                         .as_ref()
@@ -352,6 +354,7 @@ impl WorkspaceView {
             d.chapters = None;
             d.cursor = 0;
             d.scroll.set_offset(Default::default());
+            d.rows.0.scroll_to(gpui::ListOffset::default());
         }
         cx.notify();
     }
@@ -373,29 +376,13 @@ impl WorkspaceView {
         let keys = rows.clone();
         let session = self.active_chat.clone().unwrap_or_default();
         let active = chat.reader_pane.read(cx).state.active;
-        let list = v_flex()
-            .id("directory-list")
-            .w_full()
-            .max_h(rems(17.))
-            .min_h_0()
-            .track_scroll(&d.scroll)
-            .overflow_y_scroll()
-            .when(rows.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p_3()
-                        .text_sm()
-                        .text_color(theme.text_muted())
-                        .child(if toc {
-                            "这份材料暂无章节。"
-                        } else if all {
-                            "目录为空。"
-                        } else {
-                            "本次对话还没有打开内容。"
-                        }),
-                )
-            })
-            .children(rows.iter().enumerate().map(|(ix, row)| {
+        let draw =
+            move |ix: usize, row: &Entry, view: &WorkspaceView, cx: &mut Context<WorkspaceView>| {
+                let Some(chat) = view.chat() else {
+                    return div().into_any_element();
+                };
+                let d = &chat.directory;
+                let theme = cx.theme().clone();
                 let click = row.clone();
                 let level = row.indent.min(7) as f32;
                 let mut line = h_flex()
@@ -433,6 +420,10 @@ impl WorkspaceView {
                                             chat.directory.chapters = Some(id.clone());
                                             chat.directory.cursor = 0;
                                             chat.directory.scroll.set_offset(Default::default());
+                                            chat.directory
+                                                .rows
+                                                .0
+                                                .scroll_to(gpui::ListOffset::default());
                                         }
                                         cx.notify();
                                     })),
@@ -471,8 +462,42 @@ impl WorkspaceView {
                             })),
                     );
                 }
-                line
-            }));
+                line.into_any_element()
+            };
+        let list =
+            if rows.len() > 16 {
+                d.rows
+                    .view(rows.len(), cx, move |ix, view, cx| {
+                        draw(ix, &rows[ix], view, cx)
+                    })
+                    .h(rems(17.))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .id("directory-list")
+                    .w_full()
+                    .max_h(rems(17.))
+                    .min_h_0()
+                    .track_scroll(&d.scroll)
+                    .overflow_y_scroll()
+                    .when(rows.is_empty(), |el| {
+                        el.child(div().p_3().text_sm().text_color(theme.text_muted()).child(
+                            if toc {
+                                "这份材料暂无章节。"
+                            } else if all {
+                                "目录为空。"
+                            } else {
+                                "本次对话还没有打开内容。"
+                            },
+                        ))
+                    })
+                    .children(
+                        rows.iter()
+                            .enumerate()
+                            .map(|(ix, row)| draw(ix, row, self, cx)),
+                    )
+                    .into_any_element()
+            };
         let panel = v_flex()
             .w(rems(20.))
             .max_h(rems(24.))
@@ -509,7 +534,11 @@ impl WorkspaceView {
                     }
                     _ => return,
                 }
-                d.scroll.scroll_to_item(d.cursor);
+                if keys.len() > 16 {
+                    d.rows.0.scroll_to_reveal_item(d.cursor);
+                } else {
+                    d.scroll.scroll_to_item(d.cursor);
+                }
                 cx.stop_propagation();
                 cx.notify();
             }))

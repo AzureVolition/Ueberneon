@@ -525,6 +525,7 @@ impl WorkspaceView {
             chat.dialogue.quiet = false;
             chat.dialogue.bubble.set_offset(Default::default());
             chat.dialogue.discussion.scroll_to_bottom();
+            chat.dialogue.turns.0.scroll_to_end();
             // 引用随这一条请求送出去，发完就清（它已经进了 context 条目）。
             chat.quotes.clear();
             // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
@@ -950,6 +951,7 @@ impl WorkspaceView {
                                 d.unread = false;
                                 if d.history {
                                     d.bubble.scroll_to_bottom();
+                                    d.past.0.scroll_to_end();
                                 } else {
                                     d.bubble.set_offset(Default::default());
                                 }
@@ -1055,6 +1057,68 @@ impl WorkspaceView {
             && scroll.max_offset().y + scroll.offset().y <= px(2.)
         {
             scroll.scroll_to_bottom();
+        }
+        if first == 0 && chat.messages.len() > 40 && (!mini || chat.dialogue.history) {
+            let rows = if mini {
+                &chat.dialogue.past
+            } else {
+                &chat.dialogue.turns
+            };
+            let follow = (mini && rows.0.item_count() == 0)
+                || (!mini && chat.asking && rows.0.is_scrolled_to_end() != Some(false));
+            let rounds = chat
+                .messages
+                .iter()
+                .map(|m| {
+                    round += usize::from(m.role == "user");
+                    round
+                })
+                .collect::<Vec<_>>();
+            let session = session.to_owned();
+            let list = rows.view(
+                rounds.len() + usize::from(chat.asking),
+                cx,
+                move |ix, view, cx| {
+                    let Some(chat) = view.chat() else {
+                        return div().into_any_element();
+                    };
+                    let container = v_flex()
+                        .w_full()
+                        .items_center()
+                        .when(!mini, |el| el.px_4().py_2())
+                        .when(mini, |el| el.py_1());
+                    let mut item = div().w_full().max_w(rems(45.));
+                    if let Some(turn) = chat.messages.get(ix).filter(|_| ix < rounds.len()) {
+                        item = item
+                            .when(!mini && turn.role == "user", |el| {
+                                el.mt_4().pt_3().border_t_1().border_color(theme.border)
+                            })
+                            .child(view.message_row(turn, rounds[ix], mini, cx));
+                    } else if chat.asking {
+                        if let Some(slot) = &chat.live {
+                            item = item
+                                .when(mini, |el| el.p_3().rounded_lg().bg(theme.overlay_fill()))
+                                .child(view.live_block(
+                                    &format!("live-{session}-{round}"),
+                                    slot,
+                                    &theme,
+                                    mini,
+                                    cx,
+                                ));
+                        }
+                        item =
+                            item.child(div().text_xs().text_color(theme.neon()).child("正在思考…"));
+                    }
+                    container.child(item).into_any_element()
+                },
+            );
+            if follow {
+                rows.0.scroll_to_end();
+            }
+            return list
+                .when(mini, |el| el.h(rems(22.)))
+                .when(!mini, |el| el.flex_1().min_h_0())
+                .into_any_element();
         }
         let mut flow = v_flex()
             .id(SharedString::from(format!("chat-scroll-{mini}-{session}")))
@@ -1176,7 +1240,14 @@ impl WorkspaceView {
                                                 .filter(|(_, t)| t.role == "user")
                                                 .nth(round - 2)
                                         {
-                                            chat.dialogue.discussion.scroll_to_top_of_item(ix);
+                                            if chat.messages.len() > 40 {
+                                                chat.dialogue.turns.0.scroll_to(gpui::ListOffset {
+                                                    item_ix: ix,
+                                                    offset_in_item: px(0.),
+                                                });
+                                            } else {
+                                                chat.dialogue.discussion.scroll_to_top_of_item(ix);
+                                            }
                                             cx.notify();
                                         }
                                     })),
@@ -1333,7 +1404,11 @@ impl WorkspaceView {
                     Button::new(SharedString::from(format!("related-{}", turn.id)))
                         .xsmall()
                         .ghost()
-                        .label("查看相关概念")
+                        .label(if related.len() == 1 {
+                            "查看相关概念"
+                        } else {
+                            "打开概念目录"
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if related.len() == 1
                                 && let Some(id) = related.iter().next()
@@ -1942,106 +2017,97 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .child(
+            .child(if entries.is_empty() {
                 div()
-                    .id("chat-context-scroll")
-                    .track_scroll(&chat.dialogue.log)
-                    .when(entries.is_empty(), |el| {
-                        el.child(if query.is_empty() {
-                            "本次对话还没有消息。"
-                        } else {
-                            "没有匹配的消息。"
-                        })
+                    .child(if query.is_empty() {
+                        "本次对话还没有消息。"
+                    } else {
+                        "没有匹配的消息。"
+                    })
+                    .into_any_element()
+            } else {
+                chat.dialogue
+                    .log
+                    .view(entries.len(), cx, move |ix, view, cx| {
+                        let entry = &entries[ix];
+                        let theme = cx.theme().clone();
+                        let is_open = open.contains(&entry.key);
+                        let key = entry.key.clone();
+                        let mut block = v_flex()
+                            .w_full()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    // `on_click` 挂在 stateful 元素上，先给 id。
+                                    .id(SharedString::from(format!("ctx-row-{}", entry.key)))
+                                    .w_full()
+                                    .gap_2()
+                                    .items_center()
+                                    .px_2()
+                                    .py_1()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted())
+                                            .child(if is_open { "▾" } else { "▸" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(entry.label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(entry.preview.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(theme.text_muted())
+                                            .child(entry.at.clone()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_context(&key, cx);
+                                    })),
+                            );
+                        if is_open {
+                            let (markdown, images) = view.chat_markdown(
+                                &format!("ctx-{}", entry.key),
+                                &entry.body,
+                                entry.with_math,
+                                &math_color,
+                            );
+                            block = block.child(
+                                div()
+                                    .id(SharedString::from(format!("ctx-body-{}", entry.key)))
+                                    .px_2()
+                                    .pb_2()
+                                    .max_h(px(480.))
+                                    .overflow_y_scroll()
+                                    .child(chat_markdown_element(
+                                        format!("ctx-md-{}", entry.key),
+                                        markdown,
+                                        images,
+                                    )),
+                            );
+                        }
+                        block.into_any_element()
                     })
                     .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .children(entries.iter().map(|entry| {
-                                let is_open = open.contains(&entry.key);
-                                let key = entry.key.clone();
-                                let mut block = v_flex()
-                                    .w_full()
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .child(
-                                        h_flex()
-                                            // `on_click` 挂在 stateful 元素上，先给 id。
-                                            .id(SharedString::from(format!(
-                                                "ctx-row-{}",
-                                                entry.key
-                                            )))
-                                            .w_full()
-                                            .gap_2()
-                                            .items_center()
-                                            .px_2()
-                                            .py_1()
-                                            .cursor_pointer()
-                                            .hover(|style| style.bg(theme.surface_hover()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.text_muted())
-                                                    .child(if is_open { "▾" } else { "▸" }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_xs()
-                                                    .text_color(theme.foreground)
-                                                    .child(entry.label.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.))
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(entry.preview.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_xs()
-                                                    .text_color(theme.text_muted())
-                                                    .child(entry.at.clone()),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_context(&key, cx);
-                                            })),
-                                    );
-                                if is_open {
-                                    let (markdown, images) = self.chat_markdown(
-                                        &format!("ctx-{}", entry.key),
-                                        &entry.body,
-                                        entry.with_math,
-                                        &math_color,
-                                    );
-                                    block = block.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "ctx-body-{}",
-                                                entry.key
-                                            )))
-                                            .px_2()
-                                            .pb_2()
-                                            .max_h(px(480.))
-                                            .overflow_y_scroll()
-                                            .child(chat_markdown_element(
-                                                format!("ctx-md-{}", entry.key),
-                                                markdown,
-                                                images,
-                                            )),
-                                    );
-                                }
-                                block.into_any_element()
-                            })),
-                    ),
-            )
+                    .min_h_0()
+                    .into_any_element()
+            })
             .into_any_element()
     }
 

@@ -9612,3 +9612,37 @@ fn save_key_only_writes_when_a_wiki_field_has_focus() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn long_discussions_render_only_visible_replies_and_reach_the_tail() {
+    let (mut cx, handle, dir) = ui("virtual-discussion");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let chat = view.chat_mut().unwrap();
+            for i in 0..180 {
+                chat.messages.push(RenderedTurn {
+                    id: i.to_string(),
+                    role: "assistant".into(),
+                    content: "示例".into(),
+                    process: vec![],
+                    citations: vec![],
+                });
+            }
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("reply-full-0").is_some());
+    assert!(visual.debug_bounds("reply-full-179").is_none());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            v.chat().unwrap().dialogue.turns.0.scroll_to_end();
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("reply-full-179").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

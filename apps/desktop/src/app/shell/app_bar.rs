@@ -114,7 +114,7 @@ pub(super) fn app_bar(
                     theme.ice(),
                     0,
                     1850,
-                    theme.is_dark(),
+                    theme.is_dark() && !cx.reduce_motion(),
                 ))
             })
             .child(super::navigation::spaces(view, cx))

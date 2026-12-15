@@ -8,13 +8,44 @@ pub(in crate::app) struct Dialogue {
     pub toggles: HashMap<String, bool>,
     pub discussion: ScrollHandle,
     pub bubble: ScrollHandle,
-    pub log: ScrollHandle,
+    pub log: Rows,
+    pub turns: Rows,
+    pub past: Rows,
     pub history: bool,
     pub hidden: bool,
     pub left: bool,
     pub large: bool,
     pub quiet: bool,
     pub unread: bool,
+}
+
+pub(super) struct Rows(pub gpui::ListState);
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self(gpui::ListState::new(0, gpui::ListAlignment::Top, px(240.)))
+    }
+}
+
+impl Rows {
+    pub fn view(
+        &self,
+        count: usize,
+        cx: &Context<WorkspaceView>,
+        mut draw: impl FnMut(usize, &WorkspaceView, &mut Context<WorkspaceView>) -> AnyElement + 'static,
+    ) -> gpui::List {
+        let old = self.0.item_count();
+        if old != count {
+            let shared = old.min(count);
+            self.0.splice(shared..old, count - shared);
+        }
+        let weak = cx.entity().downgrade();
+        gpui::list(self.0.clone(), move |ix, _, cx| {
+            weak.update(cx, |view, cx| draw(ix, view, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .w_full()
+    }
 }
 
 impl Dialogue {
@@ -199,7 +230,7 @@ impl WorkspaceView {
                         theme.neon(),
                         0,
                         1550,
-                        theme.is_dark() && !self.focus_mode && live,
+                        theme.is_dark() && !cx.reduce_motion() && !self.focus_mode && live,
                     ))
                     .child(self.disclosure(
                         key.clone(),

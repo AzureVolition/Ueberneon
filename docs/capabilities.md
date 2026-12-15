@@ -54,7 +54,7 @@
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
 | 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |
-| 概念转正式的人工闸门 | 不存在 | 被有意删掉：概念只需普通保存（`docs/decisions/0009`） | 无 | |
+| 概念转正式的人工闸门 | 不存在 | 被有意删掉：概念只需普通保存（`docs/decisions/0009`） | `a_concept_is_saved_without_evidence` | |
 | Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
 | 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
@@ -114,12 +114,12 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 不存在 | 被有意删掉：提案整个不要了，概念在对话里诞生、由人保存（`docs/decisions/0009`） | 无 | |
+| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 不存在 | 被有意删掉：提案整个不要了，概念在对话里诞生、由人保存（`docs/decisions/0009`） | `docs/decisions/0009-knowledge-grows-in-conversation.md` | |
 | 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 提案体系已删，不再有这三种来源 | 无 | |
 | 关系审核：只有接受的关系进图谱 | 不存在 | 被有意删掉：审核队列与导航入口一起下线（2026-12-04）。人建的前置关系创建即 accepted；Agent 不再产 proposed 关系（抽取管线已删），所以没有待审这种东西 | `knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 不存在 | 被有意删掉：知识只从对话里长出来（`docs/decisions/0009`） | 无 | |
 | Agent 读材料（清单 / 全库检索 / 按页读 / 搜一份 / 记引用；几何拿不到只降级不高亮） | 可用 | | `crates/agent/src/tools/material.rs::ListMaterials`；`crates/agent/src/tools/material.rs::SearchMaterials`；`crates/agent/src/tools/material.rs::ReadMaterial`；`crates/agent/src/tools/material.rs::SearchMaterial`；`crates/agent/src/tools/material.rs::CiteMaterial`；`crates/material/src/lib.rs::map_span_to_lines`；`apps/desktop/src/app/agent_loop.rs::ask`；`listing_materials_needs_no_parameters_and_names_every_material`；`an_empty_library_and_an_unparsed_material_say_different_things`；`searching_across_materials_names_the_material_for_every_hit`；`a_thick_book_cannot_take_every_slot`；`a_cross_material_span_is_accepted_by_cite`；`reading_a_page_carries_its_coverage_and_the_block_id`；`search_hands_out_a_span_that_cite_accepts`；`citing_outside_the_block_or_another_material_is_an_error`；`a_cite_call_is_the_citation`；`a_citation_without_lines_still_lands`；`a_citation_on_stale_lines_keeps_the_reference` | 2026-12-09 我在对话里问「我有什么材料」和「哪本书讲过 X」→ Agent 调了 ListMaterials / SearchMaterials，答对了，没有问题 |
-| 讨论与阅读气泡中的回答折叠 | 半通 | | `apps/desktop/src/app/dialogue.rs::reply`、`reply_folds_are_independent_between_discussion_and_reading`、`folding_survives_stream_completion_without_mixing_rounds`、`only_real_headings_fold`、`long_unstructured_text_has_a_safe_preview` | |
+| 讨论与阅读气泡中的回答折叠 | 半通 | | `apps/desktop/src/app/dialogue.rs::reply`、`long_discussions_render_only_visible_replies_and_reach_the_tail`、`reply_folds_are_independent_between_discussion_and_reading`、`folding_survives_stream_completion_without_mixing_rounds`、`only_real_headings_fold`、`long_unstructured_text_has_a_safe_preview` | |
 | Wiki 相对链接原地阅读 | 半通 | | `apps/desktop/src/app/wiki_link.rs::handler`、`wiki_links_resolve_from_the_source_and_stay_in_the_chat_project` | |
 | 项目 Wiki 按文件登记与检索，无需关联 | 半通 | | `migrations/0027_wiki_file_index.sql`、`crates/storage/src/store.rs::wiki_files`、`equally_named_imports_keep_english_names_and_pages_in_their_projects` | |
 | 概念英文名元数据与检索 | 半通 | | `migrations/0026_concept_english_name.sql`、`crates/storage/src/store.rs::save_page_metadata`、`reopening_a_project_resyncs_english_and_reader_without_touching_drafts`、`external_header_keeps_crlf_body_and_quoted_metadata`、`an_external_rename_keeps_the_same_page`、`equally_named_imports_keep_english_names_and_pages_in_their_projects`、`english_name_upgrade_preserves_old_concepts`、`english_name_survives_rename_restart_and_external_edits`、`agent_fills_missing_english_once_without_overwriting_user_metadata` | |

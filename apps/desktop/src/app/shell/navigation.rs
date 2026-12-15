@@ -237,7 +237,7 @@ pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> i
                         theme.ice(),
                         250,
                         1850,
-                        selected && theme.is_dark(),
+                        selected && theme.is_dark() && !cx.reduce_motion(),
                     ),
                 ),
             );
