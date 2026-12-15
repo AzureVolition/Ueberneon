@@ -7358,8 +7358,7 @@ fn the_plus_lives_in_the_composer_and_shows_before_any_book_is_open() {
 
 /// 引用卡片在**收起态**也画得出来。
 ///
-/// 引用完阅读区会自动收起（接着要在输入框里问），卡片挂在输入区上方——
-/// 所以它不能只在"阅读区展开"那条分支里渲染。
+/// 引用时保留阅读器。手动返回讨论后，引用仍跟随输入区。
 #[test]
 fn a_quote_chip_shows_while_the_reader_is_collapsed() {
     let (mut cx, handle, dir) = ui("quote-chip-collapsed");
@@ -7381,6 +7380,7 @@ fn a_quote_chip_shows_while_the_reader_is_collapsed() {
                 .position(|t| matches!(&t.kind, TabKind::Chat { .. }))
                 .expect("有对话页签");
             view.activate_tab(pos, window, cx);
+            assert!(view.open_in_chat_reader(&session, &id, Some(0), cx));
             view.quote_excerpt_into_chat(
                 &session,
                 id,
@@ -7393,9 +7393,11 @@ fn a_quote_chip_shows_while_the_reader_is_collapsed() {
                 cx,
             );
             assert!(
-                view.chat().is_some_and(|chat| chat.reader_collapsed),
-                "引用完阅读区要收起"
+                view.chat().is_some_and(|chat| !chat.reader_collapsed),
+                "引用不应改变阅读模式"
             );
+            assert_eq!(view.chat().unwrap().quotes.len(), 1);
+            view.chat_mut().unwrap().reader_collapsed = true;
         })
         .unwrap();
     paint(handle, &mut cx);
@@ -7927,7 +7929,14 @@ fn ask_flushes_concept_edits_before_running() {
     let body = src
         .split("pub(in crate::app) fn ask(")
         .nth(1)
-        .expect("ask 还在");
+        .expect("ask 还在")
+        .split("fn start_session(")
+        .next()
+        .unwrap();
+    assert!(
+        !body.contains("reader_collapsed = true"),
+        "发送不能打断阅读"
+    );
     assert!(
         body.contains("flush_chat_concept_edits(&session_id, cx)"),
         "ask 要在发送前把对话里的概念改动落盘"

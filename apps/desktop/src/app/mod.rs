@@ -616,7 +616,7 @@ pub struct ChatState {
     pub quotes: Vec<chat_quotes::Quote>,
     /// 「打开材料」的小列表是否展开（页签条右端那个 `+`）。
     pub dock_picker: bool,
-    /// 阅读区收起了吗。发送消息时自动收起，之后用户可自由开关。
+    /// 阅读区由用户手动开关。引用和发送不改变它。
     pub reader_collapsed: bool,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,

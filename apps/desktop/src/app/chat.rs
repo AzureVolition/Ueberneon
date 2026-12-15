@@ -469,7 +469,6 @@ impl WorkspaceView {
         };
         // 到这里才清空输入框：读值在配置检查之前（要判空），清空放在这之后
         // ——配置缺失会提前返回，那时清空等于把用户敲的问题吞掉。
-        self.clear_question(window, cx);
         // 草稿到这一步才落库：消息一写就要外键对上，而且"点了新建对话"本身
         // 不该在库里留痕（D2）。标题直接用这句提问，列表里立刻认得出。
         if !self.persist_chat(&session_id, &truncate(question.trim(), 60), cx) {
@@ -479,6 +478,7 @@ impl WorkspaceView {
         // 发出去了就先把"你在对话里改过的概念"落盘：不然 agent 读到的还是旧正文，
         // 而清单却说「他改过」——两边打架（用户 2026-12-10：没点保存就发消息）。
         self.flush_chat_concept_edits(&session_id, cx);
+        self.clear_question(window, cx);
 
         let focus = self.chat_focus(cx);
 
@@ -488,8 +488,6 @@ impl WorkspaceView {
             .unwrap_or_default();
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
-            // 发送时收起阅读区：消息和回答回到满高。
-            chat.reader_collapsed = true;
             // 引用随这一条请求送出去，发完就清（它已经进了 context 条目）。
             chat.quotes.clear();
             // 先把问题显示出来（库里也会在跑之前写一份，重读时以库为准）。
@@ -1066,18 +1064,9 @@ impl WorkspaceView {
                                                             && let Ok(Some(concept)) =
                                                                 this.knowledge.get_concept(cid)
                                                         {
-                                                            this.status = format!(
-                                                                "回答引用了 Wiki 概念「{}」",
-                                                                concept.title
-                                                            );
-                                                            if let Some(ix) =
-                                                                this.rows.iter().position(|r| {
-                                                                    r.concept.id == concept.id
-                                                                })
-                                                            {
-                                                                this.open_concept(ix, window, cx);
-                                                            }
-                                                            cx.notify();
+                                                            if let Some(session)=session_now.as_deref() {
+    this.open_concept_in_chat_reader(session, &concept.id, cx);
+}
                                                         }
                                                     }
                                                 }))
@@ -1611,8 +1600,6 @@ impl WorkspaceView {
         };
         if let Some(chat) = self.chat_tabs.get_mut(session) {
             chat.quotes.push(quote);
-            // 引用完就收起阅读区：接下来要在输入框里接着问。
-            chat.reader_collapsed = true;
         }
         self.status = "已引用到对话".into();
         self.persist_ui(cx);

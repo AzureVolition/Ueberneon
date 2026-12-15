@@ -77,7 +77,7 @@ description: 线性变换在特征向量方向上的伸缩因子。
 
 1. [x] 更新设计规格及术语。按受影响内容同步 `docs/product/capabilities-spec.md`、`GLOSSARY.md`、`docs/decisions/` 和 `docs/design/`。将被整体取代的旧规格和原型移至 `docs/archive/` 并修正引用，保留仍适用的决策。
 2. [x] 重建原生框架与排版。改 `theme.rs`、`fonts.rs`、`shell/{mod,navigation,backdrop,overlay}.rs`、`visual_lints.rs`，覆盖主题、专注、键盘焦点、窄窗和减少动效。
-3. [ ] 打通一次引用与原地追问。改 `mod.rs`、`chat.rs`、`chat_tabs.rs`、`chat_quotes.rs`、`reader_pane.rs`、`reader_state.rs`。集中处理会话视图切换、引用和滚动恢复，先验证发送与引用的回归测试。
+3. [x] 打通一次引用与原地追问。改 `mod.rs`、`chat.rs`、`chat_tabs.rs`、`chat_quotes.rs`、`reader_pane.rs`、`reader_state.rs`。集中处理会话视图切换、引用和滚动恢复，先验证发送与引用的回归测试。
 4. [ ] 分别完成讨论排版、阅读气泡和上下文。按职责拆分 `chat.rs`，接入 `agent_loop.rs` 的流式消息与 `crates/agent/src/chat.rs` 的回答格式。折叠仅改变显示，持久化和上下文保留全文。
 5. [ ] 接好两个浮动目录和材料库。改 `library.rs`、`pages/materials.rs`、`reading/` 及对话目录组件。复用真实分组树、章节数据、材料预览和独立阅读入口。
 6. [ ] 打通英文名存取与检索。改 `crates/domain/src/lib.rs`、`crates/storage/src/{lib,store,markdown,watch}.rs`、`crates/knowledge/src/lib.rs`。只追加 `migrations/0026_concept_english_name.sql` 和注册项。先覆盖元数据保留、旧库升级、交换文件与重启，再接入 `crates/agent/src/tools/concept.rs` 的创建、编辑、读取与搜索。
@@ -117,3 +117,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 第 1 步　更新原型、术语和行为规格。归档旧版界面规格和原型。
 
 - 第 2 步　主窗口与独立阅读窗口共用纯色背景。顶部空间导航、按需显示的会话历史、明暗主题和一次性控件动效已接入。
+
+- 第 3 步　取消引用和发送时的自动收起，回答内的概念引用改走本对话阅读器。保留手动返回讨论后的引用卡。
