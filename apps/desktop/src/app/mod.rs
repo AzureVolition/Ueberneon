@@ -43,6 +43,7 @@ pub mod agent_loop;
 pub mod chat;
 pub mod chat_quotes;
 pub mod chat_tabs;
+mod dialogue;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
 pub mod knowledge;
@@ -434,6 +435,7 @@ pub(crate) struct PageRender {
 /// 与 `PageRender` 同一套形状（来源 + 产物 + 图），按消息缓存：流式期间每帧
 /// 都会重建，落地后就命中缓存不再重算。
 struct ChatRender {
+    color: String,
     /// 产出这份 markdown 的原文。比对它决定要不要重渲染。
     source: String,
     /// 是否跑过公式渲染。流式期间为 `false`（同步子进程，不能按帧调用）。
@@ -621,6 +623,8 @@ pub struct ChatState {
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。
     pub pane: ChatPane,
     /// 上下文里点开了全文的那些消息 id（默认全收起）。
+    dialogue: dialogue::Dialogue,
+    context_search: Entity<InputState>,
     pub context_open: std::collections::HashSet<String>,
 }
 

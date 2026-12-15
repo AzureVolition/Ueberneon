@@ -1,0 +1,236 @@
+//! 一份模型原文，两种展开策略。只在顶层二级标题处切分。
+use super::*;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(in crate::app) struct Dialogue {
+    // 只保存用户对各个视图默认值的改变。
+    pub toggles: HashMap<String, bool>,
+    pub discussion: ScrollHandle,
+    pub bubble: ScrollHandle,
+    pub log: ScrollHandle,
+    pub history: bool,
+    pub hidden: bool,
+    pub left: bool,
+    pub large: bool,
+    pub quiet: bool,
+    pub unread: bool,
+}
+
+struct Section<'a> {
+    title: &'a str,
+    body: &'a str,
+    offset: usize,
+}
+
+fn split_reply(text: &str) -> (&str, Vec<Section<'_>>) {
+    let mut headings = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut math = false;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let offset = start;
+        start += line.len();
+        let trimmed = line.trim();
+        if let Some((marker, len)) = fence {
+            if trimmed.len() >= len && trimmed.chars().all(|ch| ch == marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if !math && let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
+            let n = trimmed.chars().take_while(|&ch| ch == marker).count();
+            if n >= 3 {
+                fence = Some((marker, n));
+                continue;
+            }
+        }
+        if trimmed.matches("$$").count() % 2 == 1
+            || (trimmed.starts_with("\\[") != trimmed.ends_with("\\]"))
+        {
+            math = !math;
+            continue;
+        }
+        if !math
+            && let Some(label) = line.strip_prefix("## ")
+            && !label.trim().is_empty()
+        {
+            headings.push((offset, start, label.trim()));
+        }
+    }
+    let lead = &text[..headings.first().map_or(text.len(), |h| h.0)];
+    let parts = headings
+        .iter()
+        .enumerate()
+        .map(|(i, &(offset, begin, title))| {
+            let end = headings.get(i + 1).map_or(text.len(), |h| h.0);
+            Section {
+                title,
+                body: &text[begin..end],
+                offset,
+            }
+        })
+        .collect();
+    (lead, parts)
+}
+
+fn long_lead(lead: &str) -> bool {
+    lead.chars().nth(160).is_some() || lead.lines().nth(5).is_some()
+}
+
+fn preview(lead: &str) -> String {
+    // 预览作为普通文本，绝不把不完整的公式或代码送入 Markdown 渲染器。
+    let end = ["$$", "$", "\u{60}", "~~~", "\\[", "\\("]
+        .iter()
+        .filter_map(|pat| lead.find(pat))
+        .min()
+        .unwrap_or(lead.len());
+    let line = lead[..end].lines().take(3).collect::<Vec<_>>().join(" ");
+    if line.trim().is_empty() {
+        "展开查看完整回答".into()
+    } else {
+        format!("{}…", line.chars().take(135).collect::<String>().trim_end())
+    }
+}
+
+impl WorkspaceView {
+    fn toggle_reply(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut() {
+            let toggles = &mut chat.dialogue.toggles;
+            toggles.insert(key.to_owned(), open);
+            cx.notify();
+        }
+    }
+
+    fn disclosure(&self, key: String, label: String, next: bool, cx: &mut Context<Self>) -> Button {
+        let selector = key.clone();
+        Button::new(SharedString::from(key.clone()))
+            .debug_selector(move || selector.clone())
+            .xsmall()
+            .ghost()
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_reply(&key, next, cx)))
+    }
+
+    pub(super) fn reply(
+        &self,
+        id: &str,
+        content: &str,
+        mini: bool,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chat = self.chat().expect("对话中的回答");
+        let open =
+            |key: &str, default: bool| chat.dialogue.toggles.get(key).copied().unwrap_or(default);
+        let key = format!("reply-{}-{id}", if mini { "mini" } else { "full" });
+        let (lead, parts) = split_reply(content);
+        let long = long_lead(lead);
+        let collapsed = !open(&key, !(mini && long));
+        let render = |suffix: usize, text: &str| {
+            let k = format!("{key}-{suffix}");
+            let (md, images) = self.chat_markdown(&k, text, !live, &color_hex(theme.text_body()));
+            chat_markdown_element(k, md, images)
+        };
+        let mut block = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .font_family(theme::READING_FONT)
+            .text_size(rems(if mini { 0.95 } else { 1.125 }))
+            .line_height(relative(1.85))
+            .text_color(theme.text_body())
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(shell::backdrop::glint(
+                        div()
+                            .font_family("Baskerville")
+                            .italic()
+                            .text_color(theme.neon())
+                            .child("UeberNeon"),
+                        format!("glow-{key}"),
+                        theme.neon(),
+                        0,
+                        1550,
+                        theme.is_dark() && !self.focus_mode && live,
+                    ))
+                    .child(self.disclosure(
+                        key.clone(),
+                        if collapsed {
+                            "展开回答".into()
+                        } else {
+                            "收起回答".into()
+                        },
+                        collapsed,
+                        cx,
+                    )),
+            );
+        if collapsed {
+            block = block.child(div().text_sm().child(preview(if lead.trim().is_empty() {
+                content
+            } else {
+                lead
+            })));
+        } else {
+            if !lead.trim().is_empty() {
+                block = block.child(render(0, lead));
+            }
+            for section in parts {
+                let part_key = format!("{key}-section-{}", section.offset);
+                let expanded = open(&part_key, !mini);
+                let label = format!(
+                    "{} {}",
+                    if expanded { "▾" } else { "▸" },
+                    truncate(section.title, if mini { 18 } else { 48 })
+                );
+                block = block.child(
+                    h_flex().min_w_0().child(
+                        self.disclosure(part_key, label, !expanded, cx)
+                            .tooltip(section.title.to_string()),
+                    ),
+                );
+                if expanded && !section.body.trim().is_empty() {
+                    block = block.child(
+                        div()
+                            .debug_selector({
+                                let ix = section.offset;
+                                let key = key.clone();
+                                move || format!("{key}-body-{ix}")
+                            })
+                            .child(render(section.offset + 1, section.body)),
+                    );
+                }
+            }
+        }
+        block.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{long_lead, preview, split_reply};
+
+    #[test]
+    fn only_real_headings_fold() {
+        let text = "先看结论。\n## 例子\n```md\n## 源码\n```\n$$\n## 数学\n$$\n## 例子\n结束";
+        let (lead, parts) = split_reply(text);
+        assert_eq!(lead, "先看结论。\n");
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].body.contains("## 源码"));
+        assert!(parts[0].body.contains("## 数学"));
+        assert_ne!(parts[0].offset, parts[1].offset);
+        assert_eq!(parts[1].body, "结束");
+        assert!(split_reply("```rust\n## 仍在生成").1.is_empty());
+        assert!(split_reply("$$\n## 还没结束").1.is_empty());
+    }
+
+    #[test]
+    fn long_unstructured_text_has_a_safe_preview() {
+        assert!(long_lead(&"字".repeat(161)));
+        assert!(!long_lead("简短回答"));
+        assert_eq!(preview("结论。$x+y$"), "结论。…");
+        assert!(!preview("```rs\nfn example()").contains("fn"));
+    }
+}

@@ -9118,3 +9118,68 @@ fn an_empty_folder_offers_itself_for_selection() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reply_folds_are_independent_between_discussion_and_reading() {
+    let (mut cx, handle, dir) = ui("fold-reply");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let chat = view.chat_mut().unwrap();
+            for (id, role, body) in [
+                ("first", "user", "旧问题"),
+                ("old", "assistant", "旧回答"),
+                ("question", "user", "提问"),
+                ("answer", "assistant", "OK\n## 推理\n详细解释"),
+            ] {
+                chat.messages.push(RenderedTurn {
+                    id: id.into(),
+                    role: role.into(),
+                    content: body.into(),
+                    process: vec![],
+                    citations: vec![],
+                });
+            }
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("reply-full-answer-body-3").is_some());
+    let target = visual.debug_bounds("reply-full-answer").unwrap().center();
+    visual.simulate_click(target, gpui::Modifiers::default());
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("reply-full-answer-body-3").is_none());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            v.chat_mut().unwrap().reader_collapsed = false;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("reading-bubbles").is_some());
+    assert!(visual.debug_bounds("reply-mini-old").is_none());
+    assert!(visual.debug_bounds("reply-mini-answer-body-3").is_none());
+    let target = visual
+        .debug_bounds("reply-mini-answer-section-3")
+        .unwrap()
+        .center();
+    visual.simulate_click(target, gpui::Modifiers::default());
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("reply-mini-answer-body-3").is_some());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            let chat = v.chat_mut().unwrap();
+            chat.reader_collapsed = true;
+            assert_eq!(chat.messages[3].content, "OK\n## 推理\n详细解释");
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    assert!(
+        gpui::VisualTestContext::from_window(handle.into(), &mut cx)
+            .debug_bounds("reply-full-answer-body-3")
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
