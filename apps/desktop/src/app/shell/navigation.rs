@@ -4,8 +4,8 @@
 //! 的字号与缩进，不做主次区分。分组标题只是路标，不是可点击项。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button,
-    button::ButtonVariants as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, button::ButtonVariants as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,13 +29,6 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 .pt_3()
                 .pb_2()
                 .gap_0p5()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().text_color(theme.accent).child("◈"))
-                        .child(div().text_sm().font_semibold().child("UeberNeon")),
-                )
                 // 工作区名从顶栏搬到这里：它是"我在哪"，不是"我要做什么"。
                 .child(
                     div()
@@ -205,135 +198,52 @@ const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>)
     ),
 ];
 
-/// 导航图标轨：56px 宽、不可拖，只放「哪个空间」与设置。
-///
-/// 原型把导航拆成两件东西（`docs/design/ui-design-spec.md` §6.2）：
-/// **图标轨**回答"我在哪个空间"，紧挨着的副面板回答"这个空间里有什么"。
-/// 这一条就是前者。它比原来那一列文字条目窄得多，所以条目名改挂悬停提示。
-///
-/// 对话不是"空间"而是一张纸，但它没有别的入口——会话列表在这一轨右边的面板里，
-/// 不给一个图标就够不着。
-pub(super) fn rail(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
+/// 顶部空间导航。当前空间以冷白标记指示，切换时仅亮一次。
+pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
     let theme = cx.theme().clone();
-
-    let mut col = v_flex()
-        .debug_selector(|| "nav-rail".to_string())
-        .w(px(crate::app::geometry::RAIL_WIDTH))
-        .h_full()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .py(px(14.))
-        .border_r_1()
-        .border_color(theme.border)
-        // 标志：地平线的青绿。原型里标志就是这条霓虹的唯一静态用法。
-        .child(
-            div()
-                .mb(px(14.))
-                .text_lg()
-                .text_color(theme.neon())
-                .child("◈"),
-        );
-
-    for (id, icon, glyph, label, page, focus) in RAIL_ENTRIES {
+    let mut row = h_flex().gap_1().flex_none();
+    for (id, _, glyph, label, page, focus) in RAIL_ENTRIES.into_iter().chain([(
+        "rail-settings",
+        "icons/settings.svg",
+        "⚙",
+        "设置",
+        WorkspacePage::Settings,
+        None,
+    )]) {
         let selected = page == view.page;
-        // 学习者页删掉之后没有暖色域的空间了；暖色仍用于「修改中」与掌握度。
-        let warm = false;
-        col = col.child(
-            rail_button(&theme, id, icon, glyph, label, selected, warm).on_click(cx.listener(
-                move |this, _, window, cx| match focus {
-                    Some(center) => this.show_center(center, window, cx),
-                    None => this.go_to(page, window, cx),
-                },
-            )),
-        );
+        let section = Button::new(id)
+            .small()
+            .ghost()
+            .tooltip(label)
+            .label(if view.viewport_width < 780. {
+                glyph
+            } else {
+                label
+            })
+            .on_click(cx.listener(move |this, _, window, cx| match focus {
+                Some(center) => this.show_center(center, window, cx),
+                None => this.go_to(page, window, cx),
+            }));
+        row =
+            row.child(
+                div().flex().flex_col().items_center().child(section).child(
+                    super::backdrop::glint(
+                        div()
+                            .size_1()
+                            .rounded_full()
+                            .when(selected, |this| this.bg(theme.ice())),
+                        format!("space-{id}-{selected}"),
+                        theme.ice(),
+                        250,
+                        1850,
+                        selected && theme.is_dark(),
+                    ),
+                ),
+            );
     }
-
-    col = col.child(div().flex_1());
-    col.child(
-        rail_button(
-            &theme,
-            "rail-settings",
-            "icons/settings.svg",
-            "⚙",
-            "设置",
-            view.page == WorkspacePage::Settings,
-            false,
-        )
-        .on_click(
-            cx.listener(|this, _, window, cx| this.go_to(WorkspacePage::Settings, window, cx)),
-        ),
-    )
+    row
 }
 
-/// 轨道上的一个图标按钮：40×40、圆角 10。选中 = 填住 + 一圈描边，不靠变亮。
-///
-/// 图标优先用 `assets/icons/` 里的单色 SVG（颜色跟随 `text_color` 三态）；
-/// `assets::UeberNeonAssets::has()` 说不认识这个路径时**回退到字符**，
-/// 免得资源没注册时整条轨道变成空白。
-fn rail_button(
-    theme: &gpui_kit::component::Theme,
-    id: &'static str,
-    icon: &'static str,
-    glyph: &'static str,
-    label: &'static str,
-    selected: bool,
-    warm: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let colour = if selected {
-        if warm { theme.learner() } else { theme.accent }
-    } else {
-        theme.text_muted()
-    };
-    let face = if selected {
-        if warm {
-            theme.learner_soft()
-        } else {
-            theme.selection_fill()
-        }
-    } else {
-        theme.background
-    };
-    let edge = if warm { theme.learner() } else { theme.accent };
-
-    let mut button = div()
-        .id(id)
-        .debug_selector(move || format!("{id}-button"))
-        .size(px(crate::app::geometry::RAIL_BUTTON))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(crate::app::geometry::RAIL_BUTTON_RADIUS))
-        .text_base()
-        .cursor_pointer()
-        .tooltip(crate::app::theme::title_tooltip(label.to_string()))
-        .text_color(colour)
-        .when(selected, |this| {
-            // 选中永远靠「整块填住 + 一圈描边」。学习者页是暖色域。
-            this.bg(face).border_1().border_color(edge)
-        })
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(theme.surface_hover()))
-        });
-
-    if crate::app::assets::UeberNeonAssets::has(icon) {
-        button = button.child(svg().path(icon).size(px(20.)).text_color(colour));
-    } else {
-        button = button.child(glyph);
-    }
-    button
-}
-
-/// 会话行菜单的**顶层浮层**：删除对话 / 从这里分叉。
-///
-/// 与概念行菜单（`pages::knowledge::row_menu_overlay`）同一套做法：挂在
-/// `render_shell` 的 relative 根容器上，不挂在行里——行在 `overflow_y_scroll`
-/// 容器内，绝对定位会被裁剪、也会被后面的行盖住。另外铺一层全窗捕获层，
-/// 点菜单外任意处就消失。
-///
-/// 删除是不可撤销的硬删，所以要点两次：第一次只是上膛（菜单原地变红），
-/// 第二次才真删。fork 是安全动作，一次点击即可。
 pub(super) fn session_menu_overlay(
     view: &WorkspaceView,
     window: &gpui::Window,

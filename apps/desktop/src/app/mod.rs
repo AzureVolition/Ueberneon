@@ -1082,6 +1082,7 @@ pub struct WorkspaceView {
     tabs: Vec<DocTab>,
     active_tab: usize,
     nav_visible: bool,
+    history_visible: bool,
     focus_mode: bool,
     /// 知识页自己开着的概念（顺序 = 页签顺序）与激活项。
     knowledge_tabs: Vec<String>,
@@ -1418,6 +1419,7 @@ impl WorkspaceView {
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
             nav_visible: ui_prefs.nav_visible,
+            history_visible: false,
             focus_mode: false,
             knowledge_tabs: ui_prefs.knowledge_tabs.clone(),
             knowledge_active: ui_prefs.knowledge_active.clone(),

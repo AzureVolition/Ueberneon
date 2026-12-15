@@ -69,8 +69,6 @@ pub(crate) fn render(
         // 兜底底色：与主窗口同一套（夜空画不出来时不会闪白）。
         .bg(theme.background)
         .text_color(theme.foreground)
-        // 夜空与主窗口同一份实现，不各写一遍。
-        .child(super::backdrop::night_sky())
         .child(material_tabs(view, cx))
         // 正文、大纲、检索、底栏、右键浮层都在面板里（同一个实体，两个宿主共用）。
         .child(view.reader_pane().clone())
@@ -82,8 +80,5 @@ pub(crate) fn render(
             window,
             cx,
         ))
-        // 地平线压在最上面（状态栏之下用 in-flow，跟主窗口一致）。
-        .child(super::backdrop::horizon_glow(cx))
-        .child(super::backdrop::horizon_line(cx))
         .into_any_element()
 }

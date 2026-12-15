@@ -78,6 +78,8 @@ pub(super) fn app_bar(
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
 
+    use crate::app::theme::DesignTokens as _;
+    let wide = view.viewport_width >= 1060.;
     let jobs = [
         (view.importing, "导入中"),
         (view.planning, "规划中"),
@@ -99,24 +101,90 @@ pub(super) fn app_bar(
         // 这条写在 `pr_3` 旁边、不用 `px_3`——`px_3` 会把左内边距改回 12。
         .pl(px(super::super::TRAFFIC_LIGHTS_W))
         .gap_2()
-        // 顶栏透明：夜空与地平线是整窗的背景，顶栏不再自己铺一块色（2026-12-08）。
-        // 顶栏只放"现在要用的"：搜索、新对话、导入。
-        // 品牌与工作区名挪进侧栏（它们是"我在哪"，不是"我要做什么"）；
-        // 布局开关只在命令面板里；设置走侧栏底部——同一个入口不出两个地方。
+        .when(!view.focus_mode, |bar| {
+            bar.when(view.viewport_width >= 960., |bar| {
+                bar.child(super::backdrop::glint(
+                    div()
+                        .font_family("Baskerville")
+                        .text_xl()
+                        .text_color(theme.ice())
+                        .mr_3()
+                        .child("UeberNeon"),
+                    format!("wordmark-{}-{:?}", view.page.id(), view.active_chat),
+                    theme.ice(),
+                    0,
+                    1850,
+                    theme.is_dark(),
+                ))
+            })
+            .child(super::navigation::spaces(view, cx))
+            .when(
+                matches!(
+                    view.page,
+                    super::WorkspacePage::Chat | super::WorkspacePage::Materials
+                ),
+                |bar| {
+                    bar.child(
+                        Button::new("show-directory")
+                            .small()
+                            .ghost()
+                            .label(if view.page == super::WorkspacePage::Chat {
+                                "历史"
+                            } else {
+                                "目录"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.page == super::WorkspacePage::Chat {
+                                    this.history_visible = !this.history_visible;
+                                    if this.history_visible {
+                                        this.set_nav_visible(true, cx);
+                                    }
+                                } else {
+                                    this.set_nav_visible(!this.nav_visible, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
+        })
+        .when(wide, |bar| {
+            bar.child({
+                let (space, leaf) = breadcrumb_segments(view.page, view.status_context());
+                breadcrumb(space, leaf, &theme)
+            })
+        })
         .child(
             div()
                 .debug_selector(|| "global-search".to_string())
+                .ml_auto()
                 .flex_1()
-                .max_w(px(420.))
-                .min_w(px(160.))
+                .max_w_64()
+                .min_w_0()
                 .child(Input::new(&view.global_search).small()),
         )
-        // 面包屑：空间 / 当前对象（原型 §6.1 的顶栏中部）。
-        .child({
-            let (space, leaf) = breadcrumb_segments(view.page, view.status_context());
-            breadcrumb(space, leaf, &theme)
+        .when(!view.focus_mode, |bar| {
+            bar.child(
+                Button::new("theme-mode")
+                    .small()
+                    .ghost()
+                    .tooltip("切换主题")
+                    .label(if theme.is_dark() { "☼" } else { "☾" })
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::app::theme::apply_mode(!cx.theme().is_dark(), cx)
+                    })),
+            )
+            .child(
+                Button::new("enter-focus")
+                    .small()
+                    .ghost()
+                    .label("专注")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.focus_mode = true;
+                        cx.notify();
+                    })),
+            )
         })
-        // 后台任务只在忙的时候占位；空闲时整块消失，顶栏就少一个元素。
         .when(!running.is_empty() || !view.failures.is_empty(), |this| {
             this.child(
                 h_flex()
@@ -139,14 +207,15 @@ pub(super) fn app_bar(
         .when(view.page != crate::app::WorkspacePage::Knowledge, |this| {
             this.child(
                 h_flex()
-                    .ml_auto()
+                    .ml_1()
                     .gap_1()
                     .flex_none()
                     .child(
                         Button::new("app-new-chat")
                             .small()
                             .outline()
-                            .label("新对话")
+                            .label(if wide { "新对话" } else { "＋" })
+                            .tooltip("新对话")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx)),
                             ),
@@ -157,8 +226,8 @@ pub(super) fn app_bar(
                         Button::new("app-import")
                             .debug_selector(|| "app-import".to_string())
                             .small()
-                            .primary()
-                            .label("导入材料")
+                            .ghost()
+                            .label(if wide { "导入材料" } else { "导入" })
                             .on_click(cx.listener(|this, _, _, cx| this.pick_and_import(cx))),
                     ),
             )

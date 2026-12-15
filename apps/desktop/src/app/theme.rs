@@ -1,35 +1,4 @@
-//! 设计令牌：全应用唯一的颜色来源。
-//!
-//! 规格见 `docs/design/ui-design-spec.md`（§2 色板、§8 硬规则）。两条硬规则先写
-//! 在这里，改色前先读一遍：
-//!
-//! 1. **亮度不表示选择。** 选中 = `selection_fill` 铺满 + 一圈描边。调色板里没有
-//!    "更亮的那个蓝"这种东西；最亮的 `starlight_strong` 说的是"这里有 5 处以上
-//!    依据"，不是"我选中了它"。
-//! 2. **霓虹只有一个色，只给「正在发生的动作」。** `neon` 出现在地平线与辉光、
-//!    当前阅读位置、Agent 活动点、发送按钮、阅读进度，外加标志本身（原型
-//!    `prototype.html` 的 logo 就是这条青绿）。静态结构（卡片、列表、正文）一律不用。
-//!
-//! 2026-12-08 推翻了两条旧规矩（`docs/design/ui-design-spec.md` §8）：
-//!
-//! - **白色进了调色板，但不可用。** 压在霓虹 `#2EE6B8` 上只有 1.60:1，做不了字。
-//!   "交给 Agent"按钮用深字 `#06140F`（11.78:1）。`white` 这个令牌存在，只是为了
-//!   让"别拿它画字"这条规矩可以被断言。
-//! - **链接可以用星光蓝。** 出处行、跳转这类**界面内**链接走 `starlight`；
-//!   正文里的链接仍走文字色 + 下划线，免得概念星被当成外链。
-//!
-//! 另外：
-//!
-//! - **只有一个主题。** 浅色在 2026-12-04 被删掉：这个应用是深色环境里的阅读器，
-//!   两套调色板只让"这个色取哪一份"变成每次都要回答的问题。
-//! - **阅读纸是独立令牌**（`paper`）：它和夜空任何一段都不共用。纸的"亮一档"
-//!   不靠数值大于画布——画布是渐变 + 地平线打光，纸是实心面。
-//! - **夜空是四段渐变。** `sky` / `canvas` / `sky_low` / `sky_horizon` 四个值按
-//!   上到下排一段；`canvas` 是其中的中段，也是退回纯色时的兜底。
-//!
-//! 装主题必须分两步：`Theme::change` 会先加载注册主题、把颜色覆盖回默认值，
-//! 颜色只能在第二步写。见 [`apply`]。
-
+//! 共读工作台的主题色。上方用冷白，对话用青蓝，目录按概念与材料区分。
 use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
 use gpui_kit::*;
 
@@ -37,7 +6,7 @@ fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-/// 调色板。只有一份（深色），没有第二套。
+/// 基础层、正文、交互和辅助信息的语义色。
 struct Palette {
     /// 夜空下段，同时是纯色兜底的"窗口底"。
     canvas: u32,
@@ -123,38 +92,38 @@ struct Palette {
 const PALETTE: Palette = Palette {
     // 夜空（2026-12-08）：上深下浅四段，最底一段带紫。换值必须连中性面一起换——
     // 只换画布会让卡片看起来像浮在另一张纸上。
-    sky: 0x05070D,
-    canvas: 0x0A0E17,
-    sky_low: 0x0D1224,
-    sky_horizon: 0x1A122B,
-    surface: 0x141C2C,
-    surface_secondary: 0x0C121E,
-    surface_hover: 0x2A3550,
-    raised: 0x141C2C,
-    overlay_fill: 0x1C2538,
+    sky: 0x111726,
+    canvas: 0x111726,
+    sky_low: 0x111726,
+    sky_horizon: 0x111726,
+    surface: 0x191F2E,
+    surface_secondary: 0x191F30,
+    surface_hover: 0x30394C,
+    raised: 0x191F2E,
+    overlay_fill: 0x202738,
     // 阅读纸独立于夜空：它是**实心面**，观感上的"亮一档"来自画布是渐变 + 地平线
     // 打光，不是数值比画布大（L* 8.30，比夜空最底的 7.47 只高一点）。
-    paper: 0x111827,
-    border: 0x1A2334,
+    paper: 0x191F30,
+    border: 0x272E3E,
     border_subtle: 0x1E2940,
     border_soft: 0x243049,
     border_hover: 0x2C3A55,
     border_strong: 0x33415F,
-    text_primary: 0xF2F5FB,
-    text_body: 0xD5DCEA,
-    text_secondary: 0xA7B3C6,
+    text_primary: 0xF2EFE9,
+    text_body: 0xEAE7E1,
+    text_secondary: 0xADB5C6,
     text_faint: 0x55627A,
     text_disabled: 0x445069,
     // 规格值 #6F7C92。它在纸上只有 4.20:1——**用户 2026-12-08 拍板接受**，
     // 见 `docs/changes/2026-12-08-ui-redesign.md` D2。别"顺手修好"它。
-    text_muted: 0x6F7C92,
-    starlight: 0x8FC2FF,
-    starlight_strong: 0xB9D8FF,
-    selection_fill: 0x1B2438,
+    text_muted: 0x939FB8,
+    starlight: 0x88ADFF,
+    starlight_strong: 0xEDF6FF,
+    selection_fill: 0x273654,
     learner: 0xF2B56B,
     learner_soft: 0x2A2118,
     danger_soft: 0x2A1A1C,
-    neon: 0x2EE6B8,
+    neon: 0x73DCFF,
     white: 0xFFFFFF,
     success: 0x57D9A3,
     warning: 0xD9A441,
@@ -216,6 +185,8 @@ pub trait DesignTokens {
     fn learner(&self) -> Hsla;
     /// 霓虹：**只给「正在发生的动作」**。全应用只有一个霓虹色。
     fn neon(&self) -> Hsla;
+    fn material_ink(&self) -> Hsla;
+    fn ice(&self) -> Hsla;
     /// 浮层容器的底：选区操作栏、右键菜单。
     fn overlay_fill(&self) -> Hsla;
     /// 浮层与控件的强边（`b5` #33415F）。压在自己那层底上的分隔线必须用它，
@@ -227,67 +198,73 @@ pub trait DesignTokens {
 
 impl DesignTokens for Theme {
     fn paper(&self) -> Hsla {
-        hex(PALETTE.paper)
+        hex(palette(self).paper)
     }
 
     fn text_body(&self) -> Hsla {
-        hex(PALETTE.text_body)
+        hex(palette(self).text_body)
     }
 
     fn text_faint(&self) -> Hsla {
-        hex(PALETTE.text_faint)
+        hex(palette(self).text_faint)
     }
 
     fn text_disabled(&self) -> Hsla {
-        hex(PALETTE.text_disabled)
+        hex(palette(self).text_disabled)
     }
 
     fn border_subtle(&self) -> Hsla {
-        hex(PALETTE.border_subtle)
+        hex(palette(self).border_subtle)
     }
 
     fn border_soft(&self) -> Hsla {
-        hex(PALETTE.border_soft)
+        hex(palette(self).border_soft)
     }
 
     fn border_hover(&self) -> Hsla {
-        hex(PALETTE.border_hover)
+        hex(palette(self).border_hover)
     }
 
     fn learner_soft(&self) -> Hsla {
-        hex(PALETTE.learner_soft)
+        hex(palette(self).learner_soft)
     }
 
     fn danger_soft(&self) -> Hsla {
-        hex(PALETTE.danger_soft)
+        hex(palette(self).danger_soft)
     }
 
     fn surface_hover(&self) -> Hsla {
-        hex(PALETTE.surface_hover)
+        hex(palette(self).surface_hover)
     }
 
     fn text_muted(&self) -> Hsla {
-        hex(PALETTE.text_muted)
+        hex(palette(self).text_muted)
     }
 
     fn selection_fill(&self) -> Hsla {
-        hex(PALETTE.selection_fill)
+        hex(palette(self).selection_fill)
     }
 
     fn learner(&self) -> Hsla {
-        hex(PALETTE.learner)
+        hex(palette(self).learner)
     }
 
+    fn ice(&self) -> Hsla {
+        hex(palette(self).starlight_strong)
+    }
+    fn material_ink(&self) -> Hsla {
+        hex(if self.is_dark() { 0x62D9DF } else { 0x006C70 })
+    }
     fn neon(&self) -> Hsla {
-        hex(PALETTE.neon)
+        hex(palette(self).neon)
     }
 
     fn overlay_fill(&self) -> Hsla {
-        hex(PALETTE.overlay_fill)
+        hex(palette(self).overlay_fill)
     }
 
     fn border_strong(&self) -> Hsla {
-        hex(PALETTE.border_strong)
+        hex(palette(self).border_strong)
     }
 
     fn scrim(&self, opacity: f32) -> Hsla {
@@ -296,8 +273,12 @@ impl DesignTokens for Theme {
 }
 
 /// 把调色板投影到组件主题上。
+#[cfg(test)]
 fn color_theme(base: ThemeColor) -> ThemeColor {
-    let p = &PALETTE;
+    project_colors(base, &PALETTE)
+}
+
+fn project_colors(base: ThemeColor, p: &Palette) -> ThemeColor {
     let mut c = base;
 
     // 数据色。组件的"主色"就是它——主按钮、进度条、开关、焦点环。
@@ -445,17 +426,70 @@ pub(crate) const READING_FONT: &str = crate::app::fonts::SERIF;
 pub(crate) const MONO_FONT: &str = crate::app::fonts::MONO;
 
 /// 应用主题。先换模式，再写颜色——`Theme::change` 会把颜色覆盖回默认值。
+const LIGHT: Palette = Palette {
+    canvas: 0xFBF6E9,
+    sky: 0xFBF6E9,
+    paper: 0xFBF6E9,
+    surface: 0xF1EBDF,
+    surface_secondary: 0xF5EFE3,
+    surface_hover: 0xE7E3DB,
+    raised: 0xFFFAF0,
+    overlay_fill: 0xFFFAF0,
+    border: 0xD8D4CB,
+    border_soft: 0xD8D4CB,
+    border_subtle: 0xE4DFD3,
+    border_strong: 0xABA89F,
+    border_hover: 0x888476,
+    text_primary: 0x272933,
+    text_body: 0x303138,
+    text_secondary: 0x655F5A,
+    text_muted: 0x666360,
+    text_faint: 0x746E69,
+    text_disabled: 0x898680,
+    starlight: 0x2457BB,
+    starlight_strong: 0x143E92,
+    selection_fill: 0xDFE7F4,
+    neon: 0x006882,
+    danger: 0xAD3737,
+    danger_soft: 0xF9E6E3,
+    success: 0x237155,
+    warning: 0x875710,
+    learner: 0x895919,
+    learner_soft: 0xF3E8D9,
+    ..PALETTE
+};
+
+fn palette(theme: &Theme) -> &'static Palette {
+    if theme.is_dark() { &PALETTE } else { &LIGHT }
+}
+
 pub fn apply(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
+    apply_mode(true, cx);
+}
+
+pub(crate) fn apply_mode(dark: bool, cx: &mut App) {
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
     // 界面文字用打包的无衬线；组件库的等宽用打包的 JetBrains Mono。
     // （阅读正文不走 Theme，它直接读 `READING_FONT`。）
     Theme::update(cx, |theme| {
         theme.font_family = crate::app::fonts::SANS.into();
         theme.mono_font_family = crate::app::fonts::MONO.into();
     });
-    let base = (*ThemeColor::dark()).clone();
+    let base = if dark {
+        ThemeColor::dark()
+    } else {
+        ThemeColor::light()
+    };
     Theme::update(cx, |theme| {
-        theme.colors = color_theme(base);
+        theme.colors = project_colors((*base).clone(), if dark { &PALETTE } else { &LIGHT });
         theme.radius = px(super::geometry::RADIUS_CONTROL);
         theme.radius_lg = px(super::geometry::RADIUS_CARD);
         theme.shadow = false;
@@ -472,35 +506,35 @@ mod tests {
     #[test]
     fn palettes_match_the_specified_tokens() {
         // 逐项对着 `docs/design/ui-design-spec.md` §2 核。
-        assert_eq!(PALETTE.sky, 0x05070D);
-        assert_eq!(PALETTE.canvas, 0x0A0E17);
-        assert_eq!(PALETTE.sky_low, 0x0D1224);
-        assert_eq!(PALETTE.sky_horizon, 0x1A122B);
-        assert_eq!(PALETTE.surface, 0x141C2C);
-        assert_eq!(PALETTE.surface_secondary, 0x0C121E);
-        assert_eq!(PALETTE.surface_hover, 0x2A3550);
-        assert_eq!(PALETTE.raised, 0x141C2C);
-        assert_eq!(PALETTE.overlay_fill, 0x1C2538);
-        assert_eq!(PALETTE.paper, 0x111827);
+        assert_eq!(PALETTE.sky, 0x111726);
+        assert_eq!(PALETTE.canvas, 0x111726);
+        assert_eq!(PALETTE.sky_low, 0x111726);
+        assert_eq!(PALETTE.sky_horizon, 0x111726);
+        assert_eq!(PALETTE.surface, 0x191F2E);
+        assert_eq!(PALETTE.surface_secondary, 0x191F30);
+        assert_eq!(PALETTE.surface_hover, 0x30394C);
+        assert_eq!(PALETTE.raised, 0x191F2E);
+        assert_eq!(PALETTE.overlay_fill, 0x202738);
+        assert_eq!(PALETTE.paper, 0x191F30);
         // 5 档边、6 档文字：规格 §2 逐项。
-        assert_eq!(PALETTE.border, 0x1A2334);
+        assert_eq!(PALETTE.border, 0x272E3E);
         assert_eq!(PALETTE.border_subtle, 0x1E2940);
         assert_eq!(PALETTE.border_soft, 0x243049);
         assert_eq!(PALETTE.border_hover, 0x2C3A55);
         assert_eq!(PALETTE.border_strong, 0x33415F);
-        assert_eq!(PALETTE.text_primary, 0xF2F5FB);
-        assert_eq!(PALETTE.text_body, 0xD5DCEA);
-        assert_eq!(PALETTE.text_secondary, 0xA7B3C6);
-        assert_eq!(PALETTE.text_muted, 0x6F7C92);
+        assert_eq!(PALETTE.text_primary, 0xF2EFE9);
+        assert_eq!(PALETTE.text_body, 0xEAE7E1);
+        assert_eq!(PALETTE.text_secondary, 0xADB5C6);
+        assert_eq!(PALETTE.text_muted, 0x939FB8);
         assert_eq!(PALETTE.text_faint, 0x55627A);
         assert_eq!(PALETTE.text_disabled, 0x445069);
         assert_eq!(PALETTE.learner_soft, 0x2A2118);
         assert_eq!(PALETTE.danger_soft, 0x2A1A1C);
-        assert_eq!(PALETTE.starlight, 0x8FC2FF);
-        assert_eq!(PALETTE.starlight_strong, 0xB9D8FF);
-        assert_eq!(PALETTE.selection_fill, 0x1B2438);
+        assert_eq!(PALETTE.starlight, 0x88ADFF);
+        assert_eq!(PALETTE.starlight_strong, 0xEDF6FF);
+        assert_eq!(PALETTE.selection_fill, 0x273654);
         assert_eq!(PALETTE.learner, 0xF2B56B);
-        assert_eq!(PALETTE.neon, 0x2EE6B8);
+        assert_eq!(PALETTE.neon, 0x73DCFF);
         assert_eq!(PALETTE.white, 0xFFFFFF);
         assert_eq!(ON_NEON, 0x06140F);
     }
@@ -679,16 +713,6 @@ mod tests {
             "选区 alpha={alpha}，半透明才能看清被选中的字"
         );
     }
-}
-
-/// 夜空四段（不依赖 `Theme` 句柄）。背景层是纯 div 拼的，拿不到 `cx.theme()`。
-pub(crate) fn sky_stops_static() -> [Hsla; 4] {
-    [
-        hex(PALETTE.sky),
-        hex(PALETTE.canvas),
-        hex(PALETTE.sky_low),
-        hex(PALETTE.sky_horizon),
-    ]
 }
 
 /// 星点直径：**由依据数决定，与选中无关**。

@@ -243,16 +243,12 @@ mod tests {
         );
     }
 
-    /// 背景层必须真的被插进外壳——"忘了 child 一下"在代码里看不出来。
     #[test]
-    fn the_shell_actually_mounts_the_background_layers() {
-        assert!(
-            SHELL.contains("backdrop::night_sky()"),
-            "render_shell 没挂夜空层"
-        );
-        assert!(
-            SHELL.contains("backdrop::horizon_line("),
-            "render_shell 没挂地平线"
-        );
+    fn both_windows_use_a_single_solid_canvas() {
+        for src in [SHELL, include_str!("shell/reader.rs")] {
+            assert!(src.contains(".bg(theme.background)"));
+            assert!(!src.contains("backdrop::night_sky") && !src.contains("backdrop::horizon"));
+        }
+        assert!(!BACKDROP.contains("linear_gradient"));
     }
 }

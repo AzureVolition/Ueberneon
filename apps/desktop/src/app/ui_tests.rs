@@ -7707,6 +7707,17 @@ fn the_session_list_only_shows_on_the_chat_page() {
         })
         .unwrap();
     paint(handle2, &mut cx2);
+    assert!(
+        gpui::VisualTestContext::from_window(handle2.into(), &mut cx2)
+            .debug_bounds("nav-sessions")
+            .is_none()
+    );
+    handle2
+        .update(&mut cx2, |view, _, cx| {
+            view.history_visible = true;
+            cx.notify();
+        })
+        .unwrap();
     paint(handle2, &mut cx2);
     let mut visual2 = gpui::VisualTestContext::from_window(handle2.into(), &mut cx2);
     assert!(

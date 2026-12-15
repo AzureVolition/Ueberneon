@@ -1107,15 +1107,8 @@ impl WorkspaceView {
             // 专注模式：只留主工作区。
             self.main_workspace(window, cx)
         } else if self.nav_visible {
-            // 导航拆成两件：56px 图标轨（固定、不可拖）回答"我在哪个空间"，
-            // 紧挨着的副面板（可拖）回答"这个空间里有什么"。见
-            // `docs/design/ui-design-spec.md` §6.2。
-            // 副面板只在有内容的空间出现：材料库放分组树、对话放会话列表。
-            // 知识/学习者/设置没有副面板，硬留一列空的会让主区白白变窄。
-            let wants_panel = matches!(self.page, WorkspacePage::Materials | WorkspacePage::Chat);
-            // 没有副面板的页面（知识 / 学习 / 设置）仍然是**同一个壳**：只少那一列。
-            // 这里用 `else` 而不是 `return`——`return` 会把下面的顶栏、状态栏、背景
-            // 与所有浮层一起跳过（2026-12-09：知识页连全局搜索都没有）。
+            let wants_panel = self.page == WorkspacePage::Materials
+                || (self.page == WorkspacePage::Chat && self.history_visible);
             let column = if wants_panel {
                 // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
                 // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
@@ -1137,11 +1130,7 @@ impl WorkspaceView {
                     .h_full()
                     .child(self.main_workspace(window, cx))
             };
-            h_flex()
-                .size_full()
-                .child(navigation::rail(self, cx))
-                .child(column)
-                .into_any_element()
+            column.into_any_element()
         } else {
             self.main_workspace(window, cx)
         };
@@ -1149,9 +1138,8 @@ impl WorkspaceView {
         let mut root = v_flex()
             .size_full()
             .relative()
-            // 探针 D2：根容器不铺底，看绝对定位的夜空层是否被它盖住。
+            .bg(theme.background)
             .text_color(theme.foreground)
-            .child(backdrop::night_sky())
             .child(self.app_bar(window, cx));
 
         if self.focus_mode {
@@ -1194,11 +1182,6 @@ impl WorkspaceView {
             );
 
         root.child(div().flex_1().min_h(px(0.)).child(body))
-            // 地平线：**in-flow** 的 2px 条，压在状态栏上面一行。
-            // 绝对定位的那一版在真窗口里画不出来（见 `backdrop.rs` 模块注释），
-            // 而 in-flow 的纯色 div 一定画得出来——这是实测过的。
-            .child(backdrop::horizon_glow(cx))
-            .child(backdrop::horizon_line(cx))
             .child(self.status_bar(cx))
             .child(self.command_palette(window, cx))
             .child(self.import_dialog(window, cx))
@@ -1253,7 +1236,7 @@ impl WorkspaceView {
         let mut column = v_flex().size_full().min_w(px(0.));
         // 知识页有自己的页签条（`docs/decisions/0012`）：窗口级那条在这里不画，
         // 否则同一个屏幕上有两条页签，谁也说不清哪个管什么。
-        if self.page != WorkspacePage::Knowledge {
+        if !self.focus_mode && self.page != WorkspacePage::Knowledge {
             column = column.child(self.workspace_tabs(cx));
         }
         column

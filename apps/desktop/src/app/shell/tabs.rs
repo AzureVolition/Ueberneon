@@ -356,7 +356,27 @@ fn tab_item(
         } else {
             theme.muted_foreground
         })
-        .when(active, |this| this.bg(theme.sidebar).font_semibold())
+        .when(active, |this| {
+            this.relative()
+                .font_semibold()
+                .text_color(theme.ice())
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(super::backdrop::glint(
+                            div().w_3().h_px().bg(theme.ice()),
+                            format!("active-{sink_key}-{ix}"),
+                            theme.ice(),
+                            610,
+                            1850,
+                            theme.is_dark(),
+                        )),
+                )
+        })
         .when(!active, |this| {
             this.hover(|style| style.bg(theme.surface_hover()))
         })

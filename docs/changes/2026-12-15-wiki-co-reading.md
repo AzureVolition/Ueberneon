@@ -76,7 +76,7 @@ description: 线性变换在特征向量方向上的伸缩因子。
 确认后逐项实施，每个独立变化单独提交，并随进度更新本文、测试与能力证据。桌面文件均相对 `apps/desktop/src/app/`。
 
 1. [x] 更新设计规格及术语。按受影响内容同步 `docs/product/capabilities-spec.md`、`GLOSSARY.md`、`docs/decisions/` 和 `docs/design/`。将被整体取代的旧规格和原型移至 `docs/archive/` 并修正引用，保留仍适用的决策。
-2. [ ] 重建原生框架与排版。改 `theme.rs`、`fonts.rs`、`shell/{mod,navigation,backdrop,overlay}.rs`、`visual_lints.rs`，覆盖主题、专注、键盘焦点、窄窗和减少动效。
+2. [x] 重建原生框架与排版。改 `theme.rs`、`fonts.rs`、`shell/{mod,navigation,backdrop,overlay}.rs`、`visual_lints.rs`，覆盖主题、专注、键盘焦点、窄窗和减少动效。
 3. [ ] 打通一次引用与原地追问。改 `mod.rs`、`chat.rs`、`chat_tabs.rs`、`chat_quotes.rs`、`reader_pane.rs`、`reader_state.rs`。集中处理会话视图切换、引用和滚动恢复，先验证发送与引用的回归测试。
 4. [ ] 分别完成讨论排版、阅读气泡和上下文。按职责拆分 `chat.rs`，接入 `agent_loop.rs` 的流式消息与 `crates/agent/src/chat.rs` 的回答格式。折叠仅改变显示，持久化和上下文保留全文。
 5. [ ] 接好两个浮动目录和材料库。改 `library.rs`、`pages/materials.rs`、`reading/` 及对话目录组件。复用真实分组树、章节数据、材料预览和独立阅读入口。
@@ -115,3 +115,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 用户已确认实施，特别要求 Agent 回答可折叠。讨论可整条收起，阅读默认收起长文，两处均可独立展开分节。原型原件名为 `UeberNeon-wiki.html`，原件 SHA-256 为 `a87e4fe8568f468b8688baacd0950404bac735ba252f6595404308c4f5cbf4ef`。仓库副本仅清理第 526 行末尾的一个空格。
 
 - 第 1 步　更新原型、术语和行为规格。归档旧版界面规格和原型。
+
+- 第 2 步　主窗口与独立阅读窗口共用纯色背景。顶部空间导航、按需显示的会话历史、明暗主题和一次性控件动效已接入。
