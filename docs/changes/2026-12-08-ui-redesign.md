@@ -116,7 +116,7 @@
 > 用户原话：「旧门槛不要，用新的规格。其他按推荐。」下表是六个决策点的结论。
 
 ### D0 · 原型与规格入库 —— 采纳
-已落：`docs/design/prototype.html`、`docs/design/ui-design-spec.md`（S0）。
+已落：`docs/archive/2026-12-15-ui/prototype.html`、`docs/archive/2026-12-15-ui/ui-design-spec.md`（S0）。
 `.workbuddy/exports/` 保留为工作副本，仓库内那份是权威。
 
 ### D1 · 阅读纸里放什么（最关键）
@@ -200,7 +200,7 @@ scripts/dev-desktop.sh
 
 | 步 | 状态 | commit | 备注 |
 |---|---|---|---|
-| S0 规格入库 | 完成 | `de39977` | `docs/design/{prototype.html,ui-design-spec.md}` |
+| S0 规格入库 | 完成 | `de39977` | `docs/archive/2026-12-15-ui/{prototype.html,ui-design-spec.md}` |
 | S1 令牌换天空与霓虹 | 完成 | `43c176c` | 见下 |
 | S2 几何常量 | 完成 | `8dbbf8b` | 状态栏 30→32、侧栏 206→248、新增 RAIL_WIDTH 56、圆角 7/9→8/14 |
 | S3 夜空渐变 + 地平线 | 完成（**2026-12-08 晚才真正画出来**） | `b35ac81` + `e0440f4` + `7926f98` | 纯色 div 分支；辉光与两端淡出后补 |
@@ -317,7 +317,7 @@ scripts/dev-desktop.sh
 ### S9 记录（收尾）
 
 - `docs/capabilities.md` 的「界面颜色与几何只有一个来源（令牌层）」证据列补上
-  `docs/design/ui-design-spec.md`、`shell/backdrop.rs` 与四条新测试；
+  `docs/archive/2026-12-15-ui/ui-design-spec.md`、`shell/backdrop.rs` 与四条新测试；
   状态仍写 **半通**——A1/A4/A5/A7/A8 是肉眼判断，只有用户能签字。
 - 全量验证：`cargo test -p ueberneon-desktop` 282 项通过（含 `capabilities_evidence`、
   `docs_hygiene`），`cargo check -p ueberneon-desktop` 零警告。

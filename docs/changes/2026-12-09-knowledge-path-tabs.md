@@ -205,7 +205,7 @@ cargo fmt --all --check && cargo check --workspace
   归档仍不存在；偏移列写清"只做了改名，没有归档"。
 - `docs/capabilities.md` 新增一行「概念地址 = 磁盘路径，可改（= 移动文件）」。
 - `AGENTS.md §2.2`：补"正文权威层是项目根目录，工作区不再能整体备份"。
-- `docs/design/ui-design-spec.md`：知识页从三栏改成项目列表 + 两栏（左树 / 正文）。
+- `docs/archive/2026-12-15-ui/ui-design-spec.md`：知识页从三栏改成项目列表 + 两栏（左树 / 正文）。
 
 ## 未做（写进能力表或本文档）
 

@@ -20,7 +20,7 @@
 | 位置 | 实施前行为及影响 |
 | --- | --- |
 | `apps/desktop/Cargo.toml:8-9`、`Cargo.lock:2271-2272,2330-2331,2360-2361` | 桌面端依赖 GPUI Kit 0.9.1、GPUI Component 0.9.1 与 gpui-pre 0.3.12。按锁定版本实现。 |
-| `docs/design/ui-design-spec.md:13-14`、`apps/desktop/src/app/shell/mod.rs:1142,1154,1200-1201`、`apps/desktop/src/app/fonts.rs:11-13` | 旧外壳使用侧边导航、夜空背景和地平线光带。打包字体包括 Noto Serif SC、Noto Sans SC 和 JetBrains Mono。 |
+| `docs/archive/2026-12-15-ui/ui-design-spec.md:13-14`、`apps/desktop/src/app/shell/mod.rs:1142,1154,1200-1201`、`apps/desktop/src/app/fonts.rs:11-13` | 旧外壳使用侧边导航、夜空背景和地平线光带。打包字体包括 Noto Serif SC、Noto Sans SC 和 JetBrains Mono。 |
 | `apps/desktop/src/app/mod.rs:595-624`、`apps/desktop/src/app/chat.rs:680-688,1126,1167,1294`、`apps/desktop/src/app/chat_tabs.rs:125,285` | 每段对话持有阅读面板、项目与上下文状态，展开阅读时走单独渲染分支。项目切换和分叉已有入口。 |
 | `apps/desktop/src/app/chat.rs:485-495,1603-1616`、`apps/desktop/src/app/ui_tests.rs:7364,7396-7397` | 发送与引用都会收起阅读器，旧测试也要求引用后收起。改成原地追问，同时保留手动返回后仍显示引用卡的断言。 |
 | `apps/desktop/src/app/agent_loop.rs:57-59,122,172-178,209`、`crates/agent/src/chat.rs:350-366,384-386`、`apps/desktop/src/app/ui_tests.rs:2935,3078,3129,3398` | 桌面端接入流式回答、取消、引用和本轮改动。上下文按消息显示，含系统提示与检索记录，切换时替换对话。 |
@@ -75,7 +75,7 @@ description: 线性变换在特征向量方向上的伸缩因子。
 
 确认后逐项实施，每个独立变化单独提交，并随进度更新本文、测试与能力证据。桌面文件均相对 `apps/desktop/src/app/`。
 
-1. [ ] 更新设计规格及术语。按受影响内容同步 `docs/product/capabilities-spec.md`、`GLOSSARY.md`、`docs/decisions/` 和 `docs/design/`。将被整体取代的旧规格和原型移至 `docs/archive/` 并修正引用，保留仍适用的决策。
+1. [x] 更新设计规格及术语。按受影响内容同步 `docs/product/capabilities-spec.md`、`GLOSSARY.md`、`docs/decisions/` 和 `docs/design/`。将被整体取代的旧规格和原型移至 `docs/archive/` 并修正引用，保留仍适用的决策。
 2. [ ] 重建原生框架与排版。改 `theme.rs`、`fonts.rs`、`shell/{mod,navigation,backdrop,overlay}.rs`、`visual_lints.rs`，覆盖主题、专注、键盘焦点、窄窗和减少动效。
 3. [ ] 打通一次引用与原地追问。改 `mod.rs`、`chat.rs`、`chat_tabs.rs`、`chat_quotes.rs`、`reader_pane.rs`、`reader_state.rs`。集中处理会话视图切换、引用和滚动恢复，先验证发送与引用的回归测试。
 4. [ ] 分别完成讨论排版、阅读气泡和上下文。按职责拆分 `chat.rs`，接入 `agent_loop.rs` 的流式消息与 `crates/agent/src/chat.rs` 的回答格式。折叠仅改变显示，持久化和上下文保留全文。
@@ -112,4 +112,6 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 
 ## 进度
 
-仅保存设计基线和变更方案。确认前不改正式代码、不执行迁移。原型原件名为 `UeberNeon-wiki.html`，原件 SHA-256 为 `a87e4fe8568f468b8688baacd0950404bac735ba252f6595404308c4f5cbf4ef`。仓库副本仅清理第 526 行末尾的一个空格。
+用户已确认实施，特别要求 Agent 回答可折叠。讨论可整条收起，阅读默认收起长文，两处均可独立展开分节。原型原件名为 `UeberNeon-wiki.html`，原件 SHA-256 为 `a87e4fe8568f468b8688baacd0950404bac735ba252f6595404308c4f5cbf4ef`。仓库副本仅清理第 526 行末尾的一个空格。
+
+- 第 1 步　更新原型、术语和行为规格。归档旧版界面规格和原型。
