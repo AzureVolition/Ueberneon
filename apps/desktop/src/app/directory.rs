@@ -207,7 +207,17 @@ impl WorkspaceView {
                                 .is_some_and(|p| p.project_id.is_some())
                         })
                         .unwrap_or(row.concept_id);
-                    concepts.push((id, row.title, None));
+                    // 缺少页面 ID 的旧会话可能对应多个文件。列出候选，统一在下方过滤项目。
+                    let pages = self.knowledge.pages_for_concept(&id).unwrap_or_default();
+                    if pages.is_empty() {
+                        concepts.push((id, row.title, None));
+                    } else {
+                        concepts.extend(
+                            pages
+                                .into_iter()
+                                .map(|p| (p.id.clone(), p.title.clone(), Some(p))),
+                        );
+                    }
                 }
                 for tab in pane.state.tabs.iter().filter(|tab| tab.is_concept()) {
                     if !concepts.iter().any(|(id, _, _)| id == &tab.material_id) {
@@ -215,7 +225,11 @@ impl WorkspaceView {
                     }
                 }
             }
+            let mut seen = HashSet::new();
             for (id, title, page) in concepts {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
                 let page = page.or_else(|| {
                     self.knowledge
                         .page_in_scope(&id, &chat.project_ids)

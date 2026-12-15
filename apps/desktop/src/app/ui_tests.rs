@@ -9529,6 +9529,16 @@ fn wiki_links_resolve_from_the_source_and_stay_in_the_chat_project() {
             }
             #[cfg(unix)]
             {
+                let outside_dir = dir.join("other-project");
+                std::fs::create_dir_all(outside_dir.join("private")).unwrap();
+                std::os::unix::fs::symlink(outside_dir, dir.join("vault/跨项目")).unwrap();
+                assert!(
+                    !store
+                        .groups_for_project(&id)
+                        .unwrap()
+                        .iter()
+                        .any(|path| path.starts_with("跨项目"))
+                );
                 let outside = dir.join("outside.md");
                 std::fs::write(&outside, "outside").unwrap();
                 std::os::unix::fs::symlink(outside, dir.join("vault/笔记/out.md")).unwrap();
@@ -9644,5 +9654,49 @@ fn long_discussions_render_only_visible_replies_and_reach_the_tail() {
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(visual.debug_bounds("reply-full-179").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn legacy_wiki_history_offers_all_scoped_files_instead_of_picking_one() {
+    let (mut cx, handle, dir) = ui("old-wiki-history");
+    let ids = handle
+        .update(&mut cx, |view, window, cx| {
+            let project = enter_scratch_project(view, window, cx, &dir);
+            let session = view.active_chat.clone().unwrap();
+            let store = view.material.store();
+            let old = store.create_concept("旧记录", None).unwrap();
+            let ids = ["甲", "乙"].map(|group| {
+                let file = view
+                    .knowledge
+                    .create_concept_in(&project, group, "环")
+                    .unwrap();
+                store
+                    .link_page_concept(&file.id, &old.id, "describes")
+                    .unwrap();
+                file.id
+            });
+            store
+                .touch_session_concept(&session, &old.id, None, "旧记录")
+                .unwrap();
+            view.go_to(super::WorkspacePage::Chat, window, cx);
+            let chat = view.chat_mut().unwrap();
+            chat.project_ids = vec![project];
+            chat.directory.open = Some(directory::Kind::Concept);
+            ids
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for id in ids {
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("chat-concept-lane:{id}").into_boxed_str()
+                ))
+                .is_some()
+        );
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

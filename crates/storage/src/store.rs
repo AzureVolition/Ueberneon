@@ -1313,7 +1313,7 @@ impl Store {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || !path.is_dir() {
+                if name.starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
                 }
                 if let Ok(rel) = path.strip_prefix(&root) {
