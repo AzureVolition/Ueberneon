@@ -44,6 +44,7 @@ pub mod chat;
 pub mod chat_quotes;
 pub mod chat_tabs;
 mod dialogue;
+mod directory;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
 pub mod knowledge;
@@ -617,7 +618,7 @@ pub struct ChatState {
     /// 输入框上方那几枚引用（发送时就随请求送出去，发完清空）。
     pub quotes: Vec<chat_quotes::Quote>,
     /// 「打开材料」的小列表是否展开（页签条右端那个 `+`）。
-    pub dock_picker: bool,
+    directory: directory::Directory,
     /// 阅读区由用户手动开关。引用和发送不改变它。
     pub reader_collapsed: bool,
     /// 现在看的是对话还是上下文。**切换视图**，不是叠在对话下面。

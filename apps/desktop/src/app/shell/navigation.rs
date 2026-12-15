@@ -222,6 +222,7 @@ pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> i
             })
             .on_click(cx.listener(move |this, _, window, cx| match focus {
                 Some(center) => this.show_center(center, window, cx),
+                None if page == WorkspacePage::Chat => this.resume_discussion(window, cx),
                 None => this.go_to(page, window, cx),
             }));
         row =

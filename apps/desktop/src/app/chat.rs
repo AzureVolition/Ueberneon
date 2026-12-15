@@ -101,7 +101,7 @@ impl WorkspaceView {
                 task: None,
                 reader_pane,
                 quotes: Vec::new(),
-                dock_picker: false,
+                directory: Default::default(),
                 reader_collapsed: true,
                 live: None,
                 pane: ChatPane::Conversation,
@@ -737,13 +737,6 @@ impl WorkspaceView {
             self.message_flow(false, cx)
         };
         let composer = self.chat_composer(&theme, cx);
-        let session_for_strip = self.active_chat.clone().unwrap_or_default();
-        let has_materials = self.dock_tab_count(&session_for_strip, cx) > 0;
-        let concept_strip =
-            self.chat_concept_strip(&session_for_strip, &theme, reading && !has_materials, cx);
-        let strip = (self.dock_tab_count(&session_for_strip, cx) > 0)
-            .then(|| super::shell::tabs::chat_dock_strip(self, &session_for_strip, !reading, cx));
-
         v_flex()
             .size_full()
             .when(!self.focus_mode, |root| {
@@ -808,8 +801,7 @@ impl WorkspaceView {
                 )
             })
             .child(main)
-            .when_some(concept_strip, |this, strip| this.child(strip))
-            .when_some(strip, |this, strip| this.child(strip))
+            .child(self.reading_switch(cx))
             .child(
                 h_flex()
                     .justify_center()
@@ -1337,261 +1329,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// 这段对话**编辑过**的概念。
-    ///
-    /// 用户 2026-12-12：概念不该藏在「＋」那份材料清单里——材料是**你挑进来的**
-    /// （一次动作），概念是**自己攒出来的**（正文被就写过就有），
-    /// 一个动作和一个状态共用同一个下拉，就是“混在一起”的根源。所以它单独占一条行，
-    /// 贴在材料页签条上方。
-    ///
-    /// 表里只有「正文写入」一种事件（打开页签不写，见 `open_concept_in_chat_reader`），
-    /// 所以 `session_concepts()` 给的顺序就是编辑时间倒序，这里不再排。
-    /// 一条都没有 → 整条不画：常驻的东西一出现就应该是有内容的。
-    ///
-    /// `can_collapse`：阅读区展开、且没有材料页签条时，那句「收起」由这条出
-    /// （材料条不在，▾ 就没地方待；否则概念一打开就没法收回对话）。
-    fn chat_concept_strip(
-        &self,
-        session: &str,
-        theme: &gpui_kit::component::Theme,
-        can_collapse: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let rows = self
-            .material
-            .store()
-            .session_concepts(session)
-            .unwrap_or_default();
-        if rows.is_empty() {
-            return None;
-        }
-        // 圆点只说一件事：**这一条正开着，而且还有没保存的改动**。
-        // “改过”已经由出现在这条上表达了，不再重复。
-        let (active_concept, dirty) = match self.reader_pane_of(Some(session)) {
-            Some(pane) => {
-                let pane = pane.read(cx);
-                (
-                    pane.state.active_concept_id().map(str::to_string),
-                    pane.concept_dirty(cx),
-                )
-            }
-            None => (None, false),
-        };
-
-        let mut strip = h_flex()
-            .w_full()
-            .flex_none()
-            .h(px(26.))
-            .items_center()
-            .gap_1()
-            .px_2()
-            .debug_selector(|| "chat-concept-strip".to_string())
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .pr_1()
-                    .text_xs()
-                    .text_color(theme.text_muted())
-                    .child("概念"),
-            );
-        for row in rows {
-            let is_active = active_concept.as_deref() == Some(row.concept_id.as_str());
-            let session_owned = session.to_string();
-            let concept_id = row.concept_id.clone();
-            let marker = row.concept_id.clone();
-            let dot_id = row.concept_id.clone();
-            let hover = theme.clone();
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "chat-concept-lane-{}",
-                        row.concept_id
-                    )))
-                    .debug_selector(move || format!("chat-concept-lane:{marker}"))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .h(px(20.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(if is_active {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .when(is_active, |this| this.bg(theme.muted))
-                    .hover(move |style| style.bg(hover.surface_hover()))
-                    .child(theme::ellipsis_line().child(row.title.clone()))
-                    .when(is_active && dirty, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(move || format!("chat-concept-dirty:{dot_id}"))
-                                .flex_none()
-                                .w(px(5.))
-                                .h(px(5.))
-                                .rounded_full()
-                                .bg(theme.warning),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_concept_in_chat_reader(&session_owned, &concept_id, cx);
-                    })),
-            );
-        }
-        if can_collapse {
-            let session_owned = session.to_string();
-            let hover = theme.clone();
-            strip = strip.child(div().flex_1()).child(
-                div()
-                    .id("chat-concept-collapse")
-                    .debug_selector(|| "chat-concept-collapse".to_string())
-                    .flex_none()
-                    .px_2()
-                    .rounded(px(4.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover.surface_hover()))
-                    .child("▾")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(chat) = this.chat_tabs.get_mut(&session_owned) {
-                            chat.reader_collapsed = true;
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(strip.into_any_element())
-    }
-
-    /// 打开材料的小列表：本对话已经开着的排在前面，其余按标题。
-    ///
-    /// 做成列表而不是复用材料库，是因为这里要回答的问题只有一句：
-    /// "把这个对话里再打开哪本书"。
-    ///
-    /// **这里只有材料**（用户 2026-12-12）：概念那条走 `chat_concept_strip`，
-    /// 因为材料是「你挑进来的」（一次动作），概念是「自己攒出来的」（状态），
-    /// 两件事共用一个下拉就是把它们混在一起的根源。
-    fn material_picker(
-        &mut self,
-        session: &str,
-        theme: &gpui_kit::component::Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open: Vec<String> = self
-            .chat_tabs
-            .get(session)
-            .map(|chat| chat.reader_pane.read(cx).state.tab_ids())
-            .unwrap_or_default();
-        let mut rows: Vec<(String, String, u32)> = self
-            .materials
-            .iter()
-            .map(|row| {
-                (
-                    row.material.id.clone(),
-                    row.material.title.clone(),
-                    row.pages,
-                )
-            })
-            .collect();
-        rows.sort_by(|a, b| {
-            let a_open = open.contains(&a.0);
-            let b_open = open.contains(&b.0);
-            b_open.cmp(&a_open).then_with(|| a.1.cmp(&b.1))
-        });
-        let total = rows.len();
-        let session_owned = session.to_string();
-        v_flex()
-            .w_full()
-            .max_h(gpui::px(280.))
-            .id("dock-material-picker")
-            .debug_selector(|| "dock-material-picker".to_string())
-            .overflow_y_scroll()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text_xs()
-            // 「打开材料」四个字：这份清单只回答一件事，标题写出来就不会再有人
-            // 到这里找概念（用户 2026-12-12 定的词，见 GLOSSARY「引入」）。
-            .child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_color(theme.text_muted())
-                    .child("打开材料"),
-            )
-            .when(rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .text_color(theme.muted_foreground)
-                        .child("材料库是空的：先在「材料」页导入一份。"),
-                )
-            })
-            .children(rows.into_iter().take(200).map(|(id, title, pages)| {
-                let is_open = open.contains(&id);
-                let session_for_click = session_owned.clone();
-                div()
-                    .id(SharedString::from(format!("dock-pick-{id}")))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .cursor_pointer()
-                    .text_color(if is_open {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .hover(|style| style.bg(theme.surface_hover()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(gpui::px(0.))
-                            .child(crate::app::theme::ellipsis_line().child(title)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.text_muted())
-                            .child(format!("{pages} 页")),
-                    )
-                    .when(is_open, |this| {
-                        this.child(div().flex_none().text_color(theme.accent).child("已打开"))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(chat) = this.chat_tabs.get_mut(&session_for_click) {
-                            chat.dock_picker = false;
-                        }
-                        this.open_in_chat_reader(&session_for_click, &id, None, cx);
-                    }))
-            }))
-            .when(total > 200, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_color(theme.text_muted())
-                        .child(format!(
-                            "只列出前 200 份（共 {total} 份），用材料库搜索找其余的"
-                        )),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// 输入条。阅读与对话两个视图共用同一条（不是两份）。
-    /// 输入区（**只有这一份**）：引用卡片 + 「+」打开的材料小列表 + 输入行。
-    ///
-    /// 阅读区展开与收起画的是同一个块，所以「+」与引用条在两个状态下都在
-    /// ——收起时阅读区整块消失，但这块是**输入**，它一直在。
+    /// 引用随输入区切换，不挂在阅读正文上。
     fn chat_composer(
         &mut self,
         theme: &gpui_kit::component::Theme,
@@ -1606,24 +1344,23 @@ impl WorkspaceView {
         let input = chat.input.clone();
         let asking = chat.asking;
         let quotes = chat.quotes.clone();
-        let picker_open = chat.dock_picker;
-        // 「+」：打开材料小列表。列表里点一份就在这个对话里打开它（`open_in_chat_reader`
-        // 会顺手展开阅读区）。放在发送那一块，是因为它回答的问题和发送一样：
-        // "这一次要把什么带上去"。
-        let picker = picker_open.then(|| self.material_picker(&session, theme, cx));
-        let picker_theme = theme.clone();
-        let session_for_plus = session.clone();
+        let send_color = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+            .color(theme.neon())
+            .foreground(theme.background)
+            .hover(theme.neon().opacity(0.85));
         v_flex()
             .w_full()
             // 小列表在框外（它是下拉层），贴着框的上沿。
-            .when_some(picker, |this, picker| this.child(picker))
+            .px_2()
             // 引用卡片在**框里**、输入行也在框里：它们都是"这次要发出去的内容"，
             // 摆成两条会让人以为卡片是框外的一行提示。
             .child(
                 v_flex()
                     .w_full()
-                    .m_2()
-                    .rounded(px(8.))
+                    .mb_2()
+                    .bg(theme.muted)
+                    .shadow_md()
+                    .rounded_xl()
                     .border_1()
                     .border_color(theme.border)
                     .debug_selector(|| "chat-composer-box".to_string())
@@ -1682,30 +1419,6 @@ impl WorkspaceView {
                             .child(div().flex_1().child(
                                 Input::new(&input).small().appearance(false).bordered(false),
                             ))
-                            .child(
-                                div()
-                                    .id("chat-dock-open")
-                                    .debug_selector(|| "chat-dock-open".to_string())
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(4.))
-                                    .text_xs()
-                                    .text_color(picker_theme.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover({
-                                        let theme = picker_theme.clone();
-                                        move |style| style.bg(theme.surface_hover())
-                                    })
-                                    .child("+")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(chat) =
-                                            this.chat_tabs.get_mut(&session_for_plus)
-                                        {
-                                            chat.dock_picker = !chat.dock_picker;
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
                             .child(if asking {
                                 // 流式期间给它一个出口：停止 = 取消令牌，循环会把已收到的内容落库。
                                 Button::new("chat-stop")
@@ -1716,6 +1429,7 @@ impl WorkspaceView {
                                     .into_any_element()
                             } else {
                                 Button::new("send")
+                                    .custom(send_color)
                                     .small()
                                     .label("发送")
                                     .on_click(
@@ -1834,6 +1548,8 @@ impl WorkspaceView {
         });
         if let Some(chat) = self.chat_tabs.get_mut(session) {
             chat.reader_collapsed = false;
+            chat.directory.open = None;
+            chat.pane = ChatPane::Conversation;
         }
         self.status = format!("已在对话里打开「{title}」");
         cx.notify();
@@ -1868,6 +1584,8 @@ impl WorkspaceView {
         });
         if let Some(chat) = self.chat_tabs.get_mut(session) {
             chat.reader_collapsed = false;
+            chat.directory.open = None;
+            chat.pane = ChatPane::Conversation;
         }
         if let Some(why) = why {
             self.status = why.into();

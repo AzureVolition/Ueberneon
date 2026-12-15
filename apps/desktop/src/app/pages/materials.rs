@@ -342,6 +342,11 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
     };
     let material = &m.material;
 
+    let id = material.id.clone();
+    let separate = id.clone();
+    let sections = view.material.sections(&id).unwrap_or_default();
+    let levels = crate::app::reading::load::section_levels(&sections);
+    let has_sections = !sections.is_empty();
     let body = side_shell("材料详情", cx)
         .child(
             v_flex()
@@ -377,6 +382,78 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                         )),
                 ),
         )
+        .child(
+            h_flex()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .child(
+                    Button::new("library-in-chat")
+                        .small()
+                        .label("在对话中阅读")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.read_from_library(&id, None, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("library-independent")
+                        .small()
+                        .label("独立阅读")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_in_reader_window(&separate, None, cx)
+                        })),
+                ),
+        )
+        .child(side_section("章节目录", &theme))
+        .child(
+            v_flex()
+                .id("library-chapters")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_2()
+                .when(!has_sections, |el| {
+                    el.child(
+                        div()
+                            .p_2()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child("暂无章节，可在阅读器中查看书签。"),
+                    )
+                })
+                .children(sections.into_iter().zip(levels).map(|(s, level)| {
+                    let id = material.id.clone();
+                    let page = s.start_page.map(|n| n.saturating_sub(1));
+                    let title = s.title.unwrap_or_else(|| format!("第 {} 节", s.order + 1));
+                    h_flex()
+                        .id(SharedString::from(format!("library-section-{}", s.id)))
+                        .flex_none()
+                        .w_full()
+                        .pl(rems(level.min(6) as f32 * 0.6))
+                        .py_1()
+                        .cursor_pointer()
+                        .text_sm()
+                        .hover(|el| el.bg(theme.surface_hover()))
+                        .tooltip(crate::app::theme::title_tooltip(title.clone()))
+                        .child(
+                            crate::app::theme::ellipsis_line()
+                                .flex_1()
+                                .min_w_0()
+                                .child(title),
+                        )
+                        .when_some(s.start_page, |el, n| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.material_ink())
+                                    .child(n.to_string()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.read_from_library(&id, page, window, cx)
+                        }))
+                })),
+        )
         .child(side_section("处理状态", &theme))
         .child(
             v_flex()
@@ -390,8 +467,8 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                 ))
                 .child(status_line(
                     "章节结构",
-                    !view.reader_pane.read(cx).state.outline.is_empty(),
-                    if view.reader_pane.read(cx).state.outline.is_empty() {
+                    has_sections,
+                    if !has_sections {
                         "无目录"
                     } else {
                         "已解析"

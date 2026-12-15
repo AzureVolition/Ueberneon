@@ -902,7 +902,9 @@ impl PageSource {
 ///
 /// 大纲要靠它判断「这一条有没有子节点」，进而决定要不要画展开箭头。
 /// 环或悬空 parent 都夹住（`guard`），坏数据不能让这里死循环。
-fn section_levels(sections: &[ueberneon_storage::store::DocumentSection]) -> Vec<u32> {
+pub(in crate::app) fn section_levels(
+    sections: &[ueberneon_storage::store::DocumentSection],
+) -> Vec<u32> {
     use std::collections::HashMap;
     let parent: HashMap<&str, Option<&str>> = sections
         .iter()

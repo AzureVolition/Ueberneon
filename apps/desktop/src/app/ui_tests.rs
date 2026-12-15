@@ -6691,6 +6691,7 @@ fn a_concept_never_shows_up_in_the_material_strip() {
                 .unwrap();
             view.open_concept_in_chat_reader(&session, &concept_id, cx);
             assert_eq!(view.dock_tab_count(&session, cx), 1, "材料条只数材料");
+            view.chat_mut().unwrap().directory.open = Some(directory::Kind::Material);
             (session, concept_id)
         })
         .unwrap();
@@ -6715,7 +6716,8 @@ fn a_concept_never_shows_up_in_the_material_strip() {
         visual.debug_bounds("chat-tabs-menu").is_none(),
         "对话内那条不该有 ⋯（那是窗口级那条的活）"
     );
-    assert!(visual.debug_bounds(lane).is_some(), "概念在自己那一条上");
+    assert!(visual.debug_bounds(lane).is_none(), "材料目录不列概念");
+    assert!(visual.debug_bounds("chat-concept-strip").is_some());
     let _ = session;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7315,7 +7317,7 @@ fn the_plus_lives_in_the_composer_and_shows_before_any_book_is_open() {
     // 点「+」= 展开小列表。
     handle
         .update(&mut cx, |view, _window, cx| {
-            view.chat_mut().expect("对话").dock_picker = true;
+            view.chat_mut().expect("对话").directory.open = Some(directory::Kind::Material);
             cx.notify();
         })
         .unwrap();
@@ -7968,7 +7970,7 @@ fn the_concept_lane_opens_the_chat_hosted_reader() {
             // 回到对话页（open_concept 把页面切到知识页了），把清单也打开。
             view.go_to(super::WorkspacePage::Chat, window, cx);
             if let Some(chat) = view.chat_mut() {
-                chat.dock_picker = true;
+                chat.directory.open = Some(directory::Kind::Material);
                 chat.reader_collapsed = false;
             }
         })
@@ -7992,6 +7994,17 @@ fn the_concept_lane_opens_the_chat_hosted_reader() {
         "概念要在自己那条上"
     );
 
+    assert!(visual.debug_bounds(lane).is_none());
+    handle
+        .update(&mut cx, |view, _, cx| {
+            view.chat_mut().unwrap().directory.open = Some(directory::Kind::Concept);
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("dock-material-picker").is_none());
     // 点它：落在对话自己的阅读面板（host = Chat），不是独立窗口。
     let target = visual.debug_bounds(lane).expect("有这一条").center();
     visual.simulate_click(target, gpui::Modifiers::default());
@@ -8267,6 +8280,7 @@ fn the_concept_strip_lists_only_concepts_edited_here() {
                 .touch_session_concept(&session, &edited, None, "群")
                 .unwrap();
             view.go_to(super::WorkspacePage::Chat, window, cx);
+            view.chat_mut().unwrap().directory.open = Some(directory::Kind::Concept);
         })
         .unwrap();
     paint(handle, &mut cx);
