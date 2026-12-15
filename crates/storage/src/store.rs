@@ -2438,6 +2438,21 @@ mod tests {
 
     /// 对话里改过的概念：攒着、取走即删。
     #[test]
+    fn completing_a_reply_keeps_edits_made_while_streaming() {
+        let s = store();
+        let session = s.new_session("对话").unwrap();
+        s.add_session_concept_edit(&session, "p", "群", "a", "b")
+            .unwrap();
+        let sent = s.peek_session_concept_edits(&session).unwrap();
+        s.add_session_concept_edit(&session, "p", "群", "b", "c")
+            .unwrap();
+        s.acknowledge_concept_edits(&session, &sent).unwrap();
+        let left = s.peek_session_concept_edits(&session).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].after_body, "c");
+    }
+
+    #[test]
     fn session_concept_edits_are_taken_once() {
         let s = store();
         let session = s.new_session("改概念").unwrap();
@@ -5853,12 +5868,13 @@ impl Store {
     pub fn peek_session_concept_edits(&self, session_id: &str) -> Result<Vec<SessionConceptEdit>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT page_id,title,before_body,after_body FROM session_concept_edits
+            "SELECT page_id,title,before_body,after_body,id FROM session_concept_edits
              WHERE session_id = ?1 ORDER BY created_at",
         )?;
         let rows = stmt
             .query_map(params![session_id], |row| {
                 Ok(SessionConceptEdit {
+                    id: row.get(4)?,
                     page_id: row.get(0)?,
                     title: row.get(1)?,
                     before_body: row.get(2)?,
@@ -5870,12 +5886,20 @@ impl Store {
     }
 
     /// 这一轮真的发出去了，才把它们清掉（取走即删改成"成功才删"）。
-    pub fn clear_session_concept_edits(&self, session_id: &str) -> Result<()> {
+    pub fn acknowledge_concept_edits(
+        &self,
+        session_id: &str,
+        sent: &[SessionConceptEdit],
+    ) -> Result<()> {
         let conn = self.conn();
-        conn.execute(
-            "DELETE FROM session_concept_edits WHERE session_id = ?1",
-            params![session_id],
-        )?;
+        let tx = conn.unchecked_transaction()?;
+        for edit in sent {
+            tx.execute(
+                "DELETE FROM session_concept_edits WHERE session_id=?1 AND id=?2",
+                params![session_id, edit.id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -5885,11 +5909,12 @@ impl Store {
         let tx = conn.unchecked_transaction()?;
         let rows = {
             let mut stmt = tx.prepare(
-                "SELECT page_id,title,before_body,after_body FROM session_concept_edits
+                "SELECT page_id,title,before_body,after_body,id FROM session_concept_edits
                  WHERE session_id = ?1 ORDER BY created_at",
             )?;
             stmt.query_map(params![session_id], |row| {
                 Ok(SessionConceptEdit {
+                    id: row.get(4)?,
                     page_id: row.get(0)?,
                     title: row.get(1)?,
                     before_body: row.get(2)?,
@@ -6714,6 +6739,7 @@ pub struct SessionConceptRow {
 
 /// 对话里改过的一条概念（一次性事件，下一轮提问时被取走）。
 pub struct SessionConceptEdit {
+    pub id: String,
     pub page_id: String,
     pub title: String,
     pub before_body: String,

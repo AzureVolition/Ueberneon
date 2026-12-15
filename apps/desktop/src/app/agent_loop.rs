@@ -168,9 +168,8 @@ pub async fn ask_with_provider(
     // 0.5 你在**对话里**改过的概念：一次性事件，取走就删（0024）。
     // 知识页 / 独立阅读窗口里的修改不在这里——它们根本不写这张表。
     // 先"看"不"删"：请求失败时下一轮还得再带一遍。
-    let edits = store
-        .peek_session_concept_edits(&input.session_id)
-        .unwrap_or_default();
+    let mut edits = store.peek_session_concept_edits(&input.session_id)?;
+    edits.truncate(chat::MAX_CONTEXT_EDITS);
     // 三组**各占一条 message**（用户 2026-12-12），不再拼成一个扁平数组：
     // 引用是人亲手挑的、改动是人刚写过的、候选是检索猜的，可信度本来不同，
     // 混成一条的代价是系统提示只能谎称"这里只有学习计划/wiki/学习者档案"。
@@ -272,7 +271,8 @@ pub async fn ask_with_provider(
         }
     }
     // 提问：user 行就是你敲的原话。
-    store.append_message(&input.session_id, "user", &input.question, None)?;
+    let citations = serde_json::to_string(&parts.quotes)?;
+    store.append_message(&input.session_id, "user", &input.question, Some(&citations))?;
     core.messages = request.messages;
 
     // 4. 把状态机推到 Done。老循环自己负责续跑，这里只管轮数上限。
@@ -301,7 +301,7 @@ pub async fn ask_with_provider(
 
     // 这一轮真的跑完了，才把「对话里改过的概念」清掉：
     // 先删后跑的话，请求一失败（断网 / 没配好），这批改动就再也带不出去了。
-    let _ = store.clear_session_concept_edits(&input.session_id);
+    store.acknowledge_concept_edits(&input.session_id, &edits)?;
 
     // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
     let cited = chat::citations_from_messages(&core.messages);
@@ -568,20 +568,39 @@ mod tests {
                     search_token: None,
                     work_dir: dir,
                     live: None,
-                    quotes: Vec::new(),
+                    quotes: vec![crate::app::chat_quotes::Quote {
+                        material_id: "doc".into(),
+                        title: "代数".into(),
+                        page: 7,
+                        text: "单位元".into(),
+                        block_id: Some("b".into()),
+                        range: Some((0, 3)),
+                        rects: vec![],
+                    }],
                 },
             ))
             .expect("应当跑通");
 
         assert_eq!(reply.answer, "你好，有什么想一起看的？");
 
-        // 落库：system → context（本轮改动）→ user（原话）→ assistant。
-        // 上下文**一条一组**：这一轮只有"改动"一组，所以只有一行 context。
+        // 本轮改动和用户引用各自占一条上下文。
         let rows = store.messages(&session).unwrap();
         let roles: Vec<&str> = rows.iter().map(|r| r.role.as_str()).collect();
+        let citations: Vec<ueberneon_agent::chat::ContextSource> =
+            serde_json::from_str(&rows[3].citations_json).unwrap();
+        assert_eq!(citations[0].page, Some(7));
+        assert_eq!(citations[0].material_id.as_deref(), Some("doc"));
+        assert!(citations[0].snippet.contains("单位元"));
+        assert_eq!(citations[0].span.as_ref().unwrap().block_id, "b");
+        assert!(
+            store
+                .peek_session_concept_edits(&session)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             roles,
-            vec!["system", "context", "user", "assistant"],
+            vec!["system", "context", "context", "user", "assistant"],
             "{roles:?}"
         );
 
@@ -595,8 +614,8 @@ mod tests {
             "{}",
             rows[1].content
         );
-        assert_eq!(rows[2].content, "你好", "user 行就是原话，没有包装");
-        assert_eq!(rows[3].content, "你好，有什么想一起看的？");
+        assert_eq!(rows[3].content, "你好", "user 行就是原话，没有包装");
+        assert_eq!(rows[4].content, "你好，有什么想一起看的？");
     }
 
     /// 真走一遍老循环：模型要 WebSearch → 循环执行工具 → 结果回灌 → 第二轮给答案。

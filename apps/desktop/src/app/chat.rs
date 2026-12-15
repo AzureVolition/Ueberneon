@@ -154,7 +154,7 @@ impl WorkspaceView {
                         role: "user".into(),
                         // user 行就是原话：检索结果已经是一条独立的 `context` 行。
                         content: m.content,
-                        citations: Vec::new(),
+                        citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
                         process: Vec::new(),
                     });
                 }
@@ -535,7 +535,7 @@ impl WorkspaceView {
                 id: String::new(),
                 role: "user".into(),
                 content: question.clone(),
-                citations: Vec::new(),
+                citations: chat_quotes::quotes_as_sources(&quotes_for_run, 0),
                 process: Vec::new(),
             });
         }
@@ -1308,7 +1308,11 @@ impl WorkspaceView {
                             SourceKind::MaterialPage => {
                                 // 引用的标题与页码来自 CiteMaterial 的结果：
                                 // 「材料 p.N」会把不同材料混成一个。
-                                format!("[{}] {}", source.index, source.title)
+                                if turn.role == "user" {
+                                    format!("{} · 第 {} 页", source.title, source.page.unwrap_or(1))
+                                } else {
+                                    format!("[{}] {}", source.index, source.title)
+                                }
                             }
                             SourceKind::WikiConcept => {
                                 format!("[{}] Wiki · {}", source.index, source.title)

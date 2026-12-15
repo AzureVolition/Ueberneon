@@ -116,6 +116,8 @@ impl Default for ContextOptions {
 /// 用户 2026-12-10 定的形状：agent 要知道"他在对话里改过哪几条"，正文自己去
 /// `ReadConcept` 读（读的永远是磁盘最新版）。所以这里不灌 diff、也不灌全文——
 /// 灌了反而容易让它拿旧片段覆盖新内容（`EditConcept` 是整篇替换）。
+pub const MAX_CONTEXT_EDITS: usize = 8;
+
 pub fn concept_edits_as_source(
     edits: &[ueberneon_storage::store::SessionConceptEdit],
 ) -> Option<ContextSource> {
@@ -130,7 +132,7 @@ pub fn concept_edits_as_source(
     }
     // 开头不再重复一句话：标题已经说了「N 条概念」，正文直接进列表。
     let mut out = String::new();
-    for (ix, edit) in edits.iter().take(8).enumerate() {
+    for (ix, edit) in edits.iter().take(MAX_CONTEXT_EDITS).enumerate() {
         let lines = diff::lines(&edit.before_body, &edit.after_body);
         let changed: Vec<_> = lines
             .iter()
@@ -1319,6 +1321,7 @@ mod tests {
     fn the_request_carries_the_edit_diff_but_not_the_whole_body() {
         use ueberneon_storage::store::SessionConceptEdit;
         let edit = SessionConceptEdit {
+            id: "edit".into(),
             page_id: "pg1".into(),
             title: "伽罗瓦群".into(),
             before_body: "# 伽罗瓦群\n\n未改动的标记行\n\n旧的一行\n".into(),
@@ -1468,6 +1471,7 @@ mod tests {
         assert!(concept_edits_as_source(&[]).is_none());
 
         let edits = vec![SessionConceptEdit {
+            id: "edit".into(),
             page_id: "pg1".into(),
             title: "伽罗瓦群".into(),
             before_body: "旧的一行\n".into(),
@@ -1490,6 +1494,7 @@ mod tests {
         let big_before = (0..80).map(|i| format!("旧{i}\n")).collect::<String>();
         let big_after = (0..80).map(|i| format!("新{i}\n")).collect::<String>();
         let source = concept_edits_as_source(&[SessionConceptEdit {
+            id: "edit".into(),
             page_id: "pg1".into(),
             title: "大改".into(),
             before_body: big_before,
