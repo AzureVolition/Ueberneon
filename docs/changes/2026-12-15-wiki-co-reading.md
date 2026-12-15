@@ -80,7 +80,7 @@ description: 线性变换在特征向量方向上的伸缩因子。
 3. [x] 打通一次引用与原地追问。改 `mod.rs`、`chat.rs`、`chat_tabs.rs`、`chat_quotes.rs`、`reader_pane.rs`、`reader_state.rs`。集中处理会话视图切换、引用和滚动恢复，先验证发送与引用的回归测试。
 4. [x] 分别完成讨论排版、阅读气泡和上下文。按职责拆分 `chat.rs`，接入 `agent_loop.rs` 的流式消息与 `crates/agent/src/chat.rs` 的回答格式。折叠仅改变显示，持久化和上下文保留全文。
 5. [x] 接好两个浮动目录和材料库。改 `library.rs`、`pages/materials.rs`、`reading/` 及对话目录组件。复用真实分组树、章节数据、材料预览和独立阅读入口。
-6. [ ] 打通英文名存取与检索。改 `crates/domain/src/lib.rs`、`crates/storage/src/{lib,store,markdown,watch}.rs`、`crates/knowledge/src/lib.rs`。只追加 `migrations/0026_concept_english_name.sql` 和注册项。先覆盖元数据保留、旧库升级、交换文件与重启，再接入 `crates/agent/src/tools/concept.rs` 的创建、编辑、读取与搜索。
+6. [x] 打通英文名存取与检索。改 `crates/domain/src/lib.rs`、`crates/storage/src/{lib,store,markdown,watch}.rs`、`crates/knowledge/src/lib.rs`。只追加 `migrations/0026_concept_english_name.sql` 和注册项。先覆盖元数据保留、旧库升级、交换文件与重启，再接入 `crates/agent/src/tools/concept.rs` 的创建、编辑、读取与搜索。
 7. [ ] 统一知识页及会话阅读器的预览、编辑和保存。改 `pages/knowledge.rs`、`knowledge.rs`、`knowledge_actions.rs` 及 `reader_pane.rs`。移除概念依据与定稿相关展示和工具措辞，保留原文引用与保存权限约束。
 8. [ ] 逐项核对 `ui_tests.rs`、`visual_lints.rs` 和 `docs/capabilities.md`，记录实际改动、偏差、测试与未做项。实现交付前审查从 `d34067c` 起的代码，结果写入 `docs/reviews/2026-12-15-wiki-co-reading.md`。用户明确同意合并后再合并清理。
 
@@ -125,3 +125,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 第 5 步　用 GPUI Kit Popover 实现独立的概念与材料目录，复用共用阅读入口。材料详情按选中材料显示章节并支持对话内定位。桌面包全套测试通过。
 
 - 第 6 步存储部分　追加 0026，联通文件头、索引、交换文件及磁盘对账。工作区编译、存储 122 项、知识 13 项和桌面包测试通过。
+
+- 第 6 步　Agent 的创建、编辑、读取和检索工具支持英文名。只补缺，保留已有译名。移除依据计数和定稿措辞，保留保存权限检查。Agent 82 项测试通过。

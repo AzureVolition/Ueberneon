@@ -48,7 +48,13 @@ fn resolve_concept(
         all
     };
 
-    let is_hit = |c: &Concept| c.title == key || c.aliases.iter().any(|a| a == key);
+    let is_hit = |c: &Concept| {
+        c.title == key
+            || c.english_name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(key))
+            || c.aliases.iter().any(|a| a == key)
+    };
     if let Some(concept) = in_scope.iter().find(|c| c.id == key) {
         return Ok(concept.clone());
     }
@@ -136,7 +142,7 @@ fn diff_summary(old: &str, new: &str) -> String {
 }
 
 /// 每次写都提醒一次：这不是给人看的礼貌话，是让模型别再建议"我已经保存了"。
-const NO_SAVE_HINT: &str = "（状态：修改中。定稿要人自己点「保存」，工具做不到。）";
+const NO_SAVE_HINT: &str = "（状态：修改中。只有用户可以点「保存」。）";
 
 // ── CreateConcept ──────────────────────────────────────────────────────────
 
@@ -159,6 +165,21 @@ pub struct CreateConceptParams {
     /// 一句话摘要（进 frontmatter，参与搜索）。给了就写，不给就是空。
     #[schemars(description = "One-line summary stored in frontmatter; used by concept search")]
     pub description: Option<String>,
+    #[schemars(
+        description = "Established English term, one line. Omit if uncertain. Only fills a missing name"
+    )]
+    pub english_name: Option<String>,
+}
+
+fn validate_metadata(description: Option<&str>, english: Option<&str>) -> Result<(), String> {
+    if [description, english]
+        .into_iter()
+        .flatten()
+        .any(|s| s.contains(['\r', '\n']))
+    {
+        return Err("摘要和英文名须各写成一行".into());
+    }
+    Ok(())
 }
 
 static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -229,6 +250,10 @@ impl CreateConcept {
     }
 
     fn run(&self, params: CreateConceptParams) -> Result<String, String> {
+        validate_metadata(
+            params.description.as_deref(),
+            params.english_name.as_deref(),
+        )?;
         let title = params.title.trim().to_string();
         if title.is_empty() {
             return Err("title 不能为空".into());
@@ -267,10 +292,11 @@ impl CreateConcept {
             .ok_or_else(|| "概念建好了但没有正文页".to_string())?;
         // 模板页先落一版，再写正文：版本历史里能看出"从模板开始"。
         self.knowledge
-            .save_page_content(
+            .save_page_metadata(
                 &page.id,
                 params.body.trim_end(),
                 params.description.as_deref(),
+                params.english_name.as_deref(),
             )
             .map_err(|e| format!("写正文失败：{e}"))?;
 
@@ -315,7 +341,7 @@ impl llm::tool::ToolMeta for CreateConcept {
     fn description(&self) -> &str {
         "在知识库里新建一个概念（一条 Markdown 正文），状态是「修改中」。\
          知识库里没有这个东西、且用户认可要记下来时调用。同名已存在会报错并给出 id，\
-         那就改用 EditConcept。新建的概念不会自动定稿——定稿是人的动作。"
+         那就改用 EditConcept。新建后保持修改中。"
     }
     fn schema_str_str(&self) -> &str {
         CREATE_SCHEMA.as_str()
@@ -351,6 +377,10 @@ pub struct EditConceptParams {
     /// 新的一行摘要。不传 = 保持原样（不是清空）。
     #[schemars(description = "New one-line summary. Omit to keep the current one")]
     pub description: Option<String>,
+    #[schemars(
+        description = "Established English term, one line. Omit if uncertain. Only fills a missing name"
+    )]
+    pub english_name: Option<String>,
 }
 
 static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
@@ -380,6 +410,10 @@ impl EditConcept {
     }
 
     fn run(&self, params: EditConceptParams) -> Result<String, String> {
+        validate_metadata(
+            params.description.as_deref(),
+            params.english_name.as_deref(),
+        )?;
         let concept = resolve_concept(&self.knowledge, &params.concept, &self.project_ids)?;
         let page = first_page(&self.knowledge, &concept.id)?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
@@ -418,7 +452,25 @@ impl EditConcept {
                 ));
             }
         }
-        if new.trim() == old.trim() {
+        let english = self
+            .knowledge
+            .page_english_name(&page.id)
+            .map_err(|e| e.to_string())?;
+        let supplement = params
+            .english_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && english.is_none());
+        let summary = self
+            .knowledge
+            .page_description(&page.id)
+            .map_err(|e| e.to_string())?;
+        let summary_changed = params
+            .description
+            .as_deref()
+            .is_some_and(|s| s.trim() != summary.as_deref().unwrap_or_default());
+        let same_body = new.trim() == old.trim();
+        if same_body && !summary_changed && supplement.is_none() {
             return Ok(format!(
                 "「{}」的正文没有变化，什么都没写。\n{NO_SAVE_HINT}",
                 concept.title
@@ -426,7 +478,12 @@ impl EditConcept {
         }
 
         self.knowledge
-            .save_page_content(&page.id, new, params.description.as_deref())
+            .save_page_metadata(
+                &page.id,
+                if same_body { &old } else { new },
+                params.description.as_deref(),
+                supplement,
+            )
             .map_err(|e| format!("写正文失败：{e}"))?;
 
         // 已保存的被改过就不再是"人确认过的那句话"，退回修改中。
@@ -614,7 +671,7 @@ fn status_label_of(status: ConceptStatus) -> &'static str {
 pub struct SearchConceptsParams {
     /// 关键词。空 = 列出这个对话选的项目里的全部概念。
     #[schemars(
-        description = "Keyword matched against title / description / aliases. Empty lists every concept in scope"
+        description = "Keyword matched against title / English name / description / aliases. Empty lists every concept in scope"
     )]
     pub query: Option<String>,
 }
@@ -680,8 +737,13 @@ impl SearchConcepts {
                 .map(|page| page.path)
                 .unwrap_or_else(|| "（还没有正文页）".to_string());
             out.push_str(&format!(
-                "- {}（{}，{}）— {}\n",
+                "- {}{}（{}，{}）— {}\n",
                 concept.title,
+                concept
+                    .english_name
+                    .as_ref()
+                    .map(|name| format!(" · {name}"))
+                    .unwrap_or_default(),
                 concept.id,
                 status_label_of(concept.status),
                 path
@@ -777,11 +839,12 @@ impl ReadConcept {
             .knowledge
             .get_page_content(&page.id)
             .map_err(|e| format!("读正文失败：{e}"))?;
-        let evidence = self
+        let english = self
             .knowledge
-            .concept_evidence(&concept.id)
-            .map(|rows| rows.len())
-            .unwrap_or(0);
+            .page_english_name(&page.id)
+            .map_err(|e| e.to_string())?
+            .map(|name| format!("英文名：{name}\n"))
+            .unwrap_or_default();
         let prerequisites = self
             .knowledge
             .get_prerequisites(&concept.id)
@@ -796,7 +859,7 @@ impl ReadConcept {
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| "（没有摘要）".to_string());
         let head = format!(
-            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n摘要：{description}\n依据：{evidence} 处　前置：{prerequisites} 条\n",
+            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n{english}摘要：{description}\n前置：{prerequisites} 条\n",
             concept.title,
             concept.id,
             status_label_of(concept.status),
@@ -1047,6 +1110,52 @@ mod tests {
         .await
         .unwrap();
         assert!(miss.output.contains("没有命中"), "{}", miss.output);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_fills_missing_english_once_without_overwriting_user_metadata() {
+        let (svc, project, dir) = svc_with_project("english");
+        let scope = vec![project];
+        let create = CreateConcept::new(svc.clone(), scope.clone(), None);
+        assert!(
+            call(
+                &create,
+                serde_json::json!({"title":"群","body":"运算","english_name":"Group\nfoo: bar"})
+            )
+            .await
+            .is_err()
+        );
+        call(
+            &create,
+            serde_json::json!({"title":"群","body":"运算","english_name":"Group"}),
+        )
+        .await
+        .unwrap();
+        let edit = EditConcept::new(svc.clone(), scope.clone(), None);
+        call(
+            &edit,
+            serde_json::json!({"concept":"群","body":"群运算","english_name":"Other"}),
+        )
+        .await
+        .unwrap();
+        let read = ReadConcept::new(svc.clone(), scope.clone());
+        let text = call(&read, serde_json::json!({"concept":"Group"}))
+            .await
+            .unwrap()
+            .output;
+        assert!(
+            text.contains("英文名：Group") && text.contains("群运算") && !text.contains("依据")
+        );
+        call(&create, serde_json::json!({"title":"环","body":"运算"}))
+            .await
+            .unwrap();
+        call(&edit,serde_json::json!({"concept":"环","body":"运算","english_name":"Ring","description":"代数结构"})).await.unwrap();
+        let text = call(&read, serde_json::json!({"concept":"环"}))
+            .await
+            .unwrap()
+            .output;
+        assert!(text.contains("英文名：Ring") && text.contains("摘要：代数结构"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
