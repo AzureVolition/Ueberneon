@@ -9533,6 +9533,21 @@ fn wiki_links_resolve_from_the_source_and_stay_in_the_chat_project() {
                 std::fs::write(&outside, "outside").unwrap();
                 std::os::unix::fs::symlink(outside, dir.join("vault/笔记/out.md")).unwrap();
                 assert!(wiki_link::target(store, &from.id, "out.md").is_err());
+                let alias = dir.join("vault/笔记/内部.md");
+                std::os::unix::fs::symlink(dir.join("vault/代数/群 论.md"), &alias).unwrap();
+                store.scan_project(&id).unwrap();
+                assert!(store.page_by_path(&id, "笔记/内部.md").unwrap().is_none());
+                assert!(store.page_by_path(&id, "笔记/out.md").unwrap().is_none());
+                store
+                    .register_scanned_page(&id, "old-alias", "旧链接", "笔记/内部.md")
+                    .unwrap();
+                assert!(wiki_link::target(store, &from.id, "内部.md").is_err());
+                assert!(view.knowledge.get_page_content("old-alias").is_err());
+                assert!(
+                    view.knowledge
+                        .save_page_content("old-alias", "不可写", None)
+                        .is_err()
+                );
             }
             let session = view.active_chat.clone().unwrap();
             view.open_concept_in_chat_reader(&session, &from.id, cx);

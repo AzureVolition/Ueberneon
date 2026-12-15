@@ -169,6 +169,21 @@ pub async fn ask_with_provider(
     // 知识页 / 独立阅读窗口里的修改不在这里——它们根本不写这张表。
     // 先"看"不"删"：请求失败时下一轮还得再带一遍。
     let mut edits = store.peek_session_concept_edits(&input.session_id)?;
+    if !project_ids.is_empty() {
+        edits.retain(|edit| {
+            store
+                .get_page(&edit.page_id)
+                .ok()
+                .flatten()
+                .is_some_and(|page| {
+                    page.status == "active"
+                        && page
+                            .project_id
+                            .as_ref()
+                            .is_some_and(|id| project_ids.contains(id))
+                })
+        });
+    }
     edits.truncate(chat::MAX_CONTEXT_EDITS);
     // 三组**各占一条 message**（用户 2026-12-12），不再拼成一个扁平数组：
     // 引用是人亲手挑的、改动是人刚写过的、候选是检索猜的，可信度本来不同，

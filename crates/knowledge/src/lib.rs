@@ -221,9 +221,7 @@ pub struct SqliteKnowledgeService {
 impl SqliteKnowledgeService {
     /// 概念当前的第一页。改名/搬家都只对一页操作——多页是以后的事。
     fn page_for_concept(&self, concept_id: &str) -> anyhow::Result<WikiPage> {
-        self.pages_for_concept(concept_id)?
-            .into_iter()
-            .next()
+        self.page_in_scope(concept_id, &[])?
             .ok_or_else(|| anyhow::anyhow!("概念没有正文页: {concept_id}"))
     }
 

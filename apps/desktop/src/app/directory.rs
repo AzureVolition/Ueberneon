@@ -194,7 +194,18 @@ impl WorkspaceView {
                 }
             } else {
                 for row in recent {
-                    concepts.push((row.concept_id, row.title, None));
+                    let id = row
+                        .page_id
+                        .filter(|id| {
+                            self.material
+                                .store()
+                                .get_page(id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|p| p.project_id.is_some())
+                        })
+                        .unwrap_or(row.concept_id);
+                    concepts.push((id, row.title, None));
                 }
                 for tab in pane.state.tabs.iter().filter(|tab| tab.is_concept()) {
                     if !concepts.iter().any(|(id, _, _)| id == &tab.material_id) {
@@ -203,12 +214,12 @@ impl WorkspaceView {
                 }
             }
             for (id, title, project) in concepts {
-                let page = self
-                    .knowledge
-                    .pages_for_concept(&id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|p| project.is_none() || p.project_id == project);
+                let scope = if project.is_some() {
+                    project.as_slice()
+                } else {
+                    &chat.project_ids
+                };
+                let page = self.knowledge.page_in_scope(&id, scope).ok().flatten();
                 if !chat.project_ids.is_empty()
                     && !page
                         .as_ref()

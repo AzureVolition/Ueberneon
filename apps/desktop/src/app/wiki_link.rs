@@ -45,8 +45,7 @@ pub(super) fn target(store: &Store, source: &str, href: &str) -> anyhow::Result<
         }
     }
     let root = Path::new(&project.root_path).canonicalize()?;
-    let file = root
-        .join(&rel)
+    let file = ueberneon_storage::store::project_file_path(&root, &rel)?
         .canonicalize()
         .context("链接指向的文件不存在")?;
     ensure!(
@@ -82,6 +81,7 @@ pub(super) fn handler(
                             view.stash_knowledge_draft(cx);
                             view.search.update(cx, |s, cx| s.set_value("", window, cx));
                             view.reload(window, cx);
+                            view.knowledge_active = None;
                         }
                         if let Some(ix) = view.rows.iter().position(|r| r.concept.id == page.id) {
                             view.open_concept(ix, window, cx);

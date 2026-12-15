@@ -1354,7 +1354,15 @@ impl WorkspaceView {
                                 // 引用的标题与页码来自 CiteMaterial 的结果：
                                 // 「材料 p.N」会把不同材料混成一个。
                                 if turn.role == "user" {
-                                    format!("{} · 第 {} 页", source.title, source.page.unwrap_or(1))
+                                    format!(
+                                        "{} · 第 {} 页 · {}",
+                                        source.title,
+                                        source.page.unwrap_or(1),
+                                        truncate(
+                                            source.snippet.lines().nth(1).unwrap_or_default(),
+                                            20
+                                        )
+                                    )
                                 } else {
                                     format!("[{}] {}", source.index, source.title)
                                 }
@@ -1676,18 +1684,26 @@ impl WorkspaceView {
             cx.notify();
             return false;
         };
-        if let Some(chat) = self.chat_tabs.get(session)
-            && !chat.project_ids.is_empty()
-            && self
-                .knowledge
-                .page_in_scope(concept_id, &chat.project_ids)
-                .ok()
-                .flatten()
-                .is_none()
-        {
-            self.status = "概念不在本次对话选择的项目中".into();
-            cx.notify();
-            return false;
+        let scope = self
+            .chat_tabs
+            .get(session)
+            .map(|c| c.project_ids.as_slice())
+            .unwrap_or_default();
+        match self.knowledge.page_in_scope(concept_id, scope) {
+            Err(error) => {
+                self.status = error.to_string();
+                if self.active_chat.as_deref() == Some(session) {
+                    self.open_directory(directory::Kind::Concept, true, cx);
+                }
+                cx.notify();
+                return false;
+            }
+            Ok(None) if !scope.is_empty() => {
+                self.status = "文件不在当前对话的项目中".into();
+                cx.notify();
+                return false;
+            }
+            _ => {}
         }
         let title = concept.title.clone();
         let Some(pane) = self.reader_pane_of(Some(session)) else {

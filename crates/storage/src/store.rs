@@ -1057,7 +1057,7 @@ impl Store {
                 let project = self
                     .get_project(project_id)?
                     .ok_or_else(|| anyhow!("页面所属项目不存在: {project_id}"))?;
-                Ok(PathBuf::from(project.root_path).join(&page.path))
+                project_file_path(Path::new(&project.root_path), Path::new(&page.path))
             }
             None => Ok(self.workspace.knowledge_dir().join(&page.path)),
         }
@@ -1090,12 +1090,12 @@ impl Store {
         let dir = clean_rel_dir(rel_dir)?;
         let id = new_id("page");
 
-        let dir_abs = root.join(&dir);
+        let dir_abs = project_file_path(&root, &dir)?;
         std::fs::create_dir_all(&dir_abs)
             .with_context(|| format!("创建目录失败: {}", dir_abs.display()))?;
 
         let (file_name, rel_path) = self.free_page_path(&root, project_id, &dir, title, None)?;
-        let abs_path = root.join(&rel_path);
+        let abs_path = project_file_path(&root, &rel_path)?;
         let id_comment = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
         markdown::write_page_atomic(&abs_path, &format!("{id_comment}{body}"))
             .context("failed to write page markdown")?;
@@ -1169,8 +1169,8 @@ impl Store {
 
         let (_, new_rel) =
             self.free_page_path(&root, &project_id, &dir, &target_title, Some(&page.path))?;
-        let old_abs = root.join(&page.path);
-        let new_abs = root.join(&new_rel);
+        let old_abs = project_file_path(&root, Path::new(&page.path))?;
+        let new_abs = project_file_path(&root, &new_rel)?;
         if old_abs != new_abs {
             if let Some(parent) = new_abs.parent() {
                 std::fs::create_dir_all(parent)
@@ -1332,7 +1332,7 @@ impl Store {
             .get_project(project_id)?
             .ok_or_else(|| anyhow!("项目不存在: {project_id}"))?;
         let dir = clean_rel_dir(rel_dir)?;
-        let abs = PathBuf::from(&project.root_path).join(&dir);
+        let abs = project_file_path(Path::new(&project.root_path), &dir)?;
         // 同名分组要拒绝，不能当成功：`create_dir_all` 对已存在的目录是静默成功，
         // 于是「已建分组「math」」这句话会出现第二次、第三次（2026-12-10 用户报）。
         if abs.exists() {
@@ -1594,7 +1594,7 @@ impl Store {
     pub fn sync_english_name(&self, page: &WikiPage, value: Option<&str>) -> Result<bool> {
         Ok(self.conn().execute(
             "UPDATE concepts SET english_name=?2 WHERE english_name IS NOT ?2
-             AND id IN (SELECT concept_id FROM page_concepts WHERE page_id=?1)",
+             AND id IN (SELECT concept_id FROM page_concepts WHERE page_id=?1) AND NOT EXISTS(SELECT 1 FROM page_concepts x WHERE x.concept_id=concepts.id AND x.page_id<>?1)",
             params![page.id, value],
         )? > 0)
     }
@@ -1671,7 +1671,7 @@ impl Store {
             // 派生索引跟着 md 走：一个页面可以挂在多个概念上，全都要对齐。
             conn.execute(
                 "UPDATE concepts SET description = ?2, updated_at = ?3, english_name=?4
-                 WHERE id IN (SELECT concept_id FROM page_concepts WHERE page_id = ?1)",
+                 WHERE id IN (SELECT concept_id FROM page_concepts WHERE page_id = ?1) AND NOT EXISTS(SELECT 1 FROM page_concepts x WHERE x.concept_id=concepts.id AND x.page_id<>?1)",
                 params![page.id, wanted, ts(now()), english],
             )?;
         }
@@ -1698,7 +1698,7 @@ impl Store {
         let concept_ids: Vec<String> = {
             let conn = self.conn();
             let mut stmt =
-                conn.prepare("SELECT concept_id FROM page_concepts WHERE page_id = ?1")?;
+                conn.prepare("SELECT concept_id FROM page_concepts pc WHERE page_id = ?1 AND NOT EXISTS(SELECT 1 FROM page_concepts x WHERE x.concept_id=pc.concept_id AND x.page_id<>?1)")?;
             let rows = stmt
                 .query_map(params![page.id], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2073,9 +2073,26 @@ fn rewrite_frontmatter_title(abs: &Path, id: &str, title: &str) -> Result<()> {
         .with_context(|| format!("写入页面失败: {}", abs.display()))
 }
 
+/// 即使页面在登记后被替换，也不允许经由符号链接读写。
+pub fn project_file_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(anyhow!("文件路径超出项目范围"));
+        };
+        path.push(name);
+        match path.symlink_metadata() {
+            Ok(m) if m.is_symlink() => return Err(anyhow!("项目内不跟随符号链接")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(path)
+}
+
 /// 递归列出 `root` 下的 `.md`。跳过隐藏文件/目录与 `*.swp`——
 /// 前者是系统垃圾，后者是正在编辑的草稿。
-fn markdown_files_under(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn markdown_files_under(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -2083,6 +2100,12 @@ fn markdown_files_under(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_file() && !kind.is_dir() {
+                continue;
+            }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') {
