@@ -529,6 +529,7 @@ impl WorkspaceView {
         let body = self.editor.read(cx).value().to_string();
         let description = self.concept_description.read(cx).value().trim().to_string();
         let draft = ueberneon_storage::markdown::SwapDraft {
+            english_name: None,
             base_mtime_ms: self.page_base_mtime,
             body,
             description: Some(description),

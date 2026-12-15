@@ -119,7 +119,7 @@ fn like_pattern(query: &str) -> String {
 /// Exact title wins over an alias match (`ORDER BY`), because an alias hit is a
 /// guess and an exact title is not.
 const FIND_CONCEPT_BY_TITLE_SQL: &str = "\
-SELECT id,title,description,aliases,status,created_at,updated_at
+SELECT id,title,description,aliases,status,created_at,updated_at,english_name
  FROM concepts
  WHERE title = ?1 COLLATE NOCASE
     OR aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE
@@ -255,6 +255,7 @@ impl Store {
             return Err(anyhow!("concept title must not be empty"));
         }
         let concept = Concept {
+            english_name: None,
             id: new_id("concept"),
             title: title.to_string(),
             description: description.map(|s| s.to_string()),
@@ -308,6 +309,7 @@ impl Store {
         }
 
         let concept = Concept {
+            english_name: None,
             id: new_id("concept"),
             title: title.to_string(),
             description: None,
@@ -425,7 +427,7 @@ impl Store {
         let conn = self.conn();
         let c = conn
             .query_row(
-                "SELECT id,title,description,aliases,status,created_at,updated_at FROM concepts WHERE id=?1",
+                "SELECT id,title,description,aliases,status,created_at,updated_at,english_name FROM concepts WHERE id=?1",
                 params![id],
                 row_to_concept,
             )
@@ -448,7 +450,7 @@ impl Store {
     pub fn list_concepts(&self) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,description,aliases,status,created_at,updated_at
+            "SELECT id,title,description,aliases,status,created_at,updated_at,english_name
              FROM concepts ORDER BY title COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -553,7 +555,7 @@ impl Store {
     pub fn concepts_for_project(&self, project_id: &str) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,c.english_name
              FROM concepts c
              JOIN page_concepts pc ON pc.concept_id = c.id
              JOIN wiki_pages p ON p.id = pc.page_id
@@ -579,13 +581,14 @@ impl Store {
         let pattern = like_pattern(q);
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT DISTINCT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,c.english_name
              FROM concepts c
              JOIN page_concepts pc ON pc.concept_id = c.id
              JOIN wiki_pages p ON p.id = pc.page_id
              WHERE p.project_id = ?1 AND p.status = 'active'
                AND (c.title LIKE ?2 ESCAPE '\\' COLLATE NOCASE
                     OR c.description LIKE ?2 ESCAPE '\\' COLLATE NOCASE
+                    OR c.english_name LIKE ?2 ESCAPE '\\' COLLATE NOCASE
                     OR c.aliases LIKE ?2 ESCAPE '\\' COLLATE NOCASE)
              ORDER BY c.title COLLATE NOCASE",
         )?;
@@ -603,10 +606,11 @@ impl Store {
         let pattern = like_pattern(q);
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,title,description,aliases,status,created_at,updated_at
+            "SELECT id,title,description,aliases,status,created_at,updated_at,english_name
              FROM concepts
              WHERE title LIKE ?1 ESCAPE '\\' COLLATE NOCASE
                 OR description LIKE ?1 ESCAPE '\\' COLLATE NOCASE
+                OR english_name LIKE ?1 ESCAPE '\\' COLLATE NOCASE
                 OR aliases LIKE ?1 ESCAPE '\\' COLLATE NOCASE
              ORDER BY title COLLATE NOCASE",
         )?;
@@ -701,7 +705,7 @@ impl Store {
     pub fn direct_prerequisites(&self, concept_id: &str) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,c.english_name
              FROM knowledge_relations r
              JOIN concepts c ON c.id = r.source_id
              WHERE r.target_id = ?1
@@ -723,7 +727,7 @@ impl Store {
     pub fn direct_dependents(&self, concept_id: &str) -> Result<Vec<Concept>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at
+            "SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,c.english_name
              FROM knowledge_relations r
              JOIN concepts c ON c.id = r.target_id
              WHERE r.source_id = ?1
@@ -799,7 +803,7 @@ impl Store {
                    AND r.status = 'accepted'
                    AND pre.depth < ?2
              )
-             SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,
+             SELECT c.id,c.title,c.description,c.aliases,c.status,c.created_at,c.updated_at,c.english_name,
                     MIN(pre.depth) AS d
              FROM pre JOIN concepts c ON c.id = pre.id
              GROUP BY c.id
@@ -807,7 +811,7 @@ impl Store {
         )?;
         let rows = stmt
             .query_map(params![concept_id, max_depth], |row| {
-                Ok((row_to_concept(row)?, row.get::<_, i64>(7)?))
+                Ok((row_to_concept(row)?, row.get::<_, i64>(8)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -1533,6 +1537,21 @@ impl Store {
         Ok(front.and_then(|front| markdown::frontmatter_field(front, "description")))
     }
 
+    pub fn page_english_name(&self, page: &WikiPage) -> Result<Option<String>> {
+        let raw = markdown::read_page(&self.page_abs_path(page)?)?;
+        Ok(markdown::split_frontmatter(&raw)
+            .0
+            .and_then(|f| markdown::frontmatter_field(f, "english_name")))
+    }
+
+    pub fn sync_english_name(&self, page: &WikiPage, value: Option<&str>) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE concepts SET english_name=?2 WHERE english_name IS NOT ?2
+             AND id IN (SELECT concept_id FROM page_concepts WHERE page_id=?1)",
+            params![page.id, value],
+        )? > 0)
+    }
+
     /// Write page body, keeping frontmatter, and bump the version.
     ///
     /// **没改动就不是一次保存**：正文与摘要都与磁盘一致时什么也不写、版本号不升，
@@ -1546,10 +1565,33 @@ impl Store {
         body: &str,
         description: Option<&str>,
     ) -> Result<i64> {
-        let current = self.page_body(page).unwrap_or_default();
-        let current_description = self.page_description(page).unwrap_or(None);
-        let wanted = description.map(str::trim).filter(|value| !value.is_empty());
-        if current == body && current_description.as_deref() == wanted {
+        self.save_page_metadata(page, body, description, None)
+    }
+
+    /// 英文名缺省时保留原值，显式传空字符串才移除。
+    pub fn save_page_metadata(
+        &self,
+        page: &WikiPage,
+        body: &str,
+        description: Option<&str>,
+        english_name: Option<&str>,
+    ) -> Result<i64> {
+        let abs = self.page_abs_path(page)?;
+        let raw = markdown::read_page(&abs)?;
+        let (header, current) = markdown::split_frontmatter(&raw);
+        let field = |key: &str| header.and_then(|f| markdown::frontmatter_field(f, key));
+        let current_description = field("description");
+        let existing = field("english_name");
+        let english = english_name
+            .or(existing.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let wanted = description.map(str::trim).filter(|v| !v.is_empty());
+        if current.trim_start_matches('\n') == body
+            && current_description.as_deref() == wanted
+            && existing.as_deref() == english
+        {
+            self.sync_english_name(page, english)?;
             // 还**库里**的版本号：调用方手里的 `page` 可能是旧快照，
             // 直接返回 `page.version` 会让界面看到"保存了但版本没动"。
             let conn = self.conn();
@@ -1561,13 +1603,16 @@ impl Store {
             return Ok(version);
         }
 
-        let abs = self.page_abs_path(page)?;
-        let mut front = format!("---\nid: {}\ntitle: {}\n", page.id, page.title);
-        if let Some(description) = wanted {
-            front.push_str(&format!("description: {description}\n"));
-        }
-        front.push_str("---\n\n");
-        markdown::write_page_atomic(&abs, &format!("{front}{body}"))?;
+        let front = markdown::update_header(
+            header,
+            &[
+                ("id", Some(&page.id)),
+                ("title", Some(&page.title)),
+                ("english_name", english),
+                ("description", wanted),
+            ],
+        )?;
+        markdown::write_page_atomic(&abs, &format!("{front}\n{body}"))?;
 
         {
             let conn = self.conn();
@@ -1577,9 +1622,9 @@ impl Store {
             )?;
             // 派生索引跟着 md 走：一个页面可以挂在多个概念上，全都要对齐。
             conn.execute(
-                "UPDATE concepts SET description = ?2, updated_at = ?3
+                "UPDATE concepts SET description = ?2, updated_at = ?3, english_name=?4
                  WHERE id IN (SELECT concept_id FROM page_concepts WHERE page_id = ?1)",
-                params![page.id, wanted, ts(now())],
+                params![page.id, wanted, ts(now()), english],
             )?;
         }
         let conn = self.conn();
@@ -1883,6 +1928,7 @@ fn row_to_concept(row: &rusqlite::Row<'_>) -> rusqlite::Result<Concept> {
     // 列序：id,title,description,aliases,status,created_at,updated_at
     let aliases: String = row.get(3)?;
     Ok(Concept {
+        english_name: row.get(7)?,
         id: row.get(0)?,
         title: row.get(1)?,
         description: row.get(2)?,
@@ -1984,9 +2030,8 @@ fn frontmatter_value(key: &'static str) -> impl Fn(&str) -> Option<String> {
 fn rewrite_frontmatter_title(abs: &Path, id: &str, title: &str) -> Result<()> {
     let raw =
         std::fs::read_to_string(abs).with_context(|| format!("读取页面失败: {}", abs.display()))?;
-    let (_, body) = markdown::split_frontmatter(&raw);
-    let body = body.to_string();
-    let head = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
+    let (header, body) = markdown::split_frontmatter(&raw);
+    let head = markdown::update_header(header, &[("id", Some(id)), ("title", Some(title))])?;
     markdown::write_page_atomic(abs, &format!("{head}{body}"))
         .with_context(|| format!("写入页面失败: {}", abs.display()))
 }
@@ -2718,6 +2763,7 @@ mod tests {
         let base = s.page_mtime_ms(&page).unwrap();
 
         let draft = crate::markdown::SwapDraft {
+            english_name: None,
             base_mtime_ms: base,
             body: "改了一半\n".into(),
             description: None,
@@ -2739,6 +2785,73 @@ mod tests {
         s.discard_page_swap(&page).unwrap();
         assert!(s.page_swap(&page).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn english_name_survives_rename_restart_and_external_edits() {
+        let (store, dir, root) = project_store("english");
+        let project = store.create_project("P", &root.to_string_lossy()).unwrap();
+        let page = store
+            .create_page_in(&project.id, "", "群", "正文", "knowledge")
+            .unwrap();
+        let c = store.create_concept("群", None).unwrap();
+        store
+            .link_page_concept(&page.id, &c.id, "describes")
+            .unwrap();
+        let file = store.page_abs_path(&page).unwrap();
+        let old = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            old.replacen("---\n", "---\ncustom:\n  title: abc\n", 1),
+        )
+        .unwrap();
+        let n = store
+            .save_page_metadata(&page, "正文", Some("摘要"), Some("Group"))
+            .unwrap();
+        assert_eq!(
+            store.save_page_body(&page, "正文", Some("摘要")).unwrap(),
+            n
+        );
+        assert!(
+            store
+                .save_page_metadata(&page, "正文", None, Some("bad\nid: wrong"))
+                .is_err()
+        );
+        let page = store.move_page(&page.id, None, Some("代数群")).unwrap();
+        let file = store.page_abs_path(&page).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("custom:\n  title: abc"));
+        assert!(raw.contains("english_name: Group"));
+        assert!(raw.contains("description: 摘要"));
+        drop(store);
+        let store = Store::open(crate::filesystem::Workspace::open(&dir).unwrap()).unwrap();
+        assert_eq!(
+            store
+                .search_concepts_in_project(&project.id, "group")
+                .unwrap()[0]
+                .id,
+            c.id
+        );
+        assert!(
+            store
+                .search_concepts_in_project("other", "group")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search_concepts("%").unwrap().is_empty());
+        std::fs::write(&file, raw.replace("Group", "Group Theory")).unwrap();
+        crate::watch::reconcile_project(&store, &project).unwrap();
+        assert_eq!(
+            store.search_concepts("theory").unwrap()[0]
+                .english_name
+                .as_deref(),
+            Some("Group Theory")
+        );
+        std::fs::write(&file, raw.replace("english_name: Group\n", "")).unwrap();
+        crate::watch::reconcile_project(&store, &project).unwrap();
+        assert!(store.search_concepts("group").unwrap().is_empty());
+        assert_eq!(store.page_body(&page).unwrap(), "正文");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// 摘要写进 frontmatter，并同步到派生列。

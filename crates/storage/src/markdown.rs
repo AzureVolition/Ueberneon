@@ -26,12 +26,61 @@ pub fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
 
 /// 从 frontmatter 里取一个键的值（去引号、空值当没有）。
 pub fn frontmatter_field(front: &str, key: &str) -> Option<String> {
-    front.lines().find_map(|line| {
+    let value = front.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
-        (name.trim() == key)
-            .then(|| value.trim().trim_matches('"').to_string())
-            .filter(|value| !value.is_empty())
-    })
+        (name == key).then(|| value.trim())
+    })?;
+    if value.is_empty() {
+        return None;
+    }
+    let text = if value.starts_with('"') && value.ends_with('"') {
+        serde_json::from_str::<String>(value).unwrap_or_else(|_| value.trim_matches('"').to_owned())
+    } else if value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2 {
+        value[1..value.len() - 1].replace("''", "'")
+    } else {
+        value.to_owned()
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// 只更新指定的顶层字段。其他元数据及其缩进内容随文件原样保留。
+pub(crate) fn update_header(
+    front: Option<&str>,
+    fields: &[(&str, Option<&str>)],
+) -> Result<String> {
+    let mut out = String::from("---\n");
+    for (key, value) in fields {
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        anyhow::ensure!(!value.contains(['\r', '\n']), "{key} 必须是单行文本");
+        let quoted = value.contains(": ")
+            || value.contains(" #")
+            || value.starts_with([
+                '#', '"', '\'', '[', '{', '!', '&', '*', '|', '>', '%', '@', '`',
+            ])
+            || value.ends_with(':');
+        let scalar = if quoted {
+            serde_json::to_string(value)?
+        } else {
+            value.to_string()
+        };
+        out.push_str(&format!("{key}: {scalar}\n"));
+    }
+    let mut replaced = false;
+    for line in front.unwrap_or_default().lines() {
+        if !line.starts_with(char::is_whitespace) && !line.is_empty() {
+            replaced = line
+                .split_once(':')
+                .is_some_and(|(key, _)| fields.iter().any(|(name, _)| key == *name));
+        }
+        if !replaced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("---\n");
+    Ok(out)
 }
 
 pub fn read_page(path: &Path) -> Result<String> {
@@ -76,6 +125,8 @@ pub struct SwapDraft {
     /// 崩溃后恢复出来的是一份**半新半旧**的文档——正文是新的、摘要是磁盘上旧的，
     /// 谁也判断不了哪一半对。旧草稿没有这个键，读回来就是 `None`（兼容）。
     pub description: Option<String>,
+    /// None 代表旧草稿未提供该字段，空字符串表示用户清空。
+    pub english_name: Option<String>,
 }
 
 /// `<文件名>.md` → `<文件名>.md.swp`。
@@ -107,6 +158,12 @@ pub fn write_swap(md: &Path, draft: &SwapDraft) -> Result<()> {
     {
         raw.push_str(&format!("description: {description}\n"));
     }
+    if let Some(english) = &draft.english_name {
+        raw.push_str(&format!(
+            "english_name: {}\n",
+            serde_json::to_string(english)?
+        ));
+    }
     raw.push_str(&format!("---\n{}", draft.body));
     write_page_atomic(&swap_path_for(md), &raw)
 }
@@ -133,6 +190,12 @@ pub fn read_swap(md: &Path) -> Result<Option<SwapDraft>> {
     Ok(Some(SwapDraft {
         base_mtime_ms,
         description: frontmatter_field(front, "description"),
+        english_name: front
+            .lines()
+            .find_map(|line| line.strip_prefix("english_name:"))
+            .map(|s| {
+                serde_json::from_str::<String>(s.trim()).unwrap_or_else(|_| s.trim().to_string())
+            }),
         body: body.to_string(),
     }))
 }
@@ -172,6 +235,7 @@ mod tests {
         assert_eq!(read_swap(&md).unwrap(), None);
 
         let draft = SwapDraft {
+            english_name: Some("Galois group".into()),
             base_mtime_ms: base,
             body: "改了一半的正文\n\n第二段\n".into(),
             description: Some("改到一半的摘要".into()),
@@ -209,6 +273,7 @@ mod tests {
         let draft = read_swap(&md).unwrap().expect("旧草稿要能读");
         assert_eq!(draft.base_mtime_ms, 42);
         assert_eq!(draft.description, None);
+        assert_eq!(draft.english_name, None);
         assert_eq!(draft.body, "草稿正文\n");
         let _ = std::fs::remove_dir_all(&dir);
     }

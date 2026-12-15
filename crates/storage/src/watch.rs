@@ -74,6 +74,7 @@ impl Suppress {
 pub struct ReconcileOutcome {
     /// 新增的页面数。
     pub added: usize,
+    pub metadata: usize,
     /// 路径被追上的页面数（外部改名/搬家）。
     pub moved: usize,
     /// 被标成 `missing` 的页面数（外部删除）。
@@ -84,7 +85,7 @@ pub struct ReconcileOutcome {
 
 impl ReconcileOutcome {
     pub fn touched(&self) -> bool {
-        self.added + self.moved + self.missing + self.revived > 0
+        self.metadata + self.added + self.moved + self.missing + self.revived > 0
     }
 }
 
@@ -95,6 +96,7 @@ struct DiskDoc {
     title: String,
     /// frontmatter 里的摘要（`description:`）。它是权威，SQLite 那列是派生索引。
     description: Option<String>,
+    english_name: Option<String>,
 }
 
 /// 把库对齐到磁盘。**只认路径和 front-matter 的 id，不读正文**。
@@ -156,7 +158,11 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
         let Some(page) = by_path.get(&doc.rel_path) else {
             continue;
         };
-        store.sync_concept_description(page, doc.description.as_deref())?;
+        let summary = store.sync_concept_description(page, doc.description.as_deref())?;
+        let english = store.sync_english_name(page, doc.english_name.as_deref())?;
+        if summary || english {
+            outcome.metadata += 1;
+        }
     }
 
     // 磁盘上已经没有的 → missing；之前 missing 但文件回来了 → active。
@@ -198,7 +204,8 @@ fn read_disk(root: &Path) -> Vec<DiskDoc> {
         out.push(DiskDoc {
             rel_path,
             id: front.and_then(frontmatter_value("id")),
-            description: front.and_then(frontmatter_value("description")),
+            description: front.and_then(|f| markdown::frontmatter_field(f, "description")),
+            english_name: front.and_then(|f| markdown::frontmatter_field(f, "english_name")),
             title,
         });
     }

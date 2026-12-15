@@ -54,6 +54,9 @@ pub struct Concept {
     pub id: Id,
     pub title: String,
     pub description: Option<String>,
+    /// 概念的通用英文名，可选，文件头为权威。
+    #[serde(default)]
+    pub english_name: Option<String>,
     /// Alternative names for the same entity ("线性变换" / "linear
     /// transformation"). Without these the same concept gets re-extracted as
     /// several duplicates the moment a second material names it differently.

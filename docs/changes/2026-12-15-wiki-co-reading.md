@@ -1,6 +1,6 @@
 # 在一段对话里读材料、提问、写自己的 Wiki
 
-2026-12-15 · 设计与实施方案 · 等待用户确认
+2026-12-15 · 设计与实施方案 · 已确认实施
 工作树 `/Users/linjiageng/.codex/worktrees/wiki-co-reading/ueberneon` · 分支 `agent/wiki-co-reading` · 基线 `d34067c`
 
 [打开共读原型](2026-12-15-wiki-co-reading-prototype.html) · [查看现状和改动位置](#现状核对) · [查看验收步骤](#验收路径)
@@ -123,3 +123,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 第 4 步　讨论和阅读共用消息及流式输出，新增整条与分节折叠、阅读气泡、上下文查找与批量展开。桌面单测 354 项、Agent 81 项通过，含模拟点击折叠及隔离测试。
 
 - 第 5 步　用 GPUI Kit Popover 实现独立的概念与材料目录，复用共用阅读入口。材料详情按选中材料显示章节并支持对话内定位。桌面包全套测试通过。
+
+- 第 6 步存储部分　追加 0026，联通文件头、索引、交换文件及磁盘对账。工作区编译、存储 122 项、知识 13 项和桌面包测试通过。

@@ -122,6 +122,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0025_session_concepts",
         include_str!("../../../migrations/0025_session_concepts.sql"),
     ),
+    (
+        "0026_concept_english_name",
+        include_str!("../../../migrations/0026_concept_english_name.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.
@@ -358,6 +362,27 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn english_name_upgrade_preserves_old_concepts() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        apply_before(&conn, "0026_concept_english_name");
+        conn.execute(
+            "INSERT INTO concepts (id,title,created_at,updated_at) VALUES ('c1','基','t','t')",
+            [],
+        )
+        .unwrap();
+        apply_migrations(&conn).unwrap();
+        let pair: (String, Option<String>) = conn
+            .query_row(
+                "SELECT title,english_name FROM concepts WHERE id='c1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pair, ("基".into(), None));
+        assert!(apply_migrations(&conn).unwrap().is_empty());
     }
 
     /// Duplicate titles predate the unique index. The migration must make the

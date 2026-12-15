@@ -138,6 +138,14 @@ pub trait KnowledgeService: Send + Sync {
 
     /// 页面在 frontmatter 里写的摘要（没有就是 `None`）。
     fn page_description(&self, page_id: &str) -> anyhow::Result<Option<String>>;
+    fn page_english_name(&self, page_id: &str) -> anyhow::Result<Option<String>>;
+    fn save_page_metadata(
+        &self,
+        page_id: &str,
+        body: &str,
+        description: Option<&str>,
+        english_name: Option<&str>,
+    ) -> anyhow::Result<i64>;
 
     /// 页面的未保存草稿（`.swp`）。没有就是 `None`。
     fn page_swap(
@@ -455,6 +463,8 @@ impl KnowledgeService for SqliteKnowledgeService {
             let concept = self.store.find_or_create_concept(&page.title)?;
             self.store
                 .link_page_concept(&page.id, &concept.id, "describes")?;
+            self.store
+                .sync_english_name(&page, self.store.page_english_name(&page)?.as_deref())?;
             imported += 1;
         }
         Ok((project, imported))
@@ -482,6 +492,22 @@ impl KnowledgeService for SqliteKnowledgeService {
         body: &str,
         description: Option<&str>,
     ) -> anyhow::Result<i64> {
+        self.save_page_metadata(page_id, body, description, None)
+    }
+    fn page_english_name(&self, page_id: &str) -> anyhow::Result<Option<String>> {
+        let page = self
+            .store
+            .get_page(page_id)?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在 {page_id}"))?;
+        self.store.page_english_name(&page)
+    }
+    fn save_page_metadata(
+        &self,
+        page_id: &str,
+        body: &str,
+        description: Option<&str>,
+        english_name: Option<&str>,
+    ) -> anyhow::Result<i64> {
         let page = self
             .store
             .get_page(page_id)?
@@ -492,7 +518,7 @@ impl KnowledgeService for SqliteKnowledgeService {
             None => self.store.page_description(&page)?,
         };
         self.store
-            .save_page_body(&page, body, description.as_deref())
+            .save_page_metadata(&page, body, description.as_deref(), english_name)
     }
 
     fn page_description(&self, page_id: &str) -> anyhow::Result<Option<String>> {

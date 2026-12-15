@@ -4312,6 +4312,7 @@ fn opening_a_page_with_a_swap_asks_before_using_it() {
                 .write_page_swap(
                     &page_id,
                     &ueberneon_storage::markdown::SwapDraft {
+                        english_name: None,
                         base_mtime_ms: base,
                         body: "# 草稿里的正文\n".into(),
                         description: None,
@@ -4388,6 +4389,7 @@ fn a_swap_written_before_a_disk_change_is_flagged() {
                 .write_page_swap(
                     &page_id,
                     &ueberneon_storage::markdown::SwapDraft {
+                        english_name: None,
                         base_mtime_ms: base.saturating_sub(1),
                         body: "# 草稿\n".into(),
                         description: None,
