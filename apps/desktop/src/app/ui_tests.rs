@@ -9439,3 +9439,63 @@ fn reading_controls_fit_compact_and_large_type_windows() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn reopening_a_project_resyncs_english_and_reader_without_touching_drafts() {
+    let (mut cx, handle, dir) = ui("external-english");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let project = enter_scratch_project(view, window, cx, &dir);
+            assert!(view.project_watch.is_some());
+            view.new_concept
+                .update(cx, |s, cx| s.set_value("群", window, cx));
+            view.create_concept_in_project(window, cx);
+            let cid = view.rows[0].concept.id.clone();
+            let file = view
+                .material
+                .store()
+                .page_abs_path(view.rows[0].page.as_ref().unwrap())
+                .unwrap();
+            let session = view.active_chat.clone().unwrap();
+            view.open_concept_in_chat_reader(&session, &cid, cx);
+            let pane = view.chat().unwrap().reader_pane.clone();
+            pane.update(cx, |p, cx| p.ensure_concept_loaded(window, cx));
+            let old = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                old.replacen("---\n", "---\nenglish_name: Group\n", 1),
+            )
+            .unwrap();
+            view.enter_project(&project, window, cx);
+            assert_eq!(
+                view.knowledge
+                    .search_concepts_in_project(&project, "group")
+                    .unwrap()
+                    .len(),
+                1
+            );
+            view.refresh_project_files(&project, window, cx);
+            pane.update(cx, |p, cx| {
+                p.ensure_concept_loaded(window, cx);
+                assert_eq!(p.concept_english.read(cx).value().as_ref(), "Group");
+                p.concept_english
+                    .update(cx, |s, cx| s.set_value("Draft", window, cx));
+            });
+            std::fs::write(&file, old).unwrap();
+            view.enter_project(&project, window, cx);
+            view.refresh_project_files(&project, window, cx);
+            assert!(
+                view.knowledge
+                    .search_concepts_in_project(&project, "group")
+                    .unwrap()
+                    .is_empty()
+            );
+            pane.update(cx, |p, cx| {
+                p.ensure_concept_loaded(window, cx);
+                assert_eq!(p.concept_english.read(cx).value().as_ref(), "Draft");
+                assert!(p.save_concept(cx).is_err());
+            });
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -92,7 +92,36 @@ impl WorkspaceView {
 impl WorkspaceView {
     /// 重读项目列表。项目是磁盘上的真实目录，列表来自库。
     pub(in crate::app) fn reload_projects(&mut self) {
-        self.projects = self.material.store().list_projects().unwrap_or_default();
+        let projects = self.material.store().list_projects().unwrap_or_default();
+        if !self
+            .projects
+            .iter()
+            .map(|p| (&p.id, &p.root_path))
+            .eq(projects.iter().map(|p| (&p.id, &p.root_path)))
+        {
+            self.project_watch = None;
+            for project in &projects {
+                if let Err(error) =
+                    ueberneon_storage::watch::reconcile_project(self.material.store(), project)
+                {
+                    self.status = format!("同步项目失败 {error}");
+                }
+            }
+            if !projects.is_empty() {
+                let tx = self.project_updates.clone();
+                match ueberneon_storage::watch::ProjectWatch::start_with_listener(
+                    self.material.store_arc(),
+                    projects.clone(),
+                    move |id| {
+                        let _ = tx.unbounded_send(id.to_owned());
+                    },
+                ) {
+                    Ok(watch) => self.project_watch = Some(watch),
+                    Err(error) => self.status = format!("无法监听项目变动 {error}"),
+                }
+            }
+        }
+        self.projects = projects;
         // 记住的项目可能已经被删掉了：退回列表，别停在一个不存在的项目里。
         if let Some(id) = self.current_project.clone()
             && !self.projects.iter().any(|project| project.id == id)
@@ -101,6 +130,26 @@ impl WorkspaceView {
             self.knowledge_tabs.clear();
             self.knowledge_active = None;
         }
+    }
+
+    pub(in crate::app) fn refresh_project_files(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_project.as_deref() == Some(id)
+            && !self.page_dirty(cx)
+            && self.knowledge_dialog.is_none()
+        {
+            self.reload(window, cx);
+            self.page_render = None;
+        }
+        for chat in self.chat_tabs.values() {
+            chat.reader_pane
+                .update(cx, |pane, cx| pane.refresh_external_concept(id, cx));
+        }
+        cx.notify();
     }
 
     pub(in crate::app) fn current_project_row(&self) -> Option<&ueberneon_domain::Project> {
@@ -122,7 +171,12 @@ impl WorkspaceView {
         self.knowledge_tabs.clear();
         self.knowledge_active = None;
         // 进来先扫一遍：外部目录可能在应用关着的时候被改过。
-        let _ = self.material.store().scan_project(project_id);
+        if let Some(project) = self.current_project_row()
+            && let Err(error) =
+                ueberneon_storage::watch::reconcile_project(self.material.store(), project)
+        {
+            self.status = format!("同步项目失败 {error}");
+        }
         self.reload(window, cx);
         self.persist_ui(cx);
         cx.notify();

@@ -1098,6 +1098,8 @@ pub struct WorkspaceView {
     knowledge_drafts: std::collections::HashMap<String, ConceptDraft>,
     /// 知识页第一级：项目列表。
     projects: Vec<ueberneon_domain::Project>,
+    project_watch: Option<ueberneon_storage::watch::ProjectWatch>,
+    project_updates: futures::channel::mpsc::UnboundedSender<String>,
     /// 当前项目里的分组（磁盘目录，含空目录）。
     group_rows: Vec<String>,
     /// 当前在哪个项目里（`None` = 停在项目列表）。
@@ -1305,6 +1307,21 @@ impl WorkspaceView {
                 cx,
             )
         });
+        let (project_updates, mut updates) = futures::channel::mpsc::unbounded::<String>();
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(id) = updates.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.refresh_project_files(&id, window, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut view = Self {
             reader_pane,
             page_render: None,
@@ -1427,6 +1444,8 @@ impl WorkspaceView {
             knowledge_active: ui_prefs.knowledge_active.clone(),
             knowledge_drafts: std::collections::HashMap::new(),
             projects: Vec::new(),
+            project_updates,
+            project_watch: None,
             group_rows: Vec::new(),
             current_project: ui_prefs.knowledge_project.clone(),
             current_group: ui_prefs.knowledge_group.clone(),

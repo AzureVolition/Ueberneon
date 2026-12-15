@@ -257,6 +257,14 @@ pub struct ProjectWatch {
 impl ProjectWatch {
     /// 起一个 watcher，盯着这些项目的根目录。
     pub fn start(store: Arc<Store>, projects: Vec<Project>) -> Result<Self> {
+        Self::start_with_listener(store, projects, |_| {})
+    }
+
+    pub fn start_with_listener(
+        store: Arc<Store>,
+        projects: Vec<Project>,
+        changed: impl Fn(&str) + Send + 'static,
+    ) -> Result<Self> {
         let suppress = Arc::new(Suppress::new());
         let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
         let mut watcher =
@@ -293,7 +301,14 @@ impl ProjectWatch {
         let worker = std::thread::Builder::new()
             .name("project-watch".into())
             .spawn(move || {
-                debounce_loop(store, roots_for_worker, rx, worker_stop, worker_suppress);
+                debounce_loop(
+                    store,
+                    roots_for_worker,
+                    rx,
+                    worker_stop,
+                    worker_suppress,
+                    changed,
+                );
             })?;
 
         Ok(Self {
@@ -331,6 +346,7 @@ fn debounce_loop(
     rx: std::sync::mpsc::Receiver<PathBuf>,
     stop: Arc<AtomicBool>,
     suppress: Arc<Suppress>,
+    changed: impl Fn(&str),
 ) {
     while !stop.load(Ordering::SeqCst) {
         let Ok(first) = rx.recv_timeout(Duration::from_millis(200)) else {
@@ -361,9 +377,11 @@ fn debounce_loop(
             let Ok(Some(project)) = store.get_project(project_id) else {
                 continue;
             };
-            if let Ok(outcome) = reconcile_project(&store, &project)
-                && outcome.touched()
-            {
+            if let Ok(outcome) = reconcile_project(&store, &project) {
+                changed(project_id);
+                if !outcome.touched() {
+                    continue;
+                }
                 tracing::debug!(
                     project = %project.name,
                     added = outcome.added,

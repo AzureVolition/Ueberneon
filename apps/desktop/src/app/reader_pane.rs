@@ -288,6 +288,20 @@ impl ReaderPane {
     // ── 概念页签：整篇 md，一屏滚到底 ───────────────────────────────────────
 
     /// 换了一条概念就重新读；同一条不重复灌（否则会把没保存的字冲掉）。
+    pub(in crate::app) fn refresh_external_concept(
+        &mut self,
+        project: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.concept_page.is_some()
+            && !self.concept_dirty(cx)
+            && (self.project_scope.is_empty() || self.project_scope.iter().any(|id| id == project))
+        {
+            self.concept_version = -1;
+            cx.notify();
+        }
+    }
+
     pub(in crate::app) fn ensure_concept_loaded(
         &mut self,
         window: &mut Window,
@@ -334,7 +348,11 @@ impl ReaderPane {
             let Ok(text) = ConceptText::read(self.knowledge.as_ref(), &page.id) else {
                 return;
             };
-            (text.clone(), text, false)
+            (
+                text.clone(),
+                text,
+                self.concept_edit && self.concept_version == -1,
+            )
         };
         text.fill(
             &self.concept_body,
