@@ -10,18 +10,21 @@ use anyhow::{Context, Result};
 
 /// Split a Markdown document into (frontmatter, body).
 pub fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
-    let Some(rest) = raw.strip_prefix("---\n") else {
+    let Some(rest) = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+    else {
         return (None, raw);
     };
-    let Some(end) = rest.find("\n---") else {
-        return (None, raw);
-    };
-    let (front, tail) = rest.split_at(end);
-    let body = tail
-        .strip_prefix("\n---")
-        .and_then(|t| t.strip_prefix('\n'))
-        .unwrap_or("");
-    (Some(front), body)
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            let front = rest[..offset].trim_end_matches(['\r', '\n']);
+            return (Some(front), &rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    (None, raw)
 }
 
 /// 从 frontmatter 里取一个键的值（去引号、空值当没有）。
@@ -156,7 +159,10 @@ pub fn write_swap(md: &Path, draft: &SwapDraft) -> Result<()> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        raw.push_str(&format!("description: {description}\n"));
+        raw.push_str(&format!(
+            "description: {}\n",
+            serde_json::to_string(description)?
+        ));
     }
     if let Some(english) = &draft.english_name {
         raw.push_str(&format!(
@@ -238,7 +244,7 @@ mod tests {
             english_name: Some("Galois group".into()),
             base_mtime_ms: base,
             body: "改了一半的正文\n\n第二段\n".into(),
-            description: Some("改到一半的摘要".into()),
+            description: Some("\"带引号的摘要\"".into()),
         };
         write_swap(&md, &draft).unwrap();
         assert_eq!(
@@ -296,6 +302,25 @@ mod tests {
         let error = read_swap(&md).unwrap_err().to_string();
         assert!(error.contains("base-mtime"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_header_keeps_crlf_body_and_quoted_metadata() {
+        let raw = "---\r\ntitle: \"A: \\\"B\\\"\"\r\nenglish_name: Group\r\ncustom: |\r\n  ---\r\n---\r\n原文\r\n";
+        let (front, body) = split_frontmatter(raw);
+        assert_eq!(body, "原文\r\n");
+        let front = front.unwrap();
+        assert_eq!(
+            frontmatter_field(front, "title").as_deref(),
+            Some("A: \"B\"")
+        );
+        assert_eq!(
+            frontmatter_field(front, "english_name").as_deref(),
+            Some("Group")
+        );
+        assert_eq!(split_frontmatter("---\n---\n正文"), (Some(""), "正文"));
+        let raw = "---\ntext\n----\n正文";
+        assert_eq!(split_frontmatter(raw), (None, raw));
     }
 
     #[test]

@@ -111,7 +111,7 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
         return Ok(ReconcileOutcome::default());
     }
     let mut outcome = ReconcileOutcome::default();
-    let disk = read_disk(&root);
+    let disk = read_disk(&root)?;
 
     // 库里现有的登记（含 missing）：按路径与 id 各建一张索引。
     let existing = store.all_pages_for_project(&project.id)?;
@@ -168,7 +168,9 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
     // 磁盘上已经没有的 → missing；之前 missing 但文件回来了 → active。
     let on_disk: Vec<&str> = disk.iter().map(|doc| doc.rel_path.as_str()).collect();
     for page in &existing {
-        let present = on_disk.contains(&page.path.as_str());
+        // 同一次扫描中已按 id 换过路径，旧快照的路径此时自然不存在。
+        let present =
+            on_disk.contains(&page.path.as_str()) || !missing_by_id.contains_key(&page.id);
         match (page.status.as_str(), present) {
             ("active", false) => {
                 store.set_page_status(&page.id, "missing")?;
@@ -184,17 +186,17 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
     Ok(outcome)
 }
 
-fn read_disk(root: &Path) -> Vec<DiskDoc> {
+fn read_disk(root: &Path) -> Result<Vec<DiskDoc>> {
     let mut out = Vec::new();
     for abs in markdown_files_under(root) {
         let Ok(rel) = abs.strip_prefix(root) else {
             continue;
         };
         let rel_path = rel.to_string_lossy().to_string();
-        let raw = std::fs::read_to_string(&abs).unwrap_or_default();
+        let raw = markdown::read_page(&abs)?;
         let (front, _) = markdown::split_frontmatter(&raw);
         let title = front
-            .and_then(frontmatter_value("title"))
+            .and_then(|f| markdown::frontmatter_field(f, "title"))
             .or_else(|| {
                 rel.file_stem()
                     .and_then(|stem| stem.to_str())
@@ -203,24 +205,13 @@ fn read_disk(root: &Path) -> Vec<DiskDoc> {
             .unwrap_or_else(|| "未命名".to_string());
         out.push(DiskDoc {
             rel_path,
-            id: front.and_then(frontmatter_value("id")),
+            id: front.and_then(|f| markdown::frontmatter_field(f, "id")),
             description: front.and_then(|f| markdown::frontmatter_field(f, "description")),
             english_name: front.and_then(|f| markdown::frontmatter_field(f, "english_name")),
             title,
         });
     }
-    out
-}
-
-fn frontmatter_value(key: &'static str) -> impl Fn(&str) -> Option<String> {
-    move |front: &str| {
-        front.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            (name.trim() == key)
-                .then(|| value.trim().trim_matches('"').to_string())
-                .filter(|value| !value.is_empty())
-        })
-    }
+    Ok(out)
 }
 
 fn markdown_files_under(root: &Path) -> Vec<PathBuf> {
@@ -459,6 +450,8 @@ mod tests {
 
         let page = store.get_page("pg-1").unwrap().unwrap();
         assert_eq!(page.path, "拓扑/群.md");
+        assert_eq!(outcome.missing, 0);
+        assert_eq!(page.status, "active");
         assert_eq!(
             page.title, "伽罗瓦群",
             "标题来自 front-matter，不跟着文件名变"

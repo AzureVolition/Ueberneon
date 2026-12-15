@@ -1376,7 +1376,7 @@ impl Store {
             let front = front.map(str::to_string);
             let title = front
                 .as_deref()
-                .and_then(frontmatter_value("title"))
+                .and_then(|f| markdown::frontmatter_field(f, "title"))
                 .or_else(|| {
                     rel_path
                         .file_stem()
@@ -1386,7 +1386,7 @@ impl Store {
                 .unwrap_or_else(|| "未命名".to_string());
             let id = front
                 .as_deref()
-                .and_then(frontmatter_value("id"))
+                .and_then(|f| markdown::frontmatter_field(f, "id"))
                 .filter(|id| self.get_page(id).ok().flatten().is_none())
                 .unwrap_or_else(|| new_id("page"));
             let _ = body;
@@ -2013,17 +2013,6 @@ fn derive_description(body: &str) -> Option<String> {
         return (text.chars().count() >= 20).then_some(text);
     }
     None
-}
-
-fn frontmatter_value(key: &'static str) -> impl Fn(&str) -> Option<String> {
-    move |front: &str| {
-        front.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            (name.trim() == key)
-                .then(|| value.trim().trim_matches('"').to_string())
-                .filter(|value| !value.is_empty())
-        })
-    }
 }
 
 /// 重写 front-matter 里的标题（正文原样保留）。文件才是权威，改名要连里面一起改。
