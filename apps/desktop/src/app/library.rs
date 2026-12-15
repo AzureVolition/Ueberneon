@@ -9,6 +9,51 @@ use super::*;
 pub(in crate::app) const LIBRARY_CARD_W: f32 = 104.0;
 
 impl WorkspaceView {
+    pub(in crate::app) fn original_for_open(&self, id: &str) -> anyhow::Result<std::path::PathBuf> {
+        let path = self
+            .material
+            .original_file(id)?
+            .ok_or_else(|| anyhow::anyhow!("这份材料没有原件记录"))?;
+        anyhow::ensure!(path.is_file(), "找不到原件 {}", path.display());
+        Ok(path)
+    }
+
+    pub(in crate::app) fn open_original(&mut self, id: &str, cx: &mut Context<Self>) {
+        let path = match self.original_for_open(id) {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = e.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    let program = "open";
+                    #[cfg(target_os = "windows")]
+                    let program = "explorer.exe";
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    let program = "xdg-open";
+                    std::process::Command::new(program).arg(path).output()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = match result {
+                    Ok(res) if res.status.success() => "已请求系统打开原件".to_owned(),
+                    Ok(res) => format!(
+                        "打开原件失败 {}",
+                        String::from_utf8_lossy(&res.stderr).trim()
+                    ),
+                    Err(err) => format!("打开原件失败 {err}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 把材料库快照推给所有阅读面板（窗口的 + 每个对话的）。
     ///
     /// 阅读核心不持有材料库；它只需要回答"这本还在库里吗 / 几页"。

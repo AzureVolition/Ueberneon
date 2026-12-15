@@ -9345,3 +9345,32 @@ fn selection_lookup_reads_in_chat_and_directory_closes_with_escape() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn original_opens_from_material_detail_without_a_rendered_page() {
+    let (mut cx, handle, dir) = ui("library-original");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            view.import_file(PathBuf::from(SAMPLE_PDF), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.reload_materials(cx);
+            view.go_to(WorkspacePage::Materials, window, cx);
+            view.test_open_reader_material(0, cx);
+            let id = &view.materials[0].material.id;
+            let path = view.original_for_open(id).unwrap();
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                std::fs::read(SAMPLE_PDF).unwrap()
+            );
+            assert!(view.original_for_open("missing").is_err());
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("library-original").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

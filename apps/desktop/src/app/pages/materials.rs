@@ -6,7 +6,8 @@
 
 use crate::app::reader_pane::ReaderPane;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -344,6 +345,7 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
 
     let id = material.id.clone();
     let separate = id.clone();
+    let original = id.clone();
     let sections = view.material.sections(&id).unwrap_or_default();
     let levels = crate::app::reading::load::section_levels(&sections);
     let has_sections = !sections.is_empty();
@@ -403,6 +405,16 @@ fn detail_panel(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyEle
                             this.open_in_reader_window(&separate, None, cx)
                         })),
                 ),
+        )
+        .child(
+            div().px_2().child(
+                Button::new("library-original")
+                    .small()
+                    .ghost()
+                    .debug_selector(|| "library-original".to_owned())
+                    .label("用外部程序打开原件 ↗")
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_original(&original, cx))),
+            ),
         )
         .child(side_section("章节目录", &theme))
         .child(
