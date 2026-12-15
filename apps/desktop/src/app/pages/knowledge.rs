@@ -48,38 +48,11 @@ pub(in crate::app) fn render(
                     .gap_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().text_sm().font_semibold().child(title))
-                    // 只在「修改中」时挂标记；已保存是默认状态，不标。
-                    // 定稿不再是单独的动作：点「保存」= 写盘 + 定稿（2026-12-10）。
-                    //
-                    // 「保存」有两个意思，这里分开：头部的**保存**写盘、行菜单的**定稿**
-                    // 改状态。只写盘不会定稿——「已保存」是人确认过那句话
-                    // （`docs/decisions/0009`），所以定稿按钮就贴着徽标，不用翻菜单。
-                    .when_some(
-                        view.selected_row()
-                            .map(|r| r.concept.status)
-                            .filter(|s| *s == ueberneon_domain::ConceptStatus::Editing),
-                        |this, _| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .px_1p5()
-                                    .rounded(px(4.))
-                                    .bg(theme.text_muted())
-                                    .text_color(theme.background)
-                                    .child("修改中"),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "依据 {}",
-                                view.selected_row().map(|r| r.evidence_count).unwrap_or(0)
-                            )),
-                    )
+                    .child(crate::app::concept_text::heading(
+                        title,
+                        &view.concept_english,
+                        cx,
+                    ))
                     .when(view.page_dirty(cx), |this| {
                         this.child(div().text_xs().text_color(theme.warning).child("未保存"))
                     })
@@ -99,27 +72,12 @@ pub(in crate::app) fn render(
                     )),
             )
             // 摘要：一行，写进正文的 frontmatter（md 是权威，搜索用的是它的派生列）。
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().text_xs().text_color(theme.text_muted()).child("摘要"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .debug_selector(|| "concept-description".to_string())
-                            .child(Input::new(&view.concept_description).small()),
-                    ),
-            )
+            .child(crate::app::concept_text::fields(
+                &view.concept_description,
+                &view.concept_english,
+                cx,
+            ))
             .child(view.page_body_view(cx))
-            .when(!view.selected_evidence.is_empty(), |this| {
-                this.child(evidence_section(view, cx, &theme))
-            })
             .into_any_element()
     };
 
@@ -271,86 +229,6 @@ fn address_row(view: &WorkspaceView, theme: &Theme, cx: &mut Context<WorkspaceVi
         .into_any_element()
 }
 
-fn evidence_section(
-    view: &WorkspaceView,
-    cx: &mut Context<WorkspaceView>,
-    theme: &Theme,
-) -> AnyElement {
-    v_flex()
-        .flex_none()
-        .border_t_1()
-        .border_color(theme.border)
-        .p_3()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("依据 · {}", view.selected_evidence.len())),
-        )
-        .children(view.selected_evidence.iter().enumerate().map(|(ix, ev)| {
-            let label = match ev.page {
-                Some(page) => format!("{} · p.{page}", ev.material_title),
-                None => ev.material_title.clone(),
-            };
-            let snippet = ev
-                .content
-                .clone()
-                .unwrap_or_else(|| "页级依据（原文未解析）".to_string());
-            let material_id = ev.material_id.clone();
-            let page = ev.page;
-            h_flex()
-                .id(("concept-evidence", ix))
-                .w_full()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.surface_hover()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.accent)
-                        .child(format!("[{}]", ix + 1)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(160.))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_xs()
-                        .child(snippet),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    match page {
-                        // 有页码就落到那一页
-                        Some(page) => this.open_material_at(&material_id, page, cx),
-                        // 没页码（非 PDF / 原文未解析）就只打开材料，不假装是第 1 页
-                        None => {
-                            if let Some(ix) = this
-                                .materials
-                                .iter()
-                                .position(|m| m.material.id == material_id)
-                            {
-                                this.open_material(ix, window, cx);
-                            }
-                        }
-                    }
-                }))
-        }))
-        .into_any_element()
-}
-
 /// 行级菜单的**顶层浮层**。
 ///
 /// 挂在 `render_shell` 的 relative 根容器上（与设置页的 modal 同一套做法），而不是
@@ -369,7 +247,6 @@ pub(in crate::app) fn row_menu_overlay(
         return div().into_any_element();
     };
     let theme = cx.theme().clone();
-    let evidence = view.rows[ix].evidence_count;
     let title = view.rows[ix].concept.title.clone();
 
     AnchoredMenu::new(
@@ -395,15 +272,14 @@ pub(in crate::app) fn row_menu_overlay(
                         .py_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("{title} · 依据 {evidence}")),
+                        .child(title),
                 )
-                // 一个动作：保存 = 写盘 + 定稿（用户 2026-12-10）。
                 // 行菜单里也是同一个动作，作用在**被点的那一行**上。
                 .child(
                     Button::new("save-concept-menu")
                         .debug_selector(|| "save-concept-menu".to_string())
                         .small()
-                        .label("保存（写盘并定稿）")
+                        .label("保存")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.row_menu = None;
                             this.save_page(cx);

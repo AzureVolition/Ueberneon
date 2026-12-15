@@ -15,16 +15,6 @@
 use super::reader_state::{Excerpt, ReaderCapabilities, ReaderHost, ReaderState, ReaderTab};
 use super::*;
 
-/// 概念在"改动"里的样子：摘要 + 正文拼成一段，diff 才看得见摘要的变化。
-fn compose_concept(description: &str, body: &str) -> String {
-    let description = description.trim();
-    if description.is_empty() {
-        body.to_string()
-    } else {
-        format!("摘要：{description}\n\n{body}")
-    }
-}
-
 /// 面板交给宿主的请求。**都是面板做不了的事**：换书要动材料库与文档页签、
 /// 引用要动对话、偏好要写 `ui.json`。
 ///
@@ -131,9 +121,10 @@ pub(crate) struct ReaderPane {
     pub(in crate::app) concept_description: Entity<InputState>,
     /// 现在载入的是哪一页概念（page id）。
     pub(in crate::app) concept_page: Option<String>,
-    /// 载入时的正文与摘要：和它们不一致 = 有未保存的改动。
-    pub(in crate::app) concept_loaded_body: String,
-    pub(in crate::app) concept_loaded_desc: String,
+    pub(in crate::app) concept_english: Entity<InputState>,
+    concept_loaded: ConceptText,
+    concept_version: i64,
+    concept_drafts: std::collections::HashMap<String, ConceptDraft>,
     /// 预览还是编辑。默认预览：阅读窗口的主角是读。
     pub(in crate::app) concept_edit: bool,
 }
@@ -209,8 +200,10 @@ impl ReaderPane {
             concept_body,
             concept_description,
             concept_page: None,
-            concept_loaded_body: String::new(),
-            concept_loaded_desc: String::new(),
+            concept_english: cx.new(|cx| InputState::new(window, cx)),
+            concept_loaded: ConceptText::default(),
+            concept_version: 0,
+            concept_drafts: Default::default(),
             concept_edit: false,
         }
     }
@@ -304,41 +297,90 @@ impl ReaderPane {
             .pages_for_concept(&concept_id)
             .ok()
             .and_then(|pages| pages.into_iter().next());
-        let Some(page) = page else {
-            self.concept_page = None;
-            return;
-        };
-        if self.concept_page.as_deref() == Some(page.id.as_str()) {
-            return;
+        if let Some(previous) = self.concept_page.as_ref() {
+            let same = page.as_ref().is_some_and(|p| p.id == *previous);
+            if same
+                && page
+                    .as_ref()
+                    .is_some_and(|p| p.version == self.concept_version)
+            {
+                return;
+            }
+            if self.concept_dirty(cx) {
+                if same {
+                    return;
+                }
+                let text = self.concept_text(cx);
+                self.concept_drafts.insert(
+                    previous.clone(),
+                    ConceptDraft {
+                        original: self.concept_loaded.clone(),
+                        text,
+                        editing: self.concept_edit,
+                        mtime: 0,
+                    },
+                );
+            }
         }
-        let body = self
-            .knowledge
-            .get_page_content(&page.id)
-            .unwrap_or_default();
-        let description = self
-            .knowledge
-            .page_description(&page.id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        self.concept_body
-            .update(cx, |state, cx| state.set_value(&body, window, cx));
-        self.concept_description
-            .update(cx, |state, cx| state.set_value(&description, window, cx));
-        self.concept_loaded_body = body;
-        self.concept_loaded_desc = description;
+        self.concept_page = None;
+        let Some(page) = page else { return };
+        let (original, text, editing) = if let Some(draft) = self.concept_drafts.remove(&page.id) {
+            (draft.original, draft.text, draft.editing)
+        } else {
+            let Ok(text) = ConceptText::read(self.knowledge.as_ref(), &page.id) else {
+                return;
+            };
+            (text.clone(), text, false)
+        };
+        text.fill(
+            &self.concept_body,
+            &self.concept_description,
+            &self.concept_english,
+            window,
+            cx,
+        );
+        self.concept_loaded = original;
         self.concept_page = Some(page.id);
-        self.concept_edit = false;
+        self.concept_version = page.version;
+        self.concept_edit = editing;
     }
 
-    /// 有没有未保存的改动（正文或摘要与载入时不同）。
-    ///
-    /// 收 `&App` 而不是 `&Context<Self>`：宿主（对话页的概念条）也要问这一句，
-    /// 而它手里只有自己那个 `Context`（`apps/desktop/src/app/chat.rs` 的
-    /// `chat_concept_strip` 靠它决定要不要画那个圆点）。
+    fn concept_text(&self, cx: &App) -> ConceptText {
+        ConceptText::capture(
+            &self.concept_body,
+            &self.concept_description,
+            &self.concept_english,
+            cx,
+        )
+    }
+
+    pub(in crate::app) fn has_drafts(&self, cx: &App) -> bool {
+        !self.concept_drafts.is_empty() || self.concept_dirty(cx)
+    }
+
+    pub(in crate::app) fn tab_has_draft(&self, ix: usize, cx: &App) -> bool {
+        let Some(tab) = self
+            .state
+            .tabs
+            .get(ix)
+            .filter(|tab| tab.target_kind == "concept")
+        else {
+            return false;
+        };
+        self.knowledge
+            .pages_for_concept(&tab.material_id)
+            .map(|pages| {
+                pages.iter().any(|p| {
+                    self.concept_drafts.contains_key(&p.id)
+                        || (self.concept_page.as_deref() == Some(p.id.as_str())
+                            && self.concept_dirty(cx))
+                })
+            })
+            .unwrap_or_else(|_| self.has_drafts(cx))
+    }
+
     pub(in crate::app) fn concept_dirty(&self, cx: &App) -> bool {
-        self.concept_body.read(cx).value().to_string() != self.concept_loaded_body
-            || self.concept_description.read(cx).value().trim() != self.concept_loaded_desc.trim()
+        self.concept_page.is_some() && self.concept_text(cx) != self.concept_loaded
     }
 
     /// 保存：写盘，然后刷新基线。**不改状态**——状态只在知识页改（D-layout）。
@@ -349,13 +391,21 @@ impl ReaderPane {
         let Some(page_id) = self.concept_page.clone() else {
             return Err("还没载入概念".to_string());
         };
-        let body = self.concept_body.read(cx).value().to_string();
-        let description = self.concept_description.read(cx).value().trim().to_string();
-        let before = compose_concept(&self.concept_loaded_desc, &self.concept_loaded_body);
-        let after = compose_concept(&description, &body);
-        let version = self
+        let active = self.state.active_concept_id().ok_or("请选择要保存的概念")?;
+        if !self
             .knowledge
-            .save_page_content(&page_id, &body, Some(&description))
+            .pages_for_concept(active)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|p| p.id == page_id)
+        {
+            return Err("概念已切换，请等待页面载入".to_owned());
+        }
+        let text = self.concept_text(cx);
+        let before = self.concept_loaded.for_dialogue();
+        let after = text.for_dialogue();
+        let version = text
+            .save(self.knowledge.as_ref(), &page_id, &self.concept_loaded)
             .map_err(|error| format!("保存失败：{error}"))?;
 
         // **只有对话宿主**才把改动攒给下一轮：知识页 / 独立阅读窗口的修改不送
@@ -377,8 +427,9 @@ impl ReaderPane {
             }
         }
 
-        self.concept_loaded_body = body;
-        self.concept_loaded_desc = description;
+        self.concept_loaded = text;
+        self.concept_version = version;
+        cx.notify();
         Ok(version)
     }
 
@@ -390,6 +441,14 @@ impl ReaderPane {
         self.ensure_concept_loaded(window, cx);
         let theme = cx.theme().clone();
         let title = self.state.active_title().unwrap_or("概念").to_string();
+        if self.concept_page.is_none() {
+            return div()
+                .p_4()
+                .text_color(theme.text_muted())
+                .child("暂时无法读取此概念，请检查文件是否存在")
+                .into_any_element();
+        }
+        let summary = self.concept_description.read(cx).value().trim().to_owned();
         let dirty = self.concept_dirty(cx);
         let edit = self.concept_edit;
 
@@ -441,7 +500,7 @@ impl ReaderPane {
                     .items_center()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().text_sm().font_semibold().child(title))
+                    .child(concept_text::heading(title, &self.concept_english, cx))
                     .when(dirty, |this| {
                         this.child(div().text_xs().text_color(theme.warning).child("未保存"))
                     })
@@ -466,11 +525,32 @@ impl ReaderPane {
                                     .xsmall()
                                     .label("保存")
                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                        let _ = pane.save_concept(cx);
+                                        let message = match pane.save_concept(cx) {
+                                            Ok(version) => format!("已保存 · v{version}"),
+                                            Err(error) => error,
+                                        };
+                                        pane.set_status(message, cx);
                                     })),
                             ),
                     ),
             )
+            .when(edit, |el| {
+                el.child(concept_text::fields(
+                    &self.concept_description,
+                    &self.concept_english,
+                    cx,
+                ))
+            })
+            .when(!edit && !summary.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px_4()
+                        .pt_3()
+                        .text_sm()
+                        .text_color(theme.text_muted())
+                        .child(summary),
+                )
+            })
             .child(body)
             .into_any_element()
     }

@@ -4636,7 +4636,12 @@ fn a_concept_is_saved_without_evidence() {
     handle
         .update(&mut cx, |view, _window, cx| {
             assert_eq!(view.rows[0].concept.status, ConceptStatus::Editing);
-            assert_eq!(view.rows[0].evidence_count, 0, "一处依据都没有");
+            assert!(
+                view.knowledge
+                    .concept_evidence(&view.rows[0].concept.id)
+                    .unwrap()
+                    .is_empty()
+            );
 
             view.selected = Some(0);
             view.save_page(cx);
@@ -9198,4 +9203,98 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
             .is_none()
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn concept_metadata_survives_switching_both_editors_and_conflicts_block_send() {
+    let (mut cx, handle, dir) = ui("bilingual-drafts");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            for title in ["群", "环"] {
+                view.new_concept
+                    .update(cx, |s, cx| s.set_value(title, window, cx));
+                view.create_concept_in_project(window, cx);
+            }
+            let group = view
+                .rows
+                .iter()
+                .position(|r| r.concept.title == "群")
+                .unwrap();
+            let ids = view
+                .rows
+                .iter()
+                .map(|r| r.concept.id.clone())
+                .collect::<Vec<_>>();
+            let page = view.rows[group].page.as_ref().unwrap().id.clone();
+            view.open_concept(group, window, cx);
+            view.concept_english
+                .update(cx, |s, cx| s.set_value("Group", window, cx));
+            assert!(view.page_dirty(cx));
+            view.open_concept(1 - group, window, cx);
+            assert_eq!(
+                view.knowledge
+                    .page_swap(&page)
+                    .unwrap()
+                    .unwrap()
+                    .english_name
+                    .as_deref(),
+                Some("Group")
+            );
+            view.open_concept(group, window, cx);
+            assert!(view.pending_swap.is_none());
+            assert_eq!(view.concept_english.read(cx).value().as_ref(), "Group");
+            view.save_page(cx);
+            assert_eq!(
+                view.knowledge.page_english_name(&page).unwrap().as_deref(),
+                Some("Group")
+            );
+            let session = view.active_chat.clone().unwrap();
+            let pane = view.chat().unwrap().reader_pane.clone();
+            view.open_concept_in_chat_reader(&session, &ids[group], cx);
+            pane.update(cx, |pane, cx| {
+                pane.ensure_concept_loaded(window, cx);
+                assert_eq!(pane.concept_english.read(cx).value().as_ref(), "Group");
+                pane.concept_edit = true;
+                pane.concept_english
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                pane.concept_description
+                    .update(cx, |s, cx| s.set_value("群运算", window, cx));
+            });
+            view.open_concept_in_chat_reader(&session, &ids[1 - group], cx);
+            pane.update(cx, |pane, cx| {
+                pane.ensure_concept_loaded(window, cx);
+                assert!(!pane.concept_dirty(cx));
+                assert!(pane.has_drafts(cx));
+            });
+            view.open_concept_in_chat_reader(&session, &ids[group], cx);
+            pane.update(cx, |pane, cx| {
+                pane.ensure_concept_loaded(window, cx);
+                assert!(pane.concept_edit && pane.concept_dirty(cx));
+                pane.save_concept(cx).unwrap();
+                assert!(!pane.has_drafts(cx));
+                pane.concept_english
+                    .update(cx, |s, cx| s.set_value("Group", window, cx));
+            });
+            assert_eq!(
+                view.knowledge.page_description(&page).unwrap().as_deref(),
+                Some("群运算")
+            );
+            assert!(view.knowledge.page_english_name(&page).unwrap().is_none());
+            view.knowledge
+                .save_page_content(&page, "外部修改", None)
+                .unwrap();
+            let input = view.chat().unwrap().input.clone();
+            input.update(cx, |s, cx| s.set_value("为什么", window, cx));
+            assert!(!view.flush_chat_concept_edits(&session, cx));
+            assert!(view.status.contains("别处修改"));
+            assert!(pane.read(cx).concept_dirty(cx));
+            assert_eq!(input.read(cx).value().as_ref(), "为什么");
+            assert_eq!(
+                view.knowledge.get_page_content(&page).unwrap().trim(),
+                "外部修改"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

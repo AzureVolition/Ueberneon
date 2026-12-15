@@ -248,6 +248,15 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .chat_tabs
+            .get(session_id)
+            .is_some_and(|chat| chat.reader_pane.read(cx).has_drafts(cx))
+        {
+            self.status = "对话内有未保存的概念，请先保存".into();
+            cx.notify();
+            return;
+        }
         // 正在生成的对话删到一半没有意义：先让它停。
         if self.chat_tabs.get(session_id).is_some_and(|c| c.asking) {
             self.status = "这个对话还在生成，先点「停止」再删".into();

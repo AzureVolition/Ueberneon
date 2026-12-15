@@ -125,6 +125,11 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let pane = self.reader_pane.clone();
+        if pane.read(cx).tab_has_draft(ix, cx) {
+            self.status = "概念有未保存的修改，请先保存".into();
+            cx.notify();
+            return;
+        }
         let (last, was_active) = pane.update(cx, |pane, _| {
             let was_active = ix == pane.state.active;
             (pane.close_tab(ix), was_active)
@@ -223,6 +228,11 @@ impl WorkspaceView {
         let Some(pane) = self.chat_reader_pane(session) else {
             return;
         };
+        if pane.read(cx).tab_has_draft(ix, cx) {
+            self.status = "概念有未保存的修改，请先保存".into();
+            cx.notify();
+            return;
+        }
         let last = pane.update(cx, |pane, _| pane.close_tab(ix));
         if last {
             // 最后一本没了 = 没有阅读器了：整块（含页签条）都消失。

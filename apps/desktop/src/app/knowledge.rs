@@ -197,12 +197,6 @@ impl WorkspaceView {
         let badge = status_badge(row.status, cx);
         let vers = row.page.as_ref().map(|p| p.version);
         let concept = row.concept.clone();
-        let evidence = row.evidence_count;
-        // 只标「修改中」。「已保存」是默认状态，标出来等于每行都挂一个
-        // "正常"标签——那是噪音，不是信息（用户 2026-12-04）。
-        let editing = concept.status == ueberneon_domain::ConceptStatus::Editing;
-        // 行里的「未保存」是**另一件事**：状态说的是"确认过没有"，这里说的是
-        // "手里这段字还没写盘"（切走再切回来草稿还在，`knowledge_drafts`）。
         let unsaved = self.knowledge_drafts.contains_key(&concept.id)
             || (self.knowledge_active.as_deref() == Some(concept.id.as_str())
                 && self.page_dirty(cx));
@@ -222,20 +216,26 @@ impl WorkspaceView {
                     .cursor_pointer()
                     .when(selected, |this| this.bg(theme.muted))
                     .child(
-                        // 星点 = 依据数：亮的是"依据多"，不是"我选中了它"。
-                        crate::app::theme::star_dot(evidence),
-                    )
-                    .child(
                         v_flex()
                             .min_w(px(0.))
-                            .child(div().child(concept.title.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                match (vers, evidence) {
-                                    (Some(v), n) => format!("v{v} · 依据 {n}"),
-                                    (None, n) => format!("依据 {n}"),
-                                },
-                            )),
+                            .when_some(concept.english_name.clone(), |el, name| {
+                                el.child(
+                                    theme::ellipsis_line()
+                                        .text_xs()
+                                        .text_color(theme.primary)
+                                        .child(name),
+                                )
+                            })
+                            .child(theme::ellipsis_line().child(concept.title.clone())),
                     )
+                    .when_some(vers, |el, v| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("v{v}")),
+                        )
+                    })
                     .when(unsaved, |this| {
                         this.child(
                             div()
@@ -250,18 +250,6 @@ impl WorkspaceView {
                                 .border_color(theme.warning)
                                 .text_color(theme.warning)
                                 .child("未保存"),
-                        )
-                    })
-                    .when(editing, |this| {
-                        // 规格 §6.7：`修改中` = 暖色浅底 + 暖光字。
-                        this.child(
-                            div()
-                                .text_xs()
-                                .px_1p5()
-                                .rounded(px(4.))
-                                .bg(theme.learner_soft())
-                                .text_color(theme.learner())
-                                .child("修改中"),
                         )
                     })
                     .when_some(badge, |this, (label, color)| {
@@ -446,36 +434,36 @@ impl WorkspaceView {
         let Some(row) = self.rows.get(ix) else {
             return;
         };
-        let body = row
+        let text = row
             .page
             .as_ref()
-            .and_then(|p| self.knowledge.get_page_content(&p.id).ok())
+            .and_then(|page| ConceptText::read(self.knowledge.as_ref(), &page.id).ok())
             .unwrap_or_default();
-        self.editor
-            .update(cx, |state, cx| state.set_value(body.clone(), window, cx));
+        text.fill(
+            &self.editor,
+            &self.concept_description,
+            &self.concept_english,
+            window,
+            cx,
+        );
         self.dirty = false;
         self.page_base_mtime = row
             .page
             .as_ref()
             .and_then(|p| self.knowledge.page_mtime_ms(&p.id).ok())
             .unwrap_or(0);
-        let description = row
-            .page
-            .as_ref()
-            .and_then(|p| self.knowledge.page_description(&p.id).ok().flatten())
-            .unwrap_or_default();
-        self.page_body_loaded = body.clone();
-        self.page_description_loaded = description.clone();
-        self.concept_description
-            .update(cx, |state, cx| state.set_value(&description, window, cx));
-
-        // 上次有没保存的修改？问，不静默盖（`2026-12-09` D10）。
+        self.page_loaded = text;
         self.pending_swap = None;
         if let Some(page) = row.page.as_ref()
+            && !self.knowledge_drafts.contains_key(&row.concept.id)
             && let Ok(Some(draft)) = self.knowledge.page_swap(&page.id)
-            // 正文或摘要**任一处**不同都算有草稿：只改摘要也是没保存的改动。
-            && (draft.body.trim() != body.trim()
-                || draft.description.as_deref().map(str::trim) != Some(description.trim()))
+            && (draft.body != self.page_loaded.body
+                || draft.description.as_deref().unwrap_or_default().trim()
+                    != self.page_loaded.description
+                || draft
+                    .english_name
+                    .as_deref()
+                    .is_some_and(|name| name.trim() != self.page_loaded.english))
         {
             let disk_changed = self.page_base_mtime != 0
                 && draft.base_mtime_ms != 0
@@ -490,11 +478,6 @@ impl WorkspaceView {
                 disk_changed,
             });
         }
-
-        self.selected_evidence = self
-            .knowledge
-            .concept_evidence(&self.rows[ix].concept.id)
-            .unwrap_or_default();
     }
 
     /// 去抖 400ms 后把编辑器内容写成 `.swp`。
@@ -529,7 +512,7 @@ impl WorkspaceView {
         let body = self.editor.read(cx).value().to_string();
         let description = self.concept_description.read(cx).value().trim().to_string();
         let draft = ueberneon_storage::markdown::SwapDraft {
-            english_name: None,
+            english_name: Some(self.concept_english.read(cx).value().trim().to_string()),
             base_mtime_ms: self.page_base_mtime,
             body,
             description: Some(description),
@@ -552,6 +535,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        if let Some(name) = draft.english_name.as_ref() {
+            self.concept_english
+                .update(cx, |s, cx| s.set_value(name, window, cx));
+        }
         let body = draft.body.clone();
         let description = draft.description.clone().unwrap_or_default();
         self.editor
@@ -637,11 +624,12 @@ impl WorkspaceView {
         };
         let body = self.editor.read(cx).value().to_string();
         let description = self.concept_description.read(cx).value().trim().to_string();
-        // 清空 = 去掉摘要（`save_page_body` 会把空串当 None）。
-        match self
-            .knowledge
-            .save_page_content(&page.id, &body, Some(&description))
-        {
+        let text = ConceptText {
+            body,
+            description,
+            english: self.concept_english.read(cx).value().trim().to_owned(),
+        };
+        match text.save(self.knowledge.as_ref(), &page.id, &self.page_loaded) {
             Ok(version) => {
                 self.dirty = false;
                 // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：
@@ -652,25 +640,23 @@ impl WorkspaceView {
                     .page_mtime_ms(&page.id)
                     .unwrap_or(self.page_base_mtime);
                 self.swap_task = None;
-                self.page_body_loaded = body.clone();
-                self.page_description_loaded = description.clone();
-                // 一个动作：**写盘 + 定稿**（用户 2026-12-10：「这两个动作应该变成一个」）。
-                //
-                // 「已保存」的含义是「这就是人确认过的那句话」；人亲手点保存，
-                // 就是那次确认。Agent 改过的概念仍然是「修改中」，人点一次保存即可定稿
-                // ——哪怕正文没变（`docs/decisions/0009`）。
+                self.knowledge_drafts.remove(&self.rows[ix].concept.id);
+                self.rows[ix].concept.english_name =
+                    (!text.english.is_empty()).then(|| text.english.clone());
+                self.rows[ix].concept.description =
+                    (!text.description.is_empty()).then(|| text.description.clone());
+                self.page_loaded = text;
                 let concept_id = self.rows.get(ix).map(|row| row.concept.id.clone());
                 let was_editing = self.rows.get(ix).is_some_and(|row| {
                     row.concept.status == ueberneon_domain::ConceptStatus::Editing
                 });
-                let mut finalized = false;
+                let mut marked_saved = false;
                 if let (Some(concept_id), true) = (concept_id.as_deref(), was_editing) {
-                    finalized = self.knowledge.mark_concept_saved(concept_id).is_ok();
+                    marked_saved = self.knowledge.mark_concept_saved(concept_id).is_ok();
                 }
                 let changed = version != page.version;
-                self.status = match (changed, finalized) {
-                    (true, true) => format!("已保存「{}」 v{version}，已定稿", page.title),
-                    (true, false) => format!("已保存「{}」 v{version}", page.title),
+                self.status = match (changed, marked_saved) {
+                    (true, _) => format!("已保存「{}」 v{version}", page.title),
                     (false, true) => format!("「{}」没有改动，已保存", page.title),
                     (false, false) => format!("「{}」没有改动", page.title),
                 };
@@ -678,7 +664,7 @@ impl WorkspaceView {
                     if let Some(p) = row.page.as_mut() {
                         p.version = version;
                     }
-                    if finalized {
+                    if marked_saved {
                         row.concept.status = ueberneon_domain::ConceptStatus::Saved;
                     }
                 }
@@ -692,9 +678,12 @@ impl WorkspaceView {
     pub(in crate::app) fn page_dirty(&self, cx: &Context<Self>) -> bool {
         // 比「载入时的值」，不只比事件标志：`set_value` 不发 Change。
         self.dirty
-            || self.editor.read(cx).value().to_string() != self.page_body_loaded
-            || self.concept_description.read(cx).value().trim()
-                != self.page_description_loaded.trim()
+            || ConceptText::capture(
+                &self.editor,
+                &self.concept_description,
+                &self.concept_english,
+                cx,
+            ) != self.page_loaded
     }
 
     pub(in crate::app) fn page_source(&self, cx: &mut Context<Self>) -> String {

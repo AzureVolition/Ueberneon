@@ -358,19 +358,27 @@ impl WorkspaceView {
         &mut self,
         session: &str,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(pane) = self.reader_pane_of(Some(session)) else {
-            return;
+            return true;
         };
-        let saved = pane.update(cx, |pane, cx| {
+        let result = pane.update(cx, |pane, cx| {
             if !pane.state.active_is_concept() || !pane.concept_dirty(cx) {
                 return None;
             }
-            let title = pane.state.active_title().unwrap_or("概念").to_string();
-            pane.save_concept(cx).ok().map(|version| (title, version))
+            Some(pane.save_concept(cx))
         });
-        if let Some((title, version)) = saved {
-            self.status = format!("已保存你在对话里改的「{title}」 v{version}");
+        match result {
+            Some(Err(error)) => {
+                self.status = error;
+                cx.notify();
+                false
+            }
+            Some(Ok(version)) => {
+                self.status = format!("已保存你在对话里改的概念 · v{version}");
+                true
+            }
+            None => true,
         }
     }
 
@@ -488,7 +496,9 @@ impl WorkspaceView {
 
         // 发出去了就先把"你在对话里改过的概念"落盘：不然 agent 读到的还是旧正文，
         // 而清单却说「他改过」——两边打架（用户 2026-12-10：没点保存就发消息）。
-        self.flush_chat_concept_edits(&session_id, cx);
+        if !self.flush_chat_concept_edits(&session_id, cx) {
+            return;
+        }
         self.clear_question(window, cx);
 
         let focus = self.chat_focus(cx);

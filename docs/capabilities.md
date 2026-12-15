@@ -53,14 +53,14 @@
 |---|---|---|---|---|
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
-| 概念的依据（`concept_evidence`） | 半通 | | `crates/storage/src/store.rs::add_concept_evidence`；`crates/storage/src/store.rs::concept_evidence`；`concept_evidence_rejects_an_unknown_block` | |
-| 概念转正式的人工闸门 | 不存在 | 被有意删掉：依据从闸门降成属性（`docs/decisions/0009`） | 无 | |
+| 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |
+| 概念转正式的人工闸门 | 不存在 | 被有意删掉：概念只需普通保存（`docs/decisions/0009`） | 无 | |
 | Wiki 正文读写（Markdown 是正文权威） | 半通 | | `crates/storage/src/markdown.rs::read_page`；`crates/storage/src/markdown.rs::write_page_atomic`；`atomic_write_replaces_content` | |
 | 正文渲染（Markdown 加公式） | 半通 | | `apps/desktop/src/app/mod.rs::renderable_body`；`apps/desktop/src/app/mod.rs::WorkspaceView` | |
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
-| 概念状态在界面上可见（修改中 / 已保存） | 半通 | | `apps/desktop/src/app/mod.rs::WorkspaceView`；`a_concept_is_saved_without_evidence` | |
+| 概念编辑、未保存提示与冲突保护 | 半通 | 知识页有交换文件，对话内的未保存稿只在会话内存里保留 | `apps/desktop/src/app/concept_text.rs`、`concept_metadata_survives_switching_both_editors_and_conflicts_block_send`、`a_concept_is_saved_without_evidence` | |
 | 概念改名与归档 | 半通 | | `crates/knowledge/src/lib.rs::rename_concept`；`crates/storage/src/store.rs::move_page`；`renaming_a_concept_renames_the_file_and_keeps_the_identity`；`moving_a_page_renames_the_file_and_updates_the_path` | |
 | 概念地址 = 磁盘路径，可改（= 移动文件） | 半通 | | `crates/storage/src/store.rs::create_page_in`；`crates/storage/src/store.rs::page_abs_path`；`a_title_becomes_a_readable_file_name`；`two_projects_can_each_have_the_same_relative_path`；`a_path_cannot_escape_the_project_root` | |
 | 知识页两级：项目列表 → 项目内（项目 = 真实目录） | 半通 | | `crates/storage/src/store.rs::create_project`；`crates/knowledge/src/lib.rs::import_project`；`crates/knowledge/src/lib.rs::create_concept_in`；`the_project_cards_enter_their_project`；`creating_from_the_dialog_writes_into_the_chosen_folder`；`importing_a_folder_turns_markdown_into_concepts`；`projects_cannot_nest_inside_each_other`；`the_parent_of_a_project_cannot_become_a_project` | |
@@ -114,7 +114,7 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 不存在 | 被有意删掉：提案整个不要了，概念在对话里诞生、人点保存即定稿（`docs/decisions/0009`） | 无 | |
+| 提案中心四种处理状态可查（待审 / 已应用 / 已拒绝 / 冲突） | 不存在 | 被有意删掉：提案整个不要了，概念在对话里诞生、由人保存（`docs/decisions/0009`） | 无 | |
 | 提案三分：Agent 建议 / 你的草稿 / 批注 | 不存在 | 提案体系已删，不再有这三种来源 | 无 | |
 | 关系审核：只有接受的关系进图谱 | 不存在 | 被有意删掉：审核队列与导航入口一起下线（2026-12-04）。人建的前置关系创建即 accepted；Agent 不再产 proposed 关系（抽取管线已删），所以没有待审这种东西 | `knowledge_relation_rejects_self_loop` | |
 | 候选知识低摩擦生成 | 不存在 | 被有意删掉：知识只从对话里长出来（`docs/decisions/0009`） | 无 | |
@@ -141,7 +141,7 @@
 | 菜单用 Escape 关闭 | 不存在 | 行级 / 会话 / 标签三个菜单都只能点外面关，没有 Escape | | |
 | 会话操作：删除对话 / 从某一轮分叉 | 半通 | | `apps/desktop/src/app/shell/navigation.rs::session_menu_overlay`；`apps/desktop/src/app/chat_tabs.rs::delete_chat_session`；`apps/desktop/src/app/chat_tabs.rs::fork_chat_at`；`crates/storage/src/store.rs::delete_session`；`crates/storage/src/store.rs::fork_session_at`；`deleting_a_conversation_closes_its_tab_and_falls_back`；`the_chat_menu_arms_delete_before_deleting`；`forking_at_a_round_copies_up_to_that_round_only`；`forking_at_the_second_round_brings_both_rounds` | |
 | 策展三级：何时必须人工介入 | 不存在 | 被有意删掉：三级策略随抽取管线一起下线（`docs/decisions/0009`） | 无 | |
-| Agent 只能写「修改中」的概念，不能定稿 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/domain/src/lib.rs::ConceptStatus`；`a_concept_is_saved_without_evidence` | |
+| Agent 只能写「修改中」的概念，不能置为已保存 | 半通 | | `crates/agent/src/lib.rs::AgentTools`；`crates/domain/src/lib.rs::ConceptStatus`；`a_concept_is_saved_without_evidence` | |
 | 元数据与知识都在本机 SQLite，断网可用 | 半通 | | `crates/storage/src/sqlite.rs`；`migrations_apply_on_fresh_db` | |
 | 对话里选项目（可多选）：概念检索与写概念都在这些项目范围内 | 可用 | | `crates/storage/src/store.rs::session_projects`；`crates/storage/src/store.rs::set_session_projects`；`crates/agent/src/chat.rs::build_context`；`crates/agent/src/tools/concept.rs::resolve_concept`；`apps/desktop/src/app/chat_tabs.rs::chat_project_label`；`a_session_remembers_its_projects`；`editing_is_scoped_to_the_session_project`；`editing_a_concept_from_another_project_is_refused`；`an_unbound_chat_refuses_to_send` |2026-12-11 用户：对话头部「＋项目」勾了项目再问，概念检索只在这些项目里；「通过,合并吧」|
 | Agent 读知识（SearchConcepts / ReadConcept，长正文按标题分节） | 可用 | | `crates/agent/src/tools/concept.rs::SearchConcepts`；`crates/agent/src/tools/concept.rs::ReadConcept`；`crates/agent/src/tools/concept.rs::sections`；`searching_lists_the_concepts_in_the_session_projects`；`reading_a_long_concept_returns_an_outline_first`；`editing_refuses_to_drop_a_heading_it_never_read` |2026-12-11 用户：问「知识库里有啥概念」，agent 列出两条并读正文；「可以了,合并吧」|
@@ -152,4 +152,4 @@
 | 概念摘要（frontmatter 为权威，SQLite 列是派生索引，参与搜索） | 可用 | | `crates/storage/src/store.rs::save_page_body`；`crates/storage/src/store.rs::sync_concept_description`；`crates/storage/src/store.rs::page_description`；`saving_writes_the_description_into_frontmatter`；`reconcile_reads_the_description_back_into_sqlite`；`a_missing_description_is_backfilled_into_sqlite_only`；`searching_hits_the_description` |2026-12-11 用户：填摘要保存后 md 的 frontmatter 有 description、用摘要里的词能搜到；「通过,合并吧」|
 | 材料正文不进上下文（只由工具取；用户挑的引用除外） | 可用 | | `crates/agent/src/chat.rs::build_context`；`apps/desktop/src/app/chat_quotes.rs::quotes_as_sources`；`materials_never_enter_the_context`；`the_first_round_carries_no_material_hits` |2026-12-11 用户：去掉当前页注入后，问材料内容 agent 会先调 SearchMaterial；「通过,合并吧」|
 | 共读工作台顶栏、明暗主题与纯色背景 | 半通 | | `apps/desktop/src/app/shell/navigation.rs::spaces`、`apps/desktop/src/app/theme.rs::apply_mode`、`both_windows_use_a_single_solid_canvas` | |
-| 界面颜色与几何只有一个来源（令牌层） | 半通 | | `docs/design/ui-design-spec.md`；`apps/desktop/src/app/theme.rs::DesignTokens`；`apps/desktop/src/app/geometry.rs`；`apps/desktop/src/app/shell/backdrop.rs`；`palettes_match_the_specified_tokens`；`every_token_is_projected_onto_the_component_theme`；`white_is_in_the_palette_but_unusable_on_neon`；`palette_keeps_readable_contrast`；`geometry_matches_the_design_spec`；`star_dots_have_three_sizes_and_an_empty_slot`；`prefs_default_nav_width_follows_the_contract` | |
+| 界面颜色与几何只有一个来源（令牌层） | 半通 | | `docs/design/ui-design-spec.md`；`apps/desktop/src/app/theme.rs::DesignTokens`；`apps/desktop/src/app/geometry.rs`；`apps/desktop/src/app/shell/backdrop.rs`；`palettes_match_the_specified_tokens`；`every_token_is_projected_onto_the_component_theme`；`white_is_in_the_palette_but_unusable_on_neon`；`palette_keeps_readable_contrast`；`geometry_matches_the_design_spec`；`concept_material_and_dialogue_have_distinct_inks`；`prefs_default_nav_width_follows_the_contract` | |

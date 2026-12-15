@@ -55,6 +55,8 @@ fn main() {
             // `KeyBinding::new` parses without an OS context, so "secondary-*"
             // is rejected. Bind the concrete modifier for each platform instead.
             cx.bind_keys([
+                KeyBinding::new("cmd-s", app::SaveConcept, None),
+                KeyBinding::new("ctrl-s", app::SaveConcept, None),
                 KeyBinding::new("cmd-k", app::ToggleCommandPalette, None),
                 KeyBinding::new("ctrl-k", app::ToggleCommandPalette, None),
                 KeyBinding::new("cmd-shift-f", app::ToggleFocusAction, None),

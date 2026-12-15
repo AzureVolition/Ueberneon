@@ -689,16 +689,13 @@ mod tests {
         assert_ne!(PALETTE.paper, PALETTE.surface, "纸也不该等于卡片面");
     }
 
-    /// 星点只有三档，且 0 依据也要占一格（空槽，不是没画）。
     #[test]
-    fn star_dots_have_three_sizes_and_an_empty_slot() {
-        assert_eq!(star_size(0), 4.);
-        assert_eq!(star_size(1), 4.);
-        assert_eq!(star_size(2), 4.);
-        assert_eq!(star_size(3), 7.);
-        assert_eq!(star_size(4), 7.);
-        assert_eq!(star_size(5), 10.);
-        assert_eq!(star_size(40), 10.);
+    fn concept_material_and_dialogue_have_distinct_inks() {
+        for (palette, material) in [(PALETTE, 0x62D9DF), (LIGHT, 0x006C70)] {
+            assert_ne!(palette.starlight, palette.neon);
+            assert_ne!(material, palette.neon);
+            assert_ne!(palette.starlight, material);
+        }
     }
 
     /// 选区高亮必须半透明。
@@ -712,37 +709,6 @@ mod tests {
             alpha > 0.1 && alpha < 0.6,
             "选区 alpha={alpha}，半透明才能看清被选中的字"
         );
-    }
-}
-
-/// 星点直径：**由依据数决定，与选中无关**。
-///
-/// 三档见 `docs/design/ui-design-spec.md` §6.6：1–2 处 4px、3–4 处 7px、≥5 处 10px。
-/// 0 处仍然画 4px，但换成空心——「无证据」是空槽，跟「有 1 处依据」必须能分开。
-pub(crate) fn star_size(evidence: usize) -> f32 {
-    match evidence {
-        0..=2 => 4.,
-        3..=4 => 7.,
-        _ => 10.,
-    }
-}
-
-/// 列表里概念名前面那个点。亮的是「依据多」，不是「被选中」。
-pub(crate) fn star_dot(evidence: usize) -> gpui::Div {
-    let diameter = star_size(evidence);
-    let dot = div()
-        .w(px(diameter))
-        .h(px(diameter))
-        .flex_none()
-        .rounded_full();
-    if evidence == 0 {
-        dot.border_1().border_color(hex(PALETTE.text_muted))
-    } else if evidence < 3 {
-        dot.bg(hex(PALETTE.text_muted))
-    } else if evidence < 5 {
-        dot.bg(hex(PALETTE.starlight))
-    } else {
-        dot.bg(hex(PALETTE.starlight_strong))
     }
 }
 

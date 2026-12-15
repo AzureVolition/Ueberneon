@@ -28,11 +28,6 @@ pub(crate) const SELBAR_ITEM_H: f32 = 28.;
 pub(crate) const SELBAR_ITEM_RADIUS: f32 = 8.;
 pub(crate) const SELBAR_ITEM_PAD: f32 = 10.;
 
-/// 依据条：左栏（书名 + 页码）宽度、右跳转按钮边长与圆角。
-pub(crate) const EVIDENCE_SOURCE_W: f32 = 200.;
-pub(crate) const EVIDENCE_JUMP: f32 = 28.;
-pub(crate) const EVIDENCE_JUMP_RADIUS: f32 = 8.;
-
 /// 圆角：控件（按钮、输入框、页签）。
 pub(crate) const RADIUS_CONTROL: f32 = 8.;
 /// 圆角：卡片、列表行、封面。
@@ -64,8 +59,6 @@ mod tests {
         assert_eq!(STATUS_PROGRESS_H, 3.);
         assert_eq!(SELBAR_RADIUS, 12.);
         assert_eq!(SELBAR_ITEM_H, 28.);
-        assert_eq!(EVIDENCE_SOURCE_W, 200.);
-        assert_eq!(EVIDENCE_JUMP, 28.);
     }
 
     /// 偏好里的默认侧栏宽度必须跟这里一致。

@@ -51,9 +51,6 @@ impl WorkspaceView {
 
         match concepts {
             Ok(concepts) => {
-                // 一次问完所有概念的依据条数：逐概念查会变成 N+1，而 reload 挂在
-                // 搜索框的每次输入上（评审 P1）。
-                let counts = self.knowledge.concept_evidence_counts().unwrap_or_default();
                 let mut rows = Vec::with_capacity(concepts.len());
                 for concept in concepts {
                     let page =
@@ -74,12 +71,10 @@ impl WorkspaceView {
                         .flatten()
                         .map(|s| s.status)
                         .unwrap_or(LearnerStatus::Unknown);
-                    let evidence_count = counts.get(&concept.id).copied().unwrap_or(0);
                     rows.push(ConceptRow {
                         concept,
                         page,
                         status,
-                        evidence_count,
                     });
                 }
                 let previous = self.selected_id();

@@ -37,16 +37,21 @@ use crate::app::theme::DesignTokens as _;
 use crate::reader::{self, Pos, Selection};
 use services::run_with_llm;
 
-actions!(ueberneon, [ToggleCommandPalette, ToggleFocusAction]);
+actions!(
+    ueberneon,
+    [ToggleCommandPalette, ToggleFocusAction, SaveConcept]
+);
 
 pub mod agent_loop;
 pub mod chat;
 pub mod chat_quotes;
 pub mod chat_tabs;
+mod concept_text;
 mod dialogue;
 mod directory;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
+use concept_text::{ConceptDraft, ConceptText};
 pub mod knowledge;
 pub mod knowledge_actions;
 pub mod learning;
@@ -523,8 +528,6 @@ pub struct ConceptRow {
     pub concept: Concept,
     pub page: Option<WikiPage>,
     pub status: LearnerStatus,
-    /// 该概念有几条依据（属性，不是定稿的前提；界面仍然要看得见）。
-    pub evidence_count: usize,
 }
 
 /// A learning plan plus its derived progress.
@@ -898,8 +901,6 @@ pub struct WorkspaceView {
 
     rows: Vec<ConceptRow>,
     selected: Option<usize>,
-    /// 当前选中概念的依据（详情页列出来，可点到材料）。
-    selected_evidence: Vec<ueberneon_storage::store::ConceptEvidenceRow>,
     /// 哪一行的行级菜单是打开的（存概念 id）。
     row_menu: Option<String>,
     /// 菜单弹出的窗口坐标：右键/「⋯」按下时的鼠标位置。
@@ -1093,7 +1094,7 @@ pub struct WorkspaceView {
     knowledge_tabs: Vec<String>,
     knowledge_active: Option<String>,
     /// 每个打开的概念未保存的草稿：切页签不丢字（关掉窗口才丢）。
-    knowledge_drafts: std::collections::HashMap<String, String>,
+    knowledge_drafts: std::collections::HashMap<String, ConceptDraft>,
     /// 知识页第一级：项目列表。
     projects: Vec<ueberneon_domain::Project>,
     /// 当前项目里的分组（磁盘目录，含空目录）。
@@ -1123,6 +1124,7 @@ pub struct WorkspaceView {
     concept_path: Entity<InputState>,
     /// 概念摘要（一行）。它写进正文的 frontmatter，是权威（2026-12-10）。
     concept_description: Entity<InputState>,
+    concept_english: Entity<InputState>,
     /// 新建分组时输入的名字（**只有名字**；地址由左栏选中的父分组决定）。
     new_group: Entity<InputState>,
     /// 「新建项目」的名称与目录。
@@ -1173,13 +1175,7 @@ pub struct WorkspaceView {
     ///
     /// 为什么不只看 `dirty`：`InputState::set_value` **不发** `InputEvent::Change`
     /// （gpui-component `input/search.rs:148`），只靠事件标志的场景会漏。
-    page_body_loaded: String,
-    /// 载入页面时磁盘上的摘要。和当前输入框不一致 = 有未保存的改动。
-    ///
-    /// `InputState::set_value` **不会**发 `InputEvent::Change`（gpui-component
-    /// `input/search.rs:148` 自己也这么说），所以光靠订阅事件不够：面板上
-    /// 「未保存」与保存按钮还得比一次值。
-    page_description_loaded: String,
+    page_loaded: ConceptText,
     /// 去抖写草稿的任务。新的输入会把它丢掉，也就取消上一次等待
     /// （`Task` 一 drop 就取消）。
     swap_task: Option<gpui::Task<()>>,
@@ -1316,7 +1312,6 @@ impl WorkspaceView {
             material: services.material,
             workspace_root: services.workspace_root,
             rows: Vec::new(),
-            selected_evidence: Vec::new(),
             row_menu: None,
             row_menu_at: gpui::Point::default(),
             selected: None,
@@ -1441,6 +1436,7 @@ impl WorkspaceView {
             picker: None,
             picker_name: cx.new(|cx| InputState::new(window, cx)),
             concept_path: cx.new(|cx| InputState::new(window, cx)),
+            concept_english: cx.new(|cx| InputState::new(window, cx)),
             concept_description: cx.new(|cx| InputState::new(window, cx)),
             new_group: cx.new(|cx| InputState::new(window, cx)),
             project_name: cx.new(|cx| InputState::new(window, cx)),
@@ -1464,8 +1460,7 @@ impl WorkspaceView {
             status: String::new(),
             dirty: false,
             page_base_mtime: 0,
-            page_body_loaded: String::new(),
-            page_description_loaded: String::new(),
+            page_loaded: ConceptText::default(),
             swap_task: None,
             pending_swap: None,
         };
@@ -1566,18 +1561,16 @@ impl WorkspaceView {
         )
         .detach();
 
-        // 摘要也是一个会被保存的字段：改它要算「未保存」，否则保存按钮根本不出现。
-        cx.subscribe_in(
-            &view.concept_description,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
+        for field in [&view.concept_description, &view.concept_english] {
+            cx.subscribe_in(field, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.dirty = true;
+                    this.schedule_swap(cx);
                     cx.notify();
                 }
-            },
-        )
-        .detach();
+            })
+            .detach();
+        }
 
         cx.subscribe_in(
             &view.search,

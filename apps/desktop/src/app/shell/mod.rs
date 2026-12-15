@@ -553,9 +553,22 @@ impl WorkspaceView {
         let Some(id) = self.knowledge_active.clone() else {
             return;
         };
-        if self.dirty {
-            let text = self.editor.read(cx).value().to_string();
-            self.knowledge_drafts.insert(id, text);
+        if self.page_dirty(cx) {
+            let text = super::ConceptText::capture(
+                &self.editor,
+                &self.concept_description,
+                &self.concept_english,
+                cx,
+            );
+            self.knowledge_drafts.insert(
+                id,
+                super::ConceptDraft {
+                    original: self.page_loaded.clone(),
+                    text,
+                    editing: self.page_mode == super::PageMode::Edit,
+                    mtime: self.page_base_mtime,
+                },
+            );
         } else {
             self.knowledge_drafts.remove(&id);
         }
@@ -564,9 +577,19 @@ impl WorkspaceView {
     /// 把某个概念之前留下的草稿放回编辑器。
     fn restore_knowledge_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.knowledge_drafts.get(id).cloned() {
-            Some(text) => {
-                self.editor
-                    .update(cx, |state, cx| state.set_value(&text, window, cx));
+            Some(draft) => {
+                draft.text.fill(
+                    &self.editor,
+                    &self.concept_description,
+                    &self.concept_english,
+                    window,
+                    cx,
+                );
+                self.page_loaded = draft.original;
+                self.page_base_mtime = draft.mtime;
+                if draft.editing {
+                    self.page_mode = super::PageMode::Edit;
+                }
                 self.page_render = None;
                 self.dirty = true;
             }
@@ -578,7 +601,7 @@ impl WorkspaceView {
     pub(crate) fn close_concept_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         // 未保存的草稿不能因为点错 × 就消失。
         let unsaved = self.knowledge_drafts.contains_key(id)
-            || (self.knowledge_active.as_deref() == Some(id) && self.dirty);
+            || (self.knowledge_active.as_deref() == Some(id) && self.page_dirty(cx));
         if unsaved {
             self.status = "该页签有未保存的修改，保存后再关闭".into();
             cx.notify();
@@ -1023,6 +1046,16 @@ impl WorkspaceView {
         if tab.kind.pinned() {
             return;
         }
+        if let super::TabKind::Chat { session_id } = &tab.kind
+            && self
+                .chat_tabs
+                .get(session_id)
+                .is_some_and(|chat| chat.reader_pane.read(cx).has_drafts(cx))
+        {
+            self.status = "对话内有未保存的概念，请先保存".into();
+            cx.notify();
+            return;
+        }
         // 未保存的草稿不能因为点错关闭按钮就消失。先保存，或明确放弃。
         //
         // 知识页的草稿挂在概念页签上（`knowledge_drafts`）：关掉「知识空间」这个
@@ -1169,6 +1202,26 @@ impl WorkspaceView {
         }
 
         root = root
+            .on_action(cx.listener(|this, _: &super::SaveConcept, _, cx| {
+                match this.page {
+                    WorkspacePage::Knowledge
+                        if this.knowledge_active.is_some() && this.knowledge_dialog.is_none() =>
+                    {
+                        this.save_page(cx)
+                    }
+                    WorkspacePage::Chat
+                        if this.chat().is_some_and(|chat| {
+                            !chat.reader_collapsed && chat.pane == super::ChatPane::Conversation
+                        }) =>
+                    {
+                        if let Some(id) = this.active_chat.clone() {
+                            this.flush_chat_concept_edits(&id, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|this, _: &super::ToggleCommandPalette, window, cx| {
                     this.toggle_palette(window, cx);
