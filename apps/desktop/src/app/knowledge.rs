@@ -750,6 +750,13 @@ impl WorkspaceView {
                                     markdown,
                                 )
                                 .selectable(true)
+                                .on_link_click(wiki_link::handler(
+                                    cx.entity().downgrade(),
+                                    self.selected_row()
+                                        .and_then(|r| r.page.as_ref())
+                                        .map(|p| p.id.clone()),
+                                    None,
+                                ))
                                 .scrollable(true)
                                 // 正文切衬线：这里和阅读纸是同一类地方——读文章，不是看表单。
                                 .font_family(crate::app::theme::READING_FONT)

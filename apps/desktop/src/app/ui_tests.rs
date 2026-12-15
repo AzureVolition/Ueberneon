@@ -9499,3 +9499,63 @@ fn reopening_a_project_resyncs_english_and_reader_without_touching_drafts() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn wiki_links_resolve_from_the_source_and_stay_in_the_chat_project() {
+    let (mut cx, handle, dir) = ui("wiki-links");
+    let (click, target_id) = handle
+        .update(&mut cx, |view, window, cx| {
+            let id = enter_scratch_project(view, window, cx, &dir);
+            let from = view
+                .knowledge
+                .create_concept_in(&id, "笔记", "问题")
+                .unwrap();
+            let to = view
+                .knowledge
+                .create_concept_in(&id, "代数", "群 论")
+                .unwrap();
+            let store = view.material.store();
+            let href = "../代数/群%20论.md#定义";
+            let file = wiki_link::target(store, &from.id, href).unwrap();
+            assert_eq!(file.id, to.id);
+            for bad in [
+                "../../群.md",
+                "/绝对.md",
+                "../缺失.md",
+                "%2e%2e/%2e%2e/a.md",
+                "file:///x.md",
+            ] {
+                assert!(wiki_link::target(store, &from.id, bad).is_err());
+            }
+            #[cfg(unix)]
+            {
+                let outside = dir.join("outside.md");
+                std::fs::write(&outside, "outside").unwrap();
+                std::os::unix::fs::symlink(outside, dir.join("vault/笔记/out.md")).unwrap();
+                assert!(wiki_link::target(store, &from.id, "out.md").is_err());
+            }
+            let session = view.active_chat.clone().unwrap();
+            view.open_concept_in_chat_reader(&session, &from.id, cx);
+            (
+                wiki_link::handler(cx.entity().downgrade(), Some(from.id), Some(session)),
+                file.id,
+            )
+        })
+        .unwrap();
+    gpui::VisualTestContext::from_window(handle.into(), &mut cx).update(|w, cx| {
+        click(
+            &"../代数/群%20论.md#定义".into(),
+            &gpui::ClickEvent::Keyboard(Default::default()),
+            w,
+            cx,
+        )
+    });
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let state = &view.chat().unwrap().reader_pane.read(cx).state;
+            assert_eq!(state.active_concept_id(), Some(target_id.as_str()));
+            assert_eq!(state.tabs.len(), 2);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

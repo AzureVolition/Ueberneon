@@ -511,11 +511,21 @@ impl ReaderPane {
                 .overflow_y_scroll()
                 .p_4()
                 .debug_selector(|| "reader-concept-preview".to_string())
-                .child(super::chat_markdown_element(
-                    "reader-concept-markdown".to_string(),
-                    markdown,
-                    Arc::new(images),
-                ))
+                .child(
+                    super::markdown_view(
+                        "reader-concept-markdown".to_string(),
+                        markdown,
+                        Arc::new(images),
+                    )
+                    .on_link_click(wiki_link::handler(
+                        self.shell.clone(),
+                        self.concept_page.clone(),
+                        match &self.state.host {
+                            ReaderHost::Chat(id) => Some(id.clone()),
+                            _ => None,
+                        },
+                    )),
+                )
                 .into_any_element()
         };
 

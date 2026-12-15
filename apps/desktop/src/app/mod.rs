@@ -51,6 +51,7 @@ mod dialogue;
 mod directory;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
+mod wiki_link;
 use concept_text::{ConceptDraft, ConceptText};
 pub mod knowledge;
 pub mod knowledge_actions;
@@ -456,6 +457,14 @@ fn chat_markdown_element(
     markdown: String,
     images: Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
 ) -> AnyElement {
+    markdown_view(id, markdown, images).into_any_element()
+}
+
+fn markdown_view(
+    id: String,
+    markdown: String,
+    images: Arc<std::collections::HashMap<u64, Arc<gpui::Image>>>,
+) -> gpui_kit::component::text::TextView {
     gpui_kit::component::text::TextView::markdown(ElementId::Name(id.into()), markdown)
         .selectable(true)
         .image_source(move |uri: &gpui::SharedUri| {
@@ -468,7 +477,6 @@ fn chat_markdown_element(
             }
             gpui::ImageSource::from(uri.clone())
         })
-        .into_any_element()
 }
 
 /// Where the search hit sits on the page it points at.
