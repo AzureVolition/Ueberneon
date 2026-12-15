@@ -332,8 +332,23 @@ impl WorkspaceView {
     pub(in crate::app) fn reload_chat(&mut self, session_id: &str) {
         let history = self.chat_history(session_id);
         if let Some(chat) = self.chat_tabs.get_mut(session_id) {
+            if !chat.asking
+                && let Some(slot) = chat.live.take()
+            {
+                let handles = slot.lock().ok().and_then(|s| s.clone());
+                if let Some(handles) = handles
+                    && let Ok(segments) = handles.segments.lock()
+                {
+                    let round = chat.messages.iter().filter(|m| m.role == "user").count();
+                    chat.dialogue.finish_stream(
+                        session_id,
+                        round,
+                        &live_blocks(&segments),
+                        &history,
+                    );
+                }
+            }
             chat.messages = history;
-            chat.context_open.clear();
         }
     }
 
@@ -846,7 +861,11 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let left = state.left;
         let room = (window.viewport_size().width.as_f32()
-            - if self.history_visible && self.nav_visible {
+            - if self.history_visible
+                && self.nav_visible
+                && !self.focus_mode
+                && self.viewport_width >= 980.
+            {
                 self.nav_width
             } else {
                 0.
@@ -1034,6 +1053,12 @@ impl WorkspaceView {
             .iter()
             .filter(|m| m.role == "user")
             .count();
+        if chat.asking
+            && !(mini && chat.dialogue.history)
+            && scroll.max_offset().y + scroll.offset().y <= px(2.)
+        {
+            scroll.scroll_to_bottom();
+        }
         let mut flow = v_flex()
             .id(SharedString::from(format!("chat-scroll-{mini}-{session}")))
             .track_scroll(scroll)

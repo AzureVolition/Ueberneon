@@ -124,6 +124,7 @@ pub(crate) struct ReaderPane {
     pub(in crate::app) concept_english: Entity<InputState>,
     concept_loaded: ConceptText,
     concept_version: i64,
+    concept_scroll: std::collections::HashMap<String, ScrollHandle>,
     concept_drafts: std::collections::HashMap<String, ConceptDraft>,
     /// 预览还是编辑。默认预览：阅读窗口的主角是读。
     pub(in crate::app) concept_edit: bool,
@@ -203,6 +204,7 @@ impl ReaderPane {
             concept_english: cx.new(|cx| InputState::new(window, cx)),
             concept_loaded: ConceptText::default(),
             concept_version: 0,
+            concept_scroll: Default::default(),
             concept_drafts: Default::default(),
             concept_edit: false,
         }
@@ -474,6 +476,17 @@ impl ReaderPane {
             };
             div()
                 .id("reader-concept-scroll")
+                .track_scroll(
+                    self.concept_scroll
+                        .entry(self.concept_page.clone().unwrap_or_default())
+                        .or_default(),
+                )
+                .font_family(theme::READING_FONT)
+                .text_size(rems(1.1875))
+                .line_height(relative(2.))
+                .w_full()
+                .max_w(rems(45.))
+                .mx_auto()
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()

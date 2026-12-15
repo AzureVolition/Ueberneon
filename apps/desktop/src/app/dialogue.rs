@@ -17,6 +17,51 @@ pub(in crate::app) struct Dialogue {
     pub unread: bool,
 }
 
+impl Dialogue {
+    // 持久化后消息会获得数据库 id。只迁移这一轮、对应文本块的交互状态。
+    pub(super) fn finish_stream(
+        &mut self,
+        session: &str,
+        round: usize,
+        blocks: &[LiveBlock],
+        history: &[RenderedTurn],
+    ) {
+        let Some(last) = history.iter().rposition(|m| m.role == "user") else {
+            return;
+        };
+        let mut replies = history[last + 1..]
+            .iter()
+            .filter(|m| m.role == "assistant" && !m.content.is_empty());
+        for (ix, block) in blocks.iter().enumerate() {
+            let LiveBlock::Text(text) = block else {
+                continue;
+            };
+            let Some(saved) = replies.find(|m| m.content.trim() == text.trim()) else {
+                continue;
+            };
+            for mode in ["mini", "full"] {
+                let from = format!("reply-{mode}-live-{session}-{round}-text-{ix}");
+                let to = format!("reply-{mode}-{}", saved.id);
+                let keys = self
+                    .toggles
+                    .keys()
+                    .filter(|k| {
+                        *k == &from
+                            || k.strip_prefix(&from)
+                                .is_some_and(|rest| rest.starts_with("-section-"))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for k in keys {
+                    if let Some(value) = self.toggles.remove(&k) {
+                        self.toggles.insert(k.replacen(&from, &to, 1), value);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Section<'a> {
     title: &'a str,
     body: &'a str,
@@ -211,6 +256,31 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::{long_lead, preview, split_reply};
+
+    #[test]
+    fn folding_survives_stream_completion_without_mixing_rounds() {
+        let mut d = super::Dialogue::default();
+        d.toggles
+            .insert("reply-mini-live-s-2-text-0-section-3".into(), true);
+        d.toggles.insert("reply-full-live-s-2-text-0".into(), false);
+        d.toggles.insert("reply-full-live-s-1-text-0".into(), true);
+        let turn = |id: &str, role: &str, text: &str| super::RenderedTurn {
+            id: id.into(),
+            role: role.into(),
+            content: text.into(),
+            process: vec![],
+            citations: vec![],
+        };
+        d.finish_stream(
+            "s",
+            2,
+            &[super::LiveBlock::Text("OK\n## 一".into())],
+            &[turn("q", "user", "?"), turn("a", "assistant", "OK\n## 一")],
+        );
+        assert!(d.toggles["reply-mini-a-section-3"]);
+        assert!(!d.toggles["reply-full-a"]);
+        assert!(d.toggles["reply-full-live-s-1-text-0"]);
+    }
 
     #[test]
     fn only_real_headings_fold() {

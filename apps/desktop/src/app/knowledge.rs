@@ -710,7 +710,7 @@ impl WorkspaceView {
                         .flex_1()
                         .p_4()
                         .text_color(theme.muted_foreground)
-                        .child("这个页面还是空的。切到「编辑」开始写，或让 Agent 提出内容后审批。")
+                        .child("这个页面还是空的。切到「编辑」开始写，或和 Agent 一起写。")
                         .into_any_element();
                 }
                 let markdown = render.markdown.clone();
@@ -738,28 +738,34 @@ impl WorkspaceView {
                 // 眼睛每行要回扫两次。680px 大约 34 个汉字，落在舒适区间里。
                 pane.child(
                     div().flex_1().overflow_hidden().py_6().px_8().child(
-                        div().w_full().max_w(px(680.)).child(
-                            gpui_kit::component::text::TextView::markdown(
-                                ElementId::Name("page-markdown".into()),
-                                markdown,
-                            )
-                            .selectable(true)
-                            .scrollable(true)
-                            // 正文切衬线：这里和阅读纸是同一类地方——读文章，不是看表单。
-                            .font_family(crate::app::theme::READING_FONT)
-                            .image_source(
-                                move |uri: &gpui::SharedUri| {
-                                    let raw = uri.to_string();
-                                    if let Some(key) = raw.strip_prefix("math://")
-                                        && let Ok(key) = key.parse::<u64>()
-                                        && let Some(image) = resolver_images.get(&key)
-                                    {
-                                        return gpui::ImageSource::Image(image.clone());
-                                    }
-                                    gpui::ImageSource::from(uri.clone())
-                                },
+                        div()
+                            .w_full()
+                            .max_w(px(680.))
+                            .mx_auto()
+                            .text_size(rems(1.1875))
+                            .line_height(relative(2.))
+                            .child(
+                                gpui_kit::component::text::TextView::markdown(
+                                    ElementId::Name("page-markdown".into()),
+                                    markdown,
+                                )
+                                .selectable(true)
+                                .scrollable(true)
+                                // 正文切衬线：这里和阅读纸是同一类地方——读文章，不是看表单。
+                                .font_family(crate::app::theme::READING_FONT)
+                                .image_source(
+                                    move |uri: &gpui::SharedUri| {
+                                        let raw = uri.to_string();
+                                        if let Some(key) = raw.strip_prefix("math://")
+                                            && let Ok(key) = key.parse::<u64>()
+                                            && let Some(image) = resolver_images.get(&key)
+                                        {
+                                            return gpui::ImageSource::Image(image.clone());
+                                        }
+                                        gpui::ImageSource::from(uri.clone())
+                                    },
+                                ),
                             ),
-                        ),
                     ),
                 )
                 .into_any_element()
