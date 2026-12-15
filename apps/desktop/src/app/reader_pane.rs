@@ -123,6 +123,7 @@ pub(crate) struct ReaderPane {
     pub(in crate::app) concept_page: Option<String>,
     pub(in crate::app) concept_english: Entity<InputState>,
     concept_loaded: ConceptText,
+    pub(in crate::app) project_scope: Vec<String>,
     concept_version: i64,
     concept_scroll: std::collections::HashMap<String, ScrollHandle>,
     concept_drafts: std::collections::HashMap<String, ConceptDraft>,
@@ -203,6 +204,7 @@ impl ReaderPane {
             concept_page: None,
             concept_english: cx.new(|cx| InputState::new(window, cx)),
             concept_loaded: ConceptText::default(),
+            project_scope: Vec::new(),
             concept_version: 0,
             concept_scroll: Default::default(),
             concept_drafts: Default::default(),
@@ -296,9 +298,9 @@ impl ReaderPane {
         };
         let page = self
             .knowledge
-            .pages_for_concept(&concept_id)
+            .page_in_scope(&concept_id, &self.project_scope)
             .ok()
-            .and_then(|pages| pages.into_iter().next());
+            .flatten();
         if let Some(previous) = self.concept_page.as_ref() {
             let same = page.as_ref().is_some_and(|p| p.id == *previous);
             if same
@@ -396,10 +398,9 @@ impl ReaderPane {
         let active = self.state.active_concept_id().ok_or("请选择要保存的概念")?;
         if !self
             .knowledge
-            .pages_for_concept(active)
+            .page_in_scope(active, &self.project_scope)
             .map_err(|e| e.to_string())?
-            .iter()
-            .any(|p| p.id == page_id)
+            .is_some_and(|p| p.id == page_id)
         {
             return Err("概念已切换，请等待页面载入".to_owned());
         }

@@ -53,17 +53,12 @@ impl WorkspaceView {
             Ok(concepts) => {
                 let mut rows = Vec::with_capacity(concepts.len());
                 for concept in concepts {
-                    let page =
-                        self.knowledge
-                            .pages_for_concept(&concept.id)
-                            .ok()
-                            .and_then(|mut p| {
-                                if p.is_empty() {
-                                    None
-                                } else {
-                                    Some(p.remove(0))
-                                }
-                            });
+                    let scope = project.as_slice();
+                    let page = self
+                        .knowledge
+                        .page_in_scope(&concept.id, scope)
+                        .ok()
+                        .flatten();
                     let status = self
                         .knowledge
                         .learner_state(&concept.id)

@@ -415,7 +415,10 @@ impl EditConcept {
             params.english_name.as_deref(),
         )?;
         let concept = resolve_concept(&self.knowledge, &params.concept, &self.project_ids)?;
-        let page = first_page(&self.knowledge, &concept.id)?
+        let page = self
+            .knowledge
+            .page_in_scope(&concept.id, &self.project_ids)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
         let old = self
             .knowledge
@@ -731,9 +734,9 @@ impl SearchConcepts {
         for concept in concepts.iter().take(shown) {
             let path = self
                 .knowledge
-                .pages_for_concept(&concept.id)
+                .page_in_scope(&concept.id, &self.project_ids)
                 .ok()
-                .and_then(|pages| pages.into_iter().next())
+                .flatten()
                 .map(|page| page.path)
                 .unwrap_or_else(|| "（还没有正文页）".to_string());
             out.push_str(&format!(
@@ -833,7 +836,10 @@ impl ReadConcept {
 
     fn run(&self, params: ReadConceptParams) -> Result<String, String> {
         let concept = resolve_concept(&self.knowledge, &params.concept, &self.project_ids)?;
-        let page = first_page(&self.knowledge, &concept.id)?
+        let page = self
+            .knowledge
+            .page_in_scope(&concept.id, &self.project_ids)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
         let body = self
             .knowledge

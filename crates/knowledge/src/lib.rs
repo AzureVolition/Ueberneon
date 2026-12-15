@@ -123,6 +123,17 @@ pub trait KnowledgeService: Send + Sync {
 
     fn list_pages(&self) -> anyhow::Result<Vec<WikiPage>>;
     fn pages_for_concept(&self, concept_id: &str) -> anyhow::Result<Vec<WikiPage>>;
+    /// 历史导入可能有跨项目重名链接。只在明确选中的项目内解析页面。
+    fn page_in_scope(
+        &self,
+        concept_id: &str,
+        scope: &[String],
+    ) -> anyhow::Result<Option<WikiPage>> {
+        Ok(self.pages_for_concept(concept_id)?.into_iter().find(|p| {
+            scope.is_empty() || p.project_id.as_ref().is_some_and(|id| scope.contains(id))
+        }))
+    }
+
     fn get_page_content(&self, page_id: &str) -> anyhow::Result<String>;
 
     /// Save page body (and its one-line description) and bump its version.
@@ -460,7 +471,28 @@ impl KnowledgeService for SqliteKnowledgeService {
             if self.store.page_has_concept(&page.id)? {
                 continue;
             }
-            let concept = self.store.find_or_create_concept(&page.title)?;
+            // 标题有全局唯一索引。重名只消歧库内名称，保留原文件标题和原名别名。
+            let mut title = page.title.clone();
+            let mut n = 1;
+            while self.store.find_concept_by_title(&title)?.is_some() {
+                title = if n == 1 {
+                    format!("{}（{}）", page.title, project.name)
+                } else {
+                    format!("{}（{} · {}）", page.title, project.name, n)
+                };
+                n += 1;
+            }
+            let aliases = if title == page.title {
+                Vec::new()
+            } else {
+                vec![page.title.clone()]
+            };
+            let concept = self.store.create_concept_full(
+                &title,
+                self.store.page_description(&page)?.as_deref(),
+                &aliases,
+                ueberneon_domain::ConceptStatus::Editing,
+            )?;
             self.store
                 .link_page_concept(&page.id, &concept.id, "describes")?;
             self.store
@@ -654,6 +686,48 @@ mod tests {
     }
 
     /// 导入一个已有目录：每个 md 变成一个概念，文件不动。
+    #[test]
+    fn equally_named_imports_keep_english_names_and_pages_in_their_projects() {
+        let dir = std::env::temp_dir().join(format!("ueberneon-kn-{}", Store::next_id("t")));
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let svc = SqliteKnowledgeService::new(Arc::new(Store::open(ws).unwrap()));
+        let import = |name: &str, english: &str| {
+            let root = dir.join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            let raw = format!("---\ntitle: 环\nenglish_name: {english}\n---\n{name}");
+            std::fs::write(root.join("环.md"), &raw).unwrap();
+            let (project, _) = svc.import_project(name, &root.to_string_lossy()).unwrap();
+            assert_eq!(std::fs::read_to_string(root.join("环.md")).unwrap(), raw);
+            project.id
+        };
+        let a = import("代数", "Ring");
+        let b = import("图论", "Cycle");
+        let ca = svc
+            .search_concepts_in_project(&a, "Ring")
+            .unwrap()
+            .remove(0);
+        let cb = svc
+            .search_concepts_in_project(&b, "Cycle")
+            .unwrap()
+            .remove(0);
+        assert_ne!(ca.id, cb.id);
+        assert!(
+            svc.search_concepts_in_project(&a, "Cycle")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            svc.page_in_scope(&ca.id, std::slice::from_ref(&b))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            svc.page_in_scope(&cb.id, &[b]).unwrap().unwrap().title,
+            "环"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn importing_a_folder_turns_markdown_into_concepts() {
         let dir = std::env::temp_dir().join(format!("ueberneon-kn-{}", Store::next_id("t")));

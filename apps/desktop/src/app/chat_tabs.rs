@@ -140,6 +140,10 @@ impl WorkspaceView {
         ids.sort_by_key(|id| order.iter().position(|p| p == id).unwrap_or(usize::MAX));
         if let Some(chat) = self.chat_tabs.get_mut(&session) {
             chat.project_ids = ids.clone();
+            chat.reader_pane.update(cx, |pane, cx| {
+                pane.project_scope = ids.clone();
+                cx.notify();
+            });
         }
         if self
             .material

@@ -209,6 +209,14 @@ impl WorkspaceView {
                     .unwrap_or_default()
                     .into_iter()
                     .find(|p| project.is_none() || p.project_id == project);
+                if !chat.project_ids.is_empty()
+                    && !page
+                        .as_ref()
+                        .and_then(|p| p.project_id.as_ref())
+                        .is_some_and(|p| chat.project_ids.contains(p))
+                {
+                    continue;
+                }
                 let mut path = vec![];
                 if let Some(page) = page {
                     if let Some(p) = self

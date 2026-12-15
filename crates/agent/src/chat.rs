@@ -264,9 +264,9 @@ pub fn build_context(
             }
             // Prefer the curated page body over the one-line description.
             let body = knowledge
-                .pages_for_concept(&concept.id)
+                .page_in_scope(&concept.id, project_ids)
                 .ok()
-                .and_then(|pages| pages.into_iter().next())
+                .flatten()
                 .and_then(|page| knowledge.get_page_content(&page.id).ok())
                 .map(|body| strip_markdown(&body))
                 .filter(|body| !body.trim().is_empty())

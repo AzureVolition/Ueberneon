@@ -77,25 +77,21 @@ impl WorkspaceView {
             .store()
             .session_exists(session_id)
             .unwrap_or(false);
+        let project_ids = if persisted {
+            self.material
+                .store()
+                .session_projects(session_id)
+                .unwrap_or_default()
+        } else {
+            self.current_project.clone().into_iter().collect()
+        };
+        reader_pane.update(cx, |pane, _| pane.project_scope = project_ids.clone());
         self.chat_tabs.insert(
             session_id.to_string(),
             ChatState {
                 messages,
                 input,
-                // 草稿从界面上「当前项目」起步；已有会话从库里读回来。
-                project_ids: if self
-                    .material
-                    .store()
-                    .session_exists(session_id)
-                    .unwrap_or(false)
-                {
-                    self.material
-                        .store()
-                        .session_projects(session_id)
-                        .unwrap_or_default()
-                } else {
-                    self.current_project.clone().into_iter().collect()
-                },
+                project_ids,
                 persisted,
                 asking: false,
                 task: None,
@@ -1631,6 +1627,19 @@ impl WorkspaceView {
             cx.notify();
             return false;
         };
+        if let Some(chat) = self.chat_tabs.get(session)
+            && !chat.project_ids.is_empty()
+            && self
+                .knowledge
+                .page_in_scope(concept_id, &chat.project_ids)
+                .ok()
+                .flatten()
+                .is_none()
+        {
+            self.status = "概念不在本次对话选择的项目中".into();
+            cx.notify();
+            return false;
+        }
         let title = concept.title.clone();
         let Some(pane) = self.reader_pane_of(Some(session)) else {
             return false;
