@@ -149,7 +149,7 @@ const NO_SAVE_HINT: &str = "（状态：修改中。只有用户可以点「保�
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateConceptParams {
     /// 概念标题，知识库里唯一。
-    #[schemars(description = "Concept title. Must be unique in the knowledge base")]
+    #[schemars(description = "File title within this project directory")]
     pub title: String,
     /// 正文（Markdown）。
     #[schemars(
@@ -262,13 +262,19 @@ impl CreateConcept {
             return Err("body 不能为空——空概念没有意义，至少写一句它是什么".into());
         }
 
-        // 同名先挡：重名会让后续的 EditConcept 分不清指谁。
+        let project_id = self.target_project(params.project.as_deref())?;
         if let Some(existing) = self
             .knowledge
-            .list_concepts()
+            .list_concepts_in_project(&project_id)
             .map_err(|e| format!("读概念列表失败：{e}"))?
             .into_iter()
-            .find(|c| c.title == title)
+            .find(|c| {
+                c.title == title
+                    && self
+                        .knowledge
+                        .pages_for_concept(&c.id)
+                        .is_ok_and(|pages| pages.iter().any(|p| !p.path.contains('/')))
+            })
         {
             return Err(format!(
                 "「{title}」已经存在（id: {}，状态：{}）。要改它用 EditConcept。",
@@ -277,8 +283,6 @@ impl CreateConcept {
             ));
         }
 
-        // 落在对话选定的项目里（选一个就是它；选多个要在参数里指定）。
-        let project_id = self.target_project(params.project.as_deref())?;
         let concept = self
             .knowledge
             .create_concept_in(&project_id, "", &title)

@@ -1397,6 +1397,16 @@ impl Store {
                 params![id, title, rel_str, ts(now()), ts(now()), project_id,],
             );
             if inserted.is_ok() {
+                let field = |name: &str| {
+                    front
+                        .as_deref()
+                        .and_then(|f| markdown::frontmatter_field(f, name))
+                };
+                self.index_file_fields(
+                    &id,
+                    field("description").as_deref(),
+                    field("english_name").as_deref(),
+                )?;
                 known.push(rel_str);
                 known.sort();
                 added += 1;
@@ -1544,6 +1554,43 @@ impl Store {
             .and_then(|f| markdown::frontmatter_field(f, "english_name")))
     }
 
+    /// 提供给既有 UI 和 Agent 的兼容投影，身份始终是页面 id。
+    pub fn wiki_files(
+        &self,
+        project: Option<&str>,
+        id: Option<&str>,
+        query: &str,
+    ) -> Result<Vec<Concept>> {
+        let conn = self.conn();
+        let mut stmt=conn.prepare("SELECT id,title,file_description,'[]',file_state,created_at,updated_at,file_english
+          FROM wiki_pages WHERE project_id IS NOT NULL AND status='active'
+          AND (?1 IS NULL OR project_id=?1) AND (?2 IS NULL OR id=?2)
+          AND (title LIKE ?3 ESCAPE '\\' OR file_description LIKE ?3 ESCAPE '\\' OR file_english LIKE ?3 ESCAPE '\\' OR path LIKE ?3 ESCAPE '\\')
+          ORDER BY title COLLATE NOCASE,path")?;
+        Ok(stmt
+            .query_map(
+                params![project, id, like_pattern(query.trim())],
+                row_to_concept,
+            )?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn index_file_fields(
+        &self,
+        id: &str,
+        description: Option<&str>,
+        english: Option<&str>,
+    ) -> Result<bool> {
+        Ok(self.conn().execute("UPDATE wiki_pages SET file_description=?2,file_english=?3 WHERE id=?1 AND (file_description IS NOT ?2 OR file_english IS NOT ?3)",params![id,description,english])?>0)
+    }
+
+    pub fn mark_file_state(&self, id: &str, status: ConceptStatus) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE wiki_pages SET file_state=?2 WHERE id=?1 AND project_id IS NOT NULL",
+            params![id, status.as_str()],
+        )? > 0)
+    }
+
     pub fn sync_english_name(&self, page: &WikiPage, value: Option<&str>) -> Result<bool> {
         Ok(self.conn().execute(
             "UPDATE concepts SET english_name=?2 WHERE english_name IS NOT ?2
@@ -1591,6 +1638,7 @@ impl Store {
             && current_description.as_deref() == wanted
             && existing.as_deref() == english
         {
+            self.index_file_fields(&page.id, wanted, english)?;
             self.sync_english_name(page, english)?;
             // 还**库里**的版本号：调用方手里的 `page` 可能是旧快照，
             // 直接返回 `page.version` 会让界面看到"保存了但版本没动"。
@@ -1617,8 +1665,8 @@ impl Store {
         {
             let conn = self.conn();
             conn.execute(
-                "UPDATE wiki_pages SET version = version + 1, updated_at = ?2 WHERE id = ?1",
-                params![page.id, ts(now())],
+                "UPDATE wiki_pages SET version = version + 1, updated_at = ?2,file_description=?3,file_english=?4 WHERE id = ?1",
+                params![page.id, ts(now()),wanted,english],
             )?;
             // 派生索引跟着 md 走：一个页面可以挂在多个概念上，全都要对齐。
             conn.execute(

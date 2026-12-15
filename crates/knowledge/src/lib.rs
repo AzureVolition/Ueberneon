@@ -89,7 +89,7 @@ pub trait KnowledgeService: Send + Sync {
     /// Create a Wiki page from the standard concept template and link it.
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage>;
 
-    /// 在项目里的某个分组下新建概念（概念行 + 一页正文）。
+    /// 在项目子目录新建一份 Markdown 文件。
     ///
     /// `rel_dir` 是相对项目根的目录（`""` = 项目根），不存在就建——
     /// 「地址里写一个新分组」本来就是这个意思。
@@ -129,9 +129,12 @@ pub trait KnowledgeService: Send + Sync {
         concept_id: &str,
         scope: &[String],
     ) -> anyhow::Result<Option<WikiPage>> {
-        Ok(self.pages_for_concept(concept_id)?.into_iter().find(|p| {
+        let mut matches = self.pages_for_concept(concept_id)?.into_iter().filter(|p| {
             scope.is_empty() || p.project_id.as_ref().is_some_and(|id| scope.contains(id))
-        }))
+        });
+        let first = matches.next();
+        anyhow::ensure!(matches.next().is_none(), "旧记录对应多个文件，请从目录选择");
+        Ok(first)
     }
 
     fn get_page_content(&self, page_id: &str) -> anyhow::Result<String>;
@@ -218,8 +221,7 @@ pub struct SqliteKnowledgeService {
 impl SqliteKnowledgeService {
     /// 概念当前的第一页。改名/搬家都只对一页操作——多页是以后的事。
     fn page_for_concept(&self, concept_id: &str) -> anyhow::Result<WikiPage> {
-        self.store
-            .pages_for_concept(concept_id)?
+        self.pages_for_concept(concept_id)?
             .into_iter()
             .next()
             .ok_or_else(|| anyhow::anyhow!("概念没有正文页: {concept_id}"))
@@ -256,7 +258,7 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn list_concepts_in_project(&self, project_id: &str) -> anyhow::Result<Vec<Concept>> {
-        self.store.concepts_for_project(project_id)
+        self.store.wiki_files(Some(project_id), None, "")
     }
 
     fn search_concepts_in_project(
@@ -264,19 +266,33 @@ impl KnowledgeService for SqliteKnowledgeService {
         project_id: &str,
         query: &str,
     ) -> anyhow::Result<Vec<Concept>> {
-        self.store.search_concepts_in_project(project_id, query)
+        self.store.wiki_files(Some(project_id), None, query)
     }
 
     fn get_concept(&self, id: &str) -> anyhow::Result<Option<Concept>> {
+        if let Some(file) = self.store.wiki_files(None, Some(id), "")?.pop() {
+            return Ok(Some(file));
+        }
         self.store.get_concept(id)
     }
 
     fn list_concepts(&self) -> anyhow::Result<Vec<Concept>> {
-        self.store.list_concepts()
+        self.search_concepts("")
     }
 
     fn search_concepts(&self, query: &str) -> anyhow::Result<Vec<Concept>> {
-        self.store.search_concepts(query)
+        let mut files = self.store.wiki_files(None, None, query)?;
+        for legacy in self.store.search_concepts(query)? {
+            if !self
+                .store
+                .pages_for_concept(&legacy.id)?
+                .iter()
+                .any(|p| p.project_id.is_some())
+            {
+                files.push(legacy);
+            }
+        }
+        Ok(files)
     }
 
     fn get_prerequisites(&self, concept_id: &str) -> anyhow::Result<Vec<Concept>> {
@@ -336,6 +352,9 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn set_concept_status(&self, concept_id: &str, status: ConceptStatus) -> anyhow::Result<()> {
+        if self.store.mark_file_state(concept_id, status)? {
+            return Ok(());
+        }
         if self.store.get_concept(concept_id)?.is_none() {
             anyhow::bail!("概念不存在: {concept_id}");
         }
@@ -361,8 +380,7 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn mark_concept_saved(&self, concept_id: &str) -> anyhow::Result<()> {
-        self.store
-            .set_concept_status(concept_id, ConceptStatus::Saved)
+        self.set_concept_status(concept_id, ConceptStatus::Saved)
     }
 
     fn create_page_for_concept(&self, concept_id: &str, title: &str) -> anyhow::Result<WikiPage> {
@@ -387,31 +405,12 @@ impl KnowledgeService for SqliteKnowledgeService {
         if title.is_empty() {
             anyhow::bail!("概念名称不能为空");
         }
-        if let Some(existing) = self.store.find_concept_by_title(title)? {
-            anyhow::bail!("概念「{}」已存在（id: {}）", existing.title, existing.id);
-        }
-        if self.store.get_project(project_id)?.is_none() {
-            anyhow::bail!("项目不存在: {project_id}");
-        }
-        // 先写文件，再落概念行；概念插入失败就把文件与页面收回去，
-        // 不留下"有文件没有概念"的半成品。
         let body = CONCEPT_TEMPLATE.replace("{title}", title);
         let page = self
             .store
             .create_page_in(project_id, rel_dir, title, &body, "knowledge")?;
-        let concept = match self.store.create_concept(title, None) {
-            Ok(concept) => concept,
-            Err(error) => {
-                if let Ok(abs) = self.store.page_abs_path(&page) {
-                    let _ = std::fs::remove_file(abs);
-                }
-                let _ = self.store.delete_page_row(&page.id);
-                return Err(error.into());
-            }
-        };
-        self.store
-            .link_page_concept(&page.id, &concept.id, "describes")?;
-        Ok(concept)
+        self.get_concept(&page.id)?
+            .ok_or_else(|| anyhow::anyhow!("未找到新建文件"))
     }
 
     fn groups_in_project(&self, project_id: &str) -> anyhow::Result<Vec<String>> {
@@ -429,6 +428,21 @@ impl KnowledgeService for SqliteKnowledgeService {
         let new_title = new_title.trim();
         if new_title.is_empty() {
             anyhow::bail!("概念名称不能为空");
+        }
+        if let Some(page) = self.store.get_page(concept_id)?
+            && let Some(project) = page.project_id.as_deref()
+        {
+            for other in self.store.wiki_files(Some(project), None, new_title)? {
+                if other.title == new_title
+                    && other.id != concept_id
+                    && let Some(target) = self.store.get_page(&other.id)?
+                    && std::path::Path::new(&target.path).parent()
+                        == std::path::Path::new(&page.path).parent()
+                {
+                    anyhow::bail!("当前目录已存在同名文件");
+                }
+            }
+            return self.store.move_page(&page.id, None, Some(new_title));
         }
         let concept = self
             .store
@@ -450,9 +464,6 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn move_concept(&self, concept_id: &str, rel_dir: &str) -> anyhow::Result<WikiPage> {
-        if self.store.get_concept(concept_id)?.is_none() {
-            anyhow::bail!("概念不存在: {concept_id}");
-        }
         let page = self.page_for_concept(concept_id)?;
         self.store.move_page(&page.id, Some(rel_dir), None)
     }
@@ -464,41 +475,7 @@ impl KnowledgeService for SqliteKnowledgeService {
     ) -> anyhow::Result<(ueberneon_domain::Project, usize)> {
         let project = self.store.create_project(name, root)?;
         // 扫一遍把文件登记成页面（不读正文，正文本来就是文件）。
-        self.store.scan_project(&project.id)?;
-        let mut imported = 0usize;
-        for page in self.store.all_pages_for_project(&project.id)? {
-            // 已经有概念的跳过：同一个目录导入两次不该长出一堆重复概念。
-            if self.store.page_has_concept(&page.id)? {
-                continue;
-            }
-            // 标题有全局唯一索引。重名只消歧库内名称，保留原文件标题和原名别名。
-            let mut title = page.title.clone();
-            let mut n = 1;
-            while self.store.find_concept_by_title(&title)?.is_some() {
-                title = if n == 1 {
-                    format!("{}（{}）", page.title, project.name)
-                } else {
-                    format!("{}（{} · {}）", page.title, project.name, n)
-                };
-                n += 1;
-            }
-            let aliases = if title == page.title {
-                Vec::new()
-            } else {
-                vec![page.title.clone()]
-            };
-            let concept = self.store.create_concept_full(
-                &title,
-                self.store.page_description(&page)?.as_deref(),
-                &aliases,
-                ueberneon_domain::ConceptStatus::Editing,
-            )?;
-            self.store
-                .link_page_concept(&page.id, &concept.id, "describes")?;
-            self.store
-                .sync_english_name(&page, self.store.page_english_name(&page)?.as_deref())?;
-            imported += 1;
-        }
+        let imported = self.store.scan_project(&project.id)?;
         Ok((project, imported))
     }
 
@@ -507,6 +484,15 @@ impl KnowledgeService for SqliteKnowledgeService {
     }
 
     fn pages_for_concept(&self, concept_id: &str) -> anyhow::Result<Vec<WikiPage>> {
+        if let Some(page) = self.store.get_page(concept_id)?
+            && page.project_id.is_some()
+        {
+            return Ok(if page.status == "active" {
+                vec![page]
+            } else {
+                vec![]
+            });
+        }
         self.store.pages_for_concept(concept_id)
     }
 
@@ -711,6 +697,12 @@ mod tests {
             .unwrap()
             .remove(0);
         assert_ne!(ca.id, cb.id);
+        assert_eq!(ca.title, cb.title);
+        assert!(!svc.store.page_has_concept(&ca.id).unwrap());
+        assert!(!svc.store.page_has_concept(&cb.id).unwrap());
+        let fresh = svc.create_concept_in(&a, "分组", "环").unwrap();
+        assert!(!svc.store.page_has_concept(&fresh.id).unwrap());
+        assert!(svc.store.list_concepts().unwrap().is_empty());
         assert!(
             svc.search_concepts_in_project(&a, "Cycle")
                 .unwrap()

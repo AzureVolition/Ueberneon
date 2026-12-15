@@ -126,6 +126,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0026_concept_english_name",
         include_str!("../../../migrations/0026_concept_english_name.sql"),
     ),
+    (
+        "0027_wiki_file_index",
+        include_str!("../../../migrations/0027_wiki_file_index.sql"),
+    ),
 ];
 
 /// Apply all pending migrations, recording each one in `schema_migrations`.

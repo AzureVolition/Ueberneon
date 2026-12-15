@@ -150,6 +150,7 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
             })
             .unwrap_or_else(|| Store::next_id("page"));
         store.register_scanned_page(&project.id, &id, &doc.title, &doc.rel_path)?;
+        store.index_file_fields(&id, doc.description.as_deref(), doc.english_name.as_deref())?;
         outcome.added += 1;
     }
 
@@ -160,7 +161,12 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
         };
         let summary = store.sync_concept_description(page, doc.description.as_deref())?;
         let english = store.sync_english_name(page, doc.english_name.as_deref())?;
-        if summary || english {
+        let indexed = store.index_file_fields(
+            &page.id,
+            doc.description.as_deref(),
+            doc.english_name.as_deref(),
+        )?;
+        if summary || english || indexed {
             outcome.metadata += 1;
         }
     }
