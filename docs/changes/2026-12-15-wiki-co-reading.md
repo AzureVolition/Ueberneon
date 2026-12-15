@@ -137,3 +137,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 材料库核对　基线仅提供原件查询（`crates/material/src/lib.rs:1660`），旧能力表将外部打开列为缺口（`docs/capabilities.md:92`）。在材料详情补上原件入口，测试核对入口和文件字节，不启动外部程序。
 
 - 外部文件复核　先复现再修正 CRLF 文件头、摘要引号和外部移动后误标缺失。工作区编译与存储 123 项通过，文件读取失败时终止本次对账。
+
+- 窄窗验证　720×620、1024×740（20 px 字号基准）、1440×900 的气泡与输入区边界已纳入回归。发现窄窗自动隐藏后无法手动调出历史，分开记录窄窗和宽窗的显示选择。

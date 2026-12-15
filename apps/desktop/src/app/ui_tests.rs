@@ -9374,3 +9374,68 @@ fn original_opens_from_material_detail_without_a_rendered_page() {
     assert!(visual.debug_bounds("library-original").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn reading_controls_fit_compact_and_large_type_windows() {
+    let (mut cx, handle, dir) = ui("reading-breakpoints");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let chat = view.chat_mut().unwrap();
+            chat.reader_collapsed = false;
+            chat.messages.push(RenderedTurn {
+                id: "answer".into(),
+                role: "assistant".into(),
+                content: "简答。\n## 推导\n".to_owned() + &"一行推导。".repeat(90),
+                process: vec![],
+                citations: vec![],
+            });
+            cx.notify();
+        })
+        .unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for (width, height, rem) in [(720., 620., 16.), (1024., 740., 20.), (1440., 900., 16.)] {
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        for _ in 0..2 {
+            visual.update(|w, cx| {
+                w.set_rem_size(gpui::px(rem));
+                w.draw(cx).clear(cx)
+            });
+        }
+        for id in [
+            "reading-bubbles",
+            "chat-concept-open",
+            "chat-dock-open",
+            "chat-composer-box",
+            "app-import",
+        ] {
+            let b = visual
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("缺少 {id}"));
+            assert!(
+                b.size.width > gpui::px(0.)
+                    && b.size.height > gpui::px(0.)
+                    && b.left() >= gpui::px(-1.)
+                    && b.top() >= gpui::px(-1.)
+                    && b.right() <= gpui::px(width + 1.)
+                    && b.bottom() <= gpui::px(height + 1.),
+                "{width}x{height} {id} 越界 {b:?}"
+            );
+        }
+        assert!(
+            visual.debug_bounds("reading-bubbles").unwrap().bottom()
+                <= visual.debug_bounds("chat-dock-open").unwrap().top()
+        );
+    }
+    visual.simulate_resize(gpui::size(gpui::px(720.), gpui::px(620.)));
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    let pos = visual.debug_bounds("show-history").unwrap().center();
+    visual.simulate_click(pos, gpui::Modifiers::default());
+    for _ in 0..2 {
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    assert!(
+        visual.debug_bounds("nav-sessions").is_some(),
+        "窄窗仍能调出历史"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

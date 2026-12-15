@@ -126,6 +126,7 @@ pub(super) fn app_bar(
                 |bar| {
                     bar.child(
                         Button::new("show-directory")
+                            .debug_selector(|| "show-history".to_string())
                             .small()
                             .ghost()
                             .label(if view.page == super::WorkspacePage::Chat {
@@ -135,8 +136,13 @@ pub(super) fn app_bar(
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.page == super::WorkspacePage::Chat {
-                                    this.history_visible = !this.history_visible;
-                                    if this.history_visible {
+                                    if this.viewport_width < 980. {
+                                        this.compact_history_visible =
+                                            !this.compact_history_visible;
+                                    } else {
+                                        this.history_visible = !this.history_visible;
+                                    }
+                                    if this.history_open() {
                                         this.set_nav_visible(true, cx);
                                     }
                                 } else {

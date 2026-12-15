@@ -861,11 +861,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let left = state.left;
         let room = (window.viewport_size().width.as_f32()
-            - if self.history_visible
-                && self.nav_visible
-                && !self.focus_mode
-                && self.viewport_width >= 980.
-            {
+            - if self.history_open() && self.nav_visible && !self.focus_mode {
                 self.nav_width
             } else {
                 0.

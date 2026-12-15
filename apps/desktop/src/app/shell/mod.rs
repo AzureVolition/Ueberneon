@@ -1126,6 +1126,14 @@ impl WorkspaceView {
     }
 
     /// 整个外壳。
+    pub(in crate::app) fn history_open(&self) -> bool {
+        if self.viewport_width < 980. {
+            self.compact_history_visible
+        } else {
+            self.history_visible
+        }
+    }
+
     pub(super) fn render_shell(
         &mut self,
         window: &mut Window,
@@ -1141,9 +1149,7 @@ impl WorkspaceView {
             self.main_workspace(window, cx)
         } else if self.nav_visible {
             let wants_panel = self.page == WorkspacePage::Materials
-                || (self.page == WorkspacePage::Chat
-                    && self.history_visible
-                    && self.viewport_width >= 980.);
+                || (self.page == WorkspacePage::Chat && self.history_open());
             let column = if wants_panel {
                 // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
                 // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
