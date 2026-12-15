@@ -738,6 +738,13 @@ impl WorkspaceView {
         };
         let pane = chat.pane;
         let reading = !chat.reader_collapsed;
+        let on_material = reading
+            && chat
+                .reader_pane
+                .read(cx)
+                .state
+                .active_material_id()
+                .is_some();
         if pane == ChatPane::Context {
             return self.chat_context_view(&theme, cx);
         }
@@ -758,29 +765,27 @@ impl WorkspaceView {
                         .border_b_1()
                         .border_color(theme.border)
                         .text_xs()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .debug_selector(|| "chat-project".to_string())
-                                        .text_color(theme.muted_foreground)
-                                        .child(self.chat_project_label()),
-                                )
-                                // 在对话里选项目（可多选）。知识页的当前项目只决定新建对话的默认值。
-                                .child(
-                                    Button::new("chat-project-add")
-                                        .debug_selector(|| "chat-project-add".to_string())
-                                        .xsmall()
-                                        .ghost()
-                                        .label("＋项目")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.chat_projects_menu_at =
-                                                Some(window.mouse_position());
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
+                        .when(on_material, |el| {
+                            el.child(
+                                Button::new("related-concepts")
+                                    .small()
+                                    .ghost()
+                                    .label("查看相关概念")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(id) = this.active_chat.clone()
+                                            && let Some(chat) = this.chat()
+                                        {
+                                            let selection = chat
+                                                .reader_pane
+                                                .read(cx)
+                                                .state
+                                                .selection_text
+                                                .clone();
+                                            this.related_concepts(&id, &selection, cx);
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)
@@ -811,6 +816,21 @@ impl WorkspaceView {
                 )
             })
             .child(main)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && let Some(chat) = this.chat_mut()
+                {
+                    if chat.directory.open.take().is_none() {
+                        if chat.reader_collapsed {
+                            return;
+                        }
+                        chat.reader_collapsed = true;
+                    }
+                    window.focus(&chat.input.read(cx).focus_handle(cx), cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(self.reading_switch(cx))
             .child(
                 h_flex()
@@ -1398,7 +1418,24 @@ impl WorkspaceView {
                                     .bg(theme.muted)
                                     .text_xs()
                                     .text_color(theme.foreground)
-                                    .child(label)
+                                    .child(
+                                        div()
+                                            .id(("quote-return", ix))
+                                            .cursor_pointer()
+                                            .text_color(theme.material_ink())
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(session) = this.active_chat.clone() {
+                                                    this.open_citation_in_chat(
+                                                        &session,
+                                                        &quote.material_id,
+                                                        quote.page,
+                                                        Some(quote.rects.clone()),
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                    )
                                     .child(
                                         div()
                                             .id(("chat-quote-remove", ix))
@@ -1424,6 +1461,29 @@ impl WorkspaceView {
                             .p_2()
                             .gap_2()
                             .items_center()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "chat-project".to_string())
+                                            .text_color(theme.muted_foreground)
+                                            .child(truncate(&self.chat_project_label(), 12)),
+                                    )
+                                    // 在对话里选项目（可多选）。知识页的当前项目只决定新建对话的默认值。
+                                    .child(
+                                        Button::new("chat-project-add")
+                                            .debug_selector(|| "chat-project-add".to_string())
+                                            .xsmall()
+                                            .ghost()
+                                            .label("＋项目")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.chat_projects_menu_at =
+                                                    Some(window.mouse_position());
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
                             // 输入控件自己的边框去掉：框由外面这一层给，
                             // 否则框里再套一个框，看起来像两个控件。
                             .child(div().flex_1().child(
@@ -1622,7 +1682,13 @@ impl WorkspaceView {
                 cx.notify();
             }
             ReaderEvent::Lookup { query } => {
-                self.lookup_selection_in_knowledge(query.clone(), window, cx);
+                if let crate::app::reader_state::ReaderHost::Chat(session) =
+                    pane.read(cx).state.host.clone()
+                {
+                    self.related_concepts(&session, query, cx);
+                } else {
+                    self.lookup_selection_in_knowledge(query.clone(), window, cx);
+                }
             }
             ReaderEvent::ReadingPosition { page } => {
                 // 材料文档页签记住"读到哪一页"（与原来的时机一致：落进度时顺带记一笔）。
@@ -2001,35 +2067,5 @@ impl WorkspaceView {
                 }
             }))
             .into_any_element()
-    }
-
-    pub(in crate::app) fn list_block(
-        &self,
-        items: Vec<String>,
-        empty: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .gap_1()
-            .when(items.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(empty),
-                )
-            })
-            // 列表用**上边线分组**，不套框（`docs/design/ui-design-spec.md` §6.5）。
-            // 原来每条是一块填色圆角行，几条并排就像一排按钮；改成线之后它们才读成
-            // 「同一个列表里的几条」。
-            .children(items.into_iter().enumerate().map(|(ix, item)| {
-                div()
-                    .text_sm()
-                    .px_1()
-                    .py_1p5()
-                    .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
-                    .child(item)
-            }))
     }
 }

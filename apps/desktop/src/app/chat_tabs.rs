@@ -162,11 +162,14 @@ impl WorkspaceView {
     /// 启动落点、以及「引用到对话」这类旁路入口用它，避免点一次生一个空会话。
     pub(crate) fn ensure_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 已经站在某个对话页签上：只要中间区还在对话。
-        let on_active_chat = self.tabs.iter().any(|tab| {
+        let on_active_chat = self.tabs.iter().position(|tab| {
             matches!(&tab.kind, TabKind::Chat { session_id }
                 if self.active_chat.as_deref() == Some(session_id.as_str()))
         });
-        if on_active_chat {
+        if let Some(ix) = on_active_chat {
+            if self.active_tab != ix || self.page != WorkspacePage::Chat {
+                self.activate_tab(ix, window, cx);
+            }
             self.center = CenterPane::Chat;
             cx.notify();
             return;

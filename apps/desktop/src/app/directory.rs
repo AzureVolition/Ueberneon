@@ -17,6 +17,8 @@ pub(super) struct Directory {
     chapters: Option<String>,
     cursor: usize,
     scroll: ScrollHandle,
+    related: Option<HashSet<String>>,
+    focus: Option<FocusHandle>,
 }
 
 #[derive(Clone)]
@@ -182,7 +184,12 @@ impl WorkspaceView {
                         .list_concepts_in_project(&project.id)
                         .unwrap_or_default()
                     {
-                        concepts.push((c.id, c.title, Some(project.id.clone())));
+                        if d.related
+                            .as_ref()
+                            .is_none_or(|matches| matches.contains(&c.id))
+                        {
+                            concepts.push((c.id, c.title, Some(project.id.clone())));
+                        }
                     }
                 }
             } else {
@@ -260,10 +267,68 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn related_concepts(
+        &mut self,
+        session: &str,
+        selection: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_chat.as_deref() != Some(session) {
+            return;
+        }
+        let query = selection
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let scope = self.chat_projects();
+        let mut ids = HashSet::new();
+        if !query.is_empty() {
+            for project in &self.projects {
+                if !scope.is_empty() && !scope.contains(&project.id) {
+                    continue;
+                }
+                match self
+                    .knowledge
+                    .search_concepts_in_project(&project.id, &query)
+                {
+                    Ok(rows) => ids.extend(rows.into_iter().map(|c| c.id)),
+                    Err(e) => {
+                        self.status = format!("查找概念失败：{e}");
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        if ids.len() == 1
+            && let Some(id) = ids.iter().next()
+        {
+            self.open_concept_in_chat_reader(session, id, cx);
+            return;
+        }
+        self.open_directory(Kind::Concept, true, cx);
+        if !ids.is_empty()
+            && let Some(chat) = self.chat_mut()
+        {
+            chat.directory.related = Some(ids);
+            chat.directory
+                .collapsed
+                .retain(|path| !path.starts_with("wiki/"));
+        } else if !query.is_empty() {
+            self.status = "没有匹配项，可以从概念目录选择".into();
+        }
+    }
+
     fn open_directory(&mut self, kind: Kind, all: bool, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat_mut() {
             let d = &mut chat.directory;
             d.open = Some(kind);
+            d.focus.get_or_insert_with(|| cx.focus_handle());
+            d.related = None;
             d.all = all;
             d.chapters = None;
             d.cursor = 0;
@@ -284,6 +349,7 @@ impl WorkspaceView {
         };
         let all = d.all;
         let toc = d.chapters.is_some();
+        let related = d.related.is_some();
         let rows = std::rc::Rc::new(self.directory_entries(kind, cx));
         let keys = rows.clone();
         let session = self.active_chat.clone().unwrap_or_default();
@@ -399,7 +465,8 @@ impl WorkspaceView {
                     "dock-material-picker".into()
                 }
             })
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            .when_some(d.focus.as_ref(), |el, f| el.track_focus(f))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let Some(chat) = this.chat_mut() else { return };
                 let d = &mut chat.directory;
                 match event.keystroke.key.as_str() {
@@ -413,7 +480,11 @@ impl WorkspaceView {
                         return;
                     }
                     "escape" => {
-                        d.open = None;
+                        if d.chapters.take().is_none() {
+                            d.open = None;
+                            window.focus(&chat.input.read(cx).focus_handle(cx), cx);
+                        }
+                        cx.stop_propagation();
                         cx.notify();
                         return;
                     }
@@ -453,7 +524,11 @@ impl WorkspaceView {
                     .child(if toc {
                         "选择章节，在本次对话中阅读"
                     } else if all {
-                        "全部目录"
+                        if related {
+                            "匹配的概念"
+                        } else {
+                            "全部目录"
+                        }
                     } else {
                         "本次对话"
                     }),
@@ -465,6 +540,8 @@ impl WorkspaceView {
                     .ghost()
                     .label(if toc {
                         "返回材料目录"
+                    } else if related {
+                        "全部概念"
                     } else if all {
                         "返回本次对话"
                     } else if concept {
@@ -473,7 +550,7 @@ impl WorkspaceView {
                         "浏览全部材料"
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_directory(kind, if toc { all } else { !all }, cx)
+                        this.open_directory(kind, if toc || related { all } else { !all }, cx)
                     })),
             );
         panel
@@ -526,6 +603,12 @@ impl WorkspaceView {
         })
         .anchor(Anchor::BottomCenter)
         .open(open)
+        .when_some(
+            self.chat()
+                .and_then(|chat| chat.directory.focus.as_ref())
+                .filter(|_| open),
+            |el, f| el.track_focus(f),
+        )
         .arrow(true)
         .trigger(trigger)
         .on_open_change(cx.listener(move |this, show: &bool, _, cx| {

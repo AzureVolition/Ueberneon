@@ -9298,3 +9298,50 @@ fn concept_metadata_survives_switching_both_editors_and_conflicts_block_send() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selection_lookup_reads_in_chat_and_directory_closes_with_escape() {
+    let (mut cx, handle, dir) = ui("in-chat-lookup");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+            view.new_concept
+                .update(cx, |s, cx| s.set_value("同态", window, cx));
+            view.create_concept_in_project(window, cx);
+            let cid = view.rows[0].concept.id.clone();
+            view.ensure_chat_tab(window, cx);
+            let pane = view.chat().unwrap().reader_pane.clone();
+            view.on_reader_event(
+                pane.clone(),
+                &reader_pane::ReaderEvent::Lookup {
+                    query: "同态".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(pane.read(cx).state.active_concept_id(), Some(cid.as_str()));
+            assert!(!view.chat().unwrap().reader_collapsed);
+            assert_eq!(view.page, WorkspacePage::Chat);
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for (trigger, picker) in [
+        ("chat-concept-open", "dock-concept-picker"),
+        ("chat-dock-open", "dock-material-picker"),
+    ] {
+        let target = visual.debug_bounds(trigger).unwrap().center();
+        visual.simulate_click(target, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        assert!(visual.debug_bounds(picker).is_some(), "点击应打开 {picker}");
+        visual.simulate_keystrokes("escape");
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        assert!(visual.debug_bounds(picker).is_none(), "Esc 应关闭 {picker}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
