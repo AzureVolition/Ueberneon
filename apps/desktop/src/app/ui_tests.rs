@@ -9855,6 +9855,9 @@ fn session_bar_switches_inside_chat_and_keeps_the_draft() {
     let (mut cx, handle, dir) = ui("session-bar");
     let session = handle
         .update(&mut cx, |v, w, cx| {
+            v.material
+                .import(std::path::Path::new(OUTLINE_PDF))
+                .unwrap();
             let session = v.active_chat.clone().unwrap();
             assert!(v.persist_chat(&session, "旧会话", cx));
             v.material
@@ -9867,16 +9870,47 @@ fn session_bar_switches_inside_chat_and_keeps_the_draft() {
                 .unwrap()
                 .input
                 .update(cx, |s, cx| s.set_value("追问", w, cx));
+            v.reload_materials(cx);
+            let book = v.materials[0].material.id.clone();
+            v.open_in_chat_reader(&session, &book, Some(2), cx);
             v.tabs.push(DocTab::new(TabKind::Knowledge, "知识"));
             cx.notify();
             session
         })
         .unwrap();
     paint(handle, &mut cx);
-    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
-    assert!(visual.debug_bounds("main-tab-1").is_none());
     let history: &'static str = Box::leak(format!("history-row-{session}").into_boxed_str());
-    for key in ["chat-new", "show-history", history] {
+    for (key, page) in [
+        ("chat-new", 3),
+        ("workspace-tab-label-0", 2),
+        ("workspace-tab-label-2", 3),
+        ("show-history", 3),
+        (history, 2),
+    ] {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        if key == "chat-new" || key == "show-history" {
+            let width = if key == "chat-new" { 1200. } else { 720. };
+            visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.)));
+            for _ in 0..2 {
+                visual.update(|w, cx| w.draw(cx).clear(cx));
+            }
+            assert!(visual.debug_bounds("main-tab-1").is_none());
+            if width == 720. {
+                assert!(visual.debug_bounds("main-tab-0").is_none());
+                for name in [
+                    "chat-new",
+                    "show-history",
+                    "chat-pane-context",
+                    "main-tab-2",
+                ] {
+                    let bounds = visual.debug_bounds(name).unwrap();
+                    assert!(
+                        bounds.size.width > gpui::px(0.) && bounds.right() <= gpui::px(width),
+                        "{name} {bounds:?}"
+                    );
+                }
+            }
+        }
         let target = visual
             .debug_bounds(key)
             .unwrap_or_else(|| panic!("missing {key}"))
@@ -9885,17 +9919,33 @@ fn session_bar_switches_inside_chat_and_keeps_the_draft() {
         for _ in 0..2 {
             visual.update(|w, cx| w.draw(cx).clear(cx));
         }
-        if key == "chat-new" {
-            assert!(visual.debug_bounds("main-tab-2").is_some());
-        }
+        handle
+            .update(&mut cx, |v, w, cx| {
+                let active = v.active_chat.clone().unwrap();
+                if key == "chat-new" {
+                    assert_ne!(active, session);
+                    let book = v.materials[0].material.id.clone();
+                    v.open_in_chat_reader(&active, &book, Some(3), cx);
+                    v.chat()
+                        .unwrap()
+                        .input
+                        .update(cx, |s, cx| s.set_value("第二份输入", w, cx));
+                }
+                let chat = v.chat().unwrap();
+                assert_eq!(chat.reader_pane.read(cx).state.page_index, page, "{key}");
+                assert_eq!(
+                    chat.input.read(cx).value().as_ref(),
+                    if page == 2 {
+                        "追问"
+                    } else {
+                        "第二份输入"
+                    }
+                );
+                assert_eq!(v.history_visible, key == "show-history");
+            })
+            .unwrap();
+        paint(handle, &mut cx);
     }
-    assert!(visual.debug_bounds("nav-sessions").is_none());
-    handle
-        .update(&mut cx, |v, _, cx| {
-            assert_eq!(v.active_chat.as_ref(), Some(&session));
-            assert_eq!(v.chat().unwrap().input.read(cx).value().as_ref(), "追问");
-        })
-        .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -9971,5 +10021,34 @@ fn searching_the_whole_library_opens_an_unseen_material_in_chat() {
             );
         })
         .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn space_menu_routes_to_the_library_and_back_without_mixed_tabs() {
+    let (mut cx, handle, dir) = ui("space-menu");
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for key in [
+        "switch-space",
+        "rail-materials",
+        "switch-space",
+        "rail-chat",
+    ] {
+        let target = visual
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .center();
+        visual.simulate_click(target, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        if key == "rail-materials" {
+            assert!(visual.debug_bounds("main-tab-strip").is_none());
+            assert!(visual.debug_bounds("show-history").is_none());
+        }
+    }
+    assert!(visual.debug_bounds("chat-new").is_some());
+    assert!(visual.debug_bounds("main-tab-1").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }

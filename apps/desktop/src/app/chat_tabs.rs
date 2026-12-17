@@ -57,6 +57,10 @@ impl WorkspaceView {
     }
 
     /// 当前对话是否正在等回答（状态栏、Agent 面板、按钮禁用都用它）。
+    pub(in crate::app) fn compact_sessions(&self) -> bool {
+        self.viewport_width < 820.
+    }
+
     pub(in crate::app) fn close_session_tabs(
         &mut self,
         keep: Option<usize>,

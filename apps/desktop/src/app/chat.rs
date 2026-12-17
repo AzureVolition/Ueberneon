@@ -829,7 +829,7 @@ impl WorkspaceView {
                                 .debug_selector(|| "show-history".into())
                                 .small()
                                 .ghost()
-                                .label(if self.viewport_width < 820. {
+                                .label(if self.compact_sessions() {
                                     "切换 / 历史 ﹀"
                                 } else {
                                     "历史 ﹀"

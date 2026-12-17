@@ -857,7 +857,8 @@ impl WorkspaceView {
                 .iter()
                 .filter(|t| matches!(t.kind, super::TabKind::Chat { .. }))
                 .count();
-            self.tab_scroll.scroll_to_item(visible);
+            self.tab_scroll
+                .scroll_to_item(if self.compact_sessions() { 0 } else { visible });
         }
     }
 

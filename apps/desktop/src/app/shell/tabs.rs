@@ -133,7 +133,10 @@ pub(super) fn workspace_tabs(
             view.tabs
                 .iter()
                 .enumerate()
-                .filter(|(_, tab)| matches!(tab.kind, crate::app::TabKind::Chat { .. }))
+                .filter(|(ix, tab)| {
+                    matches!(tab.kind, crate::app::TabKind::Chat { .. })
+                        && (!view.compact_sessions() || *ix == view.active_tab)
+                })
                 .map(|(ix, t)| (ix, TabView::from_doc(t)))
                 .collect(),
             view.active_tab,
