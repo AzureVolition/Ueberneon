@@ -12,27 +12,32 @@
 
 前两处用 AnchoredMenu 和窗口背景色（pages/knowledge.rs:252、shell/navigation.rs:130、shell/overlay.rs:91–94）。阅读器用侧栏底色和阴影（reading/view.rs:758–759），独立窗口与对话内阅读器共用面板（shell/reader.rs:4、73）。主题已定义浮层底色 overlay_fill（theme.rs:190–191）。
 
+## 设计选择
+
+2026-12-17 用户选定 B「图标列表」。原型保存在独立分支 agent/context-menus-prototype 的 docs/changes/2026-12-17-context-menus-prototype.html，以 ?variant=B 打开。仅采用 B 的菜单外观，演示切换器和模拟操作不进入应用。
+
 ## 目标与验收
 
-- 三处共用一套竖排菜单。统一用 overlay_fill、1 px 边框、6 px 圆角、轻阴影、4 px 内边距。标题或选区信息弱化，正文 13 px，操作行高 28 px，左右留白 8 px，左对齐。
-- 普通项无独立边框，悬停整行着色。禁用项弱化且不可触发。删除用危险文字色，二次确认保留消息数和明确提示。长标题截断，操作文字完整可读。
+- 三处共用一套竖排菜单。统一用 overlay_fill、1 px 边框、10 px 圆角、轻阴影、6 px 内边距。标题或选区信息用 12 px 弱化文字，下方加 1 px 分隔线，距操作区 4 px。
+- 操作行最小高度 35 px，左右留白 8 px。左侧 16 px 线性图标，与右侧 13 px 文字相隔 10 px，各行图标和文字分别对齐。保存、分叉、删除、复制、翻译、查知识、识别公式、引用分别使用对应图标。
+- 普通项无独立边框，悬停整行着色。禁用项弱化且不可触发。删除图标与文字均用危险色，二次确认保留消息数和明确提示。长标题截断，操作文字完整可读。
 - 保留动作、顺序、触发方式、关闭行为与各自定位边界。浅色和深色下由用户目视确认。
 
 ## 范围与计划
 
 仅涉及 ueberneon-desktop 和文档，无数据变更或迁移。不新增入口，不改常驻选区条、其他弹窗、键盘行为或组件库自带菜单。
 
-1. 在 apps/desktop/src/app/shell/overlay.rs 提取可复用的菜单容器、说明行和操作行，给 AnchoredMenu 增加按需采用的样式，迁移 pages/knowledge.rs 和 shell/navigation.rs 的右键菜单。
+1. 在 apps/desktop/src/app/shell/overlay.rs 提取可复用的菜单容器、带分隔线的说明行和带图标的操作行，给 AnchoredMenu 增加按需采用的样式，迁移 pages/knowledge.rs 和 shell/navigation.rs 的右键菜单。
 2. 在 reading/view.rs 复用同一外观，保留面板内定位、选区逻辑和事件处理。按实际行数校准边界估算。
 3. 每步同步 ui_tests.rs、visual_lints.rs 和本计划。将规范写入 docs/product/capabilities-spec.md 的行级菜单规则附近（第 178 行），在 docs/capabilities.md 单列样式证据，人工验证前标半通。交付前完成双轴代码审查并记录结果。
 
 ## 风险、验证与回滚
 
-- 防止共享容器影响其他菜单、窄面板溢出、禁用项误触和删除确认失效。用源码 lint 检查三处共用样式，用交互测试覆盖保存目标、删除二次确认、无文字禁用、条件项及边缘定位。
+- 防止共享容器影响其他菜单、窄面板溢出、禁用项误触和删除确认失效。用源码 lint 检查三处共用图标行与分隔线，用 debug_bounds 核对行高和图标占位，用交互测试覆盖保存目标、删除二次确认、无文字禁用、条件项及边缘定位。
 - 运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop。质量闸门按安装情况记录。
 - 用户目视核对两种主题、两个阅读宿主、长标题及靠边菜单。自动测试只证明结构、布局和行为。
 - 回滚时按逆序 revert 本任务实现及配套文档提交。
 
 ## 待确认
 
-是否采用上述左对齐纯文字菜单，并仅统一这三个入口及其共用的 ⋯ 菜单？确认后开始实现。
+是否按 B 版规格实施三个右键入口及其共用的 ⋯ 菜单，并同步产品规范？
