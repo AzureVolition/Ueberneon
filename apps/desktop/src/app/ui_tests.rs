@@ -6621,6 +6621,89 @@ fn a_material_opens_in_the_conversation_not_in_a_window() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn book_updates_compare_with_the_last_successful_send() {
+    use super::reader_state::ReaderTab;
+    let (mut cx, handle, dir) = ui("book-updates");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let chat = view.chat_mut().unwrap();
+            let pane = chat.reader_pane.clone();
+            let book = |id: &str| ReaderTab {
+                material_id: id.into(),
+                title: "同名书".into(),
+                target_kind: "material".into(),
+                pages: 20,
+                kind: "pdf".into(),
+                blocks: 0,
+            };
+            assert_eq!(chat.book_update(cx), None);
+            pane.update(cx, |p, _| {
+                p.state.tabs = vec![book("a"), ReaderTab::concept("c", "概念")];
+            });
+            let first = chat.book_update(cx);
+            assert_eq!(first.as_ref().unwrap().len(), 1);
+            chat.finish_book_update(first.clone(), false);
+            assert_eq!(chat.book_update(cx), first, "失败后应重发");
+            pane.update(cx, |p, _| p.state.tabs.push(book("b")));
+            chat.finish_book_update(first, true);
+            let both = chat.book_update(cx).unwrap();
+            assert_eq!(
+                both.iter()
+                    .map(|b| b.material_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "b"]
+            );
+            chat.finish_book_update(Some(both.clone()), true);
+            chat.reader_collapsed = true;
+            pane.update(cx, |p, _| {
+                p.state.active = 2;
+                p.state.page_index = 4;
+                p.state.tabs.push(book("temp"));
+                p.state.tabs.pop();
+            });
+            assert_eq!(chat.book_update(cx), None);
+            pane.update(cx, |p, _| p.state.tabs.swap(0, 2));
+            assert_eq!(chat.book_update(cx).unwrap()[0].material_id, "b");
+            pane.update(cx, |p, _| {
+                p.state.tabs.swap(0, 2);
+                p.state.tabs[0].title = "新书名".into();
+            });
+            assert_eq!(chat.book_update(cx).unwrap()[0].title, "新书名");
+            pane.update(cx, |p, _| {
+                p.state.active = 0;
+                p.state.tabs.pop();
+            });
+            let remaining = chat.book_update(cx).unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].material_id, "a");
+            chat.finish_book_update(Some(remaining), true);
+            pane.update(cx, |p, _| p.state.tabs.clear());
+            assert_eq!(chat.book_update(cx), Some(vec![]));
+            chat.finish_book_update(Some(vec![]), true);
+            assert_eq!(chat.book_update(cx), None);
+            view.open_chat_session("fresh-books", window, cx);
+            let fresh = view.chat().unwrap();
+            fresh
+                .reader_pane
+                .update(cx, |p, _| p.state.tabs = vec![book("a"), book("b")]);
+            assert_eq!(fresh.book_update(cx), Some(both.clone()));
+            view.chat_mut()
+                .unwrap()
+                .finish_book_update(Some(both.clone()), true);
+            assert_eq!(view.chat().unwrap().book_update(cx), None);
+            view.close_chat("fresh-books", window, cx);
+            view.open_chat_session("fresh-books", window, cx);
+            let reopened = view.chat().unwrap();
+            reopened
+                .reader_pane
+                .update(cx, |p, _| p.state.tabs = vec![book("a"), book("b")]);
+            assert_eq!(reopened.book_update(cx), Some(both));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 每个对话一套：A 开的书不出现在 B 的页签里。
 #[test]
 fn each_conversation_keeps_its_own_reader_tabs() {

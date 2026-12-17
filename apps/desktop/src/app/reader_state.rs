@@ -323,6 +323,11 @@ impl ReaderCapabilities {
 }
 
 impl ReaderState {
+    /// 保持页签顺序，排除概念页签。
+    pub(crate) fn material_tabs(&self) -> impl Iterator<Item = &ReaderTab> {
+        self.tabs.iter().filter(|tab| !tab.is_concept())
+    }
+
     /// 当前这本材料在材料库里的那一行。
     ///
     /// 阅读核心不拥有材料库（对话宿主不需要它），所以页签只记 id，

@@ -22,7 +22,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ueberneon_agent::chat::{ContextOptions, ContextSource, Focus, SourceKind};
+use ueberneon_agent::chat::{
+    BOOK_LIST_HEADER, ContextOptions, ContextSource, Focus, OpenBook, SourceKind,
+};
 use ueberneon_agent::plan::{self as plan_gen, PlanOptions};
 use ueberneon_agent_loop::model::{StreamSegment, ToolCallStatus};
 use ueberneon_domain::{Concept, LearnerStatus, WikiPage};
@@ -629,6 +631,8 @@ pub struct ChatState {
     pub reader_pane: Entity<reader_pane::ReaderPane>,
     /// 输入框上方那几枚引用（发送时就随请求送出去，发完清空）。
     pub quotes: Vec<chat_quotes::Quote>,
+    /// 上一次成功回答对应的书单，随本会话的临时页签一起释放。
+    sent_books: Vec<OpenBook>,
     /// 「打开材料」的小列表是否展开（页签条右端那个 `+`）。
     directory: directory::Directory,
     /// 阅读区由用户手动开关。引用和发送不改变它。
@@ -2127,7 +2131,12 @@ fn context_entries(messages: &[ueberneon_storage::store::ChatMessageRecord]) -> 
             }),
             "context" => entries.push(ContextEntry {
                 key: m.id.clone(),
-                label: "材料片段".into(),
+                label: if m.content.starts_with(BOOK_LIST_HEADER) {
+                    "对话阅读器书单"
+                } else {
+                    "材料片段"
+                }
+                .into(),
                 preview: preview_line(&m.content),
                 // 材料片段是材料正文：原样围栏，不跑 markdown 也不跑公式。
                 body: fenced_markdown(&m.content),

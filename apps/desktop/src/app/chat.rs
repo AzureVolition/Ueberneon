@@ -6,6 +6,28 @@
 use super::dialogue::BubbleMode;
 use super::*;
 
+impl ChatState {
+    pub(super) fn finish_book_update(&mut self, sent: Option<Vec<OpenBook>>, success: bool) {
+        if success && let Some(books) = sent {
+            self.sent_books = books;
+        }
+    }
+
+    pub(super) fn book_update(&self, cx: &App) -> Option<Vec<OpenBook>> {
+        let books: Vec<_> = self
+            .reader_pane
+            .read(cx)
+            .state
+            .material_tabs()
+            .map(|tab| OpenBook {
+                material_id: tab.material_id.clone(),
+                title: tab.title.clone(),
+            })
+            .collect();
+        (books != self.sent_books).then_some(books)
+    }
+}
+
 impl WorkspaceView {
     /// 确保某个会话有对话状态（输入框 + 记录），返回它的 id。
     ///
@@ -126,6 +148,7 @@ impl WorkspaceView {
                 task: None,
                 reader_pane,
                 quotes: Vec::new(),
+                sent_books: Vec::new(),
                 directory: Default::default(),
                 reader_collapsed: true,
                 live: None,
@@ -547,6 +570,8 @@ impl WorkspaceView {
 
         let focus = self.chat_focus(cx);
 
+        let open_books = self.chat().and_then(|chat| chat.book_update(cx));
+        let sent_books = open_books.clone();
         let quotes_for_run = self
             .chat()
             .map(|chat| chat.quotes.clone())
@@ -614,6 +639,7 @@ impl WorkspaceView {
                         work_dir,
                         live: Some(live_for_run),
                         quotes: quotes_for_run,
+                        open_books,
                     };
                     let reply = runtime.block_on(agent_loop::ask(
                         config,
@@ -636,6 +662,8 @@ impl WorkspaceView {
                 // 结果回到**发起提问的那个会话**，哪怕用户已经切了页签。
                 if let Some(chat) = this.chat_tabs.get_mut(&asked_in) {
                     chat.asking = false;
+                    // 回答期间可能又开了书，只确认发出时的快照。
+                    chat.finish_book_update(sent_books, result.is_ok());
                     if !chat.reader_collapsed
                         && (chat.dialogue.hidden || this.focus_mode || chat.dialogue.history)
                     {
