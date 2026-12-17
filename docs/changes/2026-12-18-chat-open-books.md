@@ -1,0 +1,34 @@
+# 对话阅读器的打开书单
+
+## 目标与验收
+
+只在用户发送消息时检查本会话阅读器。首次有书、增删书、书名或顺序变化时，随下一条提问附上完整书单。关闭最后一本时明确告知已清空。初始为空、翻页、切换当前书、折叠面板、变化后又恢复原样均不触发。操作本身不发请求。
+
+## 核对过的现状（159357f）
+
+- 发送时取焦点，材料焦点来自主阅读区（apps/desktop/src/app/chat.rs:548、apps/desktop/src/app/chat_tabs.rs:31-38）。阅读器有页签列表和概念判断（apps/desktop/src/app/reader_state.rs:84、74）。
+- 请求按改动、引用、检索三组拼装（crates/agent/src/chat.rs:505-507）。上下文单独写库（apps/desktop/src/app/agent_loop.rs:285），历史只取用户和助手的最近六条消息（apps/desktop/src/app/agent_loop.rs:204、crates/agent/src/chat.rs:511），旧书单不能靠历史自动回放。
+
+## 范围与决策
+
+建议按变化单次发送。只传材料 ID 和书名，按页签顺序排列。排除概念、其他会话、独立窗口、路径、页码与正文。书名按不可信数据处理。书单只在上下文视图显示，不改用户原话和引用编号。
+
+待确认是否接受后续追问可能缺少书单。若需要每轮都能回答“第二本呢”，可改为有书时每轮携带最新列表，清空时通知一次。该选项需先更新计划。
+
+## 步骤与文件
+
+1. 在 apps/desktop/src/app/reader_state.rs、chat.rs、mod.rs 提取发送时的有序快照。按会话在内存中保存上次成功值，重启或重建会话视图后首次非空重发。
+2. 在 apps/desktop/src/app/agent_loop.rs 和 crates/agent/src/chat.rs 传递并组装独立上下文，复用消息记录，在上下文视图标明书单。成功回答后才确认发送时的快照，失败重试仍带，生成期间的新变化留给下轮。
+3. 补充请求、会话隔离与视图测试，同步 docs/product/capabilities-spec.md、docs/capabilities.md，记录验证与审查结果。
+
+## 数据、风险与回滚
+
+不增加迁移。书名会进入模型请求和本地上下文记录。回滚时逆序撤销实现提交，保留已发送记录。单次发送可能使后续指代不清。
+
+## 验证与进度
+
+用假模型核对首发、无变化、增删、清空、连续操作、失败重试、发送中变化、重建和跨会话隔离。验证上下文可回看、用户原话不变、未夹带正文。视觉效果由用户判断。
+
+对 ueberneon-agent 和 ueberneon-desktop 分别运行 cargo fmt -p、cargo check -p、cargo test -p，另跑 cargo check --workspace 和仓库交付审查。
+
+仅完成现状核对，待确认发送策略，未实现。
