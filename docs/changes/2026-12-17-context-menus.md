@@ -1,0 +1,38 @@
+# 统一桌面端右键菜单
+
+## 现状核对
+
+按应用源码中显式注册的鼠标右键统计，三个入口、两种浮层、三种菜单项样式。下表源码路径相对 apps/desktop/src/app/。
+
+| 入口 | 操作与样式 | 证据 |
+| --- | --- | --- |
+| 概念行 | 标题下是普通小号「保存」按钮，右键和 ⋯ 共用菜单 | knowledge.rs:275、279、281，pages/knowledge.rs:252、279–285 |
+| 历史会话行 | 分叉、删除用透明按钮，二次确认用危险按钮，右键和 ⋯ 共用菜单 | history.rs:269、295、298，shell/navigation.rs:130、165–195 |
+| 阅读正文 | 选区信息下是带描边的小按钮，含复制、翻译、查知识，按条件显示识别公式、引用到对话 | reading/view.rs:652、705–714、749–759、771–793 |
+
+前两处用 AnchoredMenu 和窗口背景色（pages/knowledge.rs:252、shell/navigation.rs:130、shell/overlay.rs:91–94）。阅读器用侧栏底色和阴影（reading/view.rs:758–759），独立窗口与对话内阅读器共用面板（shell/reader.rs:4、73）。主题已定义浮层底色 overlay_fill（theme.rs:190–191）。
+
+## 目标与验收
+
+- 三处共用一套竖排菜单。统一用 overlay_fill、1 px 边框、6 px 圆角、轻阴影、4 px 内边距。标题或选区信息弱化，正文 13 px，操作行高 28 px，左右留白 8 px，左对齐。
+- 普通项无独立边框，悬停整行着色。禁用项弱化且不可触发。删除用危险文字色，二次确认保留消息数和明确提示。长标题截断，操作文字完整可读。
+- 保留动作、顺序、触发方式、关闭行为与各自定位边界。浅色和深色下由用户目视确认。
+
+## 范围与计划
+
+仅涉及 ueberneon-desktop 和文档，无数据变更或迁移。不新增入口，不改常驻选区条、其他弹窗、键盘行为或组件库自带菜单。
+
+1. 在 apps/desktop/src/app/shell/overlay.rs 提取可复用的菜单容器、说明行和操作行，给 AnchoredMenu 增加按需采用的样式，迁移 pages/knowledge.rs 和 shell/navigation.rs 的右键菜单。
+2. 在 reading/view.rs 复用同一外观，保留面板内定位、选区逻辑和事件处理。按实际行数校准边界估算。
+3. 每步同步 ui_tests.rs、visual_lints.rs 和本计划。将规范写入 docs/product/capabilities-spec.md 的行级菜单规则附近（第 178 行），在 docs/capabilities.md 单列样式证据，人工验证前标半通。交付前完成双轴代码审查并记录结果。
+
+## 风险、验证与回滚
+
+- 防止共享容器影响其他菜单、窄面板溢出、禁用项误触和删除确认失效。用源码 lint 检查三处共用样式，用交互测试覆盖保存目标、删除二次确认、无文字禁用、条件项及边缘定位。
+- 运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop。质量闸门按安装情况记录。
+- 用户目视核对两种主题、两个阅读宿主、长标题及靠边菜单。自动测试只证明结构、布局和行为。
+- 回滚时按逆序 revert 本任务实现及配套文档提交。
+
+## 待确认
+
+是否采用上述左对齐纯文字菜单，并仅统一这三个入口及其共用的 ⋯ 菜单？确认后开始实现。
