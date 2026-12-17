@@ -9496,7 +9496,7 @@ fn reading_bubbles_follow_reader_and_discussion_events() {
             w.activate_window();
             let session = view.active_chat.clone().unwrap();
             let material = view.materials[0].material.id.clone();
-            view.open_in_chat_reader(&session, &material, Some(0), cx);
+            view.open_in_chat_reader(&session, &material, Some(1), cx);
             cx.entity()
         })
         .unwrap();
@@ -9533,10 +9533,47 @@ fn reading_bubbles_follow_reader_and_discussion_events() {
         delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
         ..Default::default()
     };
+    let position = |v: &mut gpui::VisualTestContext| {
+        v.update(|_, cx| {
+            let state = &workspace
+                .read(cx)
+                .chat()
+                .unwrap()
+                .reader_pane
+                .read(cx)
+                .state;
+            (
+                state.page_index,
+                state.reader_zoom,
+                state.reader_scroll.offset(),
+            )
+        })
+    };
+    let before = position(&mut visual);
+    assert_eq!(before.0, 1);
+    for key in [
+        "bubble-size",
+        "bubble-flip",
+        "bubble-hide",
+        "show-bubble",
+        "bubble-flip",
+        "bubble-size",
+    ] {
+        let pt = visual.debug_bounds(key).unwrap().center();
+        visual.simulate_click(pt, mods);
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(position(&mut visual), before, "{key} 不应移动 PDF");
+    }
     visual.simulate_event(scroll(bubble));
     assert_eq!(mode(&mut visual), Talking);
+    assert_eq!(position(&mut visual), before, "滚动气泡不能移动 PDF");
     visual.simulate_event(scroll(pane));
     assert_eq!(mode(&mut visual), Reading);
+    assert_ne!(
+        position(&mut visual).2,
+        before.2,
+        "同样的滚动在正文上应能移动 PDF"
+    );
     visual.update(|_, cx| {
         workspace.update(cx, |view, cx| {
             view.chat_mut().unwrap().messages[0]
