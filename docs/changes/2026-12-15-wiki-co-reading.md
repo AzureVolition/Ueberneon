@@ -278,6 +278,8 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 
 1. [x] 仅改 ueberneon-desktop 的 history.rs。宽窗在对话右侧展示历史，窄窗从右侧覆盖，分隔线移到栏左边。保留按钮位置、宽度、开合规则、搜索、统计和切换行为。材料、概念、上下文及数据层不变，无迁移。
 2. [x] 在 apps/desktop/src/app/ui_tests.rs 用 GPUI debug_bounds 检查两种宽度的右侧位置，验证遮罩点击和会话切换，避免遮挡正文后无法退出。同步 docs/design/ui-design-spec.md、docs/product/capabilities-spec.md 与 docs/capabilities.md。
-3. [ ] 运行 cargo fmt -p ueberneon-desktop -- --check、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 和双轴审查。视觉效果由用户判断。回滚可逆序撤销本节提交。
+3. [x] 运行 cargo fmt -p ueberneon-desktop -- --check、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 和双轴审查。视觉效果由用户判断。回滚可逆序撤销本节提交。
 
 已按用户确认的范围调整宽窗和窄窗位置，收起箭头朝右，更新会话列表注释与 WE-C-chat 位置描述。新位置断言在旧布局上均失败，720 px 窄窗原先面板右边缘为 290 px。
+
+桌面端格式与编译检查通过，383 项测试通过，0 失败，4 项按原配置忽略。宽窗并排、窄窗右对齐、点击遮罩与 Esc 关闭、切换和草稿恢复均通过。双轴审查后补齐能力表位置证据，详见 docs/reviews/2026-12-17-wiki-co-reading-right.md。未截图，视觉效果待人工确认，建议实际体验两种窗口宽度。
