@@ -1,6 +1,83 @@
 //! 一份模型原文，两种展开策略。只在顶层二级标题处切分。
 use super::*;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum BubbleMode {
+    #[default]
+    Reading,
+    Preview,
+    Talking,
+}
+
+impl BubbleMode {
+    fn opacity(self) -> f32 {
+        match self {
+            Self::Reading => 0.25,
+            Self::Preview => 0.60,
+            Self::Talking => 1.,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BubbleFade {
+    pub mode: BubbleMode,
+    transition: Option<(Instant, f32)>,
+}
+
+impl BubbleFade {
+    const DURATION: Duration = Duration::from_millis(200);
+
+    fn sample(&self, now: Instant) -> (f32, bool) {
+        let target = self.mode.opacity();
+        if let Some((start, from)) = self.transition {
+            let t = now.duration_since(start).as_secs_f32() / Self::DURATION.as_secs_f32();
+            if t < 1. {
+                let eased = t * t * (3. - 2. * t);
+                return (from + (target - from) * eased, true);
+            }
+        }
+        (target, false)
+    }
+
+    // 反向时从当前亮度起步，重复滚轮事件和流式重绘不延长动画。
+    fn change(&mut self, mode: BubbleMode, now: Instant, reduce_motion: bool) -> bool {
+        if mode == self.mode {
+            return false;
+        }
+        let (from, _) = self.sample(now);
+        self.transition = (!reduce_motion && from != mode.opacity()).then_some((now, from));
+        self.mode = mode;
+        true
+    }
+
+    pub fn opacity(&self, window: &Window, cx: &gpui::App) -> f32 {
+        if cx.reduce_motion() {
+            return self.mode.opacity();
+        }
+        let (opacity, animating) = self.sample(Instant::now());
+        if animating {
+            window.request_animation_frame();
+        }
+        opacity
+    }
+}
+
+impl WorkspaceView {
+    pub(super) fn set_bubble_mode(&mut self, mode: BubbleMode, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut()
+            && !chat.reader_collapsed
+            && chat
+                .dialogue
+                .fade
+                .change(mode, Instant::now(), cx.reduce_motion())
+        {
+            cx.notify();
+        }
+    }
+}
 
 #[derive(Default)]
 pub(in crate::app) struct Dialogue {
@@ -15,7 +92,7 @@ pub(in crate::app) struct Dialogue {
     pub hidden: bool,
     pub left: bool,
     pub large: bool,
-    pub quiet: bool,
+    pub fade: BubbleFade,
     pub unread: bool,
 }
 
@@ -287,10 +364,30 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::{long_lead, preview, split_reply};
+    #[test]
+    fn bubble_fade_reverses_without_jumping_or_restarting() {
+        use super::{BubbleFade, BubbleMode::*, Duration, Instant};
+        let mut fade = BubbleFade::default();
+        let start = Instant::now();
+        let mid = start + Duration::from_millis(100);
+        assert_eq!(fade.sample(start), (0.25, false));
+        assert!(fade.change(Talking, start, false));
+        assert_eq!(fade.sample(mid), (0.625, true));
+        assert!(fade.change(Reading, mid, false));
+        assert_eq!(fade.sample(mid), (0.625, true));
+        assert!(!fade.change(Reading, mid + Duration::from_millis(90), false));
+        assert_eq!(fade.sample(mid + Duration::from_millis(200)), (0.25, false));
+        assert!(fade.change(Preview, mid + Duration::from_secs(1), true));
+        assert_eq!(fade.sample(mid + Duration::from_secs(1)), (0.60, false));
+        assert!(fade.change(Talking, mid + Duration::from_secs(2), true));
+        assert_eq!(fade.sample(mid + Duration::from_secs(2)), (1., false));
+    }
 
     #[test]
     fn folding_survives_stream_completion_without_mixing_rounds() {
         let mut d = super::Dialogue::default();
+        d.fade
+            .change(super::BubbleMode::Preview, super::Instant::now(), true);
         d.toggles
             .insert("reply-mini-live-s-2-text-0-section-3".into(), true);
         d.toggles.insert("reply-full-live-s-2-text-0".into(), false);
@@ -308,6 +405,7 @@ mod tests {
             &[super::LiveBlock::Text("OK\n## 一".into())],
             &[turn("q", "user", "?"), turn("a", "assistant", "OK\n## 一")],
         );
+        assert_eq!(d.fade.mode, super::BubbleMode::Preview);
         assert!(d.toggles["reply-mini-a-section-3"]);
         assert!(!d.toggles["reply-full-a"]);
         assert!(d.toggles["reply-full-live-s-1-text-0"]);

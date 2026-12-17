@@ -15,7 +15,7 @@
 ## 步骤
 
 1. [x] 在 apps/desktop/src/app/chat.rs 去掉正文占位。用 ui_tests.rs 比较宽窄窗口的阅读器和气泡边界，检查换边、隐藏、放大不挤正文。
-2. [ ] 在同目录 dialogue.rs、chat.rs 处理每个会话的阅读、预览与交互状态和过渡。测试正文、输入框和气泡间切换、快速反向、焦点、滚动和回复更新，按需补 visual_lints.rs。
+2. [x] 在同目录 dialogue.rs、chat.rs 处理每个会话的阅读、预览与交互状态和过渡。测试正文、输入框和气泡间切换、快速反向、焦点、滚动和回复更新，按需补 visual_lints.rs。
 3. [ ] 同步 docs/design/ui-design-spec.md、docs/product/capabilities-spec.md 与 docs/capabilities.md，运行 cargo fmt -p ueberneon-desktop -- --check、cargo check -p ueberneon-desktop 和 cargo test -p ueberneon-desktop，完成双轴代码审查。
 
 ## 风险与回滚
@@ -27,3 +27,5 @@
 用户已指定气泡直接叠在阅读器上。确认本方案时以右下角为默认位置，透明度只作用于悬浮气泡及其工具条，输入框始终清晰。
 
 第 1 步　移除左右留边，在 reader_pane.rs 增加材料面板定位标记。旧布局下新测试在 1440 px 窗口测得面板 766.5 px、对话区域 1094.5 px，断言失败。调整后 1440 和 720 px 下操作换边、大小、隐藏与恢复均不改变面板边界。桌面包格式、编译检查和测试通过。
+
+第 2 步　气泡和工具条共用每会话的不透明度过渡。mod.rs 随会话持有两条焦点订阅，输入框和气泡获取焦点时激活讨论。正文点击与滚动可在输入框仍聚焦时淡化气泡。用四页 PDF 测试鼠标和键盘，显式激活 GPUI 测试窗口以接收焦点变化。覆盖回答追加、流式结束、反向过渡及减少动效。

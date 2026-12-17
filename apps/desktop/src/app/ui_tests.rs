@@ -9446,6 +9446,8 @@ fn reading_bubbles_overlay_without_resizing_the_reader() {
         let reader = visual.debug_bounds("material-reader-surface").unwrap();
         let area = visual.debug_bounds("conversation-area").unwrap();
         assert_eq!(reader.size.width, area.size.width);
+        let initial = visual.debug_bounds("reading-bubbles").unwrap();
+        assert!(initial.center().x > reader.center().x && initial.center().y > reader.center().y);
         for (key, left) in [
             ("bubble-flip", true),
             ("bubble-size", true),
@@ -9474,6 +9476,85 @@ fn reading_bubbles_overlay_without_resizing_the_reader() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reading_bubbles_follow_reader_and_discussion_events() {
+    use super::dialogue::BubbleMode::{Preview, Reading, Talking};
+    let (mut cx, handle, dir) = reading_with_answer("reader-opacity");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            view.import_file(OUTLINE_PDF.into(), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = handle
+        .update(&mut cx, |view, w, cx| {
+            view.reload_materials(cx);
+            view.go_to(WorkspacePage::Chat, w, cx);
+            w.activate_window();
+            let session = view.active_chat.clone().unwrap();
+            let material = view.materials[0].material.id.clone();
+            view.open_in_chat_reader(&session, &material, Some(0), cx);
+            cx.entity()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    visual.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(850.)));
+    let mode = |v: &mut gpui::VisualTestContext| {
+        v.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            workspace.read(cx).chat().unwrap().dialogue.fade.mode
+        })
+    };
+    assert_eq!(mode(&mut visual), Reading);
+    let pane = visual
+        .debug_bounds("material-reader-surface")
+        .unwrap()
+        .center();
+    let bubble = visual.debug_bounds("reading-bubbles").unwrap().center();
+    let input = visual.debug_bounds("chat-composer-box").unwrap().center();
+    let mods = gpui::Modifiers::default();
+    visual.simulate_mouse_move(bubble, None, mods);
+    assert_eq!(mode(&mut visual), Preview);
+    visual.simulate_mouse_move(pane, None, mods);
+    assert_eq!(mode(&mut visual), Reading);
+    visual.simulate_click(bubble, mods);
+    visual.simulate_mouse_move(pane, None, mods);
+    assert_eq!(mode(&mut visual), Talking);
+    visual.simulate_click(pane, mods);
+    assert_eq!(mode(&mut visual), Reading);
+    visual.simulate_click(input, mods);
+    assert_eq!(mode(&mut visual), Talking);
+    let scroll = |position| gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+        ..Default::default()
+    };
+    visual.simulate_event(scroll(bubble));
+    assert_eq!(mode(&mut visual), Talking);
+    visual.simulate_event(scroll(pane));
+    assert_eq!(mode(&mut visual), Reading);
+    visual.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            view.chat_mut().unwrap().messages[0]
+                .content
+                .push_str("继续回答");
+            cx.notify();
+        })
+    });
+    assert_eq!(mode(&mut visual), Reading);
+    visual.simulate_keystrokes("a");
+    assert_eq!(mode(&mut visual), Talking);
+    visual.simulate_event(scroll(pane));
+    assert_eq!(mode(&mut visual), Reading);
+    visual.update(|w, cx| {
+        let focus = workspace.read(cx).chat().unwrap().bubble_focus.clone();
+        w.focus(&focus, cx);
+    });
+    assert_eq!(mode(&mut visual), Talking);
     let _ = std::fs::remove_dir_all(dir);
 }
 

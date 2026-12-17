@@ -3,6 +3,7 @@
 //! 子模块能访问 `WorkspaceView` 的私有字段（可见性范围是定义模块及其后代），
 //! 所以这里只换文件、不换数据归属。
 
+use super::dialogue::BubbleMode;
 use super::*;
 
 impl WorkspaceView {
@@ -103,6 +104,17 @@ impl WorkspaceView {
             self.current_project.clone().into_iter().collect()
         };
         reader_pane.update(cx, |pane, _| pane.project_scope = project_ids.clone());
+        // 只响应获得焦点的瞬间。正文滚动后，输入框保留焦点也不会使气泡重新亮起。
+        let bubble_focus = cx.focus_handle();
+        let focus_listeners =
+            [bubble_focus.clone(), input.read(cx).focus_handle(cx)].map(|focus| {
+                let owner = session_id.to_owned();
+                cx.on_focus_in(&focus, window, move |this, _, cx| {
+                    if this.active_chat.as_ref() == Some(&owner) {
+                        this.set_bubble_mode(BubbleMode::Talking, cx);
+                    }
+                })
+            });
         self.chat_tabs.insert(
             session_id.to_string(),
             ChatState {
@@ -118,7 +130,8 @@ impl WorkspaceView {
                 reader_collapsed: true,
                 live: None,
                 pane: ChatPane::Conversation,
-                bubble_focus: cx.focus_handle(),
+                bubble_focus,
+                _bubble_focus_listeners: focus_listeners,
                 dialogue: Default::default(),
                 context_search,
                 library_search,
@@ -541,7 +554,6 @@ impl WorkspaceView {
         if let Some(chat) = self.chat_mut() {
             chat.asking = true;
             chat.dialogue.history = false;
-            chat.dialogue.quiet = false;
             chat.dialogue.bubble.set_offset(Default::default());
             chat.dialogue.discussion.scroll_to_bottom();
             chat.dialogue.turns.0.scroll_to_end();
@@ -923,14 +935,12 @@ impl WorkspaceView {
             .child(
                 v_flex()
                     .size_full()
-                    .on_scroll(cx.listener(|this, _, _, cx| {
-                        if let Some(chat) = this.chat_mut()
-                            && !chat.dialogue.quiet
-                        {
-                            chat.dialogue.quiet = true;
-                            cx.notify();
-                        }
-                    }))
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Reading, cx)),
+                    )
+                    .on_scroll(
+                        cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Reading, cx)),
+                    )
                     .child(chat.reader_pane.clone()),
             );
         if chat.messages.is_empty() {
@@ -956,9 +966,10 @@ impl WorkspaceView {
                             this.focus_mode = false;
                             if let Some(chat) = this.chat_mut() {
                                 chat.dialogue.hidden = false;
-                                chat.dialogue.quiet = false;
+
                                 chat.dialogue.unread = false;
                             }
+                            this.set_bubble_mode(BubbleMode::Talking, cx);
                             cx.notify();
                         })),
                 ),
@@ -1041,17 +1052,24 @@ impl WorkspaceView {
                     .occlude()
                     .gap_2()
                     .track_focus(&chat.bubble_focus)
-                    .when(
-                        state.quiet && !chat.bubble_focus.contains_focused(window, cx),
-                        |el| el.opacity(0.59),
+                    .opacity(state.fade.opacity(window, cx))
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Talking, cx)),
                     )
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_hover(cx.listener(|this, hover: &bool, _, cx| {
-                        if *hover
-                            && let Some(chat) = this.chat_mut()
-                            && chat.dialogue.quiet
+                        if this
+                            .chat()
+                            .is_some_and(|chat| chat.dialogue.fade.mode != BubbleMode::Talking)
                         {
-                            chat.dialogue.quiet = false;
-                            cx.notify();
+                            this.set_bubble_mode(
+                                if *hover {
+                                    BubbleMode::Preview
+                                } else {
+                                    BubbleMode::Reading
+                                },
+                                cx,
+                            );
                         }
                     }))
                     .child(toolbar)
@@ -1578,6 +1596,12 @@ impl WorkspaceView {
                     .border_1()
                     .border_color(theme.border)
                     .debug_selector(|| "chat-composer-box".to_string())
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Talking, cx)),
+                    )
+                    .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| {
+                        this.set_bubble_mode(BubbleMode::Talking, cx)
+                    }))
                     .when(!quotes.is_empty(), |this| {
                         this.child(h_flex().flex_wrap().gap_1().px_2().pt_2().children(
                             quotes.into_iter().enumerate().map(|(ix, quote)| {
