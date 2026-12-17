@@ -266,7 +266,10 @@ mod tests {
         assert_eq!(strip.matches(".border_b_1()").count(), 1);
         let compact: String = strip.split_whitespace().collect();
         assert!(
-            compact.contains(".when(sink==TabSink::Reader,|strip|{strip.border_b_1()"),
+            compact
+                .split_once(".when(sink==TabSink::Reader,")
+                .and_then(|(_, body)| body.split_once('}'))
+                .is_some_and(|(reader, _)| reader.contains(".border_b_1()")),
             "仅阅读窗口需要页签底边，对话工具栏已有整行分隔线"
         );
     }

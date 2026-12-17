@@ -26,3 +26,4 @@
 1. 在原实现上运行 chat_toolbar_owns_the_only_tab_divider，因内层无条件绘制底边而失败（apps/desktop/src/app/visual_lints.rs:247-273）。
 2. 仅独立阅读窗口绘制页签底边（apps/desktop/src/app/shell/tabs.rs:180-182），对话保留工具栏底边（apps/desktop/src/app/chat.rs:797）。
 3. 桌面端格式化、编译检查和测试通过，384 项通过，4 项忽略。未改动会话交互。观感待用户目测。
+4. 根据审查建议，断言只检查 Reader 条件与闭包内底边调用（apps/desktop/src/app/visual_lints.rs:269-272）。基线样本失败，闭包参数改名样本通过。重新运行格式化、编译检查和桌面端测试，384 项通过、4 项忽略。无计划外功能变更。
