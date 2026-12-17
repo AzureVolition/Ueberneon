@@ -213,3 +213,20 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - `1409c38` fix(workspace): 统一项目内文件路径检查与旧记录定位
 - `7f9c746` perf(desktop): 按可见范围渲染长对话、上下文和浮动目录
 - `24f1370` fix(workspace): 项目目录列全旧记录候选并跳过软链分组
+
+## 2026-12-17 共读界面反馈修订（基线 1f10f97，待确认）
+
+### 目标和现状核对
+
+- 原型 `docs/changes/2026-12-15-wiki-co-reading-prototype.html:829–835` 将会话切换、新建和上下文放在同一栏。桌面 `apps/desktop/src/app/shell/app_bar.rs:120,132–147,211–228` 放置空间导航、历史和新建，`apps/desktop/src/app/shell/mod.rs:1314–1320` 与 `apps/desktop/src/app/shell/tabs.rs:130–136` 还绘制混合所有文档的页签条。新建时复用空草稿的规则见 `apps/desktop/src/app/chat_tabs.rs:339–354`。
+- `apps/desktop/src/app/chat.rs:115–123,761–763,1923–1941,2020–2035` 从数据库读消息，读取失败会当作空列表。上下文直接返回依赖父布局分配高度的容器，普通对话根使用 size_full，见同文件 764–772 行。空白根因需复现。`apps/desktop/src/app/ui_tests.rs:3164–3197` 验证状态切换，未断言消息行和展开正文的可见尺寸。
+- 原型 `docs/changes/2026-12-15-wiki-co-reading-prototype.html:663–667` 区分打开的材料和编辑过的概念。`apps/desktop/src/app/directory.rs:140–146,198–228,699–717` 材料按打开状态筛选，概念列表和计数合并编辑记录与打开的标签。
+
+### 计划与验收
+
+1. [ ] 去掉混排材料库、知识、对话的全局页签条，空间入口收进紧凑切换菜单。对话顶部只列会话，常驻新建、切换、历史和上下文，窄窗用会话选择器。保留关闭、分叉、重命名、独立阅读与知识页文件切换。检查真实点击切换后能恢复各自输入和阅读位置。
+2. [ ] 加入有历史消息的上下文点击、可见尺寸与展开正文回归，先复现再修正。区分无消息、搜索无结果和读取失败。上下文内联展示，支持搜索、展开、滚动与原位返回。
+3. [ ] 概念默认仅列本次对话实际编辑过的 Wiki 文件，包含本次修改未保存的稿件。只读打开不计入。材料只列当前打开的材料。两份目录分别计数、给出对应空状态，并保留浏览全部和共用讨论入口。验证浏览、编辑、保存、关闭材料与会话隔离。
+4. [ ] 同步能力、界面规范和审查文档。运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop，复查布局、可见性和操作。按两轴审查新增差异。
+
+范围限定在 desktop 的 shell、chat、chat_tabs、directory、阅读面板、测试与文档。无数据库迁移，不改历史文件与会话存储。主要风险是隐藏旧页签后丢失入口或索引错位，按会话 ID 路由，回归多会话和窄窗口。可按逆序回退本节提交。视觉仅由用户判断。待确认空间入口收纳与两类列表的默认范围。
