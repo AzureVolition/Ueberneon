@@ -638,6 +638,7 @@ pub struct ChatState {
     bubble_focus: gpui::FocusHandle,
     dialogue: dialogue::Dialogue,
     context_search: Entity<InputState>,
+    library_search: Entity<InputState>,
     pub context_open: std::collections::HashSet<String>,
 }
 

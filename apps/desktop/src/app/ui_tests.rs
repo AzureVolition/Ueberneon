@@ -6763,6 +6763,10 @@ fn closing_all_materials_keeps_open_concepts() {
             let session = view.active_chat.clone().expect("对话");
             let id = view.materials[0].material.id.clone();
             view.open_in_chat_reader(&session, &id, None, cx);
+            view.material
+                .store()
+                .touch_session_concept(&session, &concept_id, Some(&concept_id), "测试")
+                .unwrap();
             view.open_concept_in_chat_reader(&session, &concept_id, cx);
 
             // 对话内那条没有「关闭全部」了，材料只能靠 `×` 一本本关。
@@ -7895,6 +7899,10 @@ fn sending_flushes_the_concept_edited_inside_the_conversation() {
             session = view.active_chat.clone().expect("启动就有对话");
 
             // 对话里打开这条概念，改字但**不点保存**。
+            view.material
+                .store()
+                .touch_session_concept(&session, &concept_id, Some(&concept_id), "测试")
+                .unwrap();
             view.open_concept_in_chat_reader(&session, &concept_id, cx);
             let pane = view
                 .chat_tabs
@@ -8161,8 +8169,8 @@ fn opening_a_concept_does_not_touch_session_concepts() {
             session = view.active_chat.clone().expect("启动就有对话");
             view.go_to(super::WorkspacePage::Chat, window, cx);
             assert!(
-                view.open_concept_in_chat_reader(&session, &concept_id, cx),
-                "概念应该能在对话阅读面板里打开"
+                !view.open_concept_in_chat_reader(&session, &concept_id, cx),
+                "未在本次对话编辑过的概念不允许打开"
             );
         })
         .unwrap();
@@ -9258,6 +9266,12 @@ fn concept_metadata_survives_switching_both_editors_and_conflicts_block_send() {
             );
             let session = view.active_chat.clone().unwrap();
             let pane = view.chat().unwrap().reader_pane.clone();
+            for id in [&ids[0], &ids[1]] {
+                view.material
+                    .store()
+                    .touch_session_concept(&session, id, Some(id), "测试")
+                    .unwrap();
+            }
             view.open_concept_in_chat_reader(&session, &ids[group], cx);
             pane.update(cx, |pane, cx| {
                 pane.ensure_concept_loaded(window, cx);
@@ -9318,6 +9332,14 @@ fn selection_lookup_reads_in_chat_and_directory_closes_with_escape() {
             let cid = view.rows[0].concept.id.clone();
             view.ensure_chat_tab(window, cx);
             let pane = view.chat().unwrap().reader_pane.clone();
+            let session = view.active_chat.clone().unwrap();
+            view.related_concepts(&session, "同态", cx);
+            assert_eq!(pane.read(cx).state.active_concept_id(), None);
+            assert!(!view.chat().unwrap().directory.all);
+            view.material
+                .store()
+                .touch_session_concept(&session, &cid, Some(&cid), "同态")
+                .unwrap();
             view.on_reader_event(
                 pane.clone(),
                 &reader_pane::ReaderEvent::Lookup {
@@ -9467,6 +9489,10 @@ fn reopening_a_project_resyncs_english_and_reader_without_touching_drafts() {
                 .page_abs_path(view.rows[0].page.as_ref().unwrap())
                 .unwrap();
             let session = view.active_chat.clone().unwrap();
+            view.material
+                .store()
+                .touch_session_concept(&session, &cid, Some(&cid), "测试")
+                .unwrap();
             view.open_concept_in_chat_reader(&session, &cid, cx);
             let pane = view.chat().unwrap().reader_pane.clone();
             pane.update(cx, |p, cx| p.ensure_concept_loaded(window, cx));
@@ -9570,11 +9596,37 @@ fn wiki_links_resolve_from_the_source_and_stay_in_the_chat_project() {
                 );
             }
             let session = view.active_chat.clone().unwrap();
+            view.material
+                .store()
+                .touch_session_concept(&session, &from.id, Some(&from.id), "测试")
+                .unwrap();
             view.open_concept_in_chat_reader(&session, &from.id, cx);
             (
                 wiki_link::handler(cx.entity().downgrade(), Some(from.id), Some(session)),
                 file.id,
             )
+        })
+        .unwrap();
+    gpui::VisualTestContext::from_window(handle.into(), &mut cx).update(|w, cx| {
+        click(
+            &"../代数/群%20论.md#定义".into(),
+            &gpui::ClickEvent::Keyboard(Default::default()),
+            w,
+            cx,
+        )
+    });
+    handle
+        .update(&mut cx, |v, _, cx| {
+            assert_eq!(
+                v.chat().unwrap().reader_pane.read(cx).state.tabs.len(),
+                1,
+                "链接不能绕过本次编辑范围"
+            );
+            let session = v.active_chat.clone().unwrap();
+            v.material
+                .store()
+                .touch_session_concept(&session, &target_id, Some(&target_id), "群 论")
+                .unwrap();
         })
         .unwrap();
     gpui::VisualTestContext::from_window(handle.into(), &mut cx).update(|w, cx| {
@@ -9668,7 +9720,7 @@ fn long_discussions_render_only_visible_replies_and_reach_the_tail() {
 }
 
 #[test]
-fn legacy_wiki_history_offers_all_scoped_files_instead_of_picking_one() {
+fn ambiguous_history_does_not_grant_access_to_unverified_files() {
     let (mut cx, handle, dir) = ui("old-wiki-history");
     let ids = handle
         .update(&mut cx, |view, window, cx| {
@@ -9705,7 +9757,7 @@ fn legacy_wiki_history_offers_all_scoped_files_instead_of_picking_one() {
                 .debug_bounds(Box::leak(
                     format!("chat-concept-lane:{id}").into_boxed_str()
                 ))
-                .is_some()
+                .is_none()
         );
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -9800,6 +9852,69 @@ fn session_bar_switches_inside_chat_and_keeps_the_draft() {
         .update(&mut cx, |v, _, cx| {
             assert_eq!(v.active_chat.as_ref(), Some(&session));
             assert_eq!(v.chat().unwrap().input.read(cx).value().as_ref(), "追问");
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn searching_the_whole_library_opens_an_unseen_material_in_chat() {
+    let (mut cx, handle, dir) = ui("library-in-chat");
+    let id = handle
+        .update(&mut cx, |v, _, cx| {
+            let entry = v
+                .material
+                .import_web_snapshot(
+                    b"<html><body><h1>Orbit</h1><p>Motion.</p></body></html>",
+                    "https://example.com/orbit",
+                    Some("Orbit"),
+                )
+                .unwrap();
+            v.material
+                .import_web_snapshot(
+                    b"<html><body><h1>Other</h1><p>Other.</p></body></html>",
+                    "https://example.com/other",
+                    Some("Other"),
+                )
+                .unwrap();
+            v.reload_materials(cx);
+            assert_eq!(v.dock_tab_count(v.active_chat.as_ref().unwrap(), cx), 0);
+            entry.material.id
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for key in ["chat-dock-open", "directory-scope", "library-query"] {
+        let target = visual
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .center();
+        visual.simulate_click(target, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+    }
+    visual.simulate_keystrokes("o r b");
+    for _ in 0..2 {
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    let row = visual
+        .debug_bounds(Box::leak(format!("material-{id}-1").into_boxed_str()))
+        .expect("分组下第一行应为匹配项");
+    visual.simulate_click(row.center(), gpui::Modifiers::default());
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    handle
+        .update(&mut cx, |v, _, cx| {
+            let chat = v.chat().unwrap();
+            assert_eq!(chat.library_search.read(cx).value().as_ref(), "orb");
+            assert_eq!(
+                chat.reader_pane.read(cx).state.active_material_id(),
+                Some(id.as_str())
+            );
+            assert!(
+                v.edited_concepts(v.active_chat.as_ref().unwrap(), cx)
+                    .is_empty()
+            );
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);

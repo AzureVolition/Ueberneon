@@ -24,6 +24,17 @@ impl WorkspaceView {
             return false;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("继续追问…"));
+        let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索全部材料"));
+        let owner = session_id.to_owned();
+        cx.subscribe(&library_search, move |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(chat) = this.chat_tabs.get_mut(&owner)
+            {
+                chat.directory.reset_cursor();
+                cx.notify();
+            }
+        })
+        .detach();
         let context_search = cx.new(|cx| InputState::new(window, cx).placeholder("查找上下文"));
         cx.subscribe(&context_search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -104,6 +115,7 @@ impl WorkspaceView {
                 bubble_focus: cx.focus_handle(),
                 dialogue: Default::default(),
                 context_search,
+                library_search,
                 context_open: std::collections::HashSet::new(),
             },
         );
@@ -1441,7 +1453,7 @@ impl WorkspaceView {
                             {
                                 this.open_concept_in_chat_reader(&session, id, cx);
                             } else {
-                                this.open_directory(directory::Kind::Concept, true, cx);
+                                this.open_directory(directory::Kind::Concept, false, cx);
                             }
                         })),
                 )
@@ -1779,6 +1791,11 @@ impl WorkspaceView {
         concept_id: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.edited_concepts(session, cx).contains_key(concept_id) {
+            self.status = "只能查看本次对话编辑过的概念".into();
+            cx.notify();
+            return false;
+        }
         let Some(concept) = self.knowledge.get_concept(concept_id).ok().flatten() else {
             self.status = "这条概念不在了（可能已被删除）".into();
             cx.notify();
@@ -1793,7 +1810,7 @@ impl WorkspaceView {
             Err(error) => {
                 self.status = error.to_string();
                 if self.active_chat.as_deref() == Some(session) {
-                    self.open_directory(directory::Kind::Concept, true, cx);
+                    self.open_directory(directory::Kind::Concept, false, cx);
                 }
                 cx.notify();
                 return false;

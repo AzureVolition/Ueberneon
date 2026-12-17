@@ -77,7 +77,82 @@ impl Folder {
     }
 }
 
+impl Directory {
+    pub(super) fn reset_cursor(&mut self) {
+        self.cursor = 0;
+        self.scroll.set_offset(Default::default());
+        self.rows.0.scroll_to(gpui::ListOffset::default());
+    }
+}
+
 impl WorkspaceView {
+    // 目录、计数、选文和实际打开共用同一份范围。旧记录优先采用精确页面 ID。
+    pub(super) fn edited_concepts(
+        &self,
+        session: &str,
+        cx: &App,
+    ) -> BTreeMap<String, (String, Option<WikiPage>)> {
+        let mut files = BTreeMap::new();
+        let Some(chat) = self.chat_tabs.get(session) else {
+            return files;
+        };
+        let pane = chat.reader_pane.read(cx);
+        let recent = self
+            .material
+            .store()
+            .session_concepts(session)
+            .unwrap_or_default();
+        let recorded = recent
+            .into_iter()
+            .map(|r| (r.page_id.unwrap_or(r.concept_id), r.title));
+        let drafts = pane
+            .state
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(ix, t)| t.is_concept() && pane.tab_has_draft(*ix, cx))
+            .map(|(_, t)| (t.material_id.clone(), t.title.clone()));
+        for (id, title) in recorded.chain(drafts) {
+            let Ok(pages) = self.knowledge.pages_for_concept(&id) else {
+                continue;
+            };
+            if pages.is_empty()
+                && chat.project_ids.is_empty()
+                && self
+                    .material
+                    .store()
+                    .get_concept(&id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                files.insert(id, (title, None));
+                continue;
+            }
+            // 旧记录若无法确定编辑的是哪个文件，不把所有同名候选都当作编辑过。
+            if pages.len() > 1 {
+                continue;
+            }
+            for page in pages {
+                if !chat.project_ids.is_empty()
+                    && !page
+                        .project_id
+                        .as_ref()
+                        .is_some_and(|id| chat.project_ids.contains(id))
+                {
+                    continue;
+                }
+                let key = if page.project_id.is_some() {
+                    page.id.clone()
+                } else {
+                    id.clone()
+                };
+                files.insert(key, (page.title.clone(), Some(page)));
+            }
+        }
+        files
+    }
+
     pub(super) fn resume_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.active_chat.clone() {
             self.open_chat_session(&session, window, cx);
@@ -110,6 +185,7 @@ impl WorkspaceView {
         let d = &chat.directory;
         let open = |id: &str| pane.state.tabs.iter().position(|t| t.material_id == id);
         let mut root = Folder::default();
+        let mut searching = false;
         if kind == Kind::Material {
             if let Some(book) = &d.chapters {
                 let sections = self.material.sections(book).unwrap_or_default();
@@ -137,7 +213,16 @@ impl WorkspaceView {
                 }
                 return rows;
             }
+            let query = if d.all {
+                chat.library_search.read(cx).value().trim().to_lowercase()
+            } else {
+                String::new()
+            };
+            searching = !query.is_empty();
             for m in &self.materials {
+                if !query.is_empty() && !m.material.title.to_lowercase().contains(&query) {
+                    continue;
+                }
                 let id = &m.material.id;
                 let tab = open(id);
                 if !d.all && tab.is_none() {
@@ -169,78 +254,11 @@ impl WorkspaceView {
                 );
             }
         } else {
-            let recent = self
-                .material
-                .store()
-                .session_concepts(self.active_chat.as_deref().unwrap_or_default())
-                .unwrap_or_default();
-            let mut concepts = vec![];
-            if d.all {
-                for project in &self.projects {
-                    if !chat.project_ids.is_empty() && !chat.project_ids.contains(&project.id) {
-                        continue;
-                    }
-                    for c in self
-                        .material
-                        .store()
-                        .pages_for_project(&project.id)
-                        .unwrap_or_default()
-                    {
-                        if d.related
-                            .as_ref()
-                            .is_none_or(|matches| matches.contains(&c.id))
-                        {
-                            concepts.push((c.id.clone(), c.title.clone(), Some(c)));
-                        }
-                    }
-                }
-            } else {
-                for row in recent {
-                    let id = row
-                        .page_id
-                        .filter(|id| {
-                            self.material
-                                .store()
-                                .get_page(id)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|p| p.project_id.is_some())
-                        })
-                        .unwrap_or(row.concept_id);
-                    // 缺少页面 ID 的旧会话可能对应多个文件。列出候选，统一在下方过滤项目。
-                    let pages = self.knowledge.pages_for_concept(&id).unwrap_or_default();
-                    if pages.is_empty() {
-                        concepts.push((id, row.title, None));
-                    } else {
-                        concepts.extend(
-                            pages
-                                .into_iter()
-                                .map(|p| (p.id.clone(), p.title.clone(), Some(p))),
-                        );
-                    }
-                }
-                for tab in pane.state.tabs.iter().filter(|tab| tab.is_concept()) {
-                    if !concepts.iter().any(|(id, _, _)| id == &tab.material_id) {
-                        concepts.push((tab.material_id.clone(), tab.title.clone(), None));
-                    }
-                }
-            }
-            let mut seen = HashSet::new();
-            for (id, title, page) in concepts {
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                let page = page.or_else(|| {
-                    self.knowledge
-                        .page_in_scope(&id, &chat.project_ids)
-                        .ok()
-                        .flatten()
-                });
-                if !chat.project_ids.is_empty()
-                    && !page
-                        .as_ref()
-                        .and_then(|p| p.project_id.as_ref())
-                        .is_some_and(|p| chat.project_ids.contains(p))
+            let session = self.active_chat.as_deref().unwrap_or_default();
+            for (id, (title, page)) in self.edited_concepts(session, cx) {
+                if d.related
+                    .as_ref()
+                    .is_some_and(|matches| !matches.contains(&id))
                 {
                     continue;
                 }
@@ -262,6 +280,7 @@ impl WorkspaceView {
             }
         }
         let mut rows = vec![];
+        let expanded = HashSet::new();
         root.flatten(
             if kind == Kind::Concept {
                 "wiki"
@@ -269,7 +288,7 @@ impl WorkspaceView {
                 "library"
             },
             0,
-            &d.collapsed,
+            if searching { &expanded } else { &d.collapsed },
             &mut rows,
         );
         rows
@@ -319,33 +338,37 @@ impl WorkspaceView {
             .chars()
             .take(80)
             .collect::<String>();
-        let scope = self.chat_projects();
-        let mut ids = HashSet::new();
-        if !query.is_empty() {
-            for project in &self.projects {
-                if !scope.is_empty() && !scope.contains(&project.id) {
-                    continue;
+        let query = query.to_lowercase();
+        let ids: HashSet<_> = self
+            .edited_concepts(session, cx)
+            .into_iter()
+            .filter_map(|(id, (title, page))| {
+                if query.is_empty() {
+                    return None;
                 }
-                match self
-                    .knowledge
-                    .search_concepts_in_project(&project.id, &query)
-                {
-                    Ok(rows) => ids.extend(rows.into_iter().map(|c| c.id)),
-                    Err(e) => {
-                        self.status = format!("查找概念失败：{e}");
-                        cx.notify();
-                        return;
-                    }
-                }
-            }
-        }
+                let matched = title.to_lowercase().contains(&query)
+                    || page.is_some_and(|p| p.path.to_lowercase().contains(&query))
+                    || self
+                        .knowledge
+                        .get_concept(&id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| {
+                            [c.english_name, c.description]
+                                .into_iter()
+                                .flatten()
+                                .any(|s| s.to_lowercase().contains(&query))
+                        });
+                matched.then_some(id)
+            })
+            .collect();
         if ids.len() == 1
             && let Some(id) = ids.iter().next()
         {
             self.open_concept_in_chat_reader(session, id, cx);
             return;
         }
-        self.open_directory(Kind::Concept, true, cx);
+        self.open_directory(Kind::Concept, false, cx);
         if !ids.is_empty()
             && let Some(chat) = self.chat_mut()
         {
@@ -354,7 +377,7 @@ impl WorkspaceView {
                 .collapsed
                 .retain(|path| !path.starts_with("wiki/"));
         } else if !query.is_empty() {
-            self.status = "没有匹配项，可以从概念目录选择".into();
+            self.status = "本次对话编辑过的概念中没有匹配项".into();
         }
     }
 
@@ -364,11 +387,9 @@ impl WorkspaceView {
             d.open = Some(kind);
             d.focus.get_or_insert_with(|| cx.focus_handle());
             d.related = None;
-            d.all = all;
+            d.all = all && kind == Kind::Material;
             d.chapters = None;
-            d.cursor = 0;
-            d.scroll.set_offset(Default::default());
-            d.rows.0.scroll_to(gpui::ListOffset::default());
+            d.reset_cursor();
         }
         cx.notify();
     }
@@ -499,9 +520,13 @@ impl WorkspaceView {
                             if toc {
                                 "这份材料暂无章节。"
                             } else if all {
-                                "目录为空。"
+                                "没有匹配的材料。"
                             } else {
-                                "本次对话还没有打开内容。"
+                                if concept {
+                                    "本次对话还没有编辑过的概念。"
+                                } else {
+                                    "本次对话还没有打开材料。"
+                                }
                             },
                         ))
                     })
@@ -514,7 +539,7 @@ impl WorkspaceView {
             };
         let panel = v_flex()
             .w(rems(20.))
-            .max_h(rems(24.))
+            .max_h(rems(28.))
             .gap_2()
             .debug_selector(move || {
                 if concept {
@@ -585,36 +610,53 @@ impl WorkspaceView {
                     .text_color(theme.text_muted())
                     .child(if toc {
                         "选择章节，在本次对话中阅读"
-                    } else if all {
+                    } else if concept {
                         if related {
-                            "匹配的概念"
+                            "匹配的已编辑概念"
                         } else {
-                            "全部目录"
+                            "本次对话编辑过的概念"
                         }
+                    } else if all {
+                        "全部材料"
                     } else {
-                        "本次对话"
+                        "本次对话打开的材料"
                     }),
             )
+            .when(all && !toc, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "library-query".into())
+                        .child(Input::new(&chat.library_search).small()),
+                )
+            })
             .child(list)
-            .child(
-                Button::new("directory-scope")
-                    .small()
-                    .ghost()
-                    .label(if toc {
-                        "返回材料目录"
-                    } else if related {
-                        "全部概念"
-                    } else if all {
-                        "返回本次对话"
-                    } else if concept {
-                        "浏览全部概念"
-                    } else {
-                        "浏览全部材料"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_directory(kind, if toc || related { all } else { !all }, cx)
-                    })),
-            );
+            .when(!concept || related, |el| {
+                el.child(
+                    Button::new("directory-scope")
+                        .debug_selector(|| "directory-scope".into())
+                        .small()
+                        .ghost()
+                        .label(if toc {
+                            "返回材料目录"
+                        } else if related {
+                            "返回已编辑概念"
+                        } else if all {
+                            "返回本次对话"
+                        } else {
+                            "搜索全部材料"
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_directory(kind, if toc { all } else { !all }, cx);
+                            if !concept
+                                && !toc
+                                && !all
+                                && let Some(chat) = this.chat()
+                            {
+                                window.focus(&chat.library_search.read(cx).focus_handle(cx), cx);
+                            }
+                        })),
+                )
+            });
         if self.focus_mode || cx.reduce_motion() {
             return panel.into_any_element();
         }
@@ -697,21 +739,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let session = self.active_chat.as_deref().unwrap_or_default();
         let pane = chat.reader_pane.read(cx);
-        let mut concepts: HashSet<_> = self
-            .material
-            .store()
-            .session_concepts(session)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.concept_id)
-            .collect();
-        concepts.extend(
-            pane.state
-                .tabs
-                .iter()
-                .filter(|t| t.is_concept())
-                .map(|t| t.material_id.clone()),
-        );
+        let concepts = self.edited_concepts(session, cx);
         let materials = self.dock_tab_count(session, cx);
         let dirty = pane
             .state
