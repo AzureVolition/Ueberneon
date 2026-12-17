@@ -999,7 +999,7 @@ pub struct WorkspaceView {
     new_prereq: Entity<InputState>,
     import_path: Entity<InputState>,
 
-    /// 左侧会话列表（最近更新的在前）。
+    /// 右侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
     /// 对话里点开了思考过程的那些消息 id。只为手感存在，不落偏好：
     /// 重启后全收起才是想要的默认（老项目同样只在内存里记）。

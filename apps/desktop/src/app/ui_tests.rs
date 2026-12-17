@@ -9493,18 +9493,24 @@ fn reading_controls_fit_compact_and_large_type_windows() {
     }
     visual.simulate_resize(gpui::size(gpui::px(720.), gpui::px(620.)));
     visual.update(|w, cx| w.draw(cx).clear(cx));
-    let pos = visual.debug_bounds("show-history").unwrap().center();
-    visual.simulate_click(pos, gpui::Modifiers::default());
-    for _ in 0..2 {
+    for click_outside in [true, false] {
+        let pos = visual.debug_bounds("show-history").unwrap().center();
+        visual.simulate_click(pos, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        let panel = visual.debug_bounds("nav-sessions").unwrap();
+        let body = visual.debug_bounds("conversation-area").unwrap();
+        assert_eq!(panel.right(), body.right());
+        assert!(panel.left() > body.center().x);
+        if click_outside {
+            visual.simulate_click(body.center(), gpui::Modifiers::default());
+        } else {
+            visual.simulate_keystrokes("escape");
+        }
         visual.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("nav-sessions").is_none());
     }
-    assert!(
-        visual.debug_bounds("nav-sessions").is_some(),
-        "窄窗仍能调出历史"
-    );
-    visual.simulate_keystrokes("escape");
-    visual.update(|w, cx| w.draw(cx).clear(cx));
-    assert!(visual.debug_bounds("nav-sessions").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -10047,7 +10053,7 @@ fn persistent_navigation_routes_to_the_library_and_back_without_mixed_tabs() {
 }
 
 #[test]
-fn left_history_searches_older_answers_and_restores_drafts() {
+fn right_history_searches_older_answers_and_restores_drafts() {
     let (mut cx, handle, dir) = ui("history-panel");
     let (id, old) = handle
         .update(&mut cx, |view, w, cx| {
@@ -10083,9 +10089,9 @@ fn left_history_searches_older_answers_and_restores_drafts() {
     for _ in 0..2 {
         visual.update(|w, cx| w.draw(cx).clear(cx));
     }
-    let left = visual.debug_bounds("nav-sessions").unwrap();
+    let panel = visual.debug_bounds("nav-sessions").unwrap();
     let body = visual.debug_bounds("conversation-area").unwrap();
-    assert!(left.right() <= body.left() && left.size.height == body.size.height);
+    assert!(body.right() == panel.left() && panel.size.height == body.size.height);
     let meta = Box::leak(format!("history-info-{id}-2-0-0").into_boxed_str());
     assert!(visual.debug_bounds(meta).unwrap().size.height > gpui::px(0.));
     assert!(

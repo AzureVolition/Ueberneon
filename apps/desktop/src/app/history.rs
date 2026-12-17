@@ -339,7 +339,7 @@ impl WorkspaceView {
             .w(px(self.history_width()))
             .flex_none()
             .px_3()
-            .border_r_1()
+            .border_l_1()
             .border_color(theme.border)
             .when(self.narrow_history(), |el| {
                 el.bg(theme.background).shadow_lg()
@@ -361,7 +361,7 @@ impl WorkspaceView {
                             .debug_selector(|| "hide-history".into())
                             .small()
                             .ghost()
-                            .label("收起 ‹")
+                            .label("收起 ›")
                             .on_click(cx.listener(|this, _, _, cx| this.set_history(false, cx))),
                     ),
             )
@@ -382,7 +382,6 @@ impl WorkspaceView {
             .relative()
             .size_full()
             .min_w_0()
-            .when(open && !narrow, |el| el.child(self.history_panel(cx)))
             .child(
                 div()
                     .debug_selector(|| "conversation-area".into())
@@ -391,6 +390,7 @@ impl WorkspaceView {
                     .h_full()
                     .child(body),
             )
+            .when(open && !narrow, |el| el.child(self.history_panel(cx)))
             .when(open && narrow, |el| {
                 el.child(
                     div()
@@ -403,7 +403,9 @@ impl WorkspaceView {
                         ))
                         .child(
                             div()
-                                .relative()
+                                .absolute()
+                                .right_0()
+                                .top_0()
                                 .h_full()
                                 .w(px(self.history_width()))
                                 .occlude()
