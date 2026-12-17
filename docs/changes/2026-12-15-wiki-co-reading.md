@@ -260,7 +260,7 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 
 1. [x] 扩充 storage 的会话摘要与检索。按用户提问计轮数，取最近问题和回答预览，按标题、问题、回答查找，保留无消息记录。验证工具与检索不增加轮数、重启和中文搜索。
 2. [x] 在 desktop 的 shell、chat、chat_tabs 与会话状态接入常驻导航、左侧历史、时间分组、搜索、摘要和草稿标记。宽窗默认展开，窄窗按需覆盖，切换后恢复输入和阅读。复用已有阅读器和会话操作，保留概念范围与全库材料搜索。
-3. [ ] 同步产品、UI 和能力文档，使用 GPUI 点击、键盘和尺寸测试覆盖收起、切换与窄窗。运行 cargo fmt、cargo check、cargo test（ueberneon-storage、ueberneon-desktop），cargo check --workspace 和双轴审查。
+3. [x] 同步产品、UI 和能力文档，使用 GPUI 点击、键盘和尺寸测试覆盖收起、切换与窄窗。运行 cargo fmt、cargo check、cargo test（ueberneon-storage、ueberneon-desktop），cargo check --workspace 和双轴审查。
 
 范围不含改写用户数据、持久化草稿及数据库迁移。材料数取会话打开的材料，概念数取可访问的已编辑文件。风险为重复查询、对话区被挤压和混淆消息行与轮数，用按需检索、布局回归和混合角色测试验证。可逆序回退本节提交。视觉仍需人工判断。
 
@@ -269,3 +269,5 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 第 2 步　会话内左栏按本地日期分组，用 GPUI 只绘制可见行，支持标题、问答和输入草稿检索。宽度超过 960 px 默认展开，窄窗由历史按钮调出。保留历史会话菜单、上下文和原阅读器。
 
 - 复查　在跨项目测试里复现了未打开会话多计概念。历史和当前概念目录共用范围判定，原始计数仅用来跳过无记录的行。新建时清除历史检索并复位滚动。当前行采用对话青蓝色，元信息随应用字号缩放。
+
+- 第 3 步　桌面与存储包格式检查、工作区编译检查通过。两包共 508 项通过，0 失败，4 项按原设置忽略。文档证据检查已改为引用 history.rs 的 chat_view。双轴审查修正及结果见 docs/reviews/2026-12-17-wiki-co-reading-left.md。未进行截图、视觉验收或大规模历史库压测，crapper、dryer、mutator 未验证。可在真实会话中检查字号和侧栏比例。分支未合并。
