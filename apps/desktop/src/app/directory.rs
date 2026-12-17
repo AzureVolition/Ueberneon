@@ -78,7 +78,11 @@ impl Folder {
 }
 
 impl Directory {
-    pub(super) fn reset_cursor(&mut self) {
+    pub(super) fn reset_search(&mut self) {
+        self.collapsed.retain(|key| !key.starts_with("search/"));
+        self.reset_cursor();
+    }
+    fn reset_cursor(&mut self) {
         self.cursor = 0;
         self.scroll.set_offset(Default::default());
         self.rows.0.scroll_to(gpui::ListOffset::default());
@@ -280,15 +284,16 @@ impl WorkspaceView {
             }
         }
         let mut rows = vec![];
-        let expanded = HashSet::new();
         root.flatten(
             if kind == Kind::Concept {
                 "wiki"
+            } else if searching {
+                "search"
             } else {
                 "library"
             },
             0,
-            if searching { &expanded } else { &d.collapsed },
+            &d.collapsed,
             &mut rows,
         );
         rows
@@ -453,12 +458,7 @@ impl WorkspaceView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(chat) = this.chat_mut() {
                                             chat.directory.chapters = Some(id.clone());
-                                            chat.directory.cursor = 0;
-                                            chat.directory.scroll.set_offset(Default::default());
-                                            chat.directory
-                                                .rows
-                                                .0
-                                                .scroll_to(gpui::ListOffset::default());
+                                            chat.directory.reset_cursor();
                                         }
                                         cx.notify();
                                     })),

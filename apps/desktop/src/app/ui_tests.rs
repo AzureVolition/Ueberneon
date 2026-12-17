@@ -8185,6 +8185,33 @@ fn opening_a_concept_does_not_touch_session_concepts() {
             );
         })
         .unwrap();
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let store = view.material.store_arc();
+            let page = store.get_page(&concept_id).unwrap().unwrap();
+            let other = view
+                .knowledge
+                .create_concept_in(page.project_id.as_deref().unwrap(), "", "环")
+                .unwrap();
+            store
+                .touch_session_concept(&session, &concept_id, Some(&concept_id), "群")
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            store
+                .touch_session_concept(&session, &other.id, Some(&other.id), "环")
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(view.open_concept_in_chat_reader(&session, &concept_id, cx));
+            let rows = store.session_concepts(&session).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(
+                rows[0].concept_id, other.id,
+                "浏览较早一项不能刷新其编辑时间"
+            );
+            assert_eq!(rows[1].concept_id, concept_id);
+            assert!(view.edited_concepts("other-session", cx).is_empty());
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -8235,8 +8262,23 @@ fn editing_a_concept_in_the_chat_bumps_its_edit_time() {
                 pane.concept_body.update(cx, |state, cx| {
                     state.set_value("# 群\n\n对话里改的\n", window, cx)
                 });
-                pane.save_concept(cx).unwrap();
             });
+            assert!(
+                view.edited_concepts(&session, cx).contains_key(&concept_id),
+                "草稿应可从目录找回"
+            );
+            pane.update(cx, |pane, cx| pane.save_concept(cx).unwrap());
+            view.close_chat_reader_tab(&session, 0, cx);
+            assert!(pane.read(cx).state.tabs.is_empty());
+            assert!(
+                view.edited_concepts(&session, cx).contains_key(&concept_id),
+                "已保存记录不随阅读页关闭消失"
+            );
+            view.open_chat_session("isolated", window, cx);
+            assert!(!view.open_concept_in_chat_reader("isolated", &concept_id, cx));
+            assert!(view.edited_concepts("isolated", cx).is_empty());
+            view.open_chat_session(&session, window, cx);
+            assert!(view.open_concept_in_chat_reader(&session, &concept_id, cx));
         })
         .unwrap();
 
@@ -9898,8 +9940,20 @@ fn searching_the_whole_library_opens_an_unseen_material_in_chat() {
     for _ in 0..2 {
         visual.update(|w, cx| w.draw(cx).clear(cx));
     }
+    let match_row: &'static str = Box::leak(format!("material-{id}-1").into_boxed_str());
+    for visible in [false, true] {
+        let group = visual
+            .debug_bounds("branch-search/未分组")
+            .unwrap()
+            .center();
+        visual.simulate_click(group, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        assert_eq!(visual.debug_bounds(match_row).is_some(), visible);
+    }
     let row = visual
-        .debug_bounds(Box::leak(format!("material-{id}-1").into_boxed_str()))
+        .debug_bounds(match_row)
         .expect("分组下第一行应为匹配项");
     visual.simulate_click(row.center(), gpui::Modifiers::default());
     visual.update(|w, cx| w.draw(cx).clear(cx));

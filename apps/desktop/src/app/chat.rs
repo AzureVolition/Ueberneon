@@ -30,7 +30,7 @@ impl WorkspaceView {
             if matches!(event, InputEvent::Change)
                 && let Some(chat) = this.chat_tabs.get_mut(&owner)
             {
-                chat.directory.reset_cursor();
+                chat.directory.reset_search();
                 cx.notify();
             }
         })
@@ -1530,16 +1530,10 @@ impl WorkspaceView {
                                             citation_rects.clone(),
                                             cx,
                                         );
-                                    } else if let Some(cid) = &concept_id
-                                        && let Ok(Some(concept)) = this.knowledge.get_concept(cid)
+                                    } else if let (Some(cid), Some(session)) =
+                                        (&concept_id, session_now.as_deref())
                                     {
-                                        if let Some(session) = session_now.as_deref() {
-                                            this.open_concept_in_chat_reader(
-                                                session,
-                                                &concept.id,
-                                                cx,
-                                            );
-                                        }
+                                        this.open_concept_in_chat_reader(session, cid, cx);
                                     }
                                 }
                             }))
