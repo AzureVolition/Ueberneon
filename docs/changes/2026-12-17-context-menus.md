@@ -53,3 +53,10 @@
 - 第二步格式、编译、Clippy 和桌面包测试通过，394 项通过，4 项忽略。Clippy 保留仓库其他代码的警告。
 - 自查时发现确认按钮也禁用会吞掉生成中的提示。增加点击回归测试（apps/desktop/src/app/ui_tests.rs:10661–10694），首次失败后恢复由删除处理函数复核的行为（apps/desktop/src/app/shell/navigation.rs:175、apps/desktop/src/app/chat_tabs.rs:291–296）。重新格式化和编译，桌面包 395 项通过，4 项忽略。
 - 审查后的补充。极小面板无法放下完整菜单，缩窗测试先复现底部越界，再验证限高、保持行高和滚动到末项（apps/desktop/src/app/ui_tests.rs:7597–7633）。仅在面板空间不足时启用菜单内部滚动（apps/desktop/src/app/reading/view.rs:759–782），不改变常驻选区条。
+
+## 交付结果
+
+- 三处菜单已统一，共用组件见 apps/desktop/src/app/shell/overlay.rs:28–96。规范见 docs/design/ui-design-spec.md:28–38 和 docs/product/capabilities-spec.md:180–183。能力记录见 docs/capabilities.md:144。
+- 最终 cargo fmt -p ueberneon-desktop -- --check、cargo check -p ueberneon-desktop、cargo clippy -p ueberneon-desktop --tests --no-deps、cargo test -p ueberneon-desktop 通过。395 项通过，4 项按原设置忽略，包含联网、模型和手动诊断。Clippy 有警告。
+- 双轴审查见 docs/reviews/2026-12-17-context-menus.md:5–23。三项可选质量工具未安装，未验证。未单独测试极窄面板的横向滚动。
+- 待用户核对深浅主题、长标题、危险色、悬停反馈、独立及对话内阅读器。后续扩展动作时可考虑集中定义动作标识。本次不新增入口或快捷键。
