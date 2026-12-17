@@ -172,7 +172,7 @@ pub(super) fn session_menu_overlay(
                         "chat-menu-delete-armed",
                         IconName::Trash,
                         format!("再点一次确认删除（{messages} 条消息）"),
-                        !busy,
+                        true, // 两次点击间若开始生成，交给 delete_chat_session 提示先停止并解除确认。
                     )
                     .on_click(cx.listener({
                         let session_id = session_id.clone();

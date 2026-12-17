@@ -51,3 +51,4 @@
 - 第二步完成。阅读器按选区生成动作清单，菜单和常驻条共用动作，图标只进入右键菜单（apps/desktop/src/app/reading/view.rs:479、699–715、751–799）。三至五行由同一清单决定，面板内定位按行数计算（同文件:679–689、754–761、909–926）。八个图标的资源测试见 apps/desktop/src/app/assets.rs:125。
 - 贴边验证追加了对面板实际边界的断言（apps/desktop/src/app/ui_tests.rs:7588–7595）。基线 ee38b0d 的 apps/desktop/src/app/reader_pane.rs:638–654 使用零高度画布，右下角用例中菜单底部加留白为 343 px，面板底部为 946 px。为实现计划中的面板内定位，额外调整同文件:649–659，让测量层铺满面板。同一用例复跑通过，菜单右侧与底部均留 8 px。
 - 第二步格式、编译、Clippy 和桌面包测试通过，394 项通过，4 项忽略。Clippy 保留仓库其他代码的警告。
+- 自查时发现确认按钮也禁用会吞掉生成中的提示。增加点击回归测试（apps/desktop/src/app/ui_tests.rs:10624–10657），首次失败后恢复由删除处理函数复核的行为（apps/desktop/src/app/shell/navigation.rs:175、apps/desktop/src/app/chat_tabs.rs:291–296）。重新格式化和编译，桌面包 395 项通过，4 项忽略。

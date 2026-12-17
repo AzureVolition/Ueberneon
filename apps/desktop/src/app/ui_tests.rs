@@ -10619,3 +10619,39 @@ fn chat_menu_click_requires_a_second_delete() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn chat_menu_rechecks_generation_on_delete_confirmation() {
+    let (mut cx, handle, dir) = ui("context-busy");
+    let id = handle
+        .update(&mut cx, |view, window, cx| {
+            let id = view.active_chat.clone().unwrap();
+            assert!(view.persist_chat(&id, "问", cx));
+            view.reload_chat_sessions();
+            view.open_chat_menu(&id, window, cx);
+            id
+        })
+        .unwrap();
+    click_context_action(handle, &mut cx, "chat-menu-delete", "chat-menu-delete-icon");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            assert_eq!(view.chat_delete_armed.as_ref(), Some(&id));
+            view.chat_tabs.get_mut(&id).unwrap().asking = true;
+            cx.notify();
+        })
+        .unwrap();
+    click_context_action(
+        handle,
+        &mut cx,
+        "chat-menu-delete-armed",
+        "chat-menu-delete-armed-icon",
+    );
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert!(view.status.contains("先点「停止」"), "{}", view.status);
+            assert!(view.chat_menu.is_none() && view.chat_delete_armed.is_none());
+            assert!(view.chat_sessions.iter().any(|row| row.id == id));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
