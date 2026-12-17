@@ -1499,7 +1499,12 @@ fn long_tab_titles_stop_at_the_width_cap() {
     let title = "线性代数与它的几何直观（第三版）第 3 章：向量空间与线性映射的进一步讨论";
     let ix = handle
         .update(&mut cx, |view, _window, cx| {
-            view.tabs.push(DocTab::new(TabKind::Knowledge, title));
+            view.tabs.push(DocTab::new(
+                TabKind::Chat {
+                    session_id: "long".into(),
+                },
+                title,
+            ));
             cx.notify();
             view.tabs.len() - 1
         })
@@ -1552,7 +1557,9 @@ fn the_tab_menu_button_stays_inside_the_window() {
                 // 窗口页签不再一个概念一张；这里只是要凑够很多标签来测布局，
                 // 用什么种类都行——用设置页最省事。
                 view.tabs.push(DocTab::new(
-                    TabKind::Settings,
+                    TabKind::Chat {
+                        session_id: format!("long-{i}"),
+                    },
                     format!("一本很长的书名第 {i} 卷：副标题也很长很长很长"),
                 ));
             }
@@ -9437,6 +9444,9 @@ fn reading_controls_fit_compact_and_large_type_windows() {
         visual.debug_bounds("nav-sessions").is_some(),
         "窄窗仍能调出历史"
     );
+    visual.simulate_keystrokes("escape");
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("nav-sessions").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -9743,5 +9753,54 @@ fn context_displays_stored_rows_and_expands_in_place() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn session_bar_switches_inside_chat_and_keeps_the_draft() {
+    let (mut cx, handle, dir) = ui("session-bar");
+    let session = handle
+        .update(&mut cx, |v, w, cx| {
+            let session = v.active_chat.clone().unwrap();
+            assert!(v.persist_chat(&session, "旧会话", cx));
+            v.material
+                .store()
+                .append_message(&session, "user", "问题", None)
+                .unwrap();
+            v.reload_chat_sessions();
+            v.reload_chat(&session);
+            v.chat()
+                .unwrap()
+                .input
+                .update(cx, |s, cx| s.set_value("追问", w, cx));
+            v.tabs.push(DocTab::new(TabKind::Knowledge, "知识"));
+            cx.notify();
+            session
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("main-tab-1").is_none());
+    let history: &'static str = Box::leak(format!("history-row-{session}").into_boxed_str());
+    for key in ["chat-new", "show-history", history] {
+        let target = visual
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .center();
+        visual.simulate_click(target, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        if key == "chat-new" {
+            assert!(visual.debug_bounds("main-tab-2").is_some());
+        }
+    }
+    assert!(visual.debug_bounds("nav-sessions").is_none());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            assert_eq!(v.active_chat.as_ref(), Some(&session));
+            assert_eq!(v.chat().unwrap().input.read(cx).value().as_ref(), "追问");
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

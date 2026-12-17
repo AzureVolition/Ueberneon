@@ -118,41 +118,17 @@ pub(super) fn app_bar(
                 ))
             })
             .child(super::navigation::spaces(view, cx))
-            .when(
-                matches!(
-                    view.page,
-                    super::WorkspacePage::Chat | super::WorkspacePage::Materials
-                ),
-                |bar| {
-                    bar.child(
-                        Button::new("show-directory")
-                            .debug_selector(|| "show-history".to_string())
-                            .small()
-                            .ghost()
-                            .label(if view.page == super::WorkspacePage::Chat {
-                                "历史"
-                            } else {
-                                "目录"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.page == super::WorkspacePage::Chat {
-                                    if this.viewport_width < 980. {
-                                        this.compact_history_visible =
-                                            !this.compact_history_visible;
-                                    } else {
-                                        this.history_visible = !this.history_visible;
-                                    }
-                                    if this.history_open() {
-                                        this.set_nav_visible(true, cx);
-                                    }
-                                } else {
-                                    this.set_nav_visible(!this.nav_visible, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                },
-            )
+            .when(view.page == super::WorkspacePage::Materials, |bar| {
+                bar.child(
+                    Button::new("show-directory")
+                        .small()
+                        .ghost()
+                        .label("目录")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_nav_visible(!this.nav_visible, cx)
+                        })),
+                )
+            })
         })
         .when(wide, |bar| {
             bar.child({
@@ -212,30 +188,16 @@ pub(super) fn app_bar(
         // 摆在知识页顶栏会让人以为是在给当前项目导入（用户 2026-12-09）。
         .when(view.page != crate::app::WorkspacePage::Knowledge, |this| {
             this.child(
-                h_flex()
-                    .ml_1()
-                    .gap_1()
-                    .flex_none()
-                    .child(
-                        Button::new("app-new-chat")
-                            .small()
-                            .outline()
-                            .label(if wide { "新对话" } else { "＋" })
-                            .tooltip("新对话")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx)),
-                            ),
-                    )
-                    .child(
-                        // 顶栏唯一的主动作：填充星光色，和另外两个描边按钮分开
-                        // （原型 §6.3 主操作）。
-                        Button::new("app-import")
-                            .debug_selector(|| "app-import".to_string())
-                            .small()
-                            .ghost()
-                            .label(if wide { "导入材料" } else { "导入" })
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_and_import(cx))),
-                    ),
+                h_flex().ml_1().gap_1().flex_none().child(
+                    // 顶栏唯一的主动作：填充星光色，和另外两个描边按钮分开
+                    // （原型 §6.3 主操作）。
+                    Button::new("app-import")
+                        .debug_selector(|| "app-import".to_string())
+                        .small()
+                        .ghost()
+                        .label(if wide { "导入材料" } else { "导入" })
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_and_import(cx))),
+                ),
             )
         })
 }

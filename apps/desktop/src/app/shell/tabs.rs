@@ -130,12 +130,20 @@ pub(super) fn workspace_tabs(
     // 画出来的东西只有 `tab_strip` 这一份。
     let (tabs, active) = match &sink {
         TabSink::Main => (
-            view.tabs.iter().map(TabView::from_doc).collect(),
+            view.tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| matches!(tab.kind, crate::app::TabKind::Chat { .. }))
+                .map(|(ix, t)| (ix, TabView::from_doc(t)))
+                .collect(),
             view.active_tab,
         ),
         TabSink::Reader => {
             let pane = view.reader_pane.read(cx);
-            (pane.state.tab_views(), pane.state.active)
+            (
+                pane.state.tab_views().into_iter().enumerate().collect(),
+                pane.state.active,
+            )
         }
     };
     tab_strip(tabs, active, mode, sink, &view.tab_scroll, cx)
@@ -143,7 +151,7 @@ pub(super) fn workspace_tabs(
 
 /// 页签栏的**唯一**实现。列表与选中项都由调用方给。
 fn tab_strip(
-    tabs: Vec<TabView>,
+    tabs: Vec<(usize, TabView)>,
     active: usize,
     mode: TabStripMode,
     sink: TabSink,
@@ -184,8 +192,7 @@ fn tab_strip(
                 // `ix` 是**原列表的下标**，过滤不改它：点击/关闭都按真实下标回落，
                 // 概念被挡在外面之后，材料页签的 `ix` 不会错位。
                 .children(
-                    tabs.iter()
-                        .enumerate()
+                    tabs.into_iter()
                         .filter(|(_, tab)| mode.concepts || !tab.concept)
                         .map(|(ix, tab)| {
                             tab_item(
@@ -277,7 +284,7 @@ pub(super) fn tab_menu_overlay(
                         move |this, _, window, cx| {
                             this.tab_menu_open = false;
                             match &sink {
-                                TabSink::Main => this.close_other_tabs(active, window, cx),
+                                TabSink::Main => this.close_session_tabs(Some(active), window, cx),
                                 TabSink::Reader => this.close_other_reader_tabs(active, cx),
                             }
                         }
@@ -292,7 +299,7 @@ pub(super) fn tab_menu_overlay(
                         move |this, _, window, cx| {
                             this.tab_menu_open = false;
                             match &sink {
-                                TabSink::Main => this.close_all_tabs(window, cx),
+                                TabSink::Main => this.close_session_tabs(None, window, cx),
                                 TabSink::Reader => this.close_all_reader_tabs(window, cx),
                             }
                         }

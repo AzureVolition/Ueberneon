@@ -38,114 +38,6 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                 ),
         )
         .child(
-            // 新建对话与最近会话**只属于对话这个空间**：副面板是"这个空间里有什么"，
-            // 不是一块全局收件箱。别的页面不显示会话列表（用户 2026-12-08）。
-            v_flex()
-                .px_2()
-                .pb_2()
-                .when(view.page == WorkspacePage::Chat, |this| {
-                    this.child(
-                        Button::new("nav-new-chat")
-                            .small()
-                            .label("＋ 新建对话")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_chat_tab(window, cx)),
-                            ),
-                    )
-                })
-                .when(view.page != WorkspacePage::Chat, |this| this),
-        )
-        .when(view.page == WorkspacePage::Chat, |this| {
-            this.child(
-                // 最近会话：开过的对话列在这里，点了就回到那一段。
-                v_flex()
-                    .id("nav-sessions")
-                    .debug_selector(|| "nav-sessions".to_string())
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_2()
-                    .gap_0p5()
-                    .children(view.chat_sessions.iter().take(20).map(|session| {
-                        let active = view.chat().is_some_and(|_| {
-                            view.active_chat.as_deref() == Some(session.id.as_str())
-                        });
-                        let id = session.id.clone();
-                        let title = if session.title.trim().is_empty() {
-                            "新对话".to_string()
-                        } else {
-                            truncate_label(&session.title, 18)
-                        };
-                        let empty = session.messages == 0;
-                        h_flex()
-                            .id(ElementId::Name(
-                                format!("nav-session-{}", session.id).into(),
-                            ))
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .gap_2()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(if active {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .when(active, |this| this.bg(theme.selection_fill()))
-                            .when(!active, |this| {
-                                this.hover(|style| style.bg(theme.surface_hover()))
-                            })
-                            .child(
-                                div()
-                                    .w(px(12.))
-                                    .flex_none()
-                                    .text_center()
-                                    .text_color(theme.text_muted())
-                                    .child("·"),
-                            )
-                            .child(div().flex_1().min_w(px(0.)).child(title))
-                            .when(empty, |this| {
-                                this.child(
-                                    div().flex_none().text_color(theme.text_muted()).child("空"),
-                                )
-                            })
-                            // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
-                            .child(
-                                Button::new(ElementId::Name(
-                                    format!("nav-session-menu-{}", id).into(),
-                                ))
-                                .xsmall()
-                                .ghost()
-                                .label("⋯")
-                                .on_click(cx.listener({
-                                    let id = id.clone();
-                                    move |this, _, window, cx| {
-                                        // 点「⋯」不该顺手把对话切过去，否则菜单开在别处了。
-                                        cx.stop_propagation();
-                                        this.open_chat_menu(&id, window, cx);
-                                    }
-                                })),
-                            )
-                            .on_mouse_down(
-                                gpui::MouseButton::Right,
-                                cx.listener({
-                                    let id = id.clone();
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.open_chat_menu(&id, window, cx);
-                                    }
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_chat_session(&id, window, cx)
-                            }))
-                            .into_any_element()
-                    })),
-            )
-        })
-        .child(
             v_flex()
                 .id("nav-scroll")
                 .flex_1()
@@ -158,6 +50,118 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
                     this.child(div().h(px(260.)).flex_none().child(view.materials_pane(cx)))
                 }),
         )
+        .into_any_element()
+}
+
+pub(in crate::app) fn history(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    let theme = cx.theme().clone();
+    v_flex()
+        .id("nav-sessions")
+        .debug_selector(|| "nav-sessions".to_string())
+        .max_h(rems(12.))
+        .w_full()
+        .flex_none()
+        .bg(theme.overlay_fill())
+        .py_2()
+        .overflow_y_scroll()
+        .px_2()
+        .pb_2()
+        .gap_0p5()
+        .children(view.tabs.iter().enumerate().filter_map(|(ix, tab)| {
+            let crate::app::TabKind::Chat { session_id } = &tab.kind else {
+                return None;
+            };
+            if view.chat_sessions.iter().any(|s| s.id == *session_id) {
+                return None;
+            }
+            Some(
+                Button::new(("draft-session", ix))
+                    .small()
+                    .ghost()
+                    .label(tab.title.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.history_visible = false;
+                        this.activate_tab(ix, window, cx)
+                    })),
+            )
+        }))
+        .children(view.chat_sessions.iter().map(|session| {
+            let active = view
+                .chat()
+                .is_some_and(|_| view.active_chat.as_deref() == Some(session.id.as_str()));
+            let id = session.id.clone();
+            let selector = id.clone();
+            let title = if session.title.trim().is_empty() {
+                "新对话".to_string()
+            } else {
+                truncate_label(&session.title, 18)
+            };
+            let empty = session.messages == 0;
+            h_flex()
+                .id(ElementId::Name(
+                    format!("nav-session-{}", session.id).into(),
+                ))
+                .debug_selector(move || format!("history-row-{selector}"))
+                .w_full()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if active {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .when(active, |this| this.bg(theme.selection_fill()))
+                .when(!active, |this| {
+                    this.hover(|style| style.bg(theme.surface_hover()))
+                })
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_none()
+                        .text_center()
+                        .text_color(theme.text_muted())
+                        .child("·"),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(title))
+                .when(empty, |this| {
+                    this.child(div().flex_none().text_color(theme.text_muted()).child("空"))
+                })
+                // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
+                .child(
+                    Button::new(ElementId::Name(format!("nav-session-menu-{}", id).into()))
+                        .xsmall()
+                        .ghost()
+                        .label("⋯")
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                // 点「⋯」不该顺手把对话切过去，否则菜单开在别处了。
+                                cx.stop_propagation();
+                                this.open_chat_menu(&id, window, cx);
+                            }
+                        })),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_chat_menu(&id, window, cx);
+                        }
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.history_visible = false;
+                    this.open_chat_session(&id, window, cx)
+                }))
+                .into_any_element()
+        }))
         .into_any_element()
 }
 
@@ -198,10 +202,10 @@ const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>)
     ),
 ];
 
-/// 顶部空间导航。当前空间以冷白标记指示，切换时仅亮一次。
+/// 收起时只显示当前空间。
 pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let mut row = h_flex().gap_1().flex_none();
+    let mut row = v_flex().w(rems(10.)).gap_1();
     for (id, _, glyph, label, page, focus) in RAIL_ENTRIES.into_iter().chain([(
         "rail-settings",
         "icons/settings.svg",
@@ -212,37 +216,38 @@ pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> i
     )]) {
         let selected = page == view.page;
         let section = Button::new(id)
+            .debug_selector(move || id.into())
             .small()
             .ghost()
             .tooltip(label)
-            .label(if view.viewport_width < 780. {
-                glyph
-            } else {
-                label
-            })
-            .on_click(cx.listener(move |this, _, window, cx| match focus {
-                Some(center) => this.show_center(center, window, cx),
-                None if page == WorkspacePage::Chat => this.resume_discussion(window, cx),
-                None => this.go_to(page, window, cx),
+            .label(format!("{glyph}  {label}"))
+            .w_full()
+            .when(selected, |el| el.text_color(theme.ice()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.space_menu_open = false;
+                match focus {
+                    Some(center) => this.show_center(center, window, cx),
+                    None if page == WorkspacePage::Chat => this.resume_discussion(window, cx),
+                    None => this.go_to(page, window, cx),
+                }
             }));
-        row =
-            row.child(
-                div().flex().flex_col().items_center().child(section).child(
-                    super::backdrop::glint(
-                        div()
-                            .size_1()
-                            .rounded_full()
-                            .when(selected, |this| this.bg(theme.ice())),
-                        format!("space-{id}-{selected}"),
-                        theme.ice(),
-                        250,
-                        1850,
-                        selected && theme.is_dark() && !cx.reduce_motion(),
-                    ),
-                ),
-            );
+        row = row.child(section);
     }
-    row
+    gpui_kit::component::popover::Popover::new("space-menu")
+        .anchor(Anchor::TopLeft)
+        .open(view.space_menu_open)
+        .trigger(
+            Button::new("switch-space")
+                .debug_selector(|| "switch-space".into())
+                .small()
+                .ghost()
+                .label(format!("{}  ﹀", view.page.label())),
+        )
+        .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+            this.space_menu_open = *open;
+            cx.notify();
+        }))
+        .child(row)
 }
 
 pub(super) fn session_menu_overlay(

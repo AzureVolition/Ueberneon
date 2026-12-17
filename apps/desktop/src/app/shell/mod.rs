@@ -848,7 +848,17 @@ impl WorkspaceView {
     ///
     /// 标签一多，新开的那个会生在屏幕外面——用户看不到自己刚开了什么。
     fn reveal_tab(&self, ix: usize) {
-        self.tab_scroll.scroll_to_item(ix);
+        if self
+            .tabs
+            .get(ix)
+            .is_some_and(|t| matches!(t.kind, super::TabKind::Chat { .. }))
+        {
+            let visible = self.tabs[..ix]
+                .iter()
+                .filter(|t| matches!(t.kind, super::TabKind::Chat { .. }))
+                .count();
+            self.tab_scroll.scroll_to_item(visible);
+        }
     }
 
     /// 把当前文档状态写回它所属的标签。切走/关闭/保存偏好前都要调用。
@@ -910,6 +920,7 @@ impl WorkspaceView {
         let draft = tab.draft.clone();
         let dirty = tab.dirty;
         let plan_sub = tab.plan_sub;
+        self.history_visible = false;
         self.page = kind.page();
 
         match kind {
@@ -1125,15 +1136,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 整个外壳。
-    pub(in crate::app) fn history_open(&self) -> bool {
-        if self.viewport_width < 980. {
-            self.compact_history_visible
-        } else {
-            self.history_visible
-        }
-    }
-
     pub(super) fn render_shell(
         &mut self,
         window: &mut Window,
@@ -1148,8 +1150,7 @@ impl WorkspaceView {
             // 专注模式：只留主工作区。
             self.main_workspace(window, cx)
         } else if self.nav_visible {
-            let wants_panel = self.page == WorkspacePage::Materials
-                || (self.page == WorkspacePage::Chat && self.history_open());
+            let wants_panel = self.page == WorkspacePage::Materials;
             let column = if wants_panel {
                 // 图标轨占掉的 56px 要从这里让出来：外面再包一层能收窄的容器，
                 // 否则可拖面板按内容撑，被轨道顶出窗口（`⋯` 菜单按钮跑到 1920 外）。
@@ -1312,13 +1313,9 @@ impl WorkspaceView {
 
     /// 主工作区：标签栏 + 当前页面。
     fn main_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = v_flex().size_full().min_w(px(0.));
-        // 知识页有自己的页签条（`docs/decisions/0012`）：窗口级那条在这里不画，
-        // 否则同一个屏幕上有两条页签，谁也说不清哪个管什么。
-        if !self.focus_mode && self.page != WorkspacePage::Knowledge {
-            column = column.child(self.workspace_tabs(cx));
-        }
-        column
+        v_flex()
+            .size_full()
+            .min_w_0()
             .child(
                 div()
                     .id("workspace-drop")
@@ -1364,7 +1361,7 @@ impl WorkspaceView {
         navigation::navigation(self, cx)
     }
 
-    pub(super) fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::app) fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         tabs::workspace_tabs(self, tabs::TabStripMode::MAIN, tabs::TabSink::Main, cx)
     }
 

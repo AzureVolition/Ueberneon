@@ -57,6 +57,25 @@ impl WorkspaceView {
     }
 
     /// 当前对话是否正在等回答（状态栏、Agent 面板、按钮禁用都用它）。
+    pub(in crate::app) fn close_session_tabs(
+        &mut self,
+        keep: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, t)| {
+                (Some(ix) != keep && matches!(t.kind, TabKind::Chat { .. })).then_some(ix)
+            })
+            .collect::<Vec<_>>();
+        for ix in targets.into_iter().rev() {
+            self.close_tab_at(ix, window, cx);
+        }
+    }
+
     pub(crate) fn chat_busy(&self) -> bool {
         self.chat().is_some_and(|c| c.asking)
     }

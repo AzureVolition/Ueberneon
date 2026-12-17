@@ -799,16 +799,36 @@ impl WorkspaceView {
                                     })),
                             )
                         })
+                        .child(div().flex_1().min_w_0().child(self.workspace_tabs(cx)))
                         .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(self.chat_header_title()),
+                            Button::new("chat-new")
+                                .debug_selector(|| "chat-new".into())
+                                .small()
+                                .ghost()
+                                .label("＋ 新建")
+                                .tooltip("新建对话")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.history_visible = false;
+                                    this.new_chat_tab(window, cx)
+                                })),
                         )
                         .child(
-                            div()
-                                .ml_auto()
-                                .text_color(theme.muted_foreground)
-                                .child(self.llm_fast.describe()),
+                            Button::new("show-history")
+                                .debug_selector(|| "show-history".into())
+                                .small()
+                                .ghost()
+                                .label(if self.viewport_width < 820. {
+                                    "切换 / 历史 ﹀"
+                                } else {
+                                    "历史 ﹀"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.history_visible = !this.history_visible;
+                                    if let Some(chat) = this.chat() {
+                                        window.focus(&chat.input.read(cx).focus_handle(cx), cx);
+                                    }
+                                    cx.notify();
+                                })),
                         )
                         .child(
                             Button::new("chat-pane-context")
@@ -817,6 +837,7 @@ impl WorkspaceView {
                                 .ghost()
                                 .label(ChatPane::Context.label())
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    this.history_visible = false;
                                     if let Some(chat) = this.chat_mut() {
                                         chat.pane = ChatPane::Context;
                                         window.focus(
@@ -829,8 +850,17 @@ impl WorkspaceView {
                         ),
                 )
             })
+            .when(self.history_visible && !self.focus_mode, |root| {
+                root.child(shell::navigation::history(self, cx))
+            })
             .child(main)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.history_visible {
+                    this.history_visible = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.key == "escape"
                     && let Some(chat) = this.chat_mut()
                 {
@@ -859,13 +889,7 @@ impl WorkspaceView {
         let state = &chat.dialogue;
         let theme = cx.theme().clone();
         let left = state.left;
-        let room = (window.viewport_size().width.as_f32()
-            - if self.history_open() && self.nav_visible && !self.focus_mode {
-                self.nav_width
-            } else {
-                0.
-            })
-        .max(0.);
+        let room = window.viewport_size().width.as_f32();
         let width = if state.large {
             (room * 0.29).clamp(360., 465.)
         } else {
