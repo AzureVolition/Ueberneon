@@ -271,3 +271,13 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 复查　在跨项目测试里复现了未打开会话多计概念。历史和当前概念目录共用范围判定，原始计数仅用来跳过无记录的行。新建时清除历史检索并复位滚动。当前行采用对话青蓝色，元信息随应用字号缩放。
 
 - 第 3 步　桌面与存储包格式检查、工作区编译检查通过。两包共 508 项通过，0 失败，4 项按原设置忽略。文档证据检查已改为引用 history.rs 的 chat_view。双轴审查修正及结果见 docs/reviews/2026-12-17-wiki-co-reading-left.md。未进行截图、视觉验收或大规模历史库压测，crapper、dryer、mutator 未验证。可在真实会话中检查字号和侧栏比例。分支未合并。
+
+### 2026-12-17 对话历史移至右侧（待确认）
+
+用户希望历史栏与历史按钮同侧。宽窗历史在正文前，窄窗覆盖层未指定右侧定位（apps/desktop/src/app/history.rs:385–410），分隔线在栏右边（同文件:342）。历史按钮文案见 apps/desktop/src/app/chat.rs:841–843。
+
+1. [ ] 仅改 ueberneon-desktop 的 history.rs。宽窗在对话右侧展示历史，窄窗从右侧覆盖，分隔线移到栏左边。保留按钮位置、宽度、开合规则、搜索、统计和切换行为。材料、概念、上下文及数据层不变，无迁移。
+2. [ ] 在 apps/desktop/src/app/ui_tests.rs 用 GPUI debug_bounds 检查两种宽度的右侧位置，验证遮罩点击和会话切换，避免遮挡正文后无法退出。同步 docs/design/ui-design-spec.md、docs/product/capabilities-spec.md 与 docs/capabilities.md。
+3. [ ] 运行 cargo fmt -p ueberneon-desktop -- --check、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 和双轴审查。视觉效果由用户判断。回滚可逆序撤销本节提交。
+
+待确认范围为宽窗和窄窗都靠右，仅移动对话历史栏。
