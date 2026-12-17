@@ -1259,9 +1259,12 @@ impl WorkspaceView {
             .flex_none()
             .when(mini, |row| {
                 row.rounded_lg()
+                    .when(is_user, |row| {
+                        row.debug_selector(move || format!("reading-question-{round}"))
+                    })
                     .p_3()
                     .bg(if is_user {
-                        theme.neon().opacity(0.13)
+                        theme.user_bubble_fill()
                     } else {
                         theme.overlay_fill()
                     })

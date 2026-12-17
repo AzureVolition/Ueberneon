@@ -189,6 +189,10 @@ pub trait DesignTokens {
     fn ice(&self) -> Hsla;
     /// 浮层容器的底：选区操作栏、右键菜单。
     fn overlay_fill(&self) -> Hsla;
+    /// 先把青蓝色混入实底，阅读时再由气泡外层统一淡化。
+    fn user_bubble_fill(&self) -> Hsla {
+        self.overlay_fill().blend(self.neon().opacity(0.13))
+    }
     /// 浮层与控件的强边（`b5` #33415F）。压在自己那层底上的分隔线必须用它，
     /// 用 `border` 会和底几乎同色，看起来像一条黑缝。
     fn border_strong(&self) -> Hsla;
@@ -502,6 +506,24 @@ mod tests {
     // `gpui_kit::*` brings GPUI's `test` proc macro into scope; an explicit
     // import outranks the glob so `#[test]` means the built-in one again.
     use std::prelude::v1::test;
+
+    #[test]
+    fn reading_user_bubble_is_opaque_and_tinted_in_both_themes() {
+        use gpui_kit::component::ActiveTheme;
+        let cx = gpui::TestAppContext::single();
+        cx.update(gpui_kit::init);
+        for dark in [true, false] {
+            cx.update(|cx| {
+                apply_mode(dark, cx);
+                let theme = cx.theme();
+                assert_eq!(theme.is_dark(), dark);
+                let fill = theme.user_bubble_fill();
+                assert_eq!(fill.a, 1., "气泡底色应遮住下方正文");
+                assert_ne!(fill, theme.overlay_fill());
+                assert_ne!(fill, theme.neon());
+            });
+        }
+    }
 
     #[test]
     fn palettes_match_the_specified_tokens() {

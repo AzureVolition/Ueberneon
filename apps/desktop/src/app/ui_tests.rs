@@ -9514,7 +9514,7 @@ fn reading_bubbles_follow_reader_and_discussion_events() {
         .debug_bounds("material-reader-surface")
         .unwrap()
         .center();
-    let bubble = visual.debug_bounds("reading-bubbles").unwrap().center();
+    let bubble = visual.debug_bounds("reading-question-1").unwrap().center();
     let input = visual.debug_bounds("chat-composer-box").unwrap().center();
     let mods = gpui::Modifiers::default();
     visual.simulate_mouse_move(bubble, None, mods);
@@ -9576,7 +9576,11 @@ fn reading_bubbles_follow_reader_and_discussion_events() {
     );
     visual.update(|_, cx| {
         workspace.update(cx, |view, cx| {
-            view.chat_mut().unwrap().messages[0]
+            view.chat_mut()
+                .unwrap()
+                .messages
+                .last_mut()
+                .unwrap()
                 .content
                 .push_str("继续回答");
             cx.notify();
@@ -9601,6 +9605,13 @@ fn reading_with_answer(label: &str) -> Ui {
         .update(&mut cx, |view, _, cx| {
             let chat = view.chat_mut().unwrap();
             chat.reader_collapsed = false;
+            chat.messages.push(RenderedTurn {
+                id: "question".into(),
+                role: "user".into(),
+                content: "怎么理解这段推导？".into(),
+                process: vec![],
+                citations: vec![],
+            });
             chat.messages.push(RenderedTurn {
                 id: "answer".into(),
                 role: "assistant".into(),
