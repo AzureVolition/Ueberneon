@@ -812,6 +812,7 @@ impl WorkspaceView {
                         )
                         .child(
                             Button::new("chat-pane-context")
+                                .debug_selector(|| "chat-pane-context".into())
                                 .small()
                                 .ghost()
                                 .label(ChatPane::Context.label())
@@ -1920,7 +1921,12 @@ impl WorkspaceView {
         let math_color = color_hex(theme.foreground);
         let chat = self.chat().unwrap();
         let query = chat.context_search.read(cx).value().trim().to_lowercase();
-        let mut entries = context_entries(&self.session_messages(&session_id));
+        let messages = self.material.store().messages(&session_id);
+        let error = messages
+            .as_ref()
+            .err()
+            .map(|e| format!("读取上下文失败，返回后可重试。{e}"));
+        let mut entries = context_entries(&messages.unwrap_or_default());
         entries.retain(|e| {
             query.is_empty()
                 || e.body.to_lowercase().contains(&query)
@@ -1934,9 +1940,8 @@ impl WorkspaceView {
             .unwrap_or_default();
 
         v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
+            .size_full()
+            .min_h_0()
             .max_w(rems(50.))
             .mx_auto()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -2000,6 +2005,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Button::new("chat-context-back")
+                            .debug_selector(|| "chat-context-back".into())
                             .xsmall()
                             .outline()
                             .label(if chat.reader_collapsed {
@@ -2019,11 +2025,14 @@ impl WorkspaceView {
             )
             .child(if entries.is_empty() {
                 div()
-                    .child(if query.is_empty() {
-                        "本次对话还没有消息。"
-                    } else {
-                        "没有匹配的消息。"
-                    })
+                    .child(error.unwrap_or_else(|| {
+                        if query.is_empty() {
+                            "本次对话还没有消息。"
+                        } else {
+                            "没有匹配的消息。"
+                        }
+                        .to_string()
+                    }))
                     .into_any_element()
             } else {
                 chat.dialogue
@@ -2042,6 +2051,7 @@ impl WorkspaceView {
                                 h_flex()
                                     // `on_click` 挂在 stateful 元素上，先给 id。
                                     .id(SharedString::from(format!("ctx-row-{}", entry.key)))
+                                    .debug_selector(move || format!("context-row-{ix}"))
                                     .w_full()
                                     .gap_2()
                                     .items_center()
@@ -2091,6 +2101,7 @@ impl WorkspaceView {
                             block = block.child(
                                 div()
                                     .id(SharedString::from(format!("ctx-body-{}", entry.key)))
+                                    .debug_selector(move || format!("context-body-{ix}"))
                                     .px_2()
                                     .pb_2()
                                     .max_h(px(480.))

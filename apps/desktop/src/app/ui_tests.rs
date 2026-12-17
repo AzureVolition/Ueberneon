@@ -9700,3 +9700,48 @@ fn legacy_wiki_history_offers_all_scoped_files_instead_of_picking_one() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn context_displays_stored_rows_and_expands_in_place() {
+    let (mut cx, handle, dir) = ui("context-visible");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let id = view.active_chat.clone().unwrap();
+            assert!(view.persist_chat(&id, "上下文", cx));
+            let store = view.material.store_arc();
+            store.append_message(&id, "user", "为什么？", None).unwrap();
+            store
+                .append_message(&id, "assistant", "已有的回答", None)
+                .unwrap();
+            view.reload_chat(&id);
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for selector in [
+        "chat-pane-context",
+        "context-row-1",
+        "context-body-1",
+        "chat-context-back",
+        "chat-composer-box",
+    ] {
+        let b = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        let viewport = visual.update(|w, _| w.viewport_size());
+        assert!(
+            b.size.width > gpui::px(0.)
+                && b.size.height > gpui::px(0.)
+                && b.bottom() <= viewport.height,
+            "{selector} {b:?}"
+        );
+        if selector != "context-body-1" && selector != "chat-composer-box" {
+            visual.simulate_click(b.center(), gpui::Modifiers::default());
+            for _ in 0..2 {
+                visual.update(|w, cx| w.draw(cx).clear(cx));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
