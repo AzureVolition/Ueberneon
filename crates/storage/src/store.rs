@@ -2590,6 +2590,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn history_summary_counts_questions_and_searches_visible_text_after_restart() {
+        let dir = std::env::temp_dir().join(format!("history-{}", new_id("history")));
+        let ws = crate::filesystem::Workspace::open(&dir).unwrap();
+        let s = Store::open(ws.clone()).unwrap();
+        let id = s.new_session("线性代数").unwrap();
+        for (role, body) in [
+            ("user", "矩阵"),
+            ("context", "内部检索"),
+            ("assistant", ""),
+            ("tool", "内部工具"),
+            ("assistant", "可逆"),
+            ("user", "第二问"),
+            ("assistant", "答案 50%_"),
+        ] {
+            s.append_message(&id, role, body, None).unwrap();
+        }
+        s.touch_session_concept(&id, "c", Some("p"), "概念")
+            .unwrap();
+        s.touch_session_concept(&id, "c", Some("p"), "概念")
+            .unwrap();
+        s.new_session("空白").unwrap();
+        drop(s);
+        let s = Store::open(ws).unwrap();
+        let rows = s.list_agent_sessions(usize::MAX).unwrap();
+        let row = rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!((row.messages, row.rounds, row.edited_count), (7, 2, 1));
+        assert_eq!(row.latest_question, "第二问");
+        assert_eq!(row.latest_answer, "答案 50%_");
+        assert_eq!(rows.iter().find(|r| r.id != id).unwrap().rounds, 0);
+        for q in ["代数", "矩阵", "可逆", "%_"] {
+            assert_eq!(
+                s.matching_session_ids(q).unwrap(),
+                std::collections::HashSet::from([id.clone()])
+            );
+        }
+        assert!(s.matching_session_ids("内部").unwrap().is_empty());
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 会话列表：最近更新的在前，带消息数（空会话也列出来）。
     #[test]
     fn sessions_are_listed_by_recency_with_message_counts() {
@@ -5815,6 +5856,10 @@ pub struct SessionRow {
     pub title: String,
     pub updated_at: Timestamp,
     pub messages: i64,
+    pub rounds: i64,
+    pub latest_question: String,
+    pub latest_answer: String,
+    pub edited_count: i64,
 }
 
 /// One turn in a conversation.
@@ -6345,22 +6390,51 @@ impl Store {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT s.id, s.title, s.updated_at,
-                    (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id)
+                    (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id),
+                    (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id=s.id AND role='user'),
+                    COALESCE((SELECT substr(content,1,180) FROM agent_messages m
+                              WHERE m.session_id=s.id AND role='user'
+                              ORDER BY created_at DESC,rowid DESC LIMIT 1),''),
+                    COALESCE((SELECT substr(content,1,180) FROM agent_messages m
+                              WHERE m.session_id=s.id AND role='assistant' AND trim(content)<>''
+                              ORDER BY created_at DESC,rowid DESC LIMIT 1),''),
+                    (SELECT COUNT(DISTINCT COALESCE(page_id,concept_id)) FROM session_concepts c WHERE c.session_id=s.id)
                FROM agent_sessions s
               ORDER BY s.updated_at DESC
               LIMIT ?1",
         )?;
         let rows = stmt
-            .query_map(params![limit.max(1) as i64], |row| {
-                Ok(SessionRow {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    updated_at: parse_ts(&row.get::<_, String>(2)?),
-                    messages: row.get::<_, i64>(3)?,
-                })
-            })?
+            .query_map(
+                params![i64::try_from(limit.max(1)).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok(SessionRow {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        updated_at: parse_ts(&row.get::<_, String>(2)?),
+                        messages: row.get::<_, i64>(3)?,
+                        rounds: row.get(4)?,
+                        latest_question: row.get(5)?,
+                        latest_answer: row.get(6)?,
+                        edited_count: row.get(7)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// 只匹配用户可见的问答与标题。返回 ID，搜索不改变已加载会话和页签。
+    pub fn matching_session_ids(&self, query: &str) -> Result<std::collections::HashSet<Id>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            r"SELECT s.id FROM agent_sessions s
+              WHERE s.title LIKE ?1 ESCAPE '\' OR EXISTS(
+                SELECT 1 FROM agent_messages m WHERE m.session_id=s.id
+                AND m.role IN ('user','assistant') AND m.content LIKE ?1 ESCAPE '\')",
+        )?;
+        Ok(stmt
+            .query_map([like_pattern(query.trim())], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Full history of a session, oldest first.
