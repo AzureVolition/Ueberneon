@@ -639,6 +639,7 @@ impl ReaderPane {
         let pane_bounds = self.pane_bounds.clone();
 
         v_flex()
+            .debug_selector(|| "material-reader-surface".into())
             .flex_1()
             .min_h(px(0.))
             .w_full()

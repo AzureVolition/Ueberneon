@@ -9435,8 +9435,50 @@ fn original_opens_from_material_detail_without_a_rendered_page() {
 }
 
 #[test]
-fn reading_controls_fit_compact_and_large_type_windows() {
-    let (mut cx, handle, dir) = ui("reading-breakpoints");
+fn reading_bubbles_overlay_without_resizing_the_reader() {
+    let (mut cx, handle, dir) = reading_with_answer("reader-overlay");
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    for width in [1440., 720.] {
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(850.)));
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        let reader = visual.debug_bounds("material-reader-surface").unwrap();
+        let area = visual.debug_bounds("conversation-area").unwrap();
+        assert_eq!(reader.size.width, area.size.width);
+        for (key, left) in [
+            ("bubble-flip", true),
+            ("bubble-size", true),
+            ("bubble-hide", true),
+            ("show-bubble", true),
+            ("bubble-size", true),
+            ("bubble-flip", false),
+        ] {
+            let point = visual.debug_bounds(key).unwrap().center();
+            visual.simulate_click(point, gpui::Modifiers::default());
+            for _ in 0..2 {
+                visual.update(|w, cx| w.draw(cx).clear(cx));
+            }
+            assert_eq!(
+                visual.debug_bounds("material-reader-surface"),
+                Some(reader),
+                "{key}"
+            );
+            let bubble = visual.debug_bounds("reading-bubbles");
+            if key == "bubble-hide" {
+                assert!(bubble.is_none());
+            } else {
+                let b = bubble.unwrap();
+                assert!(reader.contains(&b.origin) && reader.contains(&b.bottom_right()));
+                assert_eq!(b.center().x < reader.center().x, left);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn reading_with_answer(label: &str) -> Ui {
+    let (mut cx, handle, dir) = ui(label);
     handle
         .update(&mut cx, |view, _, cx| {
             let chat = view.chat_mut().unwrap();
@@ -9451,6 +9493,12 @@ fn reading_controls_fit_compact_and_large_type_windows() {
             cx.notify();
         })
         .unwrap();
+    (cx, handle, dir)
+}
+
+#[test]
+fn reading_controls_fit_compact_and_large_type_windows() {
+    let (mut cx, handle, dir) = reading_with_answer("reading-breakpoints");
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     for (width, height, rem) in [(720., 620., 16.), (1024., 740., 20.), (1440., 900., 16.)] {
         visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));

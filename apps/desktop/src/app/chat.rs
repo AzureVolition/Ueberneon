@@ -912,11 +912,6 @@ impl WorkspaceView {
         }
         .min((room - 24.).max(0.));
         let visible = !chat.messages.is_empty() && !state.hidden && !self.focus_mode;
-        let margin = if visible && room > 980. {
-            px(width + 28.)
-        } else {
-            px(0.)
-        };
         let mut layer = div()
             .relative()
             .flex()
@@ -928,8 +923,6 @@ impl WorkspaceView {
             .child(
                 v_flex()
                     .size_full()
-                    .when(left, |pane| pane.pl(margin))
-                    .when(!left, |pane| pane.pr(margin))
                     .on_scroll(cx.listener(|this, _, _, cx| {
                         if let Some(chat) = this.chat_mut()
                             && !chat.dialogue.quiet
@@ -952,6 +945,7 @@ impl WorkspaceView {
             layer = layer.child(
                 anchor.child(
                     Button::new("show-bubble")
+                        .debug_selector(|| "show-bubble".into())
                         .small()
                         .label(if state.unread {
                             "显示对话 · 新回答"
@@ -1001,6 +995,7 @@ impl WorkspaceView {
                 )
                 .child(
                     Button::new("bubble-flip")
+                        .debug_selector(|| "bubble-flip".into())
                         .xsmall()
                         .ghost()
                         .label(if left { "移右" } else { "移左" })
@@ -1013,6 +1008,7 @@ impl WorkspaceView {
                 )
                 .child(
                     Button::new("bubble-size")
+                        .debug_selector(|| "bubble-size".into())
                         .xsmall()
                         .ghost()
                         .label(if state.large { "缩小" } else { "放大" })
@@ -1025,6 +1021,7 @@ impl WorkspaceView {
                 )
                 .child(
                     Button::new("bubble-hide")
+                        .debug_selector(|| "bubble-hide".into())
                         .xsmall()
                         .ghost()
                         .label("隐藏")
