@@ -3,7 +3,7 @@
 ## 目标与验收
 普通对话顶部只留一条横跨整行的细线，页签下不再多出一条短线。阅读页签外观、选中态、菜单和新建操作保持不变。
 
-## 现状
+## 改动前（b1ff368）
 - 对话工具栏在非专注模式下绘制底边，并在行内嵌入页签（apps/desktop/src/app/chat.rs:791、797、821）。
 - 对话页签使用 TabSink::Main（apps/desktop/src/app/shell/mod.rs:1369）。Main 和 Reader 共用 tab_strip，内部无条件绘制底边（apps/desktop/src/app/shell/tabs.rs:132-152、181-182）。
 
@@ -20,8 +20,9 @@
 ## 验证
 运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop 和 cargo test -p ueberneon-desktop。最终观感只能由用户目测，检查普通对话和阅读页签。
 
-## 待确认
-是否保留整行分隔线、去掉页签下的短线？
+## 决策与进度
+用户已确认保留整行分隔线、去掉页签下的短线。
 
-## 进度
-待用户确认。
+1. 在原实现上运行 chat_toolbar_owns_the_only_tab_divider，因内层无条件绘制底边而失败（apps/desktop/src/app/visual_lints.rs:247-273）。
+2. 仅独立阅读窗口绘制页签底边（apps/desktop/src/app/shell/tabs.rs:180-182），对话保留工具栏底边（apps/desktop/src/app/chat.rs:797）。
+3. 桌面端格式化、编译检查和测试通过，384 项通过，4 项忽略。未改动会话交互。观感待用户目测。

@@ -244,6 +244,34 @@ mod tests {
     }
 
     #[test]
+    fn chat_toolbar_owns_the_only_tab_divider() {
+        let chat = code_only(CHAT);
+        let toolbar = chat
+            .split_once("fn chat_body(")
+            .unwrap()
+            .1
+            .split_once("self.workspace_tabs(cx)")
+            .unwrap()
+            .0;
+        assert_eq!(toolbar.matches(".border_b_1()").count(), 1);
+
+        let tabs = code_only(include_str!("shell/tabs.rs"));
+        let strip = tabs
+            .split_once("fn tab_strip(")
+            .unwrap()
+            .1
+            .split_once(".child(")
+            .unwrap()
+            .0;
+        assert_eq!(strip.matches(".border_b_1()").count(), 1);
+        let compact: String = strip.split_whitespace().collect();
+        assert!(
+            compact.contains(".when(sink==TabSink::Reader,|strip|{strip.border_b_1()"),
+            "仅阅读窗口需要页签底边，对话工具栏已有整行分隔线"
+        );
+    }
+
+    #[test]
     fn both_windows_use_a_single_solid_canvas() {
         for src in [SHELL, include_str!("shell/reader.rs")] {
             assert!(src.contains(".bg(theme.background)"));

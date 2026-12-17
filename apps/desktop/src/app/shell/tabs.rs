@@ -176,10 +176,10 @@ fn tab_strip(
         .w_full()
         .h(px(mode.height))
         .flex_none()
-        // 页签条透明：它是夜空的一部分，不是又一块深色板（原型里根本没有页签条，
-        // 我们保留功能但不给它单独的底色）。
-        .border_b_1()
-        .border_color(theme.border)
+        // 对话工具栏已有整行分隔线，只有独立阅读窗口需要页签自己画底边。
+        .when(sink == TabSink::Reader, |strip| {
+            strip.border_b_1().border_color(theme.border)
+        })
         .child(
             h_flex()
                 .id("workspace-tabs-strip")
