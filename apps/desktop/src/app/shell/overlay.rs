@@ -41,6 +41,7 @@ pub(crate) fn context_panel(theme: &Theme, title: String, width: Pixels) -> Div 
         .shadow_md()
         .child(
             h_flex()
+                .flex_shrink_0()
                 .h(px(HEADER))
                 .mb(px(HEADER_GAP))
                 .px(px(8.))
@@ -72,6 +73,7 @@ pub(crate) fn context_action(
         .ghost()
         .disabled(!enabled)
         .w_full()
+        .flex_shrink_0()
         .h(px(ROW))
         .px(px(8.))
         .accessibility_label(label.clone())

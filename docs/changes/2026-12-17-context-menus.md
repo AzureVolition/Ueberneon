@@ -45,10 +45,11 @@
 ## 实施记录
 
 - 2026-12-17 用户确认 B 版并授权实施。上方现状核对以基线 ee38b0d 为准。
-- 第一步完成。共用外观与按行数计算的高度见 apps/desktop/src/app/shell/overlay.rs:28–94，概念和会话接入点见 apps/desktop/src/app/pages/knowledge.rs:253、apps/desktop/src/app/shell/navigation.rs:135。会话菜单取 300 px 宽，为删除确认留出空间。图标按需打包（apps/desktop/src/app/assets.rs:47），无需新依赖。
-- 产品规则写入 docs/product/capabilities-spec.md:180–183，设计文档补充操作与图标映射（docs/design/ui-design-spec.md:28–38）。点击测试覆盖保存对象及两次删除（apps/desktop/src/app/ui_tests.rs:10531、10577），源码约束见 apps/desktop/src/app/visual_lints.rs:288。
+- 第一步完成。共用外观与按行数计算的高度见 apps/desktop/src/app/shell/overlay.rs:28–96，概念和会话接入点见 apps/desktop/src/app/pages/knowledge.rs:253、apps/desktop/src/app/shell/navigation.rs:135。会话菜单取 300 px 宽，为删除确认留出空间。图标按需打包（apps/desktop/src/app/assets.rs:47），无需新依赖。
+- 产品规则写入 docs/product/capabilities-spec.md:180–183，设计文档补充操作与图标映射（docs/design/ui-design-spec.md:28–38）。点击测试覆盖保存对象及两次删除（apps/desktop/src/app/ui_tests.rs:10568、10614），源码约束见 apps/desktop/src/app/visual_lints.rs:288。
 - 第一步验证通过。cargo fmt、cargo check 和 cargo test 均限定 ueberneon-desktop，393 项通过，4 项忽略。首次能力表校验发现半通行的偏移列非空，已清空并全量重跑。
-- 第二步完成。阅读器按选区生成动作清单，菜单和常驻条共用动作，图标只进入右键菜单（apps/desktop/src/app/reading/view.rs:479、699–715、751–799）。三至五行由同一清单决定，面板内定位按行数计算（同文件:679–689、754–761、909–926）。八个图标的资源测试见 apps/desktop/src/app/assets.rs:125。
+- 第二步完成。阅读器按选区生成动作清单，菜单和常驻条共用动作，图标只进入右键菜单（apps/desktop/src/app/reading/view.rs:479、699–715、751–812）。三至五行由同一清单决定，面板内定位按行数计算（同文件:679–689、754–765、922–939）。八个图标的资源测试见 apps/desktop/src/app/assets.rs:125。
 - 贴边验证追加了对面板实际边界的断言（apps/desktop/src/app/ui_tests.rs:7588–7595）。基线 ee38b0d 的 apps/desktop/src/app/reader_pane.rs:638–654 使用零高度画布，右下角用例中菜单底部加留白为 343 px，面板底部为 946 px。为实现计划中的面板内定位，额外调整同文件:649–659，让测量层铺满面板。同一用例复跑通过，菜单右侧与底部均留 8 px。
 - 第二步格式、编译、Clippy 和桌面包测试通过，394 项通过，4 项忽略。Clippy 保留仓库其他代码的警告。
-- 自查时发现确认按钮也禁用会吞掉生成中的提示。增加点击回归测试（apps/desktop/src/app/ui_tests.rs:10624–10657），首次失败后恢复由删除处理函数复核的行为（apps/desktop/src/app/shell/navigation.rs:175、apps/desktop/src/app/chat_tabs.rs:291–296）。重新格式化和编译，桌面包 395 项通过，4 项忽略。
+- 自查时发现确认按钮也禁用会吞掉生成中的提示。增加点击回归测试（apps/desktop/src/app/ui_tests.rs:10661–10694），首次失败后恢复由删除处理函数复核的行为（apps/desktop/src/app/shell/navigation.rs:175、apps/desktop/src/app/chat_tabs.rs:291–296）。重新格式化和编译，桌面包 395 项通过，4 项忽略。
+- 审查后的补充。极小面板无法放下完整菜单，缩窗测试先复现底部越界，再验证限高、保持行高和滚动到末项（apps/desktop/src/app/ui_tests.rs:7597–7633）。仅在面板空间不足时启用菜单内部滚动（apps/desktop/src/app/reading/view.rs:759–782），不改变常驻选区条。

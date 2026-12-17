@@ -7593,6 +7593,43 @@ fn the_selection_menu_renders_inside_the_conversation() {
     assert!(visual.debug_bounds("reader-menu-formula-ocr").is_some());
     let quote = visual.debug_bounds("reader-menu-quote").unwrap();
     assert_eq!(quote.bottom() + gpui::px(7.), menu.bottom());
+
+    // 面板比五行菜单还矮时，仍应在面板内滚动，不压住输入区。
+    visual.simulate_resize(gpui::size(gpui::px(900.), gpui::px(420.)));
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let short = visual.debug_bounds("material-reader-surface").unwrap();
+    let clipped = visual.debug_bounds("reader-context-menu").unwrap();
+    assert!(short.size.height < gpui::px(223.), "{short:?}");
+    assert!(clipped.size.height > gpui::px(83.));
+    assert_eq!(clipped.bottom() + gpui::px(8.), short.bottom());
+    assert_eq!(
+        visual
+            .debug_bounds("reader-menu-copy-selection")
+            .unwrap()
+            .size
+            .height,
+        gpui::px(35.)
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: clipped.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let last = visual
+        .debug_bounds("reader-menu-quote")
+        .expect("滚动后能到最后一项");
+    assert!(last.bottom() <= clipped.bottom());
+    visual.simulate_event(gpui::ScrollEvent {
+        position: clipped.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(300.))),
+        ..Default::default()
+    });
     click_context_action(
         handle,
         &mut cx,

@@ -751,22 +751,34 @@ impl ReaderPane {
         let actions = selection_actions(reader::looks_like_formula(text), self.caps().quote);
         // 菜单在面板里画，坐标与夹取都换成面板自己的：夹到窗口的话，靠窗口底边
         // 唤出的菜单会伸进页签条/输入区底下（它们画得更晚，把菜单盖住）。
-        let origin = match *self.pane_bounds.borrow() {
-            Some(pane) => menu_origin(
-                gpui::point(at.x - pane.origin.x, at.y - pane.origin.y),
-                pane.size,
-                actions.len(),
-            ),
-            // 还没画过（第一帧）：面板与窗口同原点，退回窗口坐标。
-            None => menu_origin(at, window.viewport_size(), actions.len()),
+        let (local, viewport) = match *self.pane_bounds.borrow() {
+            Some(pane) => (at - pane.origin, pane.size),
+            None => (at, window.viewport_size()),
         };
+        let origin = menu_origin(local, viewport, actions.len());
+        let margin = px(2. * VIEWPORT_MARGIN);
+        let available = size(
+            (viewport.width - margin).max(px(0.)),
+            (viewport.height - margin).max(px(0.)),
+        );
+        let overflow =
+            available.width < px(MENU_W) || available.height < context_height(actions.len());
         let theme = cx.theme().clone();
         let title = if enabled {
             format!("已选 {} 字", text.chars().count())
         } else {
             "这一行没有文字".to_string()
         };
+        // 小面板只滚动菜单，不压缩操作行，也不把滚动传给正文。
         let mut panel = context_panel(&theme, title, px(MENU_W))
+            .id("reader-context-menu")
+            .when(overflow, |panel| {
+                panel
+                    .max_w(available.width)
+                    .max_h(available.height)
+                    .overflow_scroll()
+                    .occlude()
+            })
             .debug_selector(|| "reader-context-menu".into())
             .absolute()
             .left(origin.x)
@@ -785,6 +797,7 @@ impl ReaderPane {
                     if quote { "引用到对话" } else { label },
                     enabled,
                 )
+                .min_w(px(130.))
                 .debug_selector(move || {
                     if quote {
                         "reader-menu-quote".into()
