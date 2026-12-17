@@ -246,3 +246,20 @@ cargo test -p ueberneon-desktop --test docs_hygiene --test capabilities_evidence
 - 窄窗只显示当前会话，切换与历史共用选择器。真实点击测试在两个会话之间保留一个隐藏知识页索引，分别验证两份输入和同一 PDF 的两处页码，并在 720 px 宽度检查入口位置。
 
 - 第 4 步　桌面包格式与编译检查通过。380 项测试通过，0 失败，4 项按原设置忽略。双轴初审提出的 2 项 blocker 和 5 项 concern 已修正，复核通过。报告见 `docs/reviews/2026-12-17-wiki-co-reading.md`。保留原有空对话复用规则，窄窗阈值取 820 px。未做真机视觉验证，未安装 crapper、dryer、mutator。后续建议体验材料搜索与长会话下的窄窗操作。
+
+## 2026-12-17 用户确认的左侧历史栏 A 版
+
+原型 `UeberNeon-history-left.html:865,888–925` 已在实现前交付，用户回复“可以,开工吧”。本节记录已确认的修订，替代前节的空间下拉菜单和历史栏上下展开方式。决策为常驻空间导航和对话内左栏，保留前节其他功能。无待定产品决策。
+
+### 基线 4149e05
+
+- `apps/desktop/src/app/shell/navigation.rs:56,206–247` 将历史和空间切换分开渲染，空间入口是 Popover。`apps/desktop/src/app/chat.rs:823–871` 在会话工具栏下方展开历史，`apps/desktop/src/app/shell/mod.rs:924` 切换时重置显示状态。
+- `apps/desktop/src/app/chat.rs:226` 读取最近 50 条。`crates/storage/src/store.rs:5813–5818,6344–6364` 只提供标题、更新时间和所有消息行数。用户问题和工具消息可由角色区分，见 `crates/storage/src/store.rs:6366–6384`。材料、概念计数使用 `apps/desktop/src/app/reading/tabs.rs:29` 和 `apps/desktop/src/app/directory.rs:94` 的口径。
+
+### 计划和验收
+
+1. [ ] 扩充 storage 的会话摘要与检索。按用户提问计轮数，取最近问题和回答预览，按标题、问题、回答查找，保留无消息记录。验证工具与检索不增加轮数、重启和中文搜索。
+2. [ ] 在 desktop 的 shell、chat、chat_tabs 与会话状态接入常驻导航、左侧历史、时间分组、搜索、摘要和草稿标记。宽窗默认展开，窄窗按需覆盖，切换后恢复输入和阅读。复用已有阅读器和会话操作，保留概念范围与全库材料搜索。
+3. [ ] 同步产品、UI 和能力文档，使用 GPUI 点击、键盘和尺寸测试覆盖收起、切换与窄窗。运行 cargo fmt、cargo check、cargo test（ueberneon-storage、ueberneon-desktop），cargo check --workspace 和双轴审查。
+
+范围不含改写用户数据、持久化草稿及数据库迁移。材料数取会话打开的材料，概念数取可访问的已编辑文件。风险为重复查询、对话区被挤压和混淆消息行与轮数，用按需检索、布局回归和混合角色测试验证。可逆序回退本节提交。视觉仍需人工判断。
