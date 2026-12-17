@@ -51,6 +51,7 @@ mod dialogue;
 mod directory;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
+mod history;
 mod wiki_link;
 use concept_text::{ConceptDraft, ConceptText};
 pub mod knowledge;
@@ -1098,8 +1099,8 @@ pub struct WorkspaceView {
     tabs: Vec<DocTab>,
     active_tab: usize,
     nav_visible: bool,
-    history_visible: bool,
-    space_menu_open: bool,
+    history: history::History,
+    history_search: Entity<InputState>,
     focus_mode: bool,
     /// 知识页自己开着的概念（顺序 = 页签顺序）与激活项。
     knowledge_tabs: Vec<String>,
@@ -1447,8 +1448,9 @@ impl WorkspaceView {
             active_tab: 0,
             plan_context: ui_prefs.plan_context,
             nav_visible: ui_prefs.nav_visible,
-            history_visible: false,
-            space_menu_open: false,
+            history: Default::default(),
+            history_search: cx
+                .new(|cx| InputState::new(window, cx).placeholder("搜索标题和对话内容")),
             focus_mode: false,
             knowledge_tabs: ui_prefs.knowledge_tabs.clone(),
             knowledge_active: ui_prefs.knowledge_active.clone(),
@@ -1549,6 +1551,13 @@ impl WorkspaceView {
                 _ => {}
             },
         )
+        .detach();
+
+        cx.subscribe(&view.history_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_history(cx);
+            }
+        })
         .detach();
 
         // 全局搜索：回车把关键词交给知识空间的概念搜索并跳过去。

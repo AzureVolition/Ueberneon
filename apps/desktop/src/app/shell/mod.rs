@@ -921,7 +921,7 @@ impl WorkspaceView {
         let draft = tab.draft.clone();
         let dirty = tab.dirty;
         let plan_sub = tab.plan_sub;
-        self.history_visible = false;
+        self.history.overlay = false;
         self.page = kind.page();
 
         match kind {
@@ -1146,6 +1146,9 @@ impl WorkspaceView {
         // 记下这一帧的宽度：页内布局（知识页右栏）要靠它决定收不收。
         // 渲染期只写这一个字段，不 notify——它不是状态变化，是量尺。
         self.viewport_width = window.viewport_size().width.as_f32();
+        if !self.narrow_history() {
+            self.history.overlay = false;
+        }
         let shell_state = self.shell_state.clone();
         let body = if self.focus_mode {
             // 专注模式：只留主工作区。

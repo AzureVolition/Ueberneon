@@ -365,6 +365,7 @@ impl WorkspaceView {
     /// ③ 都没有才开草稿。点一下「新建对话」就往库里塞一个空会话，左侧列表会被
     /// 一行行「空」塞满，而这正是用户抱怨的东西。
     pub(crate) fn new_chat_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_history_search(window, cx);
         // ① 开着的空对话：切过去，别再造一个。
         let open_empty = self.tabs.iter().find_map(|tab| match &tab.kind {
             TabKind::Chat { session_id } if self.chat_is_empty(session_id) => {

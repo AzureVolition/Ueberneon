@@ -1,7 +1,4 @@
-//! 左侧主导航。
-//!
-//! 规范要求「知识」和「学习者」在视觉上同等重要，因此两者放在同一组、同样
-//! 的字号与缩进，不做主次区分。分组标题只是路标，不是可点击项。
+//! 顶部空间导航、材料分组和会话操作。
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::Button, button::ButtonVariants as _,
@@ -53,201 +50,52 @@ pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) 
         .into_any_element()
 }
 
-pub(in crate::app) fn history(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    v_flex()
-        .id("nav-sessions")
-        .debug_selector(|| "nav-sessions".to_string())
-        .max_h(rems(12.))
-        .w_full()
-        .flex_none()
-        .bg(theme.overlay_fill())
-        .py_2()
-        .overflow_y_scroll()
-        .px_2()
-        .pb_2()
-        .gap_0p5()
-        .children(view.tabs.iter().enumerate().filter_map(|(ix, tab)| {
-            let crate::app::TabKind::Chat { session_id } = &tab.kind else {
-                return None;
-            };
-            if view.chat_sessions.iter().any(|s| s.id == *session_id) {
-                return None;
-            }
-            Some(
-                Button::new(("draft-session", ix))
-                    .small()
-                    .ghost()
-                    .label(tab.title.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.history_visible = false;
-                        this.activate_tab(ix, window, cx)
-                    })),
-            )
-        }))
-        .children(view.chat_sessions.iter().map(|session| {
-            let active = view
-                .chat()
-                .is_some_and(|_| view.active_chat.as_deref() == Some(session.id.as_str()));
-            let id = session.id.clone();
-            let selector = id.clone();
-            let title = if session.title.trim().is_empty() {
-                "新对话".to_string()
-            } else {
-                truncate_label(&session.title, 18)
-            };
-            let empty = session.messages == 0;
-            h_flex()
-                .id(ElementId::Name(
-                    format!("nav-session-{}", session.id).into(),
-                ))
-                .debug_selector(move || format!("history-row-{selector}"))
-                .w_full()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .gap_2()
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(if active {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .when(active, |this| this.bg(theme.selection_fill()))
-                .when(!active, |this| {
-                    this.hover(|style| style.bg(theme.surface_hover()))
-                })
-                .child(
-                    div()
-                        .w(px(12.))
-                        .flex_none()
-                        .text_center()
-                        .text_color(theme.text_muted())
-                        .child("·"),
-                )
-                .child(div().flex_1().min_w(px(0.)).child(title))
-                .when(empty, |this| {
-                    this.child(div().flex_none().text_color(theme.text_muted()).child("空"))
-                })
-                // 操作入口：右键是习惯，「⋯」是能看见的同一个菜单。
-                .child(
-                    Button::new(ElementId::Name(format!("nav-session-menu-{}", id).into()))
-                        .xsmall()
-                        .ghost()
-                        .label("⋯")
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |this, _, window, cx| {
-                                // 点「⋯」不该顺手把对话切过去，否则菜单开在别处了。
-                                cx.stop_propagation();
-                                this.open_chat_menu(&id, window, cx);
-                            }
-                        })),
-                )
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_chat_menu(&id, window, cx);
-                        }
-                    }),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.history_visible = false;
-                    this.open_chat_session(&id, window, cx)
-                }))
-                .into_any_element()
-        }))
-        .into_any_element()
-}
-
-/// 轨道上的条目：`(元素 id, 图标, 名称, 目标空间, 子页)`。
-///
-/// 顺序就是导航顺序：材料库 → 知识 → 学习者 → 对话，设置单独放在最底。
-/// 图标用字符而不是图标字体——仓库里没有打包图标资源，字符按钮离线可用
-/// （`app_bar.rs::shell_icon_button` 同一套理由）。
-/// 轨道上的条目：`(元素 id, 图标资源, 字符回退, 名称, 目标空间, 子页)`。
-///
-/// 图标是仓库里的单色 SVG（`apps/desktop/assets/icons/`），由
-/// `app::assets::UeberNeonAssets` 提供。**字符那一位不是装饰**：资源取不到时
-/// （比如测试环境没注册我们的 AssetSource）就画字符，而不是画一片空白。
-const RAIL_ENTRIES: [(&str, &str, &str, &str, WorkspacePage, Option<CenterPane>); 3] = [
-    (
-        "rail-materials",
-        "icons/materials.svg",
-        "▤",
-        "材料库",
-        WorkspacePage::Materials,
-        None,
-    ),
+/// 顶栏常驻空间入口。
+const RAIL_ENTRIES: [(&str, &str, WorkspacePage, Option<CenterPane>); 4] = [
+    ("rail-materials", "材料库", WorkspacePage::Materials, None),
     (
         "rail-knowledge",
-        "icons/knowledge.svg",
-        "◇",
         "知识",
         WorkspacePage::Knowledge,
         Some(CenterPane::Wiki),
     ),
-    (
-        "rail-chat",
-        "icons/chat.svg",
-        "◐",
-        "对话",
-        WorkspacePage::Chat,
-        None,
-    ),
+    ("rail-chat", "对话", WorkspacePage::Chat, None),
+    ("rail-settings", "设置", WorkspacePage::Settings, None),
 ];
 
-/// 收起时只显示当前空间。
+/// 切换空间不向会话栏添加其他类型的页签。
 pub(super) fn spaces(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let mut row = v_flex().w(rems(10.)).gap_1();
-    for (id, _, glyph, label, page, focus) in RAIL_ENTRIES.into_iter().chain([(
-        "rail-settings",
-        "icons/settings.svg",
-        "⚙",
-        "设置",
-        WorkspacePage::Settings,
-        None,
-    )]) {
+    let mut row = h_flex().gap_0p5().flex_none();
+    for (id, label, page, focus) in RAIL_ENTRIES {
         let selected = page == view.page;
         let section = Button::new(id)
             .debug_selector(move || id.into())
             .small()
             .ghost()
             .tooltip(label)
-            .label(format!("{glyph}  {label}"))
-            .w_full()
+            .label(label)
             .when(selected, |el| el.text_color(theme.ice()))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.space_menu_open = false;
-                match focus {
-                    Some(center) => this.show_center(center, window, cx),
-                    None if page == WorkspacePage::Chat => this.resume_discussion(window, cx),
-                    None => this.go_to(page, window, cx),
-                }
+            .on_click(cx.listener(move |this, _, window, cx| match focus {
+                Some(center) => this.show_center(center, window, cx),
+                None if page == WorkspacePage::Chat => this.resume_discussion(window, cx),
+                None => this.go_to(page, window, cx),
             }));
-        row = row.child(section);
+        row = row.child(
+            v_flex()
+                .items_center()
+                .child(section)
+                .child(super::backdrop::glint(
+                    div().w_4().h_px().when(selected, |s| s.bg(theme.ice())),
+                    format!("space-{id}-{selected}"),
+                    theme.ice(),
+                    250,
+                    1850,
+                    selected && theme.is_dark() && !cx.reduce_motion(),
+                )),
+        );
     }
-    gpui_kit::component::popover::Popover::new("space-menu")
-        .anchor(Anchor::TopLeft)
-        .open(view.space_menu_open)
-        .trigger(
-            Button::new("switch-space")
-                .debug_selector(|| "switch-space".into())
-                .small()
-                .ghost()
-                .label(format!("{}  ﹀", view.page.label())),
-        )
-        .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-            this.space_menu_open = *open;
-            cx.notify();
-        }))
-        .child(row)
+    row
 }
 
 pub(super) fn session_menu_overlay(
@@ -461,11 +309,15 @@ mod tests {
     fn rail_lists_each_space_once() {
         let mut ids = std::collections::HashSet::new();
         let mut pages = std::collections::HashSet::new();
-        for (id, _, _, label, page, _) in RAIL_ENTRIES {
+        for (id, label, page, _) in RAIL_ENTRIES {
             assert!(ids.insert(id), "轨道元素 id 重复：{id}");
             assert!(pages.insert(page.label()), "空间重复：{label}");
         }
-        assert_eq!(RAIL_ENTRIES.len(), 3, "轨道上现在只有 材料库 / 知识 / 对话");
+        assert_eq!(
+            RAIL_ENTRIES.len(),
+            4,
+            "常驻入口包括材料库、知识、对话和设置"
+        );
     }
 
     /// 学习者页删掉之后，轨道上没有暖色域空间了（暖色仍用于「修改中」与掌握度）。
@@ -474,7 +326,7 @@ mod tests {
     /// `rail()` 里的 `warm` 判定，不会只在一边加。
     #[test]
     fn no_space_is_warm_right_now() {
-        for (_, _, _, label, page, _) in RAIL_ENTRIES {
+        for (_, label, page, _) in RAIL_ENTRIES {
             assert_ne!(
                 format!("{page:?}"),
                 "Learner",

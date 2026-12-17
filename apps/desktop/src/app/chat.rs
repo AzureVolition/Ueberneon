@@ -35,6 +35,12 @@ impl WorkspaceView {
             }
         })
         .detach();
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let context_search = cx.new(|cx| InputState::new(window, cx).placeholder("查找上下文"));
         cx.subscribe(&context_search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -223,8 +229,9 @@ impl WorkspaceView {
         self.chat_sessions = self
             .material
             .store()
-            .list_agent_sessions(50)
+            .list_agent_sessions(usize::MAX)
             .unwrap_or_default();
+        self.refresh_history_matches();
     }
 
     /// 停止当前这一轮的生成。循环会把**已收到的内容**落库，然后正常收尾。
@@ -636,7 +643,6 @@ impl WorkspaceView {
                         };
                         // 对话与轨迹都从库里读（循环逐条写完，内存不留第二份）。
                         this.reload_chat(&asked_in);
-                        this.reload_chat_sessions();
                     }
                     Err(e) => {
                         // 提问已经入库了（跑之前就写），所以这里不是"撤回"，
@@ -645,6 +651,7 @@ impl WorkspaceView {
                         this.record_failure("Agent 对话", e.to_string());
                     }
                 }
+                this.reload_chat_sessions();
                 cx.notify();
             });
         });
@@ -734,7 +741,7 @@ impl WorkspaceView {
     }
 
     /// Conversation view. Answers show citation chips that jump to the source.    /// Conversation view. Answers show citation chips that jump to the source.
-    pub(in crate::app) fn chat_view(
+    pub(in crate::app) fn chat_body(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -820,28 +827,30 @@ impl WorkspaceView {
                                 .label("＋ 新建")
                                 .tooltip("新建对话")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.history_visible = false;
+                                    this.history.overlay = false;
                                     this.new_chat_tab(window, cx)
                                 })),
                         )
-                        .child(
-                            Button::new("show-history")
-                                .debug_selector(|| "show-history".into())
-                                .small()
-                                .ghost()
-                                .label(if self.compact_sessions() {
-                                    "切换 / 历史 ﹀"
-                                } else {
-                                    "历史 ﹀"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.history_visible = !this.history_visible;
-                                    if let Some(chat) = this.chat() {
-                                        window.focus(&chat.input.read(cx).focus_handle(cx), cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                        .when(!self.shows_history(), |row| {
+                            row.child(
+                                Button::new("show-history")
+                                    .debug_selector(|| "show-history".into())
+                                    .small()
+                                    .ghost()
+                                    .label(if self.compact_sessions() {
+                                        "切换 / 历史"
+                                    } else {
+                                        "历史"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_history(true, cx);
+                                        window.focus(
+                                            &this.history_search.read(cx).focus_handle(cx),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("chat-pane-context")
                                 .debug_selector(|| "chat-pane-context".into())
@@ -849,7 +858,7 @@ impl WorkspaceView {
                                 .ghost()
                                 .label(ChatPane::Context.label())
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.history_visible = false;
+                                    this.history.overlay = false;
                                     if let Some(chat) = this.chat_mut() {
                                         chat.pane = ChatPane::Context;
                                         window.focus(
@@ -862,15 +871,9 @@ impl WorkspaceView {
                         ),
                 )
             })
-            .when(self.history_visible && !self.focus_mode, |root| {
-                root.child(shell::navigation::history(self, cx))
-            })
             .child(main)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.history_visible {
-                    this.history_visible = false;
-                    cx.stop_propagation();
-                    cx.notify();
+                if this.history.overlay {
                     return;
                 }
                 if event.keystroke.key == "escape"
@@ -901,7 +904,7 @@ impl WorkspaceView {
         let state = &chat.dialogue;
         let theme = cx.theme().clone();
         let left = state.left;
-        let room = window.viewport_size().width.as_f32();
+        let room = self.conversation_width();
         let width = if state.large {
             (room * 0.29).clamp(360., 465.)
         } else {

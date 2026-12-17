@@ -97,10 +97,17 @@ impl WorkspaceView {
         cx: &App,
     ) -> BTreeMap<String, (String, Option<WikiPage>)> {
         let mut files = BTreeMap::new();
-        let Some(chat) = self.chat_tabs.get(session) else {
-            return files;
+        let chat = self.chat_tabs.get(session);
+        let saved_scope;
+        let scope = if let Some(chat) = chat {
+            &chat.project_ids
+        } else {
+            let Ok(ids) = self.material.store().session_projects(session) else {
+                return files;
+            };
+            saved_scope = ids;
+            &saved_scope
         };
-        let pane = chat.reader_pane.read(cx);
         let recent = self
             .material
             .store()
@@ -109,19 +116,21 @@ impl WorkspaceView {
         let recorded = recent
             .into_iter()
             .map(|r| (r.page_id.unwrap_or(r.concept_id), r.title));
-        let drafts = pane
-            .state
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(ix, t)| t.is_concept() && pane.tab_has_draft(*ix, cx))
-            .map(|(_, t)| (t.material_id.clone(), t.title.clone()));
+        let mut drafts = Vec::new();
+        if let Some(chat) = chat {
+            let pane = chat.reader_pane.read(cx);
+            for (ix, tab) in pane.state.tabs.iter().enumerate() {
+                if tab.is_concept() && pane.tab_has_draft(ix, cx) {
+                    drafts.push((tab.material_id.clone(), tab.title.clone()));
+                }
+            }
+        }
         for (id, title) in recorded.chain(drafts) {
             let Ok(pages) = self.knowledge.pages_for_concept(&id) else {
                 continue;
             };
             if pages.is_empty()
-                && chat.project_ids.is_empty()
+                && scope.is_empty()
                 && self
                     .material
                     .store()
@@ -138,11 +147,11 @@ impl WorkspaceView {
                 continue;
             }
             for page in pages {
-                if !chat.project_ids.is_empty()
+                if !scope.is_empty()
                     && !page
                         .project_id
                         .as_ref()
-                        .is_some_and(|id| chat.project_ids.contains(id))
+                        .is_some_and(|id| scope.contains(id))
                 {
                     continue;
                 }

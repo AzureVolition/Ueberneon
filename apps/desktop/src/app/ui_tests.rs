@@ -7729,18 +7729,6 @@ fn the_session_list_only_shows_on_the_chat_page() {
         })
         .unwrap();
     paint(handle2, &mut cx2);
-    assert!(
-        gpui::VisualTestContext::from_window(handle2.into(), &mut cx2)
-            .debug_bounds("nav-sessions")
-            .is_none()
-    );
-    handle2
-        .update(&mut cx2, |view, _, cx| {
-            view.history_visible = true;
-            cx.notify();
-        })
-        .unwrap();
-    paint(handle2, &mut cx2);
     let mut visual2 = gpui::VisualTestContext::from_window(handle2.into(), &mut cx2);
     assert!(
         visual2.debug_bounds("nav-sessions").is_some(),
@@ -9474,6 +9462,12 @@ fn reading_controls_fit_compact_and_large_type_windows() {
         }
         for id in [
             "reading-bubbles",
+            "rail-materials",
+            "rail-knowledge",
+            "rail-chat",
+            "rail-settings",
+            "chat-new",
+            "chat-pane-context",
             "chat-concept-open",
             "chat-dock-open",
             "chat-composer-box",
@@ -9941,7 +9935,10 @@ fn session_bar_switches_inside_chat_and_keeps_the_draft() {
                         "第二份输入"
                     }
                 );
-                assert_eq!(v.history_visible, key == "show-history");
+                assert_eq!(
+                    v.shows_history(),
+                    !v.narrow_history() || key == "show-history"
+                );
             })
             .unwrap();
         paint(handle, &mut cx);
@@ -10025,16 +10022,12 @@ fn searching_the_whole_library_opens_an_unseen_material_in_chat() {
 }
 
 #[test]
-fn space_menu_routes_to_the_library_and_back_without_mixed_tabs() {
+fn persistent_navigation_routes_to_the_library_and_back_without_mixed_tabs() {
     let (mut cx, handle, dir) = ui("space-menu");
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
-    for key in [
-        "switch-space",
-        "rail-materials",
-        "switch-space",
-        "rail-chat",
-    ] {
+    assert!(visual.debug_bounds("switch-space").is_none());
+    for key in ["rail-materials", "rail-chat"] {
         let target = visual
             .debug_bounds(key)
             .unwrap_or_else(|| panic!("missing {key}"))
@@ -10050,5 +10043,147 @@ fn space_menu_routes_to_the_library_and_back_without_mixed_tabs() {
     }
     assert!(visual.debug_bounds("chat-new").is_some());
     assert!(visual.debug_bounds("main-tab-1").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn left_history_searches_older_answers_and_restores_drafts() {
+    let (mut cx, handle, dir) = ui("history-panel");
+    let (id, old) = handle
+        .update(&mut cx, |view, w, cx| {
+            let store = view.material.store_arc();
+            let old = store.new_session("早期讨论").unwrap();
+            store
+                .append_message(&old, "user", "坐标变换", None)
+                .unwrap();
+            store
+                .append_message(&old, "assistant", "matrix answer", None)
+                .unwrap();
+            for i in 0..53 {
+                store.new_session(&format!("问题 {i}")).unwrap();
+            }
+            let id = view.active_chat.clone().unwrap();
+            assert!(view.persist_chat(&id, "讨论", cx));
+            for role in ["user", "assistant", "user", "tool", "assistant"] {
+                store.append_message(&id, role, "正文", None).unwrap();
+            }
+            view.reload_chat_sessions();
+            view.reload_chat(&id);
+            view.chat()
+                .unwrap()
+                .input
+                .update(cx, |s, cx| s.set_value("下一问", w, cx));
+            cx.notify();
+            (id, old)
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    visual.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(850.)));
+    for _ in 0..2 {
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    let left = visual.debug_bounds("nav-sessions").unwrap();
+    let body = visual.debug_bounds("conversation-area").unwrap();
+    assert!(left.right() <= body.left() && left.size.height == body.size.height);
+    let meta = Box::leak(format!("history-info-{id}-2-0-0").into_boxed_str());
+    assert!(visual.debug_bounds(meta).unwrap().size.height > gpui::px(0.));
+    assert!(
+        visual
+            .debug_bounds(Box::leak(format!("history-draft-{id}").into_boxed_str()))
+            .is_some()
+    );
+    for key in ["hide-history", "show-history", "history-search"] {
+        let pt = visual.debug_bounds(key).unwrap().center();
+        visual.simulate_click(pt, gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        if key == "hide-history" {
+            assert!(visual.debug_bounds("nav-sessions").is_none());
+        }
+    }
+    visual.simulate_keystrokes("m a t r i x");
+    for _ in 0..2 {
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    assert!(visual.debug_bounds(meta).is_none());
+    let pt = visual
+        .debug_bounds(Box::leak(format!("history-row-{old}").into_boxed_str()))
+        .unwrap()
+        .center();
+    visual.simulate_click(pt, gpui::Modifiers::default());
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("nav-sessions").is_some());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            assert_eq!(v.active_chat.as_ref(), Some(&old));
+            assert_eq!(v.chat_tabs[&id].input.read(cx).value().as_ref(), "下一问");
+        })
+        .unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let new = visual.debug_bounds("chat-new").unwrap().center();
+    visual.simulate_click(new, gpui::Modifiers::default());
+    for _ in 0..2 {
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    let active = handle
+        .update(&mut cx, |v, _, cx| {
+            assert!(v.history_search.read(cx).value().is_empty());
+            v.active_chat.clone().unwrap()
+        })
+        .unwrap();
+    assert!(
+        gpui::VisualTestContext::from_window(handle.into(), &mut cx)
+            .debug_bounds(Box::leak(format!("history-row-{active}").into_boxed_str()))
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn history_excludes_out_of_scope_edits_before_and_after_opening() {
+    let (mut cx, handle, dir) = ui("history-scope");
+    let id = handle
+        .update(&mut cx, |view, w, cx| {
+            let project = enter_scratch_project(view, w, cx, &dir);
+            let root = dir.join("outside");
+            std::fs::create_dir_all(&root).unwrap();
+            let store = view.material.store_arc();
+            let other = store
+                .create_project("其他", &root.to_string_lossy())
+                .unwrap();
+            let id = store.new_session("跨项目讨论").unwrap();
+            store
+                .set_session_projects(&id, std::slice::from_ref(&project))
+                .unwrap();
+            for pid in [&project, &other.id] {
+                let file = view.knowledge.create_concept_in(pid, "", "同名").unwrap();
+                store
+                    .touch_session_concept(&id, &file.id, Some(&file.id), "同名")
+                    .unwrap();
+            }
+            view.reload_chat_sessions();
+            view.go_to(WorkspacePage::Chat, w, cx);
+            id
+        })
+        .unwrap();
+    let info: &'static str = Box::leak(format!("history-info-{id}-0-0-1").into_boxed_str());
+    for open in [false, true] {
+        handle
+            .update(&mut cx, |v, w, cx| {
+                if open {
+                    v.open_chat_session(&id, w, cx);
+                }
+                assert_eq!(v.active_chat.as_ref() == Some(&id), open);
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(
+            visual.debug_bounds(info).is_some(),
+            "会话是否打开 {open}，只应显示范围内的一条"
+        );
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
