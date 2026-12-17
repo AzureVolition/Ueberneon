@@ -12,8 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::{PageMode, WorkspaceView};
-use crate::app::shell::overlay::AnchoredMenu;
+use crate::app::shell::overlay::{AnchoredMenu, context_action};
 use crate::app::theme::DesignTokens as _;
+use gpui_kit::assets::IconName;
 
 pub(in crate::app) fn render(
     view: &mut WorkspaceView,
@@ -249,13 +250,13 @@ pub(in crate::app) fn row_menu_overlay(
     let theme = cx.theme().clone();
     let title = view.rows[ix].concept.title.clone();
 
-    AnchoredMenu::new(
+    AnchoredMenu::context(
         "row-menu",
         "row-menu-dismiss",
         view.row_menu_at,
-        // 宽 200、高约 96：只用于靠边翻转。
         px(200.),
-        px(96.),
+        title,
+        1,
     )
     .build(
         window,
@@ -265,26 +266,11 @@ pub(in crate::app) fn row_menu_overlay(
             cx.notify();
         }),
         || {
-            v_flex()
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(title),
-                )
-                // 行菜单里也是同一个动作，作用在**被点的那一行**上。
-                .child(
-                    Button::new("save-concept-menu")
-                        .debug_selector(|| "save-concept-menu".to_string())
-                        .small()
-                        .label("保存")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.row_menu = None;
-                            this.save_page(cx);
-                        })),
-                )
+            context_action(&theme, "save-concept-menu", IconName::Save, "保存", true)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.row_menu = None;
+                    this.save_page(cx);
+                }))
                 .into_any_element()
         },
     )

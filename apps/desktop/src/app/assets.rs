@@ -1,10 +1,10 @@
-//! 应用自己的资源：目前只有导航图标这五个 SVG。
+//! 应用自己的资源：导航与菜单图标。
 //!
 //! 为什么需要它：`gpui_kit::assets::Assets` 只带组件库自己的图标，我们的图标
 //! 得自己提供。`AssetSource` 是**一个**入口，所以这里先查自己的文件，
 //! 其余路径原样交给组件库那一份——两套资源共用一个 provider。
 //!
-//! 为什么用 `include_bytes!` 而不是 `rust-embed`：五个文件、编译期就打进二进制，
+//! 为什么用 `include_bytes!` 而不是 `rust-embed`：编译期就打进二进制，
 //! 不引依赖，也不会有"发布时忘了拷 assets 目录"这种运行时故障。
 //!
 //! **失败形状**：路径写错 → `svg()` 取不到字节 → 图标什么都不画（不报错）。
@@ -43,6 +43,9 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
+// 默认 Assets 仅包含组件内置图标，按需补齐菜单图标。
+gpui_kit::assets::icon_assets!(MenuIcons, [Save, GitFork, Trash]);
+
 /// 应用资源：自己的图标优先，其余交给 `gpui-kit`。
 pub struct UeberNeonAssets;
 
@@ -58,6 +61,9 @@ impl AssetSource for UeberNeonAssets {
         if let Some((_, bytes)) = ICONS.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(icon) = MenuIcons.load(path)? {
+            return Ok(Some(icon));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
@@ -68,6 +74,11 @@ impl AssetSource for UeberNeonAssets {
             .map(|(p, _)| SharedString::from(*p))
             .collect();
         out.extend(gpui_kit::assets::Assets.list(path)?);
+        for icon in MenuIcons.list(path)? {
+            if !out.contains(&icon) {
+                out.push(icon);
+            }
+        }
         Ok(out)
     }
 }
@@ -79,7 +90,7 @@ mod tests {
 
     use super::*;
 
-    /// 五个图标都得真的取到东西，而且看起来是 SVG。
+    /// 自定义图标都得真的取到东西，而且看起来是 SVG。
     ///
     /// 这条挡的是本轮最可能的失败形状：路径写错、或者 `AssetSource` 没注册，
     /// 结果是**图标空白但不报错**。
@@ -98,6 +109,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn context_menu_icons_load() {
+        use gpui_kit::assets::IconName::*;
+        for icon in [Save, GitFork, Trash] {
+            let path = icon.path();
+            let bytes = UeberNeonAssets.load(&path).unwrap().expect("菜单图标缺失");
+            assert!(String::from_utf8_lossy(&bytes).contains("<svg"), "{path}");
+        }
+    }
+
     /// 不认识的后缀仍能取到组件库自己的东西——两套资源共用一个 provider。
     #[test]
     fn foreign_paths_fall_through_to_the_component_library() {
@@ -107,7 +128,7 @@ mod tests {
         let _ = UeberNeonAssets.load(path);
     }
 
-    /// 渲染分支靠 `has()` 决定画 SVG 还是回退字符，它只认自己的五个。
+    /// 渲染分支靠 `has()` 决定画 SVG 还是回退字符，它只认自己的文件。
     #[test]
     fn has_only_knows_our_own_icons() {
         for (path, _) in ICONS {

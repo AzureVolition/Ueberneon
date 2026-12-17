@@ -38,6 +38,13 @@
 - 用户目视核对两种主题、两个阅读宿主、长标题及靠边菜单。自动测试只证明结构、布局和行为。
 - 回滚时按逆序 revert 本任务实现及配套文档提交。
 
-## 待确认
+## 已确认范围
 
-是否按 B 版规格实施三个右键入口及其共用的 ⋯ 菜单，并同步产品规范？
+按 B 版规格实施三个右键入口及其共用的 ⋯ 菜单，并同步产品规范。
+
+## 实施记录
+
+- 2026-12-17 用户确认 B 版并授权实施。上方现状核对以基线 ee38b0d 为准。
+- 第一步完成。共用外观与按行数计算的高度见 apps/desktop/src/app/shell/overlay.rs:28–94，概念和会话接入点见 apps/desktop/src/app/pages/knowledge.rs:253、apps/desktop/src/app/shell/navigation.rs:135。会话菜单取 300 px 宽，为删除确认留出空间。图标按需打包（apps/desktop/src/app/assets.rs:47），无需新依赖。
+- 产品规则写入 docs/product/capabilities-spec.md:180–183，设计文档补充操作与图标映射。点击测试覆盖保存对象及两次删除（apps/desktop/src/app/ui_tests.rs:10475、10521），源码约束见 apps/desktop/src/app/visual_lints.rs:288。
+- 第一步验证通过。cargo fmt、cargo check 和 cargo test 均限定 ueberneon-desktop，393 项通过，4 项忽略。首次能力表校验发现半通行的偏移列非空，已清空并全量重跑。

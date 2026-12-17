@@ -10449,3 +10449,117 @@ fn history_excludes_out_of_scope_edits_before_and_after_opening() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn click_context_action(
+    handle: gpui::WindowHandle<WorkspaceView>,
+    cx: &mut gpui::TestAppContext,
+    row: &'static str,
+    icon: &'static str,
+) {
+    cx.run_until_parked();
+    paint(handle, cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let bounds = visual.debug_bounds(row).expect(row);
+    let glyph = visual.debug_bounds(icon).expect(icon);
+    assert_eq!(bounds.size.height, gpui::px(35.), "{row}");
+    assert_eq!(
+        glyph.size,
+        gpui::size(gpui::px(16.), gpui::px(16.)),
+        "{icon}"
+    );
+    assert_eq!(glyph.origin.x - bounds.origin.x, gpui::px(8.), "{icon}");
+    visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+}
+
+#[test]
+fn concept_menu_saves_only_the_target_row() {
+    use ueberneon_domain::ConceptStatus;
+    let (mut cx, handle, dir) = ui("context-save");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            for title in ["甲", "乙"] {
+                view.new_concept
+                    .update(cx, |input, cx| input.set_value(title, window, cx));
+                view.create_concept(window, cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let target = handle
+        .update(&mut cx, |view, window, cx| {
+            view.select(0, window, cx);
+            view.open_row_menu(1, window, cx);
+            view.rows[1].concept.id.clone()
+        })
+        .unwrap();
+    click_context_action(
+        handle,
+        &mut cx,
+        "save-concept-menu",
+        "save-concept-menu-icon",
+    );
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert!(view.row_menu.is_none());
+            assert_eq!(view.rows.len(), 2);
+            for row in &view.rows {
+                assert_eq!(
+                    row.concept.status,
+                    if row.concept.id == target {
+                        ConceptStatus::Saved
+                    } else {
+                        ConceptStatus::Editing
+                    }
+                );
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn chat_menu_click_requires_a_second_delete() {
+    let (mut cx, handle, dir) = ui("context-delete");
+    let session = handle
+        .update(&mut cx, |view, window, cx| {
+            let id = view.active_chat.clone().unwrap();
+            assert!(view.persist_chat(&id, "问", cx));
+            view.material
+                .store_arc()
+                .append_message(&id, "user", "问", None)
+                .unwrap();
+            view.reload_chat_sessions();
+            view.open_chat_menu(&id, window, cx);
+            id
+        })
+        .unwrap();
+    click_context_action(handle, &mut cx, "chat-menu-delete", "chat-menu-delete-icon");
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(view.chat_delete_armed.as_ref(), Some(&session));
+            assert_eq!(
+                view.material.store_arc().messages(&session).unwrap().len(),
+                1
+            );
+        })
+        .unwrap();
+    click_context_action(
+        handle,
+        &mut cx,
+        "chat-menu-delete-armed",
+        "chat-menu-delete-armed-icon",
+    );
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert!(view.chat_menu.is_none());
+            assert!(
+                view.material
+                    .store_arc()
+                    .messages(&session)
+                    .unwrap()
+                    .is_empty()
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

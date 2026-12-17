@@ -283,3 +283,34 @@ mod tests {
         assert!(!BACKDROP.contains("linear_gradient"));
     }
 }
+
+#[test]
+fn context_menus_share_panel_and_icon_rows() {
+    fn shared(src: &str, panel: &str) -> bool {
+        let code = code_only(src);
+        code.contains(panel) && code.contains("context_action(") && !code.contains("Button::new(")
+    }
+    assert!(!shared(
+        "AnchoredMenu::context(); Button::new(id)",
+        "AnchoredMenu::context("
+    ));
+    for (src, start) in [
+        (include_str!("pages/knowledge.rs"), "fn row_menu_overlay("),
+        (
+            include_str!("shell/navigation.rs"),
+            "fn session_menu_overlay(",
+        ),
+    ] {
+        let body = src
+            .split_once(start)
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(shared(body, "AnchoredMenu::context("), "{start}");
+    }
+    let overlay = code_only(include_str!("shell/overlay.rs"));
+    assert!(overlay.contains("Some(title) => context_panel("));
+    assert!(overlay.contains(".border_b_1()") && overlay.contains(".path(icon.path())"));
+}
