@@ -6722,6 +6722,12 @@ fn each_conversation_keeps_its_own_reader_tabs() {
             let first = view.active_chat.clone().expect("启动就有一个对话");
             view.open_in_chat_reader(&first, &id, Some(2), cx);
 
+            let sent = view.chat().unwrap().book_update(cx).unwrap();
+            assert_eq!(sent[0].material_id, id);
+            view.chat_mut()
+                .unwrap()
+                .finish_book_update(Some(sent.clone()), true);
+
             // 两个对话用两个明确的 id：`new_chat_tab` 会复用"开着的空对话"，
             // 这里要的是两份真正独立的会话状态。
             view.open_chat_session("session-second", window, cx);
@@ -6740,6 +6746,14 @@ fn each_conversation_keeps_its_own_reader_tabs() {
             );
 
             view.open_in_chat_reader(&second, &id, Some(5), cx);
+            let second_update = view.chat().unwrap().book_update(cx);
+            assert_eq!(second_update, Some(sent), "同一本书在 B 里仍要首发");
+            view.chat_mut()
+                .unwrap()
+                .finish_book_update(second_update, true);
+            view.open_chat_session(&first, window, cx);
+            assert_eq!(view.active_chat.as_ref(), Some(&first));
+            assert_eq!(view.chat().unwrap().book_update(cx), None, "回到 A 不重发");
             let a_pane = view.chat_tabs.get(&first).unwrap().reader_pane.clone();
             let b_pane = view.chat_tabs.get(&second).unwrap().reader_pane.clone();
             let a = &a_pane.read(cx).state;
