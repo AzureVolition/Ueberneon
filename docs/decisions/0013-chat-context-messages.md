@@ -14,9 +14,8 @@
 | `【你引用的原文】` | 人亲手选中的原文段落（材料、页、块内字符区间） | 右键「引用到对话」 |
 | `【材料片段】` | 检索候选：当前学习计划、wiki 概念 | `crates/agent/src/chat.rs:200` |
 
-按表中顺序发送 0–4 条。书单不编号，其余三组有内容才发送，`[n]` 编号跨 message 连续唯一
-（`ChatContext::renumber`）。宿主按 `ChatContext::message_count()` 落 `context` 行，
-**一条组一行**，于是「上下文」视图回放的就是这一轮真的发了什么。
+按表中顺序发送 0–4 条（`crates/agent/src/chat.rs:458-476`）。书单不编号，其余三组跨消息连续编号（`crates/agent/src/chat.rs:365`）。
+宿主按实际条数逐条写入上下文并在视图中回放（`apps/desktop/src/app/agent_loop.rs:279`、`apps/desktop/src/app/mod.rs:2119`）。
 
 2026-12-18 补充：对话不再查询或附加学习者能力状态，保留旧记录的可读性（`crates/agent/src/chat.rs:32`、`crates/agent/src/chat.rs:1584`）。
 
@@ -35,11 +34,8 @@
 
 ## 代价
 
-- **请求形状变了**：从前是 `system → context(一条) → 历史 → user`，现在是
-  `system → context(0–4 条) → 历史 → user`。按位置取上下文的代码（`agent_loop` 里
-  "第二条必须是材料片段"那句 `debug_assert`）跟着改成按条数取。
-- **`context` 行会变多**：一轮最多四行。`fork` 归轮次、`context_entries` 的排序都按行走，
-  行数变了只是列表更长，不改语义。
+- 每轮请求按 `system → context(0–4 条) → 历史 → user` 排列（`crates/agent/src/chat.rs:458-500`）。
+- 每轮最多写入四行上下文记录（`crates/agent/src/chat.rs:379`、`apps/desktop/src/app/agent_loop.rs:279`）。
 - **空上下文不再留占位语**：旧的「本次没有自动带入材料候选」被删掉——它和
   「材料里没有检索到」是同一个毛病，都在暗示这一轮跑过检索。
 - 三组来源的**切分点只有一个**（`ChatContext`），但渲染、编号、落库三处都得知道它；
