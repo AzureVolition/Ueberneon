@@ -44,7 +44,19 @@ const ICONS: &[(&str, &[u8])] = &[
 ];
 
 // 默认 Assets 仅包含组件内置图标，按需补齐菜单图标。
-gpui_kit::assets::icon_assets!(MenuIcons, [Save, GitFork, Trash]);
+gpui_kit::assets::icon_assets!(
+    MenuIcons,
+    [
+        Save,
+        GitFork,
+        Trash,
+        Copy,
+        Languages,
+        BookSearch,
+        Radical,
+        MessageSquareQuote
+    ]
+);
 
 /// 应用资源：自己的图标优先，其余交给 `gpui-kit`。
 pub struct UeberNeonAssets;
@@ -112,7 +124,16 @@ mod tests {
     #[test]
     fn context_menu_icons_load() {
         use gpui_kit::assets::IconName::*;
-        for icon in [Save, GitFork, Trash] {
+        for icon in [
+            Save,
+            GitFork,
+            Trash,
+            Copy,
+            Languages,
+            BookSearch,
+            Radical,
+            MessageSquareQuote,
+        ] {
             let path = icon.path();
             let bytes = UeberNeonAssets.load(&path).unwrap().expect("菜单图标缺失");
             assert!(String::from_utf8_lossy(&bytes).contains("<svg"), "{path}");

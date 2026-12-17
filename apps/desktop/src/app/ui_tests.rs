@@ -7547,11 +7547,67 @@ fn the_selection_menu_renders_inside_the_conversation() {
     cx.run_until_parked();
     paint(handle, &mut cx);
 
-    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
     assert!(
         visual.debug_bounds("reader-menu-quote").is_some(),
         "右键菜单里的「引用到对话」没画出来 —— 对话宿主漏了浮层"
     );
+    assert!(visual.debug_bounds("reader-menu-formula-ocr").is_none());
+    assert_eq!(
+        visual
+            .debug_bounds("reader-context-menu")
+            .unwrap()
+            .size
+            .height,
+        gpui::px(188.)
+    );
+    click_context_action(
+        handle,
+        &mut cx,
+        "reader-menu-copy-selection",
+        "copy-selection-icon",
+    );
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let session = view.active_chat.as_ref().unwrap();
+            let pane = view.reader_pane_of(Some(session)).unwrap();
+            pane.update(cx, |pane, cx| {
+                assert!(
+                    pane.state.selection_menu.is_some(),
+                    "无文字时点击复制应无效"
+                );
+                pane.state.selection_text = "x^2 = 4".into();
+                pane.state.selection_menu = Some(gpui::point(gpui::px(5000.), gpui::px(5000.)));
+                cx.notify();
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let menu = visual.debug_bounds("reader-context-menu").unwrap();
+    let surface = visual.debug_bounds("material-reader-surface").unwrap();
+    assert_eq!(menu.right() + gpui::px(8.), surface.right());
+    assert_eq!(menu.bottom() + gpui::px(8.), surface.bottom());
+    assert_eq!(menu.size.height, gpui::px(223.));
+    assert!(visual.debug_bounds("reader-menu-formula-ocr").is_some());
+    let quote = visual.debug_bounds("reader-menu-quote").unwrap();
+    assert_eq!(quote.bottom() + gpui::px(7.), menu.bottom());
+    click_context_action(
+        handle,
+        &mut cx,
+        "reader-menu-copy-selection",
+        "copy-selection-icon",
+    );
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let pane = view.reader_pane_of(view.active_chat.as_deref()).unwrap();
+            assert!(
+                pane.read(cx).state.selection_menu.is_none(),
+                "有文字时点击复制应收起"
+            );
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

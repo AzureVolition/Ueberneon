@@ -635,7 +635,7 @@ impl ReaderPane {
             (caps.page_bar && has_tabs).then(|| self.page_bar(is_snapshot, blocks, &theme, cx));
         let menu = self.selection_menu_overlay(window, cx);
 
-        // 面板自己的矩形：零尺寸画布只读 `bounds`（不影响布局）。
+        // 面板自己的矩形：外层铺满面板且不参与排版，内层画布只读边界。
         let pane_bounds = self.pane_bounds.clone();
 
         v_flex()
@@ -646,12 +646,17 @@ impl ReaderPane {
             .relative()
             // 阅读内容铺纸色：页面位图是画在纸上的，四周不该是外壳的夜色。
             .bg(theme.paper())
-            .child(canvas(
-                move |bounds, _, _| {
-                    *pane_bounds.borrow_mut() = Some(bounds);
-                },
-                |_, _, _, _| {},
-            ))
+            .child(
+                div().absolute().inset_0().child(
+                    canvas(
+                        move |bounds, _, _| {
+                            *pane_bounds.borrow_mut() = Some(bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                ),
+            )
             .child(toolbar)
             .child(search)
             .child(

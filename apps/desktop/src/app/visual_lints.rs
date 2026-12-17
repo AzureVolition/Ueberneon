@@ -310,6 +310,14 @@ fn context_menus_share_panel_and_icon_rows() {
             .unwrap();
         assert!(shared(body, "AnchoredMenu::context("), "{start}");
     }
+    let reader = include_str!("reading/view.rs")
+        .split_once("fn selection_menu_overlay(")
+        .unwrap()
+        .1
+        .split("\n    }")
+        .next()
+        .unwrap();
+    assert!(shared(reader, "context_panel("));
     let overlay = code_only(include_str!("shell/overlay.rs"));
     assert!(overlay.contains("Some(title) => context_panel("));
     assert!(overlay.contains(".border_b_1()") && overlay.contains(".path(icon.path())"));

@@ -6,7 +6,8 @@
 use super::super::*;
 use crate::app::reader_pane::{ReaderEvent, ReaderPane};
 use crate::app::reader_state::ReaderHost;
-use gpui_kit::component::Disableable as _;
+use crate::app::shell::overlay::{context_action, context_height, context_panel};
+use gpui_kit::assets::IconName;
 
 use super::geometry::*;
 
@@ -475,7 +476,7 @@ impl ReaderPane {
             .when(count > 0, |this| {
                 let formula = reader::looks_like_formula(&self.state.selection_text);
                 let mut bar = this;
-                for (id, label, _) in selection_actions(true, formula, true) {
+                for (id, label, _) in selection_actions(formula, true) {
                     if id == "quote-selection" {
                         // 分隔线之后是「强调项」：原型把最后一格留给主行动。
                         bar = bar.child(
@@ -662,9 +663,9 @@ impl ReaderPane {
             .into_any_element()
     }
 }
-/// 菜单尺寸的保守估计（条目与内边距固定），只用于贴边夹取。
+/// 布局与贴边夹取使用同一宽度。
 const MENU_W: f32 = 176.0;
-const MENU_H: f32 = 168.0;
+
 /// 菜单与指针的间距：**不压住你右键点到的那个词**。
 const MENU_GAP: f32 = 12.0;
 const VIEWPORT_MARGIN: f32 = 8.0;
@@ -675,16 +676,15 @@ const VIEWPORT_MARGIN: f32 = 8.0;
 /// 以前是 `.left(at.x).top(at.y)`——菜单左上角就是指针本身，把你正在看的那行
 /// 整个盖住，且靠近窗口右/下边时会被裁掉一半。
 ///
-/// 夹取用的是窗口视口而不是阅读区的实际边界：阅读区里还有大纲/详情侧栏，
-/// 所以贴侧栏右侧时可能压到侧栏一点点。旧世界同样按视口夹取
-/// （旧世界 `reader_panel.rs`），这里保持一致；
-/// 等布局能把阅读区 bounds 报出来再收紧。
-pub(in crate::app) fn menu_origin(
+/// 优先按阅读面板夹取，首帧尚未取得面板边界时用窗口尺寸。
+fn menu_origin(
     at: gpui::Point<gpui::Pixels>,
     viewport: gpui::Size<gpui::Pixels>,
+    rows: usize,
 ) -> gpui::Point<gpui::Pixels> {
     let max_x = (viewport.width.as_f32() - MENU_W - VIEWPORT_MARGIN).max(VIEWPORT_MARGIN);
-    let max_y = (viewport.height.as_f32() - MENU_H - VIEWPORT_MARGIN).max(VIEWPORT_MARGIN);
+    let max_y = (viewport.height.as_f32() - context_height(rows).as_f32() - VIEWPORT_MARGIN)
+        .max(VIEWPORT_MARGIN);
     gpui::point(
         gpui::px((at.x.as_f32() + MENU_GAP).clamp(VIEWPORT_MARGIN, max_x)),
         gpui::px((at.y.as_f32() + MENU_GAP).clamp(VIEWPORT_MARGIN, max_y)),
@@ -697,20 +697,19 @@ pub(in crate::app) fn menu_origin(
 /// 「查知识」/「按选区搜概念」）。改一个动作要记得改两处，正是评审点出来的
 /// Duplicated Code。现在清单只有一个来源，两种外形各自渲染。
 fn selection_actions(
-    has_text: bool,
     formula: bool,
     can_quote: bool,
-) -> Vec<(&'static str, &'static str, bool)> {
+) -> Vec<(&'static str, &'static str, IconName)> {
     let mut out = vec![
-        ("copy-selection", "复制", has_text),
-        ("translate-selection", "翻译", has_text),
-        ("lookup-selection", "查知识", has_text),
+        ("copy-selection", "复制", IconName::Copy),
+        ("translate-selection", "翻译", IconName::Languages),
+        ("lookup-selection", "查知识", IconName::BookSearch),
     ];
     if formula {
-        out.push(("formula-ocr", "识别公式", has_text));
+        out.push(("formula-ocr", "识别公式", IconName::Radical));
     }
     if can_quote {
-        out.push(("quote-selection", "引用", has_text));
+        out.push(("quote-selection", "引用", IconName::MessageSquareQuote));
     }
     out
 }
@@ -739,72 +738,6 @@ fn bar_item(
 
 /// 右键操作栏。动作与常驻选区条同一组，只是出现在指针旁边。
 impl ReaderPane {
-    pub(in crate::app) fn selection_menu(
-        &self,
-        at: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let has_text = !self.state.selection_text.trim().is_empty();
-        let mut panel = v_flex()
-            .absolute()
-            .left(at.x)
-            .top(at.y)
-            .p_1()
-            .gap_1()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .shadow_lg()
-            .text_xs()
-            // 点菜单本身不该穿透到下面的挡板。
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            );
-
-        panel = panel.child(
-            div()
-                .px_2()
-                .text_color(theme.muted_foreground)
-                .child(if has_text {
-                    format!("已选 {} 字", self.state.selection_text.chars().count())
-                } else {
-                    "这一行没有文字".to_string()
-                }),
-        );
-        let formula = reader::looks_like_formula(&self.state.selection_text);
-        for (id, label, enabled) in selection_actions(has_text, formula, self.caps().quote) {
-            let quote = id == "quote-selection";
-            panel = panel.child(
-                Button::new(id)
-                    .debug_selector(move || {
-                        // 测试要量「引用」那一项的位置，保留它的选择器。
-                        if quote {
-                            "reader-menu-quote".to_string()
-                        } else {
-                            format!("reader-menu-{id}")
-                        }
-                    })
-                    .xsmall()
-                    .outline()
-                    .label(if quote { "引用到对话" } else { label })
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_selection_menu(cx);
-                        this.run_selection_action(id, cx);
-                    })),
-            );
-        }
-        panel.into_any_element()
-    }
-
-    /// 右键浮层。**面板自己画**：菜单是面板的状态，挂点也该是面板。
-    ///
-    /// 位置按面板内坐标摆放：`menu_origin` 仍以窗口视口夹取（与原来同一口径），
-    /// 再减掉面板自己的原点（上一帧 prepaint 记下的）。以前挂到窗口根上，
-    /// 宿主忘画一次就等于右键没反应——那正是这次重构要消掉的形状。
     pub(in crate::app) fn selection_menu_overlay(
         &self,
         window: &Window,
@@ -813,16 +746,58 @@ impl ReaderPane {
         let Some(at) = self.state.selection_menu else {
             return div().into_any_element();
         };
+        let text = &self.state.selection_text;
+        let enabled = !text.trim().is_empty();
+        let actions = selection_actions(reader::looks_like_formula(text), self.caps().quote);
         // 菜单在面板里画，坐标与夹取都换成面板自己的：夹到窗口的话，靠窗口底边
         // 唤出的菜单会伸进页签条/输入区底下（它们画得更晚，把菜单盖住）。
         let origin = match *self.pane_bounds.borrow() {
             Some(pane) => menu_origin(
                 gpui::point(at.x - pane.origin.x, at.y - pane.origin.y),
                 pane.size,
+                actions.len(),
             ),
             // 还没画过（第一帧）：面板与窗口同原点，退回窗口坐标。
-            None => menu_origin(at, window.viewport_size()),
+            None => menu_origin(at, window.viewport_size(), actions.len()),
         };
+        let theme = cx.theme().clone();
+        let title = if enabled {
+            format!("已选 {} 字", text.chars().count())
+        } else {
+            "这一行没有文字".to_string()
+        };
+        let mut panel = context_panel(&theme, title, px(MENU_W))
+            .debug_selector(|| "reader-context-menu".into())
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            );
+        for (id, label, icon) in actions {
+            let quote = id == "quote-selection";
+            panel = panel.child(
+                context_action(
+                    &theme,
+                    id,
+                    icon,
+                    if quote { "引用到对话" } else { label },
+                    enabled,
+                )
+                .debug_selector(move || {
+                    if quote {
+                        "reader-menu-quote".into()
+                    } else {
+                        format!("reader-menu-{id}")
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_selection_menu(cx);
+                    this.run_selection_action(id, cx);
+                })),
+            );
+        }
         div()
             .absolute()
             .inset_0()
@@ -833,7 +808,7 @@ impl ReaderPane {
                     cx.listener(|this, _, _, cx| this.close_selection_menu_from_backdrop(cx)),
                 ),
             )
-            .child(self.selection_menu(origin, cx))
+            .child(panel)
             .into_any_element()
     }
 
@@ -901,12 +876,13 @@ mod tests {
     // 不要写 `use super::*;`：`reader.rs` 顶部有 `use gpui_kit::*;`，那个 glob
     // 里带一个叫 `test` 的宏，被带进来之后 `#[test]` 会递归展开到爆
     // （报错：recursion limit reached while expanding `#[test]`）。只引名字。
-    use super::{MENU_H, MENU_W, VIEWPORT_MARGIN, menu_origin};
+    use super::{MENU_W, VIEWPORT_MARGIN, context_height, menu_origin, selection_actions};
 
     fn origin(at: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
         let p = menu_origin(
             gpui::point(gpui::px(at.0), gpui::px(at.1)),
             gpui::size(gpui::px(viewport.0), gpui::px(viewport.1)),
+            5,
         );
         (p.x.as_f32(), p.y.as_f32())
     }
@@ -923,7 +899,30 @@ mod tests {
     fn menu_is_clamped_inside_the_viewport() {
         let (x, y) = origin((1195.0, 795.0), (1200.0, 800.0));
         assert!(x + MENU_W <= 1200.0 - VIEWPORT_MARGIN + 0.01, "x={x}");
-        assert!(y + MENU_H <= 800.0 - VIEWPORT_MARGIN + 0.01, "y={y}");
+        assert!(
+            y + context_height(5).as_f32() <= 800.0 - VIEWPORT_MARGIN + 0.01,
+            "y={y}"
+        );
+    }
+
+    #[test]
+    fn menu_clamps_to_the_visible_actions() {
+        for formula in [true, false] {
+            for quote in [true, false] {
+                let actions = selection_actions(formula, quote);
+                assert_eq!(actions.iter().any(|a| a.0 == "formula-ocr"), formula);
+                assert_eq!(actions.iter().any(|a| a.0 == "quote-selection"), quote);
+                let origin = menu_origin(
+                    gpui::point(gpui::px(599.), gpui::px(399.)),
+                    gpui::size(gpui::px(600.), gpui::px(400.)),
+                    actions.len(),
+                );
+                assert_eq!(
+                    origin.y.as_f32(),
+                    400. - VIEWPORT_MARGIN - 48. - 35. * actions.len() as f32
+                );
+            }
+        }
     }
 
     /// 窗口比菜单还小时，夹到左上内边距，不能算出负数坐标。
