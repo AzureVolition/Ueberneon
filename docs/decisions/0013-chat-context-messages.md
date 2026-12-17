@@ -11,11 +11,13 @@
 |---|---|---|
 | `【本轮改动】` | 这段对话里刚被改过的概念（清单 + 一小段带行号的 diff），最多一条 | 人保存正文（`session_concept_edits`） |
 | `【你引用的原文】` | 人亲手选中的原文段落（材料、页、块内字符区间） | 右键「引用到对话」 |
-| `【材料片段】` | 检索候选：当前学习计划、wiki 概念、学习者档案 | `build_context` |
+| `【材料片段】` | 检索候选：当前学习计划、wiki 概念 | `crates/agent/src/chat.rs:200` |
 
 三条按上表顺序排、空的组不画（0-3 条），`[n]` 编号跨 message 连续唯一
 （`ChatContext::renumber`）。宿主按 `ChatContext::message_count()` 落 `context` 行，
 **一条组一行**，于是「上下文」视图回放的就是这一轮真的发了什么。
+
+2026-12-18 补充：对话不再查询或附加学习者能力状态，保留旧记录的可读性（`crates/agent/src/chat.rs:32`、`crates/agent/src/chat.rs:1535`）。
 
 ## 为什么
 

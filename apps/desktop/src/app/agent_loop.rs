@@ -187,7 +187,7 @@ pub async fn ask_with_provider(
     edits.truncate(chat::MAX_CONTEXT_EDITS);
     // 三组**各占一条 message**（用户 2026-12-12），不再拼成一个扁平数组：
     // 引用是人亲手挑的、改动是人刚写过的、候选是检索猜的，可信度本来不同，
-    // 混成一条的代价是系统提示只能谎称"这里只有学习计划/wiki/学习者档案"。
+    // 混成一条的代价是系统提示只能谎称"这里只有学习计划/wiki"。
     let mut parts = chat::ChatContext {
         edits: chat::concept_edits_as_source(&edits).into_iter().collect(),
         quotes: crate::app::chat_quotes::quotes_as_sources(&input.quotes, 0),

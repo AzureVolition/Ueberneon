@@ -36,4 +36,4 @@
 
 对 ueberneon-agent 和 ueberneon-desktop 分别运行 cargo fmt -p、cargo check -p、cargo test -p，另跑 cargo check --workspace 和仓库交付审查。
 
-仅完成现状核对，待确认更新后的范围和发送策略，未实现。
+用户已确认书单仅变化时发送。步骤 1 移除查询和提示，保留历史引用解码，加入带分数的回归测试。

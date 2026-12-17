@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use ueberneon_domain::LearnerStatus;
 use ueberneon_knowledge::KnowledgeService;
 use ueberneon_knowledge::diff;
 use ueberneon_storage::Store;
@@ -30,7 +29,7 @@ pub enum SourceKind {
     WikiConcept,
     /// 材料原文
     MaterialPage,
-    /// 学习者档案（能力状态）
+    /// 仅兼容历史消息中的学习者档案
     LearnerState,
     /// 当前学习计划 / 任务（阅读器上下文联动）
     LearningContext,
@@ -191,12 +190,12 @@ pub fn concept_edits_as_source(
 
 /// Assemble numbered sources for a question.
 ///
-/// **只有确定性的东西进这里**：学习计划、当前页/选区、wiki 概念、学习者档案。
+/// **只有确定性的东西进这里**：学习计划、wiki 概念。
 /// 材料内容**故意不在这里**——按用户原话做全文检索跨不了语言（中文问英文书
 /// 永远 0 命中），而模型自己能选词、能换语言，所以「读材料」这件事属于
 /// `SearchMaterial` 工具调用，不属于预检索（`docs/decisions/0005`）。
 ///
-/// 顺序：学习计划 → wiki 概念 → 学习者档案。**材料不在里面**——读材料只有工具一条路
+/// 顺序：学习计划 → wiki 概念。**材料不在里面**——读材料只有工具一条路
 /// （`docs/decisions/0005` 的 2026-12-10 收窄）。
 pub fn build_context(
     knowledge: &dyn KnowledgeService,
@@ -285,66 +284,7 @@ pub fn build_context(
         }
     }
 
-    // 3. Learner state for the concepts we are about to talk about — this is
-    //    what makes the answer personal rather than generic.
-    for concept_id in sources
-        .iter()
-        .filter_map(|s| s.concept_id.clone())
-        .collect::<Vec<_>>()
-    {
-        if sources.len() >= options.max_sources {
-            break;
-        }
-        let Ok(Some(state)) = knowledge.learner_state(&concept_id) else {
-            continue;
-        };
-        if state.status == LearnerStatus::Unknown && state.abilities.is_empty() {
-            continue;
-        }
-        let title = knowledge
-            .get_concept(&concept_id)?
-            .map(|c| c.title)
-            .unwrap_or_else(|| "概念".into());
-        let abilities = state
-            .abilities
-            .iter()
-            .map(|a| match a.score {
-                Some(score) => format!("{} {:.0}%", a.ability.as_str(), score * 100.0),
-                None => format!("{} 未评估", a.ability.as_str()),
-            })
-            .collect::<Vec<_>>()
-            .join("，");
-        sources.push(ContextSource {
-            index: sources.len() + 1,
-            kind: SourceKind::LearnerState,
-            title: format!("学习者档案：{title}"),
-            snippet: format!(
-                "状态：{}；能力：{}",
-                status_label(state.status),
-                if abilities.is_empty() {
-                    "暂无记录".to_string()
-                } else {
-                    abilities
-                }
-            ),
-            material_id: None,
-            page: None,
-            concept_id: Some(concept_id),
-            span: None,
-        });
-    }
-
     Ok(sources)
-}
-
-fn status_label(status: LearnerStatus) -> &'static str {
-    match status {
-        LearnerStatus::Unknown => "未接触",
-        LearnerStatus::Introduced => "已接触",
-        LearnerStatus::Understanding => "基本理解",
-        LearnerStatus::Proficient => "能够独立使用",
-        LearnerStatus::Mastered => "有充分证据掌握",
-    }
 }
 
 // ── Prompt ─────────────────────────────────────────────────────────────────
@@ -353,7 +293,7 @@ const CHAT_SYSTEM: &str = "\
 你是一个个人知识系统的学习助手。你的职责是帮助用户理解材料，而不是替他学习。
 
 回答规则：
-1. 【材料片段】里**只有**这几样：学习计划、wiki 概念、学习者档案。\
+1. 【材料片段】里**只有**这几样：学习计划、wiki 概念。\
 **材料正文一律不在里面**（用户 2026-12-10 定的）——想知道哪一页写了什么，\
 只能自己调 ReadMaterial / SearchMaterial，不要凭上下文猜。\
 被问「我有什么材料」「有哪些书」、或你不知道有哪些材料可查时，先调 ListMaterials\
@@ -370,14 +310,13 @@ const CHAT_SYSTEM: &str = "\
 搜了没命中 → 说「材料里没有检索到…」并说明你搜了什么词；搜到了但不足以支撑结论 → \
 说「材料提到…，但没有直接说明…」。用通用知识补充时必须明确写成「（补充知识，非材料内容）」。
 5. 不要把候选知识、你的推断说成是材料原文。
-6. 如果用户的知识档案显示某项能力「未评估」或偏弱，可以针对性地多解释一点。
-7. 用中文回答，简洁直接，不要客套话。先用一小段给出可以独立阅读的结论。长回答把推理、例子和延伸分别放在 Markdown 二级标题（## 标题）下，方便读者逐节展开。短回答直接回答，代码和公式保持完整。
-8. 数学公式用 $...$ 或 $$...$$。
-9. 如果问题只是问候、寒暄或与材料无关的闲聊，直接回答它——**不要**描述材料片段、\
+6. 用中文回答，简洁直接，不要客套话。先用一小段给出可以独立阅读的结论。长回答把推理、例子和延伸分别放在 Markdown 二级标题（## 标题）下，方便读者逐节展开。短回答直接回答，代码和公式保持完整。
+7. 数学公式用 $...$ 或 $$...$$。
+8. 如果问题只是问候、寒暄或与材料无关的闲聊，直接回答它——**不要**描述材料片段、\
    不要说「材料里只有…」、也不要为了凑引用去搜材料或讲材料的内容。
-10. 材料片段只在真正支撑回答时引用；用不上就不引用。
-11. 创建概念时随 CreateConcept 用 english_name 填写通行英文名，和 description 分开。编辑时如缺失可随 EditConcept 补上。拿不准就省略，保留用户已有的译名。
-12. 每份 Wiki Markdown 文件独立。要在正文引用同项目其他文件，先核实相对地址，再以当前文件所在目录为基准写普通 Markdown 链接，如 [群](../代数/群.md)。不猜路径，重名用文件 id 区分。";
+9. 材料片段只在真正支撑回答时引用；用不上就不引用。
+10. 创建概念时随 CreateConcept 用 english_name 填写通行英文名，和 description 分开。编辑时如缺失可随 EditConcept 补上。拿不准就省略，保留用户已有的译名。
+11. 每份 Wiki Markdown 文件独立。要在正文引用同项目其他文件，先核实相对地址，再以当前文件所在目录为基准写普通 Markdown 链接，如 [群](../代数/群.md)。不猜路径，重名用文件 id 区分。";
 
 /// 三条上下文 message 的标题。
 ///
@@ -393,7 +332,7 @@ pub const CONTEXT_MATERIAL: &str = "材料片段";
 ///
 /// 三组各占一条 system message，因为它们可信度不同：引用是人亲手挑的、
 /// 改动是人刚写过的、候选是检索猜的。以前三组被拼成一条 `【材料片段】`，
-/// 系统提示于是只好先声明"这里只有学习计划/wiki 概念/学习者档案"——
+/// 系统提示于是只好先声明"这里只有学习计划/wiki 概念"——
 /// 而引用和改动明明也在里面，那句话就是假的（用户 2026-12-12）。
 ///
 /// 拆开之后规则 1 一个字不用改就重新成立：材料正文只在 `【你引用的原文】` 里。
@@ -403,7 +342,7 @@ pub struct ChatContext {
     pub edits: Vec<ContextSource>,
     /// 你亲手挑的原文（人挑的，优先级高于检索猜的）。
     pub quotes: Vec<ContextSource>,
-    /// 检索出来的候选：当前学习计划、wiki 概念、学习者档案。
+    /// 检索出来的候选：当前学习计划、wiki 概念。
     pub context: Vec<ContextSource>,
 }
 
@@ -497,7 +436,7 @@ pub fn build_chat_request(
     // 上下文**一条一类**，各占一条 system message，各配一个围栏。
     //
     // 以前三组合成一条【材料片段】，于是系统提示里那句「这里只有学习计划、
-    // wiki 概念、学习者档案；材料正文一律不在里面」与实际内容相反（用户 2026-12-12）。
+    // wiki 概念；材料正文一律不在里面」与实际内容相反（用户 2026-12-12）。
     // 拆开之后那句话重新成立，规则一个字都不用改。
     //
     // 叫「材料片段」而不是「来源」：它是检索可能相关的东西，不是被接受的依据
@@ -1593,7 +1532,7 @@ mod tests {
     }
 
     #[test]
-    fn context_includes_learner_state_for_touched_concepts() {
+    fn context_keeps_wiki_without_learner_scores() {
         let f = fixture();
         let concept = f.knowledge.create_concept("特征值", None).unwrap();
         f.store
@@ -1614,17 +1553,30 @@ mod tests {
             &[],
         )
         .unwrap();
-        let learner = sources
-            .iter()
-            .find(|s| s.kind == SourceKind::LearnerState)
-            .expect("learner state should inform the answer");
-        assert!(learner.snippet.contains("基本理解"));
-        assert!(learner.snippet.contains("derive 30%"));
-        assert!(
-            learner.snippet.contains("apply 未评估"),
-            "unevaluated ability must be visible as such: {}",
-            learner.snippet
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].kind, SourceKind::WikiConcept);
+        assert_eq!(sources[0].concept_id.as_ref(), Some(&concept.id));
+        let request = build_chat_request(
+            "特征值",
+            &ChatContext {
+                context: sources,
+                ..Default::default()
+            },
+            &[],
+            2000,
         );
+        for message in request.messages {
+            let text = message.content.unwrap_or_default();
+            for excluded in [
+                "学习者档案",
+                "知识档案",
+                "基本理解",
+                "derive 30%",
+                "apply 未评估",
+            ] {
+                assert!(!text.contains(excluded), "{text}");
+            }
+        }
     }
 
     /// No learner profile means no learner source — absence is not a weakness.
