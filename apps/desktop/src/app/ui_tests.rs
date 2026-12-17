@@ -9351,6 +9351,85 @@ fn concept_metadata_survives_switching_both_editors_and_conflicts_block_send() {
 }
 
 #[test]
+fn opening_material_preserves_session_strip_and_selection_lookup() {
+    let (mut cx, handle, dir) = ui("session-strip-reading");
+    let book = handle
+        .update(&mut cx, |view, _, cx| {
+            view.material
+                .import(std::path::Path::new(OUTLINE_PDF))
+                .unwrap();
+            view.reload_materials(cx);
+            view.materials[0].material.id.clone()
+        })
+        .unwrap();
+    for width in [1200., 720.] {
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(760.)));
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        let strip = visual.debug_bounds("main-tab-strip").unwrap();
+        handle
+            .update(&mut cx, |view, _, cx| {
+                let session = view.active_chat.clone().unwrap();
+                assert!(view.open_in_chat_reader(&session, &book, Some(1), cx));
+                let pane = view.chat().unwrap().reader_pane.clone();
+                pane.update(cx, |pane, cx| {
+                    pane.state.selection_text = "同态".into();
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        let lookup = visual.debug_bounds("reader-bar-lookup").unwrap();
+        assert!(
+            visual
+                .debug_bounds("material-reader-surface")
+                .unwrap()
+                .contains(&lookup.center())
+        );
+        visual.simulate_click(lookup.center(), gpui::Modifiers::default());
+        for _ in 0..2 {
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        handle
+            .update(&mut cx, |view, _, cx| {
+                let chat = view.chat().unwrap();
+                assert_eq!(
+                    chat.reader_pane.read(cx).state.selection_text,
+                    "同态",
+                    "点击查知识时应保留原选区"
+                );
+                assert_eq!(
+                    chat.directory.open,
+                    Some(directory::Kind::Concept),
+                    "{}",
+                    view.status
+                );
+            })
+            .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        assert!(visual.debug_bounds("dock-concept-picker").is_some());
+        assert_eq!(
+            visual.debug_bounds("main-tab-strip"),
+            Some(strip),
+            "打开材料后会话页签行不应让位给概念操作"
+        );
+        visual.simulate_keystrokes("escape");
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+        let collapse = visual.debug_bounds("chat-dock-collapse").unwrap().center();
+        visual.simulate_click(collapse, gpui::Modifiers::default());
+        visual.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("material-reader-surface").is_none());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn selection_lookup_reads_in_chat_and_directory_closes_with_escape() {
     let (mut cx, handle, dir) = ui("in-chat-lookup");
     handle

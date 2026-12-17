@@ -442,6 +442,8 @@ impl ReaderPane {
 
         h_flex()
             .debug_selector(|| "reader-selection-bar".to_string())
+            // 点击操作条时不能同时在下方 PDF 上重新起选。
+            .block_mouse_except_scroll()
             .self_start()
             .items_center()
             .gap(px(2.))
@@ -493,6 +495,9 @@ impl ReaderPane {
                         bar_item(&theme, id, text).on_click(cx.listener(move |this, _, _, cx| {
                             this.run_selection_action(id, cx);
                         }));
+                    if id == "lookup-selection" {
+                        item = item.debug_selector(|| "reader-bar-lookup".to_string());
+                    }
                     if id == "quote-selection" {
                         item = item
                             .debug_selector(|| "reader-bar-quote".to_string())

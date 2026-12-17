@@ -782,13 +782,6 @@ impl WorkspaceView {
         };
         let pane = chat.pane;
         let reading = !chat.reader_collapsed;
-        let on_material = reading
-            && chat
-                .reader_pane
-                .read(cx)
-                .state
-                .active_material_id()
-                .is_some();
         if pane == ChatPane::Context {
             return self.chat_context_view(&theme, cx);
         }
@@ -809,27 +802,6 @@ impl WorkspaceView {
                         .border_b_1()
                         .border_color(theme.border)
                         .text_xs()
-                        .when(on_material, |el| {
-                            el.child(
-                                Button::new("related-concepts")
-                                    .small()
-                                    .ghost()
-                                    .label("查看相关概念")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(id) = this.active_chat.clone()
-                                            && let Some(chat) = this.chat()
-                                        {
-                                            let selection = chat
-                                                .reader_pane
-                                                .read(cx)
-                                                .state
-                                                .selection_text
-                                                .clone();
-                                            this.related_concepts(&id, &selection, cx);
-                                        }
-                                    })),
-                            )
-                        })
                         .child(div().flex_1().min_w_0().child(self.workspace_tabs(cx)))
                         .child(
                             Button::new("chat-new")
