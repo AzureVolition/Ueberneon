@@ -3611,6 +3611,48 @@ fn the_status_bar_only_names_what_you_are_actually_looking_at() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn chat_tab_titles_follow_history_on_restore_and_reopen() {
+    let (mut cx, handle, dir) = ui("chat-title-restore");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let store = view.material.store_arc();
+            store.create_session("first", "第一条会话").unwrap();
+            store.create_session("second", "旧版会话").unwrap();
+            store.create_session("blank", "  ").unwrap();
+            view.reload_chat_sessions();
+            let tab = |kind: &str, id: &str| prefs::TabPref {
+                kind: kind.into(),
+                id: Some(id.into()),
+                page: None,
+                sub: None,
+            };
+            let prefs = prefs::UiPrefs {
+                tabs: vec![
+                    tab("chat", "first"),
+                    tab("agent", "second"),
+                    tab("chat", "draft"),
+                    tab("chat", "blank"),
+                ],
+                ..Default::default()
+            };
+            view.restore_tabs(&prefs, window, cx);
+            assert_eq!(
+                view.tabs
+                    .iter()
+                    .map(|t| t.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["第一条会话", "旧版会话", "新对话", "新对话"]
+            );
+            view.tabs[1].title = "对话".into();
+            view.open_chat_session("second", window, cx);
+            assert_eq!(view.chat_header_title(), "旧版会话");
+            assert_eq!(view.tabs.len(), 4);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 页签标题跟着第一句提问走（D2）：还叫「新对话」的改成提问摘要。
 #[test]
 fn the_chat_tab_is_renamed_by_the_first_question() {
@@ -3631,14 +3673,15 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
             let project = enter_scratch_project(view, window, cx, &dir);
             view.toggle_chat_project(&project, cx);
 
-            // 只验改名这一段：把提问直接写进输入框，然后走 ask 之前的改名逻辑。
+            // 首问超过 14 字，防止页签单独截短。
             view.chat_mut().unwrap().input.update(cx, |state, cx| {
-                state.set_value("向量空间的定义是什么", window, cx)
+                state.set_value("向量空间的定义是什么，能不能给一个具体例子", window, cx)
             });
             // ask() 需要模型配置；没有配置时会在改名之后提前返回，这正好够验。
             view.ask(window, cx);
+            view.reload_chat_sessions();
             assert_eq!(
-                view.tabs[pos].title, "向量空间的定义是什么",
+                view.tabs[pos].title, "向量空间的定义是什么，能不能给一个具体例子",
                 "标题应当变成第一句提问"
             );
         })
