@@ -34,3 +34,5 @@
 第 2 步完成。桌面包 fmt、check、test 和 git diff --check 通过。
 
 第 3 步完成。桌面包 fmt、check、test 和 git diff --check 通过。
+
+审查补充：专注模式优先隐藏分组（apps/desktop/src/app/shell/mod.rs:1242–1245）。为保证一次点击可展开，在专注时提示并执行退出专注、展开目录（apps/desktop/src/app/pages/materials.rs:74–87），覆盖原先两种导航偏好（apps/desktop/src/app/ui_tests.rs:11095）。桌面包复测通过。

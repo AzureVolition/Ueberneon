@@ -11090,3 +11090,33 @@ fn material_picker_checks_files_without_project_root_restrictions() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn library_directory_opens_from_focus_with_either_preference() {
+    let (mut cx, handle, dir) = ui("library-focus");
+    for visible in [false, true] {
+        handle
+            .update(&mut cx, |view, _, cx| {
+                view.page = WorkspacePage::Materials;
+                view.set_nav_visible(visible, cx);
+                view.focus_mode = true;
+                cx.notify();
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        assert!(visual.debug_bounds("nav-scroll").is_none());
+        let toggle = visual.debug_bounds("show-directory").unwrap();
+        visual.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        assert!(visual.debug_bounds("nav-scroll").is_some());
+        handle
+            .update(&mut cx, |view, _, _| {
+                assert!(!view.focus_mode && view.nav_visible)
+            })
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

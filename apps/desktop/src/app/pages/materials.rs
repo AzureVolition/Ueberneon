@@ -70,14 +70,22 @@ fn library_header(
                 .small()
                 .ghost()
                 .label("目录")
-                .tooltip(if view.nav_visible {
+                .tooltip(if view.focus_mode {
+                    "退出专注并展开目录"
+                } else if view.nav_visible {
                     "收起目录"
                 } else {
                     "展开目录"
                 })
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.set_nav_visible(!this.nav_visible, cx)),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.focus_mode {
+                        this.focus_mode = false;
+                        this.set_nav_visible(true, cx);
+                        cx.notify();
+                    } else {
+                        this.set_nav_visible(!this.nav_visible, cx);
+                    }
+                })),
         )
         .child(
             div()
