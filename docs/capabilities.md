@@ -52,6 +52,7 @@
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
 | Wiki 页型与项目内 ID 解析 | 半通 | | `crates/domain/src/wiki.rs::WikiKind`；`wiki_target_survives_move_and_is_project_local` | |
+| Agent 分类型读写与 Wiki 链接校验 | 半通 | | `typed_wiki_tools_check_ids_and_do_not_publish`；`typed_wiki_rejects_cross_project_links_on_edit`；`wiki_prompt_stays_short_and_uses_stable_ids` | |
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
 | 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |

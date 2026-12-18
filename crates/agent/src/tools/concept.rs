@@ -148,13 +148,17 @@ const NO_SAVE_HINT: &str = "（状态：修改中。只有用户可以点「保�
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateConceptParams {
+    #[serde(default)]
+    #[schemars(
+        with = "Option<String>",
+        description = "concept (default), insight, question or relation"
+    )]
+    pub page_type: ueberneon_domain::WikiKind,
     /// 概念标题，知识库里唯一。
     #[schemars(description = "File title within this project directory")]
     pub title: String,
     /// 正文（Markdown）。
-    #[schemars(
-        description = "Markdown body of the concept page. Keep it short and concrete; the user will edit it with you"
-    )]
+    #[schemars(description = "Wiki Markdown body")]
     pub body: String,
     /// 落在哪个项目（项目名或 id）。对话只选了一个项目时可省略；
     /// 选了多个时必须给，否则会报错列出现有项目。
@@ -165,10 +169,35 @@ pub struct CreateConceptParams {
     /// 一句话摘要（进 frontmatter，参与搜索）。给了就写，不给就是空。
     #[schemars(description = "One-line summary stored in frontmatter; used by concept search")]
     pub description: Option<String>,
-    #[schemars(
-        description = "Established English term, one line. Omit if uncertain. Only fills a missing name"
-    )]
+    #[schemars(description = "English term if known and missing")]
     pub english_name: Option<String>,
+}
+
+fn check_wiki_links(
+    service: &SqliteKnowledgeService,
+    project: Option<&str>,
+    old: &str,
+    body: &str,
+) -> Result<(), String> {
+    use ueberneon_storage::wiki::wiki_links;
+    for id in wiki_links(body).difference(&wiki_links(old)) {
+        let target = service.store().get_page(id).map_err(|e| e.to_string())?;
+        if project.is_none()
+            || !target.is_some_and(|p| {
+                p.project_id.as_deref() == project
+                    && p.status == "active"
+                    && service
+                        .store()
+                        .page_abs_path(&p)
+                        .is_ok_and(|path| path.is_file())
+            })
+        {
+            return Err(format!(
+                "wiki:{id} 无效，请用 SearchConcepts 查同项目页面 ID"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_metadata(description: Option<&str>, english: Option<&str>) -> Result<(), String> {
@@ -183,7 +212,7 @@ fn validate_metadata(description: Option<&str>, english: Option<&str>) -> Result
 }
 
 static CREATE_SCHEMA: LazyLock<String> = LazyLock::new(|| {
-    serde_json::to_string_pretty(&schemars::schema_for!(CreateConceptParams)).unwrap_or_default()
+    serde_json::to_string(&schemars::schema_for!(CreateConceptParams)).unwrap_or_default()
 });
 
 /// create_concept —— 建一个「修改中」的概念。
@@ -263,6 +292,7 @@ impl CreateConcept {
         }
 
         let project_id = self.target_project(params.project.as_deref())?;
+        check_wiki_links(&self.knowledge, Some(&project_id), "", &params.body)?;
         if let Some(existing) = self
             .knowledge
             .list_concepts_in_project(&project_id)
@@ -285,7 +315,7 @@ impl CreateConcept {
 
         let concept = self
             .knowledge
-            .create_concept_in(&project_id, "", &title)
+            .create_wiki_in(&project_id, "", &title, params.page_type)
             .map_err(|e| format!("建概念失败：{e}"))?;
         let page = self
             .knowledge
@@ -316,7 +346,8 @@ impl CreateConcept {
             );
         }
         Ok(format!(
-            "已建概念「{title}」（状态：{status}）\n概念 id：{id}\n正文 {lines} 行\n{NO_SAVE_HINT}",
+            "已建{kind}「{title}」（状态：{status}）\n概念 id：{id}\n正文 {lines} 行\n{NO_SAVE_HINT}",
+            kind = params.page_type.label(),
             title = title,
             status = status_label(ConceptStatus::Editing),
             id = concept.id,
@@ -343,9 +374,7 @@ impl llm::tool::ToolMeta for CreateConcept {
         "CreateConcept"
     }
     fn description(&self) -> &str {
-        "在知识库里新建一个概念（一条 Markdown 正文），状态是「修改中」。\
-         知识库里没有这个东西、且用户认可要记下来时调用。同名已存在会报错并给出 id，\
-         那就改用 EditConcept。新建后保持修改中。"
+        "用户同意后新建 Wiki 草稿。同名先核实 ID。"
     }
     fn schema_str_str(&self) -> &str {
         CREATE_SCHEMA.as_str()
@@ -371,9 +400,7 @@ pub struct EditConceptParams {
     #[schemars(description = "Concept id or exact title")]
     pub concept: String,
     /// 新的正文（整篇替换，不是补丁）。
-    #[schemars(
-        description = "New Markdown body, replacing the whole page. Read the current body first and keep what should stay"
-    )]
+    #[schemars(description = "Full replacement Markdown. Read first")]
     pub body: String,
     /// 允许删掉原有的一级/二级标题（默认不许，防误删没读到的节）。
     #[schemars(description = "Allow dropping existing H1/H2 headings. Default false")]
@@ -381,14 +408,12 @@ pub struct EditConceptParams {
     /// 新的一行摘要。不传 = 保持原样（不是清空）。
     #[schemars(description = "New one-line summary. Omit to keep the current one")]
     pub description: Option<String>,
-    #[schemars(
-        description = "Established English term, one line. Omit if uncertain. Only fills a missing name"
-    )]
+    #[schemars(description = "English term if known and missing")]
     pub english_name: Option<String>,
 }
 
 static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
-    serde_json::to_string_pretty(&schemars::schema_for!(EditConceptParams)).unwrap_or_default()
+    serde_json::to_string(&schemars::schema_for!(EditConceptParams)).unwrap_or_default()
 });
 
 /// edit_concept —— 改一条概念的正文。已保存的会被退回「修改中」。
@@ -430,6 +455,7 @@ impl EditConcept {
             .map_err(|e| format!("读正文失败：{e}"))?;
 
         let new = params.body.trim_end();
+        check_wiki_links(&self.knowledge, page.project_id.as_deref(), &old, new)?;
         // 结构保护：分页读让「没读到的节」变成真实风险，而整篇替换会把它静默抹掉。
         // 原有的一级/二级标题必须都在，除非显式允许删（用户 2026-12-10）。
         if !params.allow_removing_headings.unwrap_or(false) {
@@ -541,8 +567,7 @@ impl llm::tool::ToolMeta for EditConcept {
         "EditConcept"
     }
     fn description(&self) -> &str {
-        "改一条概念的 Markdown 正文（整篇替换）。改已保存的概念会被退回「修改中」，\
-         因为改动之后它就不再是人确认过的那句话了。结果里会带逐行 diff：把变化讲给用户听。"
+        "整篇替换 Wiki，保留修改中状态，返回逐行差异。"
     }
     fn schema_str_str(&self) -> &str {
         EDIT_SCHEMA.as_str()
@@ -677,14 +702,12 @@ fn status_label_of(status: ConceptStatus) -> &'static str {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchConceptsParams {
     /// 关键词。空 = 列出这个对话选的项目里的全部概念。
-    #[schemars(
-        description = "Keyword matched against title / English name / description / aliases. Empty lists every concept in scope"
-    )]
+    #[schemars(description = "Title, English name, summary or path. Empty lists pages")]
     pub query: Option<String>,
 }
 
 static SEARCH_SCHEMA: LazyLock<String> = LazyLock::new(|| {
-    serde_json::to_string_pretty(&schemars::schema_for!(SearchConceptsParams)).unwrap_or_default()
+    serde_json::to_string(&schemars::schema_for!(SearchConceptsParams)).unwrap_or_default()
 });
 
 /// search_concepts —— 在这个对话选定的项目里找概念。
@@ -736,15 +759,20 @@ impl SearchConcepts {
         let mut out = format!("命中 {} 条：\n", concepts.len());
         let shown = concepts.len().min(30);
         for concept in concepts.iter().take(shown) {
-            let path = self
+            let (path, kind) = self
                 .knowledge
                 .page_in_scope(&concept.id, &self.project_ids)
                 .ok()
                 .flatten()
-                .map(|page| page.path)
-                .unwrap_or_else(|| "（还没有正文页）".to_string());
+                .map(|page| {
+                    (
+                        page.path,
+                        ueberneon_domain::WikiKind::from_header(&page.page_type).label(),
+                    )
+                })
+                .unwrap_or_else(|| ("（还没有正文页）".to_string(), "概念"));
             out.push_str(&format!(
-                "- {}{}（{}，{}）— {}\n",
+                "- [{kind}] {}{}（{}，{}）— {}\n",
                 concept.title,
                 concept
                     .english_name
@@ -785,9 +813,7 @@ impl llm::tool::ToolMeta for SearchConcepts {
         "SearchConcepts"
     }
     fn description(&self) -> &str {
-        "在这个对话选定的知识库项目里搜概念（标题 / 摘要 / 别名）。只读。\
-         空关键词 = 列出全部。被问「我库里有什么概念」、或要改一条概念却不知道 id 时先用它；\
-         命中里带 id 与磁盘路径，接着用 ReadConcept 读正文。"
+        "在会话项目搜 Wiki 标题、摘要、英文名或路径，返回类型和 ID。"
     }
     fn schema_str_str(&self) -> &str {
         SEARCH_SCHEMA.as_str()
@@ -821,7 +847,7 @@ pub struct ReadConceptParams {
 }
 
 static READ_SCHEMA: LazyLock<String> = LazyLock::new(|| {
-    serde_json::to_string_pretty(&schemars::schema_for!(ReadConceptParams)).unwrap_or_default()
+    serde_json::to_string(&schemars::schema_for!(ReadConceptParams)).unwrap_or_default()
 });
 
 /// read_concept —— 读一条概念的正文；长正文按标题分节、按块给。
@@ -868,8 +894,9 @@ impl ReadConcept {
             .flatten()
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| "（没有摘要）".to_string());
+        let kind = ueberneon_domain::WikiKind::from_header(&page.page_type).label();
         let head = format!(
-            "「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n{english}摘要：{description}\n前置：{prerequisites} 条\n",
+            "[{kind}]「{}」（id: {}，状态：{}，{} 字符）\n地址：{}\n{english}摘要：{description}\n前置：{prerequisites} 条\n",
             concept.title,
             concept.id,
             status_label_of(concept.status),
@@ -975,9 +1002,7 @@ impl llm::tool::ToolMeta for ReadConcept {
         "ReadConcept"
     }
     fn description(&self) -> &str {
-        "读一条概念的正文，只读。短正文（≤4000 字符）一次给全；更长的先给目录（每节标题+字数）\
-         和第一节，再传 section 取某一节；单节仍超长就带 part 分块取。\
-         要改就先读——EditConcept 是整篇替换。"
+        "先读再改。长 Wiki 按 section 和 part 读取。"
     }
     fn schema_str_str(&self) -> &str {
         READ_SCHEMA.as_str()
@@ -1380,6 +1405,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn typed_wiki_rejects_cross_project_links_on_edit() {
+        let (svc, a, b, dir) = two_projects();
+        let id = concept_with_body(&svc, &a, "群", "原文");
+        let foreign = concept_with_body(&svc, &b, "环", "正文");
+        let tool = EditConcept::new(svc.clone(), vec![a, b], None);
+        let err = call(
+            &tool,
+            serde_json::json!({"concept":id,"body":format!("[环](wiki:{foreign})")}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("同项目"));
+        assert_eq!(body_of(&svc, &id).trim(), "原文");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[tokio::test]
+    async fn typed_wiki_tools_check_ids_and_do_not_publish() {
+        let (svc, project, dir) = svc_with_project("typed");
+        let id = concept_with_body(&svc, &project, "向量", "正文");
+        let create = CreateConcept::new(svc.clone(), vec![project.clone()], None);
+        let bad = serde_json::json!({"title":"问题","page_type":"question","body":"[向量](wiki:missing)"});
+        assert!(call(&create, bad).await.is_err());
+        assert_eq!(svc.list_concepts_in_project(&project).unwrap().len(), 1);
+        let body = format!("[向量](wiki:{id})");
+        let out = call(
+            &create,
+            serde_json::json!({"title":"问题","page_type":"question","body":body}),
+        )
+        .await
+        .unwrap();
+        assert!(out.output.contains("已建问题"));
+        let c = svc
+            .search_concepts_in_project(&project, "问题")
+            .unwrap()
+            .remove(0);
+        let page = svc.store().get_page(&c.id).unwrap().unwrap();
+        assert_eq!(page.page_type, "question");
+        assert!(svc.store().saved_markdown(&page).unwrap().is_none());
+        let list = call(
+            &SearchConcepts::new(svc.clone(), vec![project.clone()]),
+            serde_json::json!({"query":"问题"}),
+        )
+        .await
+        .unwrap();
+        assert!(list.output.contains("[问题]") && list.output.contains(&c.id));
+        let out = call(
+            &ReadConcept::new(svc.clone(), vec![project]),
+            serde_json::json!({"concept":c.id}),
+        )
+        .await
+        .unwrap();
+        assert!(out.output.contains("[问题]") && out.output.contains(&body));
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[tokio::test]
     async fn creating_a_concept_writes_editing_and_its_body() {
         let (svc, project, dir) = svc_with_project("create");
