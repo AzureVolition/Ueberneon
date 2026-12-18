@@ -118,17 +118,6 @@ pub(super) fn app_bar(
                 ))
             })
             .child(super::navigation::spaces(view, cx))
-            .when(view.page == super::WorkspacePage::Materials, |bar| {
-                bar.child(
-                    Button::new("show-directory")
-                        .small()
-                        .ghost()
-                        .label("目录")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_nav_visible(!this.nav_visible, cx)
-                        })),
-                )
-            })
         })
         .when(wide, |bar| {
             bar.child({

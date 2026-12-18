@@ -10987,3 +10987,27 @@ fn asynchronous_tear_off_opens_one_window_and_preserves_the_other_tab() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn library_directory_toggle_stays_reachable_and_persists() {
+    let (mut cx, handle, dir) = ui("library-directory");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            view.page = WorkspacePage::Materials;
+            cx.notify();
+        })
+        .unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    visual.simulate_resize(gpui::size(gpui::px(900.), gpui::px(680.)));
+    for visible in [false, true] {
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let toggle = visual.debug_bounds("show-directory").unwrap();
+        assert!(toggle.top() >= visual.debug_bounds("app-bar").unwrap().bottom());
+        assert!(toggle.right() < gpui::px(900.));
+        visual.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(prefs::load(dir.to_str().unwrap()).nav_visible, visible);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

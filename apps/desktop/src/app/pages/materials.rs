@@ -65,17 +65,38 @@ fn library_header(
         .border_b_1()
         .border_color(theme.border)
         .child(
+            Button::new("show-directory")
+                .debug_selector(|| "show-directory".to_string())
+                .small()
+                .ghost()
+                .label("目录")
+                .tooltip(if view.nav_visible {
+                    "收起目录"
+                } else {
+                    "展开目录"
+                })
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.set_nav_visible(!this.nav_visible, cx)),
+                ),
+        )
+        .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_sm()
                 .font_semibold()
                 .child(format!("{scope} · {count} 份")),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("单击选中看详情，双击在阅读窗口打开"),
-        )
+        .when(view.viewport_width >= 1150., |row| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("单击选中看详情，双击在阅读窗口打开"),
+            )
+        })
         .child(div().flex_1())
         .child(
             Button::new("library-open-import")

@@ -18,7 +18,7 @@
 
 ## 步骤与进度
 
-1. [ ] 在 shell/app_bar.rs、pages/materials.rs 移动目录开关，测试收放、重启恢复和窄窗可达性。
+1. [x] 在 shell/app_bar.rs、pages/materials.rs 移动目录开关，测试收放、重启恢复和窄窗可达性。
 2. [ ] 在 folder_picker.rs、mod.rs 和 ui_tests.rs 为 ImportPath 增加文件模式，复用导航、列表和底栏。隔离项目路径限制，测试目录不可提交、切目录清空选择、取消、失效路径、确认只导入一次及项目模式回归。
 3. [ ] 在 library.rs、shell/navigation.rs、pages/materials.rs、shell/command_palette.rs、shell/import_dialog.rs 和 mod.rs 收拢入口、简化分组、清理旧状态和提示。同步 ui_tests.rs、visual_lints.rs、docs/capabilities.md 和相关使用说明。测试单一入口、网页命令、长树滚动和分组操作。
 4. [ ] 双轴代码审查，记录结果、偏差及未验证项。
@@ -28,3 +28,5 @@
 文件与目录混选可能误提交路径，确认时按模式复核。自研选择器访问受限时显示错误，避免静默失败。按提交逆序 revert 可回滚界面，无需改动材料数据。
 
 每步运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 及 git diff --check。用结构断言和 debug_bounds 检查入口和布局。分隔线观感、控件位置是否直觉由用户手动判断，不截图。
+
+第 1 步完成。桌面包 fmt、check、test 和 git diff --check 通过。
