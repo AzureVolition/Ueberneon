@@ -51,3 +51,18 @@
 完成 A 版共用侧栏、目录历史、过滤、大小展示、键盘与焦点恢复。窄窗折叠规则见 apps/desktop/src/app/folder_picker.rs:850–1066。当前目录搜索不递归，历史关闭即清空。未改解析、存储或材料库外层布局。
 
 桌面包 415 项通过、4 项忽略。15 项选择器专项测试通过。审查见 docs/reviews/2026-12-18-folder-picker-sidebar.md。三项 ub-mode 工具未验证。待手验深浅主题、长文件名悬停及两种入口的视觉效果。建议在实际常用目录中试选一份 PDF 和一个项目文件夹。
+
+## 验收反馈：确认按钮悬停色（待确认）
+
+目标：按 A 版的轻微提亮效果，避免「导入」「选择文件夹」悬停或按下时变成近白色。以当前主题的默认蓝色为基准，悬停时 RGB 各通道约乘 1.09 并封顶，按下时略微压暗。深色主题示例为 #88ADFF → #94BDFF。文字保持原有对比度，禁用时不响应悬停。
+
+基线 b614dac。两种用途共用 picker-choose（apps/desktop/src/app/folder_picker.rs:991–995）。深色主题的普通色和强调色分别为 #88ADFF 与 #EDF6FF（apps/desktop/src/app/theme.rs:120–121），主按钮悬停和按下都使用后者（apps/desktop/src/app/theme.rs:391–394）。浅色主题的两个色值见 apps/desktop/src/app/theme.rs:453–454。
+
+范围：只处理 ueberneon-desktop 的 picker-choose，不改变全局主按钮、创建、取消、列表或导入逻辑，不涉及数据与迁移。
+
+1. [ ] 在 apps/desktop/src/app/folder_picker.rs 使用 GPUI Kit 按钮局部样式，保留默认色、焦点、禁用和点击行为。
+2. [ ] 在选择器测试与 apps/desktop/src/app/visual_lints.rs 验证深浅色、悬停和按下色，以及确认按钮确实使用局部样式。更新能力证据并补双轴审查。
+
+风险：自定义样式可能改变禁用态或文字对比度，需覆盖并手验。回滚只需 revert 本次修订。验证运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 和 git diff --check。实际悬停观感由用户判断，不截图。
+
+待确认：是否按上述范围仅修正两种确认按钮的交互色。
