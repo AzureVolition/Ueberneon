@@ -5089,13 +5089,13 @@ fn library_picker_opens_directly_and_imports_the_clicked_pdf() {
         cx.run_until_parked();
         if id == "library-open-import" {
             handle
-                .update(&mut cx, |view, _, cx| {
+                .update(&mut cx, |view, window, cx| {
                     assert!(!view.import_dialog_open);
                     assert_eq!(
                         view.picker.as_ref().unwrap().target,
                         super::folder_picker::PickerTarget::ImportPath
                     );
-                    view.picker_enter(files.clone(), cx);
+                    view.picker_enter(files.clone(), window, cx);
                 })
                 .unwrap();
         }
@@ -9411,7 +9411,7 @@ fn the_picker_list_never_paints_over_the_footer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 空文件夹可以选：进去之后列表里摆的是"当前文件夹自己"，点它=选中它。
+/// 空文件夹可以选：底栏可直接选当前文件夹。
 ///
 /// 用户 2026-12-10：「空文件夹可以选择，选择就是选择当前文件夹」。
 #[test]
@@ -9435,7 +9435,7 @@ fn an_empty_folder_offers_itself_for_selection() {
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
         assert!(
             visual.debug_bounds("picker-current").is_some(),
-            "空目录要摆出「当前文件夹」这一行"
+            "空目录要提供选择当前文件夹的按钮"
         );
     }
     handle
@@ -11066,9 +11066,9 @@ fn material_picker_checks_files_without_project_root_restrictions() {
             }
             view.picker_select(pdf.clone(), cx);
             assert_eq!(view.picker.as_ref().unwrap().selected.as_ref(), Some(&pdf));
-            view.picker_enter(vault.join("sub"), cx);
+            view.picker_enter(vault.join("sub"), window, cx);
             assert!(view.picker.as_ref().unwrap().selected.is_none());
-            view.picker_up(cx);
+            view.picker_navigate(window, cx, super::folder_picker::FolderPicker::up);
             view.picker_select(pdf.clone(), cx);
             std::fs::remove_file(&pdf).unwrap();
             view.picker_choose(window, cx);

@@ -54,7 +54,12 @@ gpui_kit::assets::icon_assets!(
         Languages,
         BookSearch,
         Radical,
-        MessageSquareQuote
+        MessageSquareQuote,
+        House,
+        Monitor,
+        Download,
+        FolderPlus,
+        X
     ]
 );
 
@@ -118,6 +123,29 @@ mod tests {
                 text.contains("<svg") && text.contains("viewBox"),
                 "{path} 的内容不像 SVG"
             );
+        }
+    }
+
+    #[test]
+    fn picker_icons_load() {
+        use gpui_kit::assets::IconName::*;
+        for icon in [
+            House,
+            Monitor,
+            Download,
+            FolderPlus,
+            X,
+            ArrowUp,
+            ChevronLeft,
+            ChevronRight,
+            Check,
+            Search,
+            FileText,
+            Folder,
+            FolderOpen,
+        ] {
+            let path = icon.path();
+            assert!(UeberNeonAssets.load(&path).unwrap().is_some(), "{path}");
         }
     }
 
