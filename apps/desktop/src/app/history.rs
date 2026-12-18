@@ -214,11 +214,7 @@ impl WorkspaceView {
         let key = id.clone();
         let menu = id.clone();
         let selector = id.clone();
-        let label = if title.trim().is_empty() {
-            "新对话"
-        } else {
-            title
-        };
+        let label = super::chat_tabs::chat_label(title);
         let draft_tag = format!("history-draft-{id}");
         let facts = facts.join(" · ");
         let summary = format!("{label}　{facts}　{time}");

@@ -262,11 +262,17 @@ impl WorkspaceView {
 
     /// 读会话列表（导航用）。
     pub(in crate::app) fn reload_chat_sessions(&mut self) {
-        self.chat_sessions = self
-            .material
-            .store()
-            .list_agent_sessions(usize::MAX)
-            .unwrap_or_default();
+        let Ok(sessions) = self.material.store().list_agent_sessions(usize::MAX) else {
+            return;
+        };
+        self.chat_sessions = sessions;
+        for tab in &mut self.tabs {
+            if let TabKind::Chat { session_id } = &tab.kind
+                && let Some(session) = self.chat_sessions.iter().find(|s| s.id == *session_id)
+            {
+                tab.title = super::chat_tabs::chat_label(&session.title).to_owned();
+            }
+        }
         self.refresh_history_matches();
     }
 
@@ -592,13 +598,6 @@ impl WorkspaceView {
                 citations: chat_quotes::quotes_as_sources(&quotes_for_run, 0),
                 process: Vec::new(),
             });
-        }
-        // 页签标题跟着第一句提问走（D2）：还叫「新对话」的才改，改过的别动。
-        if let Some(pos) = self.tabs.iter().position(
-            |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == &session_id),
-        ) && self.tabs[pos].title == "新对话"
-        {
-            self.tabs[pos].title = truncate(question.trim(), 14);
         }
         self.center = CenterPane::Chat;
         self.status = "正在思考…".into();

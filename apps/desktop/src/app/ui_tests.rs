@@ -3677,7 +3677,6 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
             view.chat_mut().unwrap().input.update(cx, |state, cx| {
                 state.set_value("向量空间的定义是什么，能不能给一个具体例子", window, cx)
             });
-            // ask() 需要模型配置；没有配置时会在改名之后提前返回，这正好够验。
             view.ask(window, cx);
             view.reload_chat_sessions();
             assert_eq!(

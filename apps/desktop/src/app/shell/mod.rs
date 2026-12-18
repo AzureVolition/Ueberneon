@@ -281,19 +281,15 @@ impl WorkspaceView {
                 },
                 // 旧偏好里存的是 cast 成工作区单例的 "agent" 页签：换成对话页签。
                 // 沿用里面记的会话 id；没有就开一张草稿（不写库，见 new_chat_tab）。
-                "agent" => Some(super::DocTab::new(
-                    super::TabKind::Chat {
-                        session_id: p
-                            .id
-                            .clone()
-                            .unwrap_or_else(|| ueberneon_storage::Store::next_id("session")),
-                    },
-                    "对话",
-                )),
-                "chat" => p
-                    .id
-                    .clone()
-                    .map(|id| super::DocTab::new(super::TabKind::Chat { session_id: id }, "对话")),
+                "agent" | "chat" => {
+                    let id = p.id.clone().or_else(|| {
+                        (kind == "agent").then(|| ueberneon_storage::Store::next_id("session"))
+                    });
+                    id.map(|session_id| {
+                        let title = self.chat_tab_title(&session_id);
+                        super::DocTab::new(super::TabKind::Chat { session_id }, title)
+                    })
+                }
                 "settings" => Some(super::DocTab::new(super::TabKind::Settings, "设置")),
                 _ => None,
             };

@@ -5,7 +5,24 @@
 
 use super::*;
 
+pub(super) fn chat_label(title: &str) -> &str {
+    if title.trim().is_empty() {
+        "新对话"
+    } else {
+        title
+    }
+}
+
 impl WorkspaceView {
+    pub(super) fn chat_tab_title(&self, session_id: &str) -> String {
+        let title = self
+            .chat_sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map_or("", |s| s.title.as_str());
+        chat_label(title).to_owned()
+    }
+
     /// 状态栏里「当前：…」该写什么。
     ///
     /// 只按**当前页面**判断，不做跨页兜底：在对话页就不该声称「当前：某份材料」。
@@ -221,16 +238,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = self
-            .chat_sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(|s| s.title.clone())
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "对话".to_string());
+        let title = self.chat_tab_title(session_id);
         if let Some(pos) = self.tabs.iter().position(
             |tab| matches!(&tab.kind, TabKind::Chat { session_id: id } if id == session_id),
         ) {
+            self.tabs[pos].title = title;
             self.activate_tab(pos, window, cx);
             return;
         }
