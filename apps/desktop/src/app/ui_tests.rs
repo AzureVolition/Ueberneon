@@ -3674,15 +3674,16 @@ fn the_chat_tab_is_renamed_by_the_first_question() {
             view.toggle_chat_project(&project, cx);
 
             // 首问超过 14 字，防止页签单独截短。
-            view.chat_mut().unwrap().input.update(cx, |state, cx| {
-                state.set_value("向量空间的定义是什么，能不能给一个具体例子", window, cx)
-            });
+            let expected = "向量空间的定义是什么，能不能给一个具体例子";
+            view.chat_mut()
+                .unwrap()
+                .input
+                .update(cx, |state, cx| state.set_value(expected, window, cx));
             view.ask(window, cx);
+            assert_eq!(view.tabs[pos].title, expected, "发送后立即同步标题");
+            view.tabs[pos].title = "过期标题".into();
             view.reload_chat_sessions();
-            assert_eq!(
-                view.tabs[pos].title, "向量空间的定义是什么，能不能给一个具体例子",
-                "标题应当变成第一句提问"
-            );
+            assert_eq!(view.tabs[pos].title, expected, "刷新历史后纠正旧标题");
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
