@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _,
-    h_flex, input::Input, v_flex,
+    ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, button::ButtonCustomVariant,
+    button::ButtonVariants as _, h_flex, input::Input, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -992,12 +992,39 @@ fn footer(
                     .debug_selector(|| "picker-choose".into())
                     .small()
                     .primary()
+                    .when(picker.selected.is_some(), |button| {
+                        // Kit 的 custom 默认仅填充 20% 色调，常态保持主按钮实色。
+                        button
+                            .custom(picker_confirm_style(cx))
+                            .bg(theme.button_primary)
+                    })
                     .label(if project { "选择文件夹" } else { "导入" })
                     .disabled(picker.selected.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.picker_choose(window, cx))),
             ),
     )
     .into_any_element()
+}
+
+fn picker_confirm_style(cx: &App) -> ButtonCustomVariant {
+    let theme = cx.theme();
+    let base = theme.button_primary.to_rgb();
+    // 与 A 版 CSS brightness 一样逐通道调亮，避免切换到近白的全局强调色。
+    let brightness = |factor: f32| {
+        let scale = |channel: f32| (channel * factor * 255.).round().min(255.) / 255.;
+        Rgba {
+            r: scale(base.r),
+            g: scale(base.g),
+            b: scale(base.b),
+            a: base.a,
+        }
+        .into()
+    };
+    ButtonCustomVariant::new(cx)
+        .color(theme.button_primary)
+        .foreground(theme.button_primary_foreground)
+        .hover(brightness(1.09))
+        .active(brightness(0.93))
 }
 
 pub(in crate::app) fn render(
@@ -1129,6 +1156,26 @@ mod tests {
     use std::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn picker_confirm_keeps_blue_in_both_themes() {
+        let cx = gpui::TestAppContext::single();
+        cx.update(gpui_kit::init);
+        for (dark, base, hover, active) in [
+            (true, 0x88ADFF, 0x94BDFF, 0x7EA1ED),
+            (false, 0x2457BB, 0x275FCC, 0x2151AE),
+        ] {
+            cx.update(|cx| {
+                super::super::theme::apply_mode(dark, cx);
+                let expected = ButtonCustomVariant::new(cx)
+                    .color(rgb(base).into())
+                    .foreground(cx.theme().button_primary_foreground)
+                    .hover(rgb(hover).into())
+                    .active(rgb(active).into());
+                assert_eq!(picker_confirm_style(cx), expected);
+            });
+        }
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir =

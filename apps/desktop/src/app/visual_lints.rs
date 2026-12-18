@@ -364,3 +364,26 @@ fn picker_list_and_footer_have_separate_layout_regions() {
             && panel.contains(".child(footer(view, picker, width, cx))")
     );
 }
+
+#[test]
+fn picker_confirm_uses_local_colors_only_when_enabled() {
+    let source = include_str!("folder_picker.rs");
+    let choose = source
+        .split_once("Button::new(\"picker-choose\")")
+        .unwrap()
+        .1
+        .split_once(".on_click(")
+        .unwrap()
+        .0;
+    let compact: String = choose.split_whitespace().collect();
+    assert!(
+        compact.contains(".when(picker.selected.is_some(),"),
+        "未选中时不能覆盖禁用样式"
+    );
+    assert!(compact.contains(".custom(picker_confirm_style(cx))"));
+    assert!(
+        compact.contains(".bg(theme.button_primary)"),
+        "默认背景须保持不透明"
+    );
+    assert!(compact.contains(".disabled(picker.selected.is_none())"));
+}
