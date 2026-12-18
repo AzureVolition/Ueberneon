@@ -322,3 +322,26 @@ fn context_menus_share_panel_and_icon_rows() {
     assert!(overlay.contains("Some(title) => context_panel("));
     assert!(overlay.contains(".border_b_1()") && overlay.contains(".path(icon.path())"));
 }
+
+#[test]
+fn library_file_action_belongs_only_to_the_library_header() {
+    let header = include_str!("pages/materials.rs");
+    assert_eq!(header.matches(".label(\"选择文件…\")").count(), 1);
+    for source in [
+        include_str!("shell/app_bar.rs"),
+        include_str!("library.rs"),
+        include_str!("shell/import_dialog.rs"),
+    ] {
+        for stale in [
+            "app-import",
+            "pick-pdf",
+            "import-pdf",
+            "import-pick",
+            "show-directory",
+            "open_material_picker(",
+            "选择文件…\")",
+        ] {
+            assert!(!source.contains(stale), "重复的目录或文件入口 {stale}");
+        }
+    }
+}

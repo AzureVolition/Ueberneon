@@ -13,40 +13,13 @@ use crate::app::theme::DesignTokens as _;
 use gpui_kit::assets::IconName;
 
 pub(super) fn navigation(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> AnyElement {
-    let theme = cx.theme().clone();
-
     v_flex()
+        .id("nav-scroll")
+        .debug_selector(|| "nav-scroll".to_string())
         .size_full()
-        // 透明：导航直接坐在夜空上，靠 1px 右边线分界（2026-12-08）。
-        .border_r_1()
-        .border_color(theme.border)
-        .child(
-            v_flex()
-                .px_3()
-                .pt_3()
-                .pb_2()
-                .gap_0p5()
-                // 工作区名从顶栏搬到这里：它是"我在哪"，不是"我要做什么"。
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.text_muted())
-                        .child(workspace_label(view)),
-                ),
-        )
-        .child(
-            v_flex()
-                .id("nav-scroll")
-                .flex_1()
-                .overflow_y_scroll()
-                .px_2()
-                .pb_3()
-                // 材料库的分组树就在导航下面：选「材料库」时它才出现，不再是
-                // 内容区里的第二列（2026-12-04 原型：左栏 = 导航 + 分组）。
-                .when(view.page == WorkspacePage::Materials, |this| {
-                    this.child(div().h(px(260.)).flex_none().child(view.materials_pane(cx)))
-                }),
-        )
+        .overflow_y_scroll()
+        .py_2()
+        .child(view.materials_pane(cx))
         .into_any_element()
 }
 
@@ -272,14 +245,6 @@ pub(in crate::app) fn chat_projects_overlay(
         }),
         move || items.into_any_element(),
     )
-}
-
-/// 工作区名：取根目录名，取不到就说「本地工作区」。
-fn workspace_label(view: &WorkspaceView) -> String {
-    std::path::Path::new(&view.workspace_root)
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "本地工作区".to_string())
 }
 
 /// 导航里的标题截断：汉字按字算，够用就行。

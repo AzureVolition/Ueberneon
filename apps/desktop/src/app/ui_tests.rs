@@ -5060,64 +5060,81 @@ fn crash_reports_are_appended_not_overwritten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Regression for "点选择材料直接崩": the picker must not run a nested modal
-/// loop inside the click handler, because that reenters the `App` borrow the
-/// handler is already holding ("RefCell already borrowed").
-///
-/// The test platform records the prompt instead of showing it, which is
-/// exactly the shape the app needs: request → channel → task → import.
 #[test]
-fn the_file_picker_returns_through_a_channel_and_imports() {
+fn library_picker_opens_directly_and_imports_the_clicked_pdf() {
     let (mut cx, handle, dir) = ui("picker");
-
+    let files = dir.join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::copy(SAMPLE_PDF, files.join("sample.pdf")).unwrap();
     handle
-        .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
-        .unwrap();
-
-    cx.simulate_path_prompt_response(|options| {
-        assert!(options.files, "files must be selectable");
-        assert!(!options.directories, "a directory is not a material");
-        assert!(!options.multiple, "import takes one file at a time");
-        Some(vec![PathBuf::from(SAMPLE_PDF)])
-    });
-    cx.run_until_parked();
-    // The import itself runs off the UI thread; drain that too.
-    cx.run_until_parked();
-
-    handle
-        .update(&mut cx, |view, _window, _cx| {
-            assert_eq!(
-                view.materials.len(),
-                1,
-                "the picked file must end up imported: {}",
-                view.status
-            );
+        .update(&mut cx, |view, _, cx| {
+            view.page = WorkspacePage::Materials;
+            cx.notify();
         })
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&dir);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    visual.simulate_resize(gpui::size(gpui::px(900.), gpui::px(680.)));
+    for id in [
+        "library-open-import",
+        "picker-row-sample.pdf",
+        "picker-choose",
+    ] {
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        let bounds = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("缺少 {id}"));
+        assert!(bounds.right() <= gpui::px(900.) && bounds.bottom() <= gpui::px(680.));
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        if id == "library-open-import" {
+            handle
+                .update(&mut cx, |view, _, cx| {
+                    assert!(!view.import_dialog_open);
+                    assert_eq!(
+                        view.picker.as_ref().unwrap().target,
+                        super::folder_picker::PickerTarget::ImportPath
+                    );
+                    view.picker_enter(files.clone(), cx);
+                })
+                .unwrap();
+        }
+    }
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert!(view.picker.is_none());
+            assert_eq!(view.materials.len(), 1, "{}", view.status);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A cancelled prompt (or a platform that cannot show one) must leave the app
-/// alive and say what happened.
 #[test]
-fn cancelling_the_file_picker_is_not_an_error() {
+fn palette_imports_use_the_picker_or_web_form() {
     let (mut cx, handle, dir) = ui("picker-cancel");
-
     handle
-        .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
-        .unwrap();
-    cx.simulate_path_prompt_response(|_| None);
-    cx.run_until_parked();
-
-    handle
-        .update(&mut cx, |view, _window, _cx| {
-            assert!(view.materials.is_empty());
-            assert!(view.status.contains("取消"), "{}", view.status);
+        .update(&mut cx, |view, window, cx| {
+            for query in ["导入材料", "导入网页"] {
+                view.open_palette(window, cx);
+                view.palette_query
+                    .update(cx, |q, cx| q.set_value(query, window, cx));
+                view.run_selected_palette(window, cx);
+                assert!(!view.palette_open);
+                if query == "导入材料" {
+                    assert_eq!(
+                        view.picker.as_ref().unwrap().target,
+                        super::folder_picker::PickerTarget::ImportPath
+                    );
+                    view.picker_select(PathBuf::from(SAMPLE_PDF), cx);
+                    view.picker_close(cx);
+                    assert!(!view.importing && view.materials.is_empty());
+                } else {
+                    assert!(view.picker.is_none() && view.import_dialog_open);
+                }
+            }
         })
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A search hit must mark the lines it came from — the geometry is stored at
@@ -5185,30 +5202,39 @@ fn a_search_hit_highlights_the_lines_it_came_from() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// "选完文件什么都没发生" must never be the visible outcome: an empty pick is
-/// its own message (macOS security-scoped URLs land here), not a cancel.
 #[test]
-fn an_empty_pick_says_so_instead_of_looking_cancelled() {
-    let (mut cx, handle, dir) = ui("picker-empty");
-
+fn long_material_tree_scrolls_to_the_last_group() {
+    let (mut cx, handle, dir) = ui("long-tree");
     handle
-        .update(&mut cx, |view, _window, cx| view.pick_and_import(cx))
-        .unwrap();
-    cx.simulate_path_prompt_response(|_| Some(Vec::new()));
-    cx.run_until_parked();
-
-    handle
-        .update(&mut cx, |view, _window, _cx| {
-            assert!(view.materials.is_empty(), "nothing to import");
-            assert!(
-                view.status.contains("没有返回可用路径"),
-                "the empty pick needs its own explanation, got {:?}",
-                view.status
-            );
+        .update(&mut cx, |view, _, cx| {
+            view.page = WorkspacePage::Materials;
+            view.material_folders = (0..80)
+                .map(|i| folder_row_fixture(&format!("id-{i}"), None, "分组", i))
+                .collect();
+            cx.notify();
         })
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&dir);
+    paint(handle, &mut cx);
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let panel = visual.debug_bounds("nav-scroll").unwrap();
+    assert!(panel.size.height > gpui::px(260.));
+    assert!(
+        visual
+            .debug_bounds("material-folder-79")
+            .is_none_or(|row| row.bottom() > panel.bottom())
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: panel.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-5000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let last = visual.debug_bounds("material-folder-79").unwrap();
+    assert!(last.bottom() <= panel.bottom() && last.top() >= panel.top());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Materials imported before line geometry existed cannot be highlighted, and
@@ -6486,7 +6512,7 @@ fn the_reader_window_has_no_import_button() {
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
         visual.debug_bounds("library-open-import").is_some(),
-        "主窗口材料页的「导入…」不该被一起删掉"
+        "主窗口材料页的「选择文件…」不该被一起删掉"
     );
 
     // ② 阅读窗口：工具栏里三个动作还在，导入不在。
@@ -8908,8 +8934,9 @@ fn import_and_new_chat_hide_on_the_knowledge_page() {
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(
-        visual.debug_bounds("app-import").is_some(),
-        "材料页仍然要有「导入材料」"
+        visual.debug_bounds("app-import").is_none()
+            && visual.debug_bounds("library-open-import").is_some(),
+        "仅在材料库内部提供文件选择"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -9992,7 +10019,6 @@ fn reading_controls_fit_compact_and_large_type_windows() {
             "chat-concept-open",
             "chat-dock-open",
             "chat-composer-box",
-            "app-import",
         ] {
             let b = visual
                 .debug_bounds(id)

@@ -103,8 +103,8 @@ fn library_header(
                 .debug_selector(|| "library-open-import".to_string())
                 .xsmall()
                 .outline()
-                .label("导入…")
-                .on_click(cx.listener(|this, _, _, cx| this.open_import_dialog(cx))),
+                .label("选择文件…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_material_picker(window, cx))),
         )
         .into_any_element()
 }

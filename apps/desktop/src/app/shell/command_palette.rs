@@ -20,6 +20,7 @@ pub(crate) enum PaletteCmd {
     ToggleFocus,
     NewConcept,
     ImportMaterial,
+    ImportWeb,
     /// 新开一个对话页签（没有「智能体工作区」页面了）。
     NewChat,
 }
@@ -31,6 +32,7 @@ impl PaletteCmd {
             Self::ToggleFocus => "切换专注模式".into(),
             Self::NewConcept => "新建知识概念".into(),
             Self::ImportMaterial => "导入材料".into(),
+            Self::ImportWeb => "导入网页".into(),
             Self::NewChat => "新建对话".into(),
         }
     }
@@ -44,7 +46,7 @@ impl PaletteCmd {
             Self::Page(WorkspacePage::Settings) => "系统",
             Self::ToggleFocus => "界面",
             Self::NewConcept => "知识",
-            Self::ImportMaterial => "资源",
+            Self::ImportMaterial | Self::ImportWeb => "资源",
             Self::NewChat => "对话",
         }
     }
@@ -59,12 +61,13 @@ impl PaletteCmd {
             Self::ToggleFocus => "focus 专注 阅读",
             Self::NewConcept => "new concept 新建 概念",
             Self::ImportMaterial => "import 导入 pdf",
+            Self::ImportWeb => "import web url 网页 快照",
             Self::NewChat => "new chat 新建 对话 提问",
         }
     }
 }
 
-const COMMANDS: [PaletteCmd; 8] = [
+const COMMANDS: [PaletteCmd; 9] = [
     PaletteCmd::Page(WorkspacePage::Knowledge),
     PaletteCmd::Page(WorkspacePage::Materials),
     PaletteCmd::Page(WorkspacePage::Learning),
@@ -73,6 +76,7 @@ const COMMANDS: [PaletteCmd; 8] = [
     PaletteCmd::ToggleFocus,
     PaletteCmd::NewConcept,
     PaletteCmd::ImportMaterial,
+    PaletteCmd::ImportWeb,
 ];
 
 fn matches(cmd: PaletteCmd, query: &str) -> bool {
@@ -279,7 +283,12 @@ impl WorkspaceView {
             }
             PaletteCmd::ImportMaterial => {
                 self.go_to(WorkspacePage::Materials, window, cx);
+                self.open_material_picker(window, cx);
+            }
+            PaletteCmd::ImportWeb => {
+                self.go_to(WorkspacePage::Materials, window, cx);
                 self.open_import_dialog(cx);
+                window.focus(&self.web_url.read(cx).focus_handle(cx), cx);
             }
         }
         cx.notify();

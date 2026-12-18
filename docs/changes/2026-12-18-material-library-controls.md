@@ -20,7 +20,7 @@
 
 1. [x] 在 shell/app_bar.rs、pages/materials.rs 移动目录开关，测试收放、重启恢复和窄窗可达性。
 2. [x] 在 folder_picker.rs、mod.rs 和 ui_tests.rs 为 ImportPath 增加文件模式，复用导航、列表和底栏。隔离项目路径限制，测试目录不可提交、切目录清空选择、取消、失效路径、确认只导入一次及项目模式回归。
-3. [ ] 在 library.rs、shell/navigation.rs、pages/materials.rs、shell/command_palette.rs、shell/import_dialog.rs 和 mod.rs 收拢入口、简化分组、清理旧状态和提示。同步 ui_tests.rs、visual_lints.rs、docs/capabilities.md 和相关使用说明。测试单一入口、网页命令、长树滚动和分组操作。
+3. [x] 在 library.rs、shell/navigation.rs、pages/materials.rs、shell/command_palette.rs、shell/import_dialog.rs 和 mod.rs 收拢入口、简化分组、清理旧状态和提示。同步 ui_tests.rs、visual_lints.rs、docs/capabilities.md 和相关使用说明。测试单一入口、网页命令、长树滚动和分组操作。
 4. [ ] 双轴代码审查，记录结果、偏差及未验证项。
 
 ## 风险、回滚与验证
@@ -32,3 +32,5 @@
 第 1 步完成。桌面包 fmt、check、test 和 git diff --check 通过。
 
 第 2 步完成。桌面包 fmt、check、test 和 git diff --check 通过。
+
+第 3 步完成。桌面包 fmt、check、test 和 git diff --check 通过。

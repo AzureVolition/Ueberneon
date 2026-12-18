@@ -439,7 +439,7 @@ impl WorkspaceView {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(if self.materials.is_empty() {
-                        "还没有材料。左上角「选择文件…」导入一份 PDF。"
+                        "还没有材料。点击上方「选择文件…」导入一份 PDF。"
                     } else {
                         "这个分组里还没有材料。把材料拖到左侧分组上。"
                     }),
@@ -465,12 +465,7 @@ impl WorkspaceView {
                     .is_none()
             })
             .count();
-        let mut tree = v_flex()
-            .px_2()
-            .py_1()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(theme.border);
+        let mut tree = v_flex().flex_none().px_2().py_1().gap_0p5();
         tree = tree.child(
             h_flex()
                 .justify_between()
@@ -563,6 +558,7 @@ impl WorkspaceView {
             tree = tree.child(
                 h_flex()
                     .id(("folder", row_ix))
+                    .debug_selector(move || format!("material-folder-{row_ix}"))
                     .w_full()
                     .px_2()
                     .py_1()
@@ -674,45 +670,7 @@ impl WorkspaceView {
                 })),
         );
 
-        v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .p_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("MATERIALS · {}", self.materials.len())),
-                            )
-                            .child(Button::new("pick-pdf").small().label("选择文件…").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.pick_and_import(cx);
-                                }),
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(div().flex_1().child(Input::new(&self.import_path).small()))
-                            .child(Button::new("import-pdf").small().label("导入").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.import_from_field(window, cx);
-                                }),
-                            )),
-                    ),
-            )
-            .child(tree)
+        tree
     }
 
     /// 让库里的封面都就位：能读缓存就读，缺的排进后台补。

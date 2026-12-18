@@ -1006,7 +1006,6 @@ pub struct WorkspaceView {
     search: Entity<InputState>,
     new_concept: Entity<InputState>,
     new_prereq: Entity<InputState>,
-    import_path: Entity<InputState>,
 
     /// 右侧会话列表（最近更新的在前）。
     chat_sessions: Vec<ueberneon_storage::store::SessionRow>,
@@ -1163,7 +1162,7 @@ pub struct WorkspaceView {
     nav_width: f32,
     /// 三栏的拖拽状态。
     shell_state: Entity<gpui_kit::component::ResizableState>,
-    // ── 命令面板 / 导入对话框 ──
+    // ── 命令面板 / 网页导入对话框 ──
     palette_open: bool,
     palette_selected: usize,
     palette_query: Entity<InputState>,
@@ -1218,7 +1217,6 @@ impl WorkspaceView {
         let search = cx.new(|cx| InputState::new(window, cx));
         let new_concept = cx.new(|cx| InputState::new(window, cx));
         let new_prereq = cx.new(|cx| InputState::new(window, cx));
-        let import_path = cx.new(|cx| InputState::new(window, cx));
         let web_url = cx.new(|cx| InputState::new(window, cx));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let global_search = cx.new(|cx| InputState::new(window, cx));
@@ -1396,7 +1394,6 @@ impl WorkspaceView {
             search,
             new_concept,
             new_prereq,
-            import_path,
             web_url,
             chat_sessions: Vec::new(),
             chat_process_open: std::collections::HashSet::new(),
@@ -1537,9 +1534,8 @@ impl WorkspaceView {
         view.new_prereq.update(cx, |s, cx| {
             s.set_placeholder("添加前置知识，回车确认", window, cx)
         });
-        view.import_path.update(cx, |s, cx| {
-            s.set_placeholder("PDF 绝对路径，或点「选择文件…」", window, cx)
-        });
+        view.web_url
+            .update(cx, |s, cx| s.set_placeholder("输入网页地址", window, cx));
         view.global_search.update(cx, |s, cx| {
             s.set_placeholder("搜索概念、材料、计划…", window, cx)
         });
@@ -1778,87 +1774,8 @@ impl WorkspaceView {
         }));
     }
 
-    fn import_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.import_path.read(cx).value().trim().to_string();
-        if raw.is_empty() {
-            self.status = "请输入 PDF 路径，或点击「选择文件…」".into();
-            cx.notify();
-            return;
-        }
-        let path = PathBuf::from(shellexpand_home(&raw));
-        self.import_path
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.import_file(path, cx);
-    }
-
-    /// Native file picker, **asynchronously**.
-    ///
-    /// `rfd::FileDialog::pick_file()` runs a nested modal event loop on the UI
-    /// thread while GPUI still holds its `App` borrow. The first event that
-    /// nested loop dispatches reenters the borrow and aborts the process with
-    /// "RefCell already borrowed" — clicking 选择材料 crashed the app 100% of the
-    /// time. GPUI's own prompt posts the dialog and hands the result back
-    /// through a channel, so the UI thread never reenters itself.
-    ///
-    /// The typed-path field stays as a fallback for headless or broken
-    /// environments.
-    fn pick_and_import(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("选择要导入的材料".into()),
-        });
-        self.status = "等待选择文件…".into();
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            // Every branch is distinct on purpose. "选完文件什么都没发生" is
-            // otherwise indistinguishable between cancel, a platform that
-            // cannot return a usable path (sandboxed URL), and a dead channel.
-            let outcome = match receiver.await {
-                Ok(Ok(Some(paths))) if !paths.is_empty() => Ok(paths),
-                // The panel came back with nothing usable — on macOS this is
-                // usually a security-scoped URL that cannot be turned into a
-                // path, which is not the same as the user cancelling.
-                Ok(Ok(Some(_))) => {
-                    Err("选择器没有返回可用路径（可能是沙箱 URL 或权限问题）".to_string())
-                }
-                Ok(Ok(None)) => Err("已取消选择".to_string()),
-                // The platform refused to show a dialog at all.
-                Ok(Err(e)) => Err(format!("打开文件选择器失败: {e}")),
-                Err(_) => Err("已取消选择（选择器通道中断）".to_string()),
-            };
-            eprintln!("[pkos] 文件选择结果: {outcome:?}");
-
-            let paths = match outcome {
-                Ok(paths) => paths,
-                Err(message) => {
-                    let reported = this.update(cx, |this, cx| {
-                        this.status = if message.starts_with("已取消") {
-                            message
-                        } else {
-                            format!("{message}；也可以直接填路径导入")
-                        };
-                        cx.notify();
-                    });
-                    if reported.is_err() {
-                        eprintln!("[pkos] 更新状态失败：视图已消失");
-                    }
-                    return;
-                }
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            if this
-                .update(cx, |this, cx| this.import_file(path, cx))
-                .is_err()
-            {
-                eprintln!("[pkos] 启动导入失败：视图已消失");
-            }
-        })
-        .detach();
+    fn open_material_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(folder_picker::PickerTarget::ImportPath, None, window, cx);
     }
 }
 
@@ -2113,7 +2030,7 @@ fn materials_hint(has_materials: bool) -> &'static str {
     if has_materials {
         "左侧选一份材料开始读"
     } else {
-        "还没有材料。左侧「选择文件…」导入 PDF。"
+        "还没有材料。点击材料库「选择文件…」导入 PDF。"
     }
 }
 
