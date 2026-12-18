@@ -12,3 +12,4 @@ chrono = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 notify = "8"
+markdown_parser = { package = "markdown", version = "1" }

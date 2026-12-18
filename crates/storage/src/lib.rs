@@ -11,6 +11,7 @@ pub mod markdown;
 pub mod sqlite;
 pub mod store;
 pub mod watch;
+pub mod wiki;
 
 pub use store::Store;
 

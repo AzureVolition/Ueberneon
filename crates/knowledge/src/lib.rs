@@ -100,6 +100,14 @@ pub trait KnowledgeService: Send + Sync {
         title: &str,
     ) -> anyhow::Result<Concept>;
 
+    fn create_wiki_in(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        title: &str,
+        kind: ueberneon_domain::WikiKind,
+    ) -> anyhow::Result<Concept>;
+
     /// 项目里有哪些分组（磁盘目录；空目录也算）。
     fn groups_in_project(&self, project_id: &str) -> anyhow::Result<Vec<String>>;
 
@@ -399,14 +407,21 @@ impl KnowledgeService for SqliteKnowledgeService {
         rel_dir: &str,
         title: &str,
     ) -> anyhow::Result<Concept> {
+        self.create_wiki_in(project_id, rel_dir, title, Default::default())
+    }
+    fn create_wiki_in(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        title: &str,
+        kind: ueberneon_domain::WikiKind,
+    ) -> anyhow::Result<Concept> {
         let title = title.trim();
-        if title.is_empty() {
-            anyhow::bail!("概念名称不能为空");
-        }
-        let body = CONCEPT_TEMPLATE.replace("{title}", title);
+        anyhow::ensure!(!title.is_empty(), "页面名称不能为空");
+        let body = format!("# {title}\n");
         let page = self
             .store
-            .create_page_in(project_id, rel_dir, title, &body, "knowledge")?;
+            .create_page_in(project_id, rel_dir, title, &body, kind.key())?;
         self.get_concept(&page.id)?
             .ok_or_else(|| anyhow::anyhow!("未找到新建文件"))
     }

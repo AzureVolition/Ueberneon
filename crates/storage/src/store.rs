@@ -1096,8 +1096,15 @@ impl Store {
 
         let (file_name, rel_path) = self.free_page_path(&root, project_id, &dir, title, None)?;
         let abs_path = project_file_path(&root, &rel_path)?;
-        let id_comment = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
-        markdown::write_page_atomic(&abs_path, &format!("{id_comment}{body}"))
+        let id_comment = markdown::update_header(
+            None,
+            &[
+                ("id", Some(&id)),
+                ("title", Some(title)),
+                ("type", (page_type != "knowledge").then_some(page_type)),
+            ],
+        )?;
+        markdown::write_page_atomic(&abs_path, &format!("{id_comment}\n{body}"))
             .context("failed to write page markdown")?;
 
         let page = WikiPage {
@@ -1406,6 +1413,12 @@ impl Store {
                     &id,
                     field("description").as_deref(),
                     field("english_name").as_deref(),
+                )?;
+                self.index_kind(
+                    &id,
+                    ueberneon_domain::WikiKind::from_header(
+                        field("type").as_deref().unwrap_or_default(),
+                    ),
                 )?;
                 known.push(rel_str);
                 known.sort();

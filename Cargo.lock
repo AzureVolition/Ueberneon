@@ -8079,6 +8079,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "markdown",
  "notify 8.2.2",
  "rusqlite",
  "serde_json",
