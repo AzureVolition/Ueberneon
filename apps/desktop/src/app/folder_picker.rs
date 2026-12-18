@@ -111,6 +111,29 @@ impl FolderPicker {
         })
     }
 
+    // 光标可以落在仅能进入的目录上，此时不启用导入。
+    fn adjacent_row(&self, down: bool) -> Option<(usize, PathBuf, bool)> {
+        let rows: Vec<_> = self.visible().collect();
+        let last = rows.len().checked_sub(1)?;
+        let current = self
+            .cursor
+            .as_deref()
+            .and_then(|path| path.strip_prefix(&self.cwd).ok())
+            .and_then(|name| rows.iter().position(|row| Path::new(&row.name) == name));
+        let index = match (current, down) {
+            (Some(i), true) => (i + 1).min(last),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        let entry = rows[index];
+        Some((
+            index,
+            self.cwd.join(&entry.name),
+            self.target == PickerTarget::ImportPath && !entry.is_file,
+        ))
+    }
+
     fn refresh(&mut self) {
         let cwd = self.cwd.clone();
         self.load(&cwd);
@@ -402,23 +425,9 @@ impl WorkspaceView {
         let Some(p) = self.picker.as_mut() else {
             return;
         };
-        let rows: Vec<_> = p.visible().collect();
-        if rows.is_empty() {
+        let Some((index, path, directory)) = p.adjacent_row(down) else {
             return;
-        }
-        let current = p
-            .cursor
-            .as_ref()
-            .and_then(|path| rows.iter().position(|row| p.cwd.join(&row.name) == *path));
-        let last = rows.len() - 1;
-        let index = match (current, down) {
-            (Some(i), true) => (i + 1).min(last),
-            (Some(i), false) => i.saturating_sub(1),
-            (None, true) => 0,
-            (None, false) => last,
         };
-        let path = p.cwd.join(&rows[index].name);
-        let directory = p.target == PickerTarget::ImportPath && !rows[index].is_file;
         if directory {
             p.cursor = Some(path);
             p.selected = None;
@@ -468,9 +477,20 @@ impl WorkspaceView {
             "enter" if p.naming && name_focused => self.picker_new_folder(window, cx),
             _ if p.naming => return,
             "f" if key.modifiers.platform || key.modifiers.control => {
+                self.picker_search_changed(cx);
                 window.focus(&self.picker_search.read(cx).focus_handle(cx), cx);
             }
-            "up" | "down" if !key.modifiers.modified() => self.picker_move(key.key == "down", cx),
+            "up" | "down" if !key.modifiers.modified() => {
+                window.focus(&self.picker_focus, cx);
+                self.picker_move(key.key == "down", cx);
+            }
+            // 输入框中的回车不提交，方向键或点击列表会先把焦点交回选择器。
+            "enter"
+                if self
+                    .picker_search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window) => {}
             "enter" if !key.modifiers.modified() => {
                 if p.selected.is_some() {
                     self.picker_choose(window, cx);
@@ -496,11 +516,6 @@ impl WorkspaceView {
             return;
         };
         if !picker.naming || picker.target != PickerTarget::ProjectRoot {
-            return;
-        }
-        if name.is_empty() || name.starts_with('.') {
-            picker.notice = Some("请输入非隐藏的文件夹名称".into());
-            cx.notify();
             return;
         }
         match picker.new_folder(&name) {
@@ -910,9 +925,10 @@ fn footer(
                     .small()
                     .ghost()
                     .label("选当前目录")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.picker_select(cwd.clone(), cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.picker_focus, cx);
+                        this.picker_select(cwd.clone(), cx)
+                    })),
             );
     }
     let mut bar = v_flex()

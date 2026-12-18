@@ -43,3 +43,5 @@
 第 2 步完成。采用 A 的按钮、尺寸和主题，宽度不足 650px 隐藏常用位置，低于 640px 将状态放到按钮上方。空目录与非空目录共用底栏选当前目录。移除旧内容列及其子目录扫描。fmt、check、test、diff 检查与能力证据复测通过（408 项通过、4 项忽略）。
 
 第 3 步完成。键盘、长列表、窄窗、输入法组词、当前目录与取消行为测试通过。权限拒绝使用注入的 I/O 错误覆盖。fmt、check、test、diff 检查通过（414 项通过、4 项忽略）。
+
+审查修订：恢复新建文件夹的原有命名规则（apps/desktop/src/app/folder_picker.rs:521）。将相邻行计算放入选择器（apps/desktop/src/app/folder_picker.rs:115），搜索框内回车不确认旧文件（apps/desktop/src/app/folder_picker.rs:451）。apps/desktop/src/app/ui_tests.rs:11360 修订前失败、修订后通过。复跑 fmt、check、test 和 diff 检查通过。

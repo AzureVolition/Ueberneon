@@ -1537,7 +1537,7 @@ impl WorkspaceView {
         view.picker_search
             .update(cx, |s, cx| s.set_placeholder("搜索当前文件夹", window, cx));
         cx.subscribe(&view.picker_search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+            if matches!(event, InputEvent::Focus | InputEvent::Change) {
                 this.picker_search_changed(cx);
             }
         })

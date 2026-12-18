@@ -11355,3 +11355,36 @@ fn picker_ime_enter_is_not_folder_creation_and_current_directory_is_selectable()
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn picker_search_focus_disarms_the_previous_pdf_before_enter() {
+    let (mut cx, handle, dir) = ui("picker-search-focus");
+    let files = dir.join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::copy(SAMPLE_PDF, files.join("old.pdf")).unwrap();
+    handle
+        .update(&mut cx, |v, w, cx| {
+            v.open_picker(folder_picker::PickerTarget::ImportPath, Some(files), w, cx)
+        })
+        .unwrap();
+    picker_click(handle, &mut cx, "picker-row-old.pdf");
+    handle
+        .update(&mut cx, |v, _, _| {
+            assert!(v.picker.as_ref().unwrap().selected.is_some())
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "enter");
+    handle
+        .update(&mut cx, |v, _, _| {
+            assert!(
+                v.picker.as_ref().is_some_and(|p| p.selected.is_none()),
+                "搜索时不能确认旧文件"
+            );
+            assert!(!v.importing && v.materials.is_empty());
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
