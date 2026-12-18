@@ -1,15 +1,5 @@
-//! 目录选择器：挑一个磁盘上的文件夹。
-//!
-//! **这是一个通用件，不属于「新建项目」**：以后导入材料、换材料目录、挑一个 md 笔记
-//! 根目录都会用它。调用方只负责两件事：
-//!
-//! 1. `open_picker(PickerTarget::X)` 指定"选中的路径交给谁"；
-//! 2. 在 [`WorkspaceView::picker_choose`] 的 `match` 里加一条分支。
-//!
-//! 它自己只管：列目录（只列文件夹、跳过隐藏）、面包屑与上一级、新建文件夹、
-//! 以及**提前标出选不了的目录**——和 `Store::project_root_problem` 用同一套规则，
-//! 不然用户要点「创建」才知道这地方不行。
-//!
+//! 项目与材料共用路径选择器。项目只选文件夹并校验嵌套，材料只选单份 PDF。
+//! 两种模式共用收藏、面包屑、目录导航与确认栏。
 //! 视觉（2026-12-10 原型定稿）：背景是纯色（`sky` 页面 / `canvas` 面板），
 //! 霓虹只给主按钮与选中标记，焦点是星光蓝，冲突用暖色。
 
@@ -30,15 +20,15 @@ use super::{WorkspaceView, theme::DesignTokens as _};
 pub(in crate::app) enum PickerTarget {
     /// 「新建项目」对话框的「真实目录」。
     ProjectRoot,
-    /// 导入材料对话框里的路径（以后接）。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 选中一份 PDF 后直接导入。
     ImportPath,
 }
 
-/// 一个列出来的文件夹。
+/// 当前目录的一行。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct DirEntry {
     pub name: String,
+    pub is_file: bool,
     /// 里面还有没有子文件夹（只为了显示「N 个文件夹 / 空」）。
     pub has_children: bool,
 }
@@ -106,11 +96,13 @@ impl FolderPicker {
         picker
     }
 
-    /// 重读当前目录（只列文件夹，跳过隐藏文件与包）。
     pub fn refresh(&mut self) {
-        self.entries = read_dirs(&self.cwd);
         self.selected = None;
         self.notice = None;
+        self.entries = read_entries(&self.cwd, self.target).unwrap_or_else(|error| {
+            self.notice = Some(format!("无法读取文件夹：{error}"));
+            Vec::new()
+        });
     }
 
     pub fn enter(&mut self, dir: &Path) {
@@ -146,33 +138,41 @@ impl FolderPicker {
     }
 }
 
-/// 目录里能选的文件夹。
-pub(in crate::app) fn read_dirs(dir: &Path) -> Vec<DirEntry> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<DirEntry> = entries
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().to_string();
-            // 隐藏目录、包（.app/.git/.obsidian）一律不列：它们不是"笔记目录"。
-            if name.starts_with('.') {
-                return None;
-            }
-            let has_children = std::fs::read_dir(entry.path())
-                .map(|children| {
-                    children.flatten().any(|child| {
-                        child.path().is_dir()
-                            && !child.file_name().to_string_lossy().starts_with('.')
-                    })
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        && path.is_file()
+}
+
+fn read_entries(dir: &Path, target: PickerTarget) -> std::io::Result<Vec<DirEntry>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let is_file = !path.is_dir();
+        if is_file && (target != PickerTarget::ImportPath || !is_pdf(&path)) {
+            continue;
+        }
+        let has_children = target == PickerTarget::ProjectRoot
+            && std::fs::read_dir(path).is_ok_and(|children| {
+                children.flatten().any(|child| {
+                    child.path().is_dir() && !child.file_name().to_string_lossy().starts_with('.')
                 })
-                .unwrap_or(false);
-            Some(DirEntry { name, has_children })
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    out
+            });
+        out.push(DirEntry {
+            name,
+            is_file,
+            has_children,
+        });
+    }
+    out.sort_by_cached_key(|entry| (entry.is_file, entry.name.to_lowercase()));
+    Ok(out)
 }
 
 /// 这个目录为什么不能当项目；`None` = 能选。
@@ -277,19 +277,18 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn picker_select(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let problem = blocked(&path, self);
-        let Some(picker) = self.picker.as_mut() else {
+        let Some(target) = self.picker.as_ref().map(|picker| picker.target) else {
             return;
         };
-        match problem {
-            Some(blocked) => {
-                picker.selected = None;
-                picker.notice = Some(blocked.why());
-            }
-            None => {
-                picker.selected = Some(path);
-                picker.notice = None;
-            }
+        let problem = match target {
+            PickerTarget::ProjectRoot if !path.is_dir() => Some("请选择有效的文件夹".into()),
+            PickerTarget::ProjectRoot => blocked(&path, self).map(|reason| reason.why()),
+            PickerTarget::ImportPath if !is_pdf(&path) => Some("请选择有效的 PDF 文件".into()),
+            PickerTarget::ImportPath => None,
+        };
+        if let Some(picker) = self.picker.as_mut() {
+            picker.selected = problem.is_none().then_some(path);
+            picker.notice = problem;
         }
         cx.notify();
     }
@@ -303,6 +302,11 @@ impl WorkspaceView {
             return;
         };
         let target = picker.target;
+        // 选择与确认之间文件可能被移动，项目也可能发生变化。
+        self.picker_select(path.clone(), cx);
+        if self.picker.as_ref().is_none_or(|p| p.selected.is_none()) {
+            return;
+        }
         self.picker = None;
         match target {
             PickerTarget::ProjectRoot => {
@@ -310,11 +314,7 @@ impl WorkspaceView {
                 self.project_root
                     .update(cx, |state, cx| state.set_value(&text, window, cx));
             }
-            PickerTarget::ImportPath => {
-                let text = path.to_string_lossy().to_string();
-                self.import_path
-                    .update(cx, |state, cx| state.set_value(&text, window, cx));
-            }
+            PickerTarget::ImportPath => self.import_file(path, cx),
         }
         cx.notify();
     }
@@ -353,7 +353,7 @@ pub(in crate::app) fn render(
     _window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
-    let Some(picker) = view.picker.clone() else {
+    let Some(picker) = view.picker.as_ref() else {
         return div().into_any_element();
     };
     let theme = cx.theme().clone();
@@ -361,6 +361,7 @@ pub(in crate::app) fn render(
     let selected = picker.selected.clone();
     let notice = picker.notice.clone();
     let naming = picker.naming;
+    let importing = picker.target == PickerTarget::ImportPath;
 
     // 面包屑：`~` 之后逐级。在 HOME 里面时**从 `~` 开始**，不再显示 /Users。
     let crumbs = crumbs_for(&cwd);
@@ -370,10 +371,19 @@ pub(in crate::app) fn render(
         .iter()
         .map(|entry| {
             let path = cwd.join(&entry.name);
-            let blocked_here = blocked(&path, view);
+            let is_file = entry.is_file;
+            let blocked_here = if importing {
+                None
+            } else {
+                blocked(&path, view)
+            };
             let is_selected = selected.as_deref() == Some(path.as_path());
             let name = entry.name.clone();
-            let meta = if entry.has_children {
+            let meta = if is_file {
+                "PDF"
+            } else if importing {
+                "文件夹"
+            } else if entry.has_children {
                 "有子文件夹"
             } else {
                 "空"
@@ -386,6 +396,7 @@ pub(in crate::app) fn render(
                     move || format!("picker-row-{name}")
                 })
                 .h(px(30.))
+                .flex_none()
                 .px_2p5()
                 .gap_2p5()
                 .rounded(px(7.))
@@ -395,21 +406,28 @@ pub(in crate::app) fn render(
                     let path = row_path.clone();
                     // 双击**一律进目录**：它是不是能选（当项目）跟"能不能进去看看"是两件事。
                     // 父目录里有项目，正是要进去挑别的子目录的入口。
-                    if event.click_count() >= 2 {
+                    if !is_file && (importing || event.click_count() >= 2) {
                         this.picker_enter(path, cx);
                     } else {
                         this.picker_select(path, cx);
                     }
                 }))
-                .child(svg().path("icons/folder.svg").size(px(15.)).text_color(
-                    if blocked_here.is_some() {
-                        theme.text_muted()
-                    } else if is_selected {
-                        theme.accent
-                    } else {
-                        theme.text_muted()
-                    },
-                ))
+                .child(
+                    svg()
+                        .path(if is_file {
+                            "icons/materials.svg"
+                        } else {
+                            "icons/folder.svg"
+                        })
+                        .size(px(15.))
+                        .text_color(if blocked_here.is_some() {
+                            theme.text_muted()
+                        } else if is_selected {
+                            theme.accent
+                        } else {
+                            theme.text_muted()
+                        }),
+                )
                 .child(
                     div()
                         .min_w(px(0.))
@@ -457,6 +475,18 @@ pub(in crate::app) fn render(
 
     // 空目录：没有子项可选，那就把**当前文件夹自己**摆成一行——用户要的正是"选这个空文件夹"。
     let current_row: Option<AnyElement> = picker.entries.is_empty().then(|| {
+        if importing {
+            return div()
+                .p_3()
+                .text_xs()
+                .text_color(theme.text_muted())
+                .child(if notice.is_some() {
+                    "无法列出文件"
+                } else {
+                    "此处没有可选的 PDF 或子文件夹"
+                })
+                .into_any_element();
+        }
         let is_selected = selected.as_deref() == Some(cwd.as_path());
         let here = cwd.clone();
         let label = if cwd == PathBuf::from("/") {
@@ -600,12 +630,20 @@ pub(in crate::app) fn render(
                         .pt_4()
                         .pb_3()
                         .gap_2p5()
-                        .child(div().text_base().font_semibold().child("选择文件夹"))
+                        .child(div().text_base().font_semibold().child(if importing {
+                            "选择文件"
+                        } else {
+                            "选择文件夹"
+                        }))
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .text_color(theme.text_muted())
-                                .child("只显示文件夹"),
+                                .child(if importing {
+                                    "仅支持 PDF"
+                                } else {
+                                    "只显示文件夹"
+                                }),
                         ),
                 )
                 // 面包屑（左边一个「‹ 上一级」）
@@ -737,19 +775,21 @@ pub(in crate::app) fn render(
                             h_flex()
                                 .items_center()
                                 .gap_3()
-                                .child(
-                                    Button::new("picker-new-folder")
-                                        .debug_selector(|| "picker-new-folder".to_string())
-                                        .xsmall()
-                                        .ghost()
-                                        .label("新建文件夹")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(picker) = this.picker.as_mut() {
-                                                picker.naming = !picker.naming;
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
+                                .when(!importing, |row| {
+                                    row.child(
+                                        Button::new("picker-new-folder")
+                                            .debug_selector(|| "picker-new-folder".to_string())
+                                            .xsmall()
+                                            .ghost()
+                                            .label("新建文件夹")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(picker) = this.picker.as_mut() {
+                                                    picker.naming = !picker.naming;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
                                 .child(div().flex_1())
                                 .child(footer_left),
                         )
@@ -789,7 +829,11 @@ pub(in crate::app) fn render(
                                         .debug_selector(|| "picker-choose".to_string())
                                         .small()
                                         .primary()
-                                        .label("选择文件夹")
+                                        .label(if importing {
+                                            "导入"
+                                        } else {
+                                            "选择文件夹"
+                                        })
                                         .disabled(selected.is_none())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.picker_choose(window, cx);
@@ -868,7 +912,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join("notes.md"), "x").unwrap();
 
-        let entries = read_dirs(&dir);
+        let entries = read_entries(&dir, PickerTarget::ProjectRoot).unwrap();
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["math"], "{entries:?}");
         assert!(entries[0].has_children, "math 里有子文件夹");

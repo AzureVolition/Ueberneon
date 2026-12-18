@@ -11011,3 +11011,56 @@ fn library_directory_toggle_stays_reachable_and_persists() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn material_picker_checks_files_without_project_root_restrictions() {
+    use super::folder_picker::PickerTarget;
+    let (mut cx, handle, dir) = ui("material-picker");
+    let vault = dir.join("vault");
+    let pdf = vault.join("选读.PDF");
+    std::fs::create_dir_all(vault.join("sub")).unwrap();
+    std::fs::copy(SAMPLE_PDF, &pdf).unwrap();
+    std::fs::write(vault.join("notes.md"), "text").unwrap();
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.material
+                .store()
+                .create_project("笔记", &vault.to_string_lossy())
+                .unwrap();
+            view.reload_projects();
+            view.open_picker(PickerTarget::ImportPath, Some(vault.clone()), window, cx);
+            let entries = &view.picker.as_ref().unwrap().entries;
+            assert_eq!(
+                entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+                ["sub", "选读.PDF"]
+            );
+            for invalid in [vault.clone(), vault.join("notes.md")] {
+                view.picker_select(invalid, cx);
+                assert!(view.picker.as_ref().unwrap().selected.is_none());
+            }
+            view.picker_select(pdf.clone(), cx);
+            assert_eq!(view.picker.as_ref().unwrap().selected.as_ref(), Some(&pdf));
+            view.picker_enter(vault.join("sub"), cx);
+            assert!(view.picker.as_ref().unwrap().selected.is_none());
+            view.picker_up(cx);
+            view.picker_select(pdf.clone(), cx);
+            std::fs::remove_file(&pdf).unwrap();
+            view.picker_choose(window, cx);
+            assert!(view.picker.as_ref().unwrap().notice.is_some());
+            assert!(!view.importing);
+            std::fs::copy(SAMPLE_PDF, &pdf).unwrap();
+            view.picker_select(pdf, cx);
+            view.picker_choose(window, cx);
+            assert!(view.picker.is_none());
+            assert!(view.importing);
+            view.picker_choose(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(view.materials.len(), 1, "{}", view.status)
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
