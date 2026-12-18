@@ -10838,6 +10838,15 @@ fn tear_off_completion_tracks_the_original_tab_only() {
             view.tabs[0] = settings();
             view.finish_tear_off(stale, Ok(()), window, cx);
             assert_eq!(view.tabs.len(), 2);
+            // open_plan 会复用空学习页签，旧请求不能带走新打开的计划。
+            view.tabs[0] = DocTab::new(TabKind::Learning { plan_id: None }, "学习");
+            let (_, replaced) = view.tabs[0].begin_tear_off().unwrap();
+            let plan = TabKind::Learning {
+                plan_id: Some("new-plan".into()),
+            };
+            view.tabs[0].kind = plan.clone();
+            view.finish_tear_off(replaced, Ok(()), window, cx);
+            assert_eq!(view.tabs[0].kind, plan, "原位换文档后必须保留新页签");
             let (_, pending) = view.tabs[0].begin_tear_off().unwrap();
             view.tabs.swap(0, 1);
             view.active_tab = 0;

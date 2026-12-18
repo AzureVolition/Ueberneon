@@ -152,7 +152,7 @@ pub enum ViewChrome {
 #[derive(Clone, Debug)]
 pub struct DocTab {
     // 仅标记正在拆分的原页签，不持久化，也不带到新窗口。
-    tear_off: Option<std::rc::Rc<()>>,
+    tear_off: Option<std::rc::Rc<TabKind>>,
     pub kind: TabKind,
     pub title: String,
     pub sub: CenterPane,

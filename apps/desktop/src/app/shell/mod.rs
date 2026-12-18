@@ -27,12 +27,12 @@ pub(super) struct ReaderRequest {
 }
 
 impl super::DocTab {
-    pub(super) fn begin_tear_off(&mut self) -> Option<(Self, std::rc::Rc<()>)> {
+    pub(super) fn begin_tear_off(&mut self) -> Option<(Self, std::rc::Rc<super::TabKind>)> {
         if self.tear_off.is_some() {
             return None;
         }
         let snapshot = self.clone();
-        let request = std::rc::Rc::new(());
+        let request = std::rc::Rc::new(self.kind.clone());
         self.tear_off = Some(request.clone());
         Some((snapshot, request))
     }
@@ -424,7 +424,7 @@ impl WorkspaceView {
 
     pub(super) fn finish_tear_off(
         &mut self,
-        request: std::rc::Rc<()>,
+        request: std::rc::Rc<super::TabKind>,
         opened: anyhow::Result<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -438,6 +438,10 @@ impl WorkspaceView {
             return;
         };
         self.tabs[ix].tear_off = None;
+        // 空学习页或材料页可能已原位打开文档，完成的请求只属于旧内容。
+        if self.tabs[ix].kind != *request {
+            return;
+        }
         match opened {
             Ok(()) => {
                 let title = self.tabs[ix].title.clone();
