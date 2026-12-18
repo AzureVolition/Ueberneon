@@ -10789,3 +10789,72 @@ fn chat_menu_rechecks_generation_on_delete_confirmation() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn tear_off_completion_tracks_the_original_tab_only() {
+    let (mut cx, handle, dir) = ui("tear-off-completion");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            let settings = || DocTab::new(TabKind::Settings, "设置");
+            view.tabs = vec![settings(), DocTab::new(TabKind::Knowledge, "知识")];
+            view.active_tab = 0;
+            let (_, failed) = view.tabs[0].begin_tear_off().unwrap();
+            assert!(view.tabs[0].begin_tear_off().is_none());
+            view.finish_tear_off(failed, Err(anyhow::anyhow!("failed")), window, cx);
+            assert_eq!(view.tabs.len(), 2);
+            let (_, stale) = view.tabs[0].begin_tear_off().unwrap();
+            view.tabs[0] = settings();
+            view.finish_tear_off(stale, Ok(()), window, cx);
+            assert_eq!(view.tabs.len(), 2);
+            let (_, pending) = view.tabs[0].begin_tear_off().unwrap();
+            view.tabs.swap(0, 1);
+            view.active_tab = 0;
+            view.finish_tear_off(pending, Ok(()), window, cx);
+            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tabs[view.active_tab].kind, TabKind::Knowledge);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reader_open_failure_allows_retry_and_drains_requests_in_order() {
+    let (mut cx, handle, dir) = ui("reader-requests");
+    let reader = cx.add_window(|window, cx| {
+        let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+        let mut view = WorkspaceView::new(Services::at(ws, None).unwrap(), window, cx);
+        view.chrome = ViewChrome::Reader;
+        view
+    });
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let request = |id: &str| shell::ReaderRequest {
+                id: id.into(),
+                title: id.into(),
+                page: 0,
+            };
+            assert!(view.enqueue_reader_tab(request("discard")));
+            view.finish_reader_window(Err(anyhow::anyhow!("failed")), cx);
+            assert!(view.reader_window.is_none());
+            assert!(view.enqueue_reader_tab(request("first")));
+            assert!(!view.enqueue_reader_tab(request("second")));
+            view.finish_reader_window(Ok(reader), cx);
+            assert_eq!(view.reader_window.unwrap().window_id(), reader.window_id());
+        })
+        .unwrap();
+    reader
+        .update(&mut cx, |view, _, cx| {
+            let state = view.reader_state(cx);
+            assert_eq!(
+                state
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.material_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "second"]
+            );
+            assert_eq!(state.active_material_id(), Some("second"));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

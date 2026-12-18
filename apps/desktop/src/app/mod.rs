@@ -151,6 +151,8 @@ pub enum ViewChrome {
 /// 候选还是关系，材料标签记住页码，概念标签记住未保存的编辑。
 #[derive(Clone, Debug)]
 pub struct DocTab {
+    // 仅标记正在拆分的原页签，不持久化，也不带到新窗口。
+    tear_off: Option<std::rc::Rc<()>>,
     pub kind: TabKind,
     pub title: String,
     pub sub: CenterPane,
@@ -164,6 +166,7 @@ pub struct DocTab {
 impl DocTab {
     pub fn new(kind: TabKind, title: impl Into<String>) -> Self {
         Self {
+            tear_off: None,
             kind,
             title: title.into(),
             sub: CenterPane::Wiki,
@@ -1183,6 +1186,7 @@ pub struct WorkspaceView {
     chrome: ViewChrome,
     /// 主窗口记着那个阅读窗口的句柄：单例复用，关掉了再新开。
     reader_window: Option<gpui::WindowHandle<WorkspaceView>>,
+    pending_reader_tabs: Vec<shell::ReaderRequest>,
 
     center: CenterPane,
     /// Read renders the page's Markdown, Edit opens the raw editor.
@@ -1496,6 +1500,7 @@ impl WorkspaceView {
             is_secondary_window: false,
             chrome: ViewChrome::Full,
             reader_window: None,
+            pending_reader_tabs: Vec::new(),
             status: String::new(),
             dirty: false,
             page_base_mtime: 0,

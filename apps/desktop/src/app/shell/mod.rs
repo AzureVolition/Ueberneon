@@ -20,6 +20,24 @@ pub mod reader;
 pub mod status_bar;
 pub mod tabs;
 
+pub(super) struct ReaderRequest {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) page: u32,
+}
+
+impl super::DocTab {
+    pub(super) fn begin_tear_off(&mut self) -> Option<(Self, std::rc::Rc<()>)> {
+        if self.tear_off.is_some() {
+            return None;
+        }
+        let snapshot = self.clone();
+        let request = std::rc::Rc::new(());
+        self.tear_off = Some(request.clone());
+        Some((snapshot, request))
+    }
+}
+
 /// 顶层工作区。与 `CenterPane` 的区别：`CenterPane` 是旧的工作区内部视图，
 /// 这里描述的是左侧导航能到达的「空间」。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -385,7 +403,9 @@ impl WorkspaceView {
             return;
         }
         self.sync_active_tab(cx);
-        let tab = self.tabs[ix].clone();
+        let Some((tab, request)) = self.tabs[ix].begin_tear_off() else {
+            return;
+        };
         let title = tab.title.clone();
         let services = self.fork_services();
         let options = super::frameless_window_options(title.clone());
@@ -394,8 +414,28 @@ impl WorkspaceView {
             view.update(cx, |v, cx| v.set_single_tab(tab.clone(), window, cx));
             view
         });
+        self.finish_tear_off(request, opened.map(|_| ()), window, cx);
+    }
+
+    pub(super) fn finish_tear_off(
+        &mut self,
+        request: std::rc::Rc<()>,
+        opened: anyhow::Result<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 标签可能已经重排，甚至已关闭并重新打开同一文档。
+        let Some(ix) = self.tabs.iter().position(|tab| {
+            tab.tear_off
+                .as_ref()
+                .is_some_and(|pending| std::rc::Rc::ptr_eq(pending, &request))
+        }) else {
+            return;
+        };
+        self.tabs[ix].tear_off = None;
         match opened {
-            Ok(_) => {
+            Ok(()) => {
+                let title = self.tabs[ix].title.clone();
                 let was_active = ix == self.active_tab;
                 self.tabs.remove(ix);
                 if self.tabs.is_empty() {
@@ -685,10 +725,12 @@ impl WorkspaceView {
             self.reader_window = None;
         }
 
+        if !self.enqueue_reader_tab(ReaderRequest { id, title, page }) {
+            return;
+        }
         let services = self.fork_services();
         let root_in = self.workspace_root.clone();
         let options = super::frameless_window_options("阅读");
-        let title_in = title.clone();
         let opened = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| {
                 let mut view = WorkspaceView::new(services, window, cx);
@@ -704,14 +746,44 @@ impl WorkspaceView {
                 // 先按偏好恢复上次开着的书，再把这次点的这本打开/激活。
                 let prefs = super::prefs::load(&root_in);
                 view.restore_reader_tabs(&prefs.reader_tabs, prefs.reader_active, window, cx);
-                view.open_reader_tab(&id, &title_in, Some(page), window, cx);
             });
             view
         });
-        match opened {
+        self.finish_reader_window(opened, cx);
+    }
+
+    /// 只有首个请求负责创建窗口，后续请求等同一个句柄。
+    pub(super) fn enqueue_reader_tab(&mut self, request: ReaderRequest) -> bool {
+        self.pending_reader_tabs.push(request);
+        self.pending_reader_tabs.len() == 1
+    }
+
+    pub(super) fn finish_reader_window(
+        &mut self,
+        opened: anyhow::Result<WindowHandle<Self>>,
+        cx: &mut Context<Self>,
+    ) {
+        let requests = std::mem::take(&mut self.pending_reader_tabs);
+        let result = opened.and_then(|handle| {
+            handle.update(cx, |view, window, cx| {
+                for request in &requests {
+                    view.open_reader_tab(
+                        &request.id,
+                        &request.title,
+                        Some(request.page),
+                        window,
+                        cx,
+                    );
+                }
+            })?;
+            Ok(handle)
+        });
+        match result {
             Ok(handle) => {
                 self.reader_window = Some(handle);
-                self.status = format!("已在新窗口打开「{title}」");
+                if let Some(last) = requests.last() {
+                    self.status = format!("已在新窗口打开「{}」", last.title);
+                }
             }
             Err(e) => self.status = format!("打开阅读窗口失败：{e}"),
         }
