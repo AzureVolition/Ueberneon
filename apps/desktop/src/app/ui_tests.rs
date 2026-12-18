@@ -8191,6 +8191,11 @@ fn sending_flushes_the_concept_edited_inside_the_conversation() {
                 "# 群\n\n对话里改的，还没保存",
                 "发消息就等于把这条落盘"
             );
+            let store = view.material.store();
+            let page = store.get_page(&page_id).unwrap().unwrap();
+            let snapshot = store.saved_markdown(&page).unwrap().unwrap();
+            assert!(snapshot.contains("磁盘上的正文"));
+            assert!(!snapshot.contains("对话里改的"));
             let edits = view
                 .material
                 .store()

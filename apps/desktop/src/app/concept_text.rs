@@ -1,14 +1,14 @@
 //! 两个编辑入口共享同一份文件字段与冲突判断。草稿与打开时的原文成对保存。
 use super::*;
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq)]
 pub(super) struct ConceptText {
     pub body: String,
     pub description: String,
     pub english: String,
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct ConceptDraft {
     pub original: ConceptText,
     pub text: ConceptText,

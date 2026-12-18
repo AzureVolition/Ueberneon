@@ -1598,6 +1598,11 @@ impl Store {
     }
 
     pub fn mark_file_state(&self, id: &str, status: ConceptStatus) -> Result<bool> {
+        if status == ConceptStatus::Saved
+            && let Some(page) = self.get_page(id)?.filter(|p| p.project_id.is_some())
+        {
+            self.snapshot_page(&page, &markdown::read_page(&self.page_abs_path(&page)?)?)?;
+        }
         Ok(self.conn().execute(
             "UPDATE wiki_pages SET file_state=?2 WHERE id=?1 AND project_id IS NOT NULL",
             params![id, status.as_str()],
@@ -1673,6 +1678,11 @@ impl Store {
                 ("description", wanted),
             ],
         )?;
+        self.preserve_before_edit(page, &raw)?;
+        anyhow::ensure!(
+            markdown::read_page(&abs)? == raw,
+            "文件已在别处修改，请重新载入"
+        );
         markdown::write_page_atomic(&abs, &format!("{front}\n{body}"))?;
 
         {

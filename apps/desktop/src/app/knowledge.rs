@@ -628,7 +628,13 @@ impl WorkspaceView {
             &self.concept_english,
             cx,
         );
-        match text.save(self.knowledge.as_ref(), &page.id, &self.page_loaded) {
+        match text
+            .save(self.knowledge.as_ref(), &page.id, &self.page_loaded)
+            .and_then(|version| {
+                self.knowledge
+                    .mark_concept_saved(&self.rows[ix].concept.id)?;
+                Ok(version)
+            }) {
             Ok(version) => {
                 self.dirty = false;
                 // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：
@@ -645,14 +651,8 @@ impl WorkspaceView {
                 self.rows[ix].concept.description =
                     (!text.description.is_empty()).then(|| text.description.clone());
                 self.page_loaded = text;
-                let concept_id = self.rows.get(ix).map(|row| row.concept.id.clone());
-                let was_editing = self.rows.get(ix).is_some_and(|row| {
-                    row.concept.status == ueberneon_domain::ConceptStatus::Editing
-                });
-                let mut marked_saved = false;
-                if let (Some(concept_id), true) = (concept_id.as_deref(), was_editing) {
-                    marked_saved = self.knowledge.mark_concept_saved(concept_id).is_ok();
-                }
+                let marked_saved =
+                    self.rows[ix].concept.status == ueberneon_domain::ConceptStatus::Editing;
                 let changed = version != page.version;
                 self.status = match (changed, marked_saved) {
                     (true, _) => format!("已保存「{}」 v{version}", page.title),

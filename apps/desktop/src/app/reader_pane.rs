@@ -187,6 +187,17 @@ impl ReaderPane {
         let concept_body = cx.new(|cx| TextareaState::new(window, cx));
         let concept_description = cx.new(|cx| InputState::new(window, cx));
 
+        let concept_english = cx.new(|cx| InputState::new(window, cx));
+        if matches!(host, ReaderHost::Chat(_)) {
+            cx.subscribe(&concept_body, |pane, _, event, cx| {
+                pane.draft_changed(event, cx)
+            })
+            .detach();
+            for field in [&concept_description, &concept_english] {
+                cx.subscribe(field, |pane, _, event, cx| pane.draft_changed(event, cx))
+                    .detach();
+            }
+        }
         Self {
             state: ReaderState::new(host, svc, reading_positions, page_jump),
             shell,
@@ -202,7 +213,7 @@ impl ReaderPane {
             concept_body,
             concept_description,
             concept_page: None,
-            concept_english: cx.new(|cx| InputState::new(window, cx)),
+            concept_english,
             concept_loaded: ConceptText::default(),
             project_scope: Vec::new(),
             concept_version: 0,
@@ -342,7 +353,11 @@ impl ReaderPane {
         }
         self.concept_page = None;
         let Some(page) = page else { return };
-        let (original, text, editing) = if let Some(draft) = self.concept_drafts.remove(&page.id) {
+        let (original, text, editing) = if let Some(draft) =
+            self.concept_drafts.remove(&page.id).or_else(|| {
+                let path = self.draft_path(&page.id).ok()??;
+                serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+            }) {
             (draft.original, draft.text, draft.editing)
         } else {
             let Ok(text) = ConceptText::read(self.knowledge.as_ref(), &page.id) else {
@@ -367,6 +382,43 @@ impl ReaderPane {
         self.concept_edit = editing;
     }
 
+    fn draft_path(&self, id: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+        match &self.state.host {
+            ReaderHost::Chat(session) => Ok(Some(self.store.chat_draft_path(session, id)?)),
+            _ => Ok(None),
+        }
+    }
+    fn draft_changed(&self, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change) {
+            if let Err(e) = self.persist_chat_draft(cx) {
+                self.set_status(format!("暂存草稿失败：{e}"), cx);
+            }
+            cx.notify();
+        }
+    }
+    fn persist_chat_draft(&self, cx: &App) -> anyhow::Result<()> {
+        let Some(id) = self.concept_page.as_deref() else {
+            return Ok(());
+        };
+        let Some(path) = self.draft_path(id)? else {
+            return Ok(());
+        };
+        let text = self.concept_text(cx);
+        if text == self.concept_loaded {
+            if path.try_exists()? {
+                std::fs::remove_file(path)?;
+            }
+        } else {
+            let draft = ConceptDraft {
+                original: self.concept_loaded.clone(),
+                text,
+                editing: true,
+                mtime: 0,
+            };
+            ueberneon_storage::markdown::write_page_atomic(&path, &serde_json::to_string(&draft)?)?;
+        }
+        Ok(())
+    }
     fn concept_text(&self, cx: &App) -> ConceptText {
         ConceptText::capture(
             &self.concept_body,
@@ -405,11 +457,17 @@ impl ReaderPane {
         self.concept_page.is_some() && self.concept_text(cx) != self.concept_loaded
     }
 
-    /// 保存：写盘，然后刷新基线。**不改状态**——状态只在知识页改（D-layout）。
+    /// 显式保存才更新材料阅读版。发送前的暂存只更新工作副本。
+    pub(in crate::app) fn save_concept(&mut self, cx: &mut Context<Self>) -> Result<i64, String> {
+        self.write_concept(true, cx)
+    }
+    pub(in crate::app) fn flush_concept(&mut self, cx: &mut Context<Self>) -> Result<i64, String> {
+        self.write_concept(false, cx)
+    }
     /// 写盘并刷新基线。返回版本号（调用方去说状态栏那句）。
     ///
     /// **不碰 shell**：宿主可能正好在被借用（测试里就是从宿主更新里调进来的）。
-    pub(in crate::app) fn save_concept(&mut self, cx: &mut Context<Self>) -> Result<i64, String> {
+    fn write_concept(&mut self, publish: bool, cx: &mut Context<Self>) -> Result<i64, String> {
         let Some(page_id) = self.concept_page.clone() else {
             return Err("还没载入概念".to_string());
         };
@@ -429,6 +487,14 @@ impl ReaderPane {
             .save(self.knowledge.as_ref(), &page_id, &self.concept_loaded)
             .map_err(|error| format!("保存失败：{error}"))?;
 
+        let status = if publish {
+            ueberneon_domain::ConceptStatus::Saved
+        } else {
+            ueberneon_domain::ConceptStatus::Editing
+        };
+        self.knowledge
+            .set_concept_status(active, status)
+            .map_err(|e| e.to_string())?;
         // **只有对话宿主**才把改动攒给下一轮：知识页 / 独立阅读窗口的修改不送
         // （用户 2026-12-10）。攒的是"改了什么"，所以存前后两份。
         if let ReaderHost::Chat(session) = &self.state.host
@@ -450,6 +516,7 @@ impl ReaderPane {
 
         self.concept_loaded = text;
         self.concept_version = version;
+        self.persist_chat_draft(cx).map_err(|e| e.to_string())?;
         cx.notify();
         Ok(version)
     }

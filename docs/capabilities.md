@@ -51,7 +51,7 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
-| Wiki 页型与项目内 ID 解析 | 半通 | 桌面接入待验 | `crates/domain/src/wiki.rs::WikiKind`；`wiki_target_survives_move_and_is_project_local` | |
+| Wiki 页型与项目内 ID 解析 | 半通 | | `crates/domain/src/wiki.rs::WikiKind`；`wiki_target_survives_move_and_is_project_local` | |
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
 | 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |
@@ -61,7 +61,8 @@
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
-| 概念编辑、未保存提示与冲突保护（对话内草稿只保留在内存） | 半通 | | `apps/desktop/src/app/concept_text.rs`、`concept_metadata_survives_switching_both_editors_and_conflicts_block_send`、`a_concept_is_saved_without_evidence` | |
+| 材料阅读版与编辑副本分离 | 半通 | | `wiki_saved_copy_survives_draft_move_and_restart`；`sending_flushes_the_concept_edited_inside_the_conversation` | |
+| 概念编辑、未保存提示与冲突保护（对话草稿按会话和页面暂存） | 半通 | | `apps/desktop/src/app/concept_text.rs`、`concept_metadata_survives_switching_both_editors_and_conflicts_block_send`、`a_concept_is_saved_without_evidence` | |
 | 概念改名与归档 | 半通 | | `crates/knowledge/src/lib.rs::rename_concept`；`crates/storage/src/store.rs::move_page`；`renaming_a_concept_renames_the_file_and_keeps_the_identity`；`moving_a_page_renames_the_file_and_updates_the_path` | |
 | 概念地址 = 磁盘路径，可改（= 移动文件） | 半通 | | `crates/storage/src/store.rs::create_page_in`；`crates/storage/src/store.rs::page_abs_path`；`a_title_becomes_a_readable_file_name`；`two_projects_can_each_have_the_same_relative_path`；`a_path_cannot_escape_the_project_root` | |
 | 知识页两级：项目列表 → 项目内（项目 = 真实目录） | 半通 | | `crates/storage/src/store.rs::create_project`；`crates/knowledge/src/lib.rs::import_project`；`crates/knowledge/src/lib.rs::create_concept_in`；`the_project_cards_enter_their_project`；`creating_from_the_dialog_writes_into_the_chosen_folder`；`importing_a_folder_turns_markdown_into_concepts`；`projects_cannot_nest_inside_each_other`；`the_parent_of_a_project_cannot_become_a_project` | |

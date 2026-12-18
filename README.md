@@ -120,3 +120,7 @@ cargo test -p ueberneon-storage
 ## 许可
 
 项目采用 [MIT 许可证](LICENSE)。第三方组件见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+### Wiki 保存与备份
+
+项目 Markdown 是编辑中的工作副本。发送消息会暂存修改，让 Agent 读到当前内容。点击保存或在编辑器中按 ⌘S 才更新材料里的阅读版。备份时保留每个项目根和整个知识库目录，包括 `.app/wiki-saved` 的 Markdown 和 `.app/wiki-drafts` 的对话草稿。旧的修改中页面需要手动保存一次才有阅读版。

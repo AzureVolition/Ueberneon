@@ -439,7 +439,7 @@ impl WorkspaceView {
             if !pane.state.active_is_concept() || !pane.concept_dirty(cx) {
                 return None;
             }
-            Some(pane.save_concept(cx))
+            Some(pane.flush_concept(cx))
         });
         match result {
             Some(Err(error)) => {
@@ -448,7 +448,7 @@ impl WorkspaceView {
                 false
             }
             Some(Ok(version)) => {
-                self.status = format!("已保存你在对话里改的概念 · v{version}");
+                self.status = format!("已保存你在对话里改的草稿 · v{version}");
                 true
             }
             None => true,
