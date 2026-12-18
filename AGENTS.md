@@ -386,9 +386,9 @@ ueberneon/
 
 ## 4. 工具链
 
-`rust-toolchain.toml` 固定在 **1.99.1**。
+`rust-toolchain.toml` 固定在 **1.100.1**。
 
-原因：`gpui-kit 0.9.1` → `gpui-pre 0.3.12` 使用了 `Option::map_or_default`，1.96 stable 上会报 `E0658`。
+迁移目标 `gpui-macros 0.3.0` 使用 `str::trim_prefix`，Rust 1.99.1 会报 `E0658`。
 
 `gpui-kit` 的 GPUI 来自 **`gpui-pre`（Zed 快照 crate）**，不是 crates.io 的 `gpui`。升级时三个快照 crate（`gpui-pre` / `gpui-pre-platform` / `gpui-pre-macros`）必须一起升。
 

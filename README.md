@@ -55,7 +55,7 @@ Agent 负责让两者不断对齐。桌面工作台用 GPUI 写，材料的**原
 
 | 层级 | 技术 |
 |------|------|
-| 语言 | Rust 1.99.1（edition 2024，`rust-toolchain.toml` 钉住） |
+| 语言 | Rust 1.100.1（edition 2024，`rust-toolchain.toml` 钉住） |
 | GUI | GPUI Kit 0.9.1（GPUI 来自 `gpui-pre` 快照 crate） |
 | LLM | `crates/llm`：自建 provider 抽象，OpenAI 兼容 + 流式工具调用 + 重试 |
 | 数据库 | SQLite（rusqlite, bundled） |
@@ -68,7 +68,7 @@ Agent 负责让两者不断对齐。桌面工作台用 GPUI 写，材料的**原
 
 ### 前置要求
 
-- [Rust](https://rustup.rs/)：`rust-toolchain.toml` 固定 **1.99.1**（低于它 `gpui-kit` 编不过，rustup 会自动装）
+- [Rust](https://rustup.rs/)：`rust-toolchain.toml` 固定 **1.100.1**（rustup 会自动安装）
 - PDFium：macOS arm64 由 `crates/pdf/build.rs` 在首次构建时下载并校验内嵌；
   其它平台编译仍通过，运行时用 `PDFIUM_LIB_PATH` 指定动态库
 
