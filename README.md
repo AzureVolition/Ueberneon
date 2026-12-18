@@ -56,7 +56,7 @@ Agent 负责让两者不断对齐。桌面工作台用 GPUI 写，材料的**原
 | 层级 | 技术 |
 |------|------|
 | 语言 | Rust 1.100.1（edition 2024，`rust-toolchain.toml` 钉住） |
-| GUI | GPUI Kit 0.9.1（GPUI 来自 `gpui-pre` 快照 crate） |
+| GUI | GPUI Kit 1.0.0（官方 `gpui` 0.3.0） |
 | LLM | `crates/llm`：自建 provider 抽象，OpenAI 兼容 + 流式工具调用 + 重试 |
 | 数据库 | SQLite（rusqlite, bundled） |
 | PDF | PDFium FFI（`crates/pdf`） |

@@ -149,7 +149,7 @@ impl Raster<'_> {
 
 /// 裸 BGRA → GPUI 的 `RenderImage`。
 ///
-/// `RenderImage` 存的字节布局就是 BGRA（`gpui-pre` 解 PNG 时把 RGBA 的 0/2 互换后才塞进去），
+/// `RenderImage` 存的字节布局就是 BGRA（官方 gpui 0.3.0 的 `assets.rs:42`），
 /// 所以这里不需要任何通道变换；`Frame` 只接受带类型的 `RgbaImage`，名字是 RGBA、
 /// 实际内容按 BGRA 解释。尺寸与缓冲区长度不匹配时返回 `None`（当作未命中重渲）。
 pub fn render_image_from_bgra(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {

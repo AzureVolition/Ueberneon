@@ -66,7 +66,7 @@ fn main() {
             app::fonts::install(cx);
             app::theme::apply(cx);
             let services = services;
-            gpui_kit::open_window(
+            let opening = gpui_kit::open_window(
                 WindowOptions {
                     // 显式给一个默认窗口尺寸。不给的话，从终端直接跑
                     // （`scripts/dev-desktop.sh`）窗口只有 107×131——GPUI 让窗口
@@ -80,7 +80,13 @@ fn main() {
                 },
                 cx,
                 move |window, cx| app::build(services, window, cx),
-            )
-            .expect("failed to open window");
+            );
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("[pkos] 无法打开主窗口: {error:#}");
+                    cx.update(|app| app.quit());
+                }
+            })
+            .detach();
         });
 }

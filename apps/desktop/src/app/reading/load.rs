@@ -706,7 +706,7 @@ impl ReaderPane {
     ///
     /// 交图走的是 `ImageSource::Render`，不经 GPUI 的资产系统：sprite atlas 里
     /// 那一格只由 `Window::drop_image` 移除，`remove_asset` 对 `Render` 是空实现
-    /// （`gpui-pre` `elements/img.rs:578`）。所以这本账单得自己结：不调
+    /// （`gpui 0.3.0` `elements/img.rs:585`）。所以这本账单得自己结：不调
     /// `drop_image`，一本 500 页的书就是 500 × 4.5MB 的显卡内存，永不回收。
     pub(in crate::app) fn touch_page_images(&mut self, cx: &mut Context<Self>) {
         for page in &self.state.reader_pages {

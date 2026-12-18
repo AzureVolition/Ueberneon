@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.dependencies]
-gpui-kit = "0.9.1"
+gpui-kit = "=1.0.0"
 anyhow = "1.0"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }

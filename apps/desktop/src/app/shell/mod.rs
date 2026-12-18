@@ -406,15 +406,20 @@ impl WorkspaceView {
         let Some((tab, request)) = self.tabs[ix].begin_tear_off() else {
             return;
         };
-        let title = tab.title.clone();
         let services = self.fork_services();
-        let options = super::frameless_window_options(title.clone());
+        let options = super::frameless_window_options(tab.title.clone());
         let opened = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| WorkspaceView::new(services, window, cx));
-            view.update(cx, |v, cx| v.set_single_tab(tab.clone(), window, cx));
+            view.update(cx, |v, cx| v.set_single_tab(tab, window, cx));
             view
         });
-        self.finish_tear_off(request, opened.map(|_| ()), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = opened.await.map(|_| ());
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.finish_tear_off(request, result, window, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn finish_tear_off(
@@ -749,7 +754,19 @@ impl WorkspaceView {
             });
             view
         });
-        self.finish_reader_window(opened, cx);
+        cx.spawn(async move |this, cx| {
+            let result = opened.await;
+            let handle = result.as_ref().ok().copied();
+            if this
+                .update(cx, |view, cx| view.finish_reader_window(result, cx))
+                .is_err()
+                && let Some(handle) = handle
+            {
+                // 发起窗口已关闭，避免留下尚未接收材料的空阅读窗。
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
     }
 
     /// 只有首个请求负责创建窗口，后续请求等同一个句柄。

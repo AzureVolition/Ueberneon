@@ -938,10 +938,11 @@ impl WorkspaceView {
                     .capture_any_mouse_down(
                         cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Reading, cx)),
                     )
-                    .on_scroll(
-                        cx.listener(|this, _, _, cx| this.set_bubble_mode(BubbleMode::Reading, cx)),
-                    )
-                    .child(chat.reader_pane.clone()),
+                    .relative()
+                    .child(chat.reader_pane.clone())
+                    .child(super::reading::view::scroll_observer(cx.listener(
+                        |this, _, _, cx| this.set_bubble_mode(BubbleMode::Reading, cx),
+                    ))),
             );
         if chat.messages.is_empty() {
             return layer.into_any_element();
@@ -1411,7 +1412,7 @@ impl WorkspaceView {
                             )
                             .children(scrollbar_thumb(PROCESS_MAX_H, offset_y, max_y).map(
                                 |(top, height)| {
-                                    // gpui-pre 只为滚动条预留宽度、不画条
+                                    // gpui 0.3.0 只为滚动条预留宽度、不画条
                                     // （style.rs:1200），所以自己画。
                                     div()
                                         .absolute()

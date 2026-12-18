@@ -6,7 +6,7 @@ description = "UeberNeon — GPUI Kit desktop knowledge app"
 
 [dependencies]
 gpui-kit = { workspace = true }
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = { version = "=0.3.0" }
 anyhow = { workspace = true }
 ueberneon-domain = { path = "../../crates/domain" }
 ueberneon-storage = { path = "../../crates/storage" }
@@ -36,4 +36,4 @@ ueberneon-math = { path = "../../crates/math" }
 # `TestAppContext` / `#[gpui::test]` live behind this feature. Cargo unifies
 # features per build, so a plain `cargo build` of the app does not get it; only
 # `cargo test` does.
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

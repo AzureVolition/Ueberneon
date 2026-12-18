@@ -101,6 +101,18 @@ fn ui(label: &str) -> Ui {
     (cx, handle, dir)
 }
 
+fn opened_reader(
+    handle: WindowHandle<WorkspaceView>,
+    cx: &mut TestAppContext,
+) -> WindowHandle<WorkspaceView> {
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            view.reader_window.expect("阅读窗口要开起来")
+        })
+        .unwrap()
+}
+
 /// Paint one frame of the workspace.
 ///
 /// In tests the window's root *is* the `WorkspaceView`, so a plain
@@ -841,15 +853,13 @@ fn the_main_window_library_does_not_grow_reader_tabs() {
         .update(&mut cx, |view, window, cx| {
             let before = view.tabs.len();
             view.open_material(0, window, cx);
-            assert!(
-                view.reader_window.is_some(),
-                "阅读要进阅读窗口，不是填进主窗口"
-            );
+
             assert_eq!(view.tabs.len(), before, "主窗口不该多出材料页签");
             assert_eq!(view.page, WorkspacePage::Materials);
             assert!(view.materials[0].pages > 0, "封面墙要按真实页数画进度");
         })
         .unwrap();
+    opened_reader(handle, &mut cx);
     // 主窗口画一帧：库页（树 + 封面墙 + 详情）不该 panic。
     paint(handle, &mut cx);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1185,14 +1195,14 @@ fn the_reader_window_is_a_singleton_with_material_tabs_only() {
         .unwrap();
     cx.run_until_parked();
 
-    let (first_id, first_window) = handle
+    let first_id = handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, None, cx);
-            let handle = view.reader_window.expect("阅读窗口要开起来");
-            (id, handle.window_id())
+            id
         })
         .unwrap();
+    let first_window = opened_reader(handle, &mut cx).window_id();
 
     // 再打开一次：句柄不变，页签不重复。
     let second_window = handle
@@ -2109,17 +2119,20 @@ fn opening_a_material_uses_the_saved_progress_not_the_memory_copy() {
                 "起始页要以库为准（内存副本是 0）"
             );
             view.open_in_reader_window(&id, None, cx);
-            let reader = view.reader_window.expect("阅读窗口要开起来");
-            // `page_index` 要等加载+渲染才更新，这里断言**跳转请求**是否指向库里的页。
-            reader
-                .update(cx, |reader, _window, cx| {
-                    assert_eq!(
-                        reader.reader_state(cx).requested_page,
-                        Some(2),
-                        "打开时应当请求跳到库里的第 3 页，而不是内存副本的 0"
-                    );
-                })
-                .unwrap();
+        })
+        .unwrap();
+    let reader = opened_reader(handle, &mut cx);
+    // 等待开窗时后台加载也可能已完成，优先检查尚未执行完的跳转。
+    reader
+        .update(&mut cx, |reader, _window, cx| {
+            assert_eq!(
+                reader
+                    .reader_state(cx)
+                    .requested_page
+                    .unwrap_or(reader.reader_state(cx).page_index),
+                2,
+                "打开时应当请求跳到库里的第 3 页，而不是内存副本的 0"
+            );
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -4778,9 +4791,8 @@ fn importing_is_guarded_and_completes_into_the_material_list() {
 #[test]
 fn jumping_to_a_hit_switches_to_the_materials_book() {
     let (mut cx, handle, dir) = ui("jump");
-    let mut reader_handle: Option<gpui::WindowHandle<WorkspaceView>> = None;
 
-    handle
+    let (b_id, b_ix) = handle
         .update(&mut cx, |view, window, cx| {
             let store = view.material.store_arc();
             let (a, _) = store
@@ -4831,39 +4843,41 @@ fn jumping_to_a_hit_switches_to_the_materials_book() {
 
             // 搜索框、命中列表与跳转都在阅读窗口里：先在第一本上打开它。
             view.open_material(a_ix, window, cx);
-            let reader = view.reader_window.expect("阅读窗口要开起来");
-            reader
-                .update(cx, |rv, _window, cx| {
-                    // 命中属于第二本。命中列表在**这个窗口自己的面板**上。
-                    let hits = rv.material.search_hits_in(&b.id, "特征值", 10).unwrap();
-                    let pane = rv.reader_pane.clone();
-                    pane.update(cx, |pane, _| pane.hits = hits);
-                    assert_eq!(rv.reader_pane.read(cx).hits.len(), 1);
-                    assert_eq!(rv.reader_pane.read(cx).hits[0].page, Some(7));
-                    rv.jump_to_hit(0, cx);
-                    assert_eq!(
-                        rv.current_material,
-                        Some(b_ix),
-                        "the jump must switch to the hit's material"
-                    );
-                    assert_eq!(rv.reader_pane.read(cx).active_hit, Some(0));
-                    // 加载是异步的：这里查的是"请求了什么"，不是"渲染完了什么"。
-                    // 完成后 `reader_loading_range` 会被清空，所以必须在同一帧里断言。
-                    assert!(
-                        rv.reader_state(cx)
-                            .reader_loading_range
-                            .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
-                        "跳转必须请求包含第 7 页（索引 6）的区间，实际 {:?}",
-                        rv.reader_state(cx).reader_loading_range
-                    );
-                })
-                .unwrap();
-            reader_handle = Some(reader);
+            (b.id, b_ix)
+        })
+        .unwrap();
+    let reader = opened_reader(handle, &mut cx);
+    reader
+        .update(&mut cx, |rv, _window, cx| {
+            // 命中属于第二本。命中列表在**这个窗口自己的面板**上。
+            let hits = rv.material.search_hits_in(&b_id, "特征值", 10).unwrap();
+            let pane = rv.reader_pane.clone();
+            pane.update(cx, |pane, _| pane.hits = hits);
+            assert_eq!(rv.reader_pane.read(cx).hits.len(), 1);
+            assert_eq!(rv.reader_pane.read(cx).hits[0].page, Some(7));
+            rv.jump_to_hit(0, cx);
+            assert_eq!(
+                rv.current_material,
+                Some(b_ix),
+                "the jump must switch to the hit's material"
+            );
+            assert_eq!(rv.reader_pane.read(cx).active_hit, Some(0));
+            // 加载是异步的：这里查的是"请求了什么"，不是"渲染完了什么"。
+            // 完成后 `reader_loading_range` 会被清空，所以必须在同一帧里断言。
+            assert!(
+                rv.reader_state(cx)
+                    .reader_loading_range
+                    .is_some_and(|(lo, hi)| lo <= 6 && 6 <= hi),
+                "跳转必须请求包含第 7 页（索引 6）的区间，实际 {:?}",
+                rv.reader_state(cx).reader_loading_range
+            );
         })
         .unwrap();
 
     cx.run_until_parked();
-    assert!(reader_handle.is_some(), "阅读窗口要一直开着");
+    reader
+        .update(&mut cx, |_, _, _| ())
+        .expect("阅读窗口要一直开着");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5471,13 +5485,13 @@ fn reader_tabs_are_restored_after_restart() {
                     .unwrap();
                 view.open_material(ix, window, cx);
             }
-            let reader = view.reader_window.expect("阅读窗口要开起来");
-            reader
-                .update(cx, |rv, _window, cx| {
-                    assert_eq!(rv.reader_state(cx).tabs.len(), 2, "两本书两个页签");
-                    rv.persist_ui(cx);
-                })
-                .unwrap();
+        })
+        .unwrap();
+    let reader = opened_reader(first, &mut cx);
+    reader
+        .update(&mut cx, |rv, _window, cx| {
+            assert_eq!(rv.reader_state(cx).tabs.len(), 2, "两本书两个页签");
+            rv.persist_ui(cx);
         })
         .unwrap();
 
@@ -5499,14 +5513,14 @@ fn reader_tabs_are_restored_after_restart() {
                 .position(|r| r.material.id == ids[0])
                 .unwrap();
             view.open_material(ix, window, cx);
-            let reader = view.reader_window.expect("阅读窗口要开起来");
-            reader
-                .update(cx, |rv, _window, cx| {
-                    let restored: Vec<String> = rv.reader_tab_ids(cx);
-                    assert_eq!(restored.len(), 2, "上次开着两本，回来还是两本");
-                    assert!(restored.contains(&ids[0]) && restored.contains(&ids[1]));
-                })
-                .unwrap();
+        })
+        .unwrap();
+    let reader = opened_reader(second, &mut cx);
+    reader
+        .update(&mut cx, |rv, _window, cx| {
+            let restored: Vec<String> = rv.reader_tab_ids(cx);
+            assert_eq!(restored.len(), 2, "上次开着两本，回来还是两本");
+            assert!(restored.contains(&ids[0]) && restored.contains(&ids[1]));
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -6327,13 +6341,13 @@ fn the_reader_tab_title_stops_at_the_width_cap() {
         .unwrap();
     cx.run_until_parked();
 
-    let reader = handle
+    handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, None, cx);
-            view.reader_window.expect("阅读窗口要开起来")
         })
         .unwrap();
+    let reader = opened_reader(handle, &mut cx);
 
     reader
         .update(&mut cx, |view, _window, cx| {
@@ -6433,13 +6447,13 @@ fn the_reader_window_has_no_import_button() {
     );
 
     // ② 阅读窗口：工具栏里三个动作还在，导入不在。
-    let reader = handle
+    handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, None, cx);
-            view.reader_window.expect("阅读窗口要开起来")
         })
         .unwrap();
+    let reader = opened_reader(handle, &mut cx);
     paint(reader, &mut cx);
     paint(reader, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(reader.into(), &mut cx);
@@ -6487,13 +6501,13 @@ fn closing_the_last_reader_tab_closes_the_reader_window() {
     let windows_before = cx.update(|cx| cx.windows().len());
 
     // ① 点页签上的 ×（`close_tab_at`）：最后一个 → 关窗。
-    let reader = handle
+    handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, None, cx);
-            view.reader_window.expect("阅读窗口要开起来")
         })
         .unwrap();
+    let reader = opened_reader(handle, &mut cx);
     cx.run_until_parked();
     assert_eq!(
         cx.update(|cx| cx.windows().len()),
@@ -6515,13 +6529,13 @@ fn closing_the_last_reader_tab_closes_the_reader_window() {
     );
 
     // ② 「关闭全部」（`⋯` 菜单）：同样关窗，而且不会留下一个空的阅读窗口。
-    let reader = handle
+    handle
         .update(&mut cx, |view, _window, cx| {
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, None, cx);
-            view.reader_window.expect("再开一次")
         })
         .unwrap();
+    let reader = opened_reader(handle, &mut cx);
     cx.run_until_parked();
     reader
         .update(&mut cx, |view, window, cx| {
@@ -7552,14 +7566,14 @@ fn both_hosts_render_the_same_panel() {
     cx.run_until_parked();
 
     // ① 独立阅读窗口
-    let reader = handle
+    handle
         .update(&mut cx, |view, _window, cx| {
             view.reload_materials(cx);
             let id = view.materials[0].material.id.clone();
             view.open_in_reader_window(&id, Some(0), cx);
-            view.reader_window.expect("阅读窗口要开起来")
         })
         .unwrap();
+    let reader = opened_reader(handle, &mut cx);
     for _ in 0..4 {
         paint(reader, &mut cx);
         cx.run_until_parked();
@@ -9836,7 +9850,25 @@ fn reading_bubbles_follow_reader_and_discussion_events() {
     visual.simulate_event(scroll(bubble));
     assert_eq!(mode(&mut visual), Talking);
     assert_eq!(position(&mut visual), before, "滚动气泡不能移动 PDF");
+    let progress_scheduled = |v: &mut gpui::VisualTestContext| {
+        v.update(|_, cx| {
+            workspace
+                .read(cx)
+                .chat()
+                .unwrap()
+                .reader_pane
+                .read(cx)
+                .state
+                .progress_task
+                .is_some()
+        })
+    };
+    assert!(
+        !progress_scheduled(&mut visual),
+        "滚动气泡不能触发 PDF 进度写入"
+    );
     visual.simulate_event(scroll(pane));
+    assert!(progress_scheduled(&mut visual), "滚动正文必须安排进度写入");
     assert_eq!(mode(&mut visual), Reading);
     assert_ne!(
         position(&mut visual).2,
@@ -10854,6 +10886,51 @@ fn reader_open_failure_allows_retry_and_drains_requests_in_order() {
                 ["first", "second"]
             );
             assert_eq!(state.active_material_id(), Some("second"));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn asynchronous_tear_off_opens_one_window_and_preserves_the_other_tab() {
+    let (mut cx, handle, dir) = ui("async-tear-off");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            view.tabs = vec![
+                DocTab::new(TabKind::Settings, "设置"),
+                DocTab::new(TabKind::Knowledge, "知识"),
+            ];
+            view.active_tab = 0;
+            view.tear_off_tab(0, window, cx);
+            view.tear_off_tab(0, window, cx);
+            assert_eq!(view.tabs.len(), 2, "开窗完成前保留原页签");
+            view.move_tab(0, 1, cx);
+            view.activate_tab(0, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tabs[view.active_tab].kind, TabKind::Knowledge);
+        })
+        .unwrap();
+    let detached = cx.update(|cx| {
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|w| w.window_id() != handle.window_id())
+            .unwrap()
+            .downcast::<WorkspaceView>()
+            .unwrap()
+    });
+    detached
+        .update(&mut cx, |view, _, _| {
+            assert!(view.is_secondary_window);
+            assert_eq!(view.tabs.len(), 1);
+            assert_eq!(view.tabs[0].kind, TabKind::Settings);
+            assert!(view.tabs[0].tear_off.is_none());
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);

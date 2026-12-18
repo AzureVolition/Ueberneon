@@ -388,9 +388,10 @@ ueberneon/
 
 `rust-toolchain.toml` 固定在 **1.100.1**。
 
-迁移目标 `gpui-macros 0.3.0` 使用 `str::trim_prefix`，Rust 1.99.1 会报 `E0658`。
+`gpui-macros 0.3.0` 使用 `str::trim_prefix`，Rust 1.99.1 会报 `E0658`。
 
-`gpui-kit` 的 GPUI 来自 **`gpui-pre`（Zed 快照 crate）**，不是 crates.io 的 `gpui`。升级时三个快照 crate（`gpui-pre` / `gpui-pre-platform` / `gpui-pre-macros`）必须一起升。
+`gpui-kit` 1.0.0 默认使用官方 `gpui` 0.3.0。升级时核对 Kit 的精确版本约束，
+同步桌面端普通与测试依赖，避免引入两套运行时。开窗返回的任务必须等待或显式分离。
 
 ---
 

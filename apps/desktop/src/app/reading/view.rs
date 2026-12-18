@@ -11,6 +11,14 @@ use gpui_kit::assets::IconName;
 
 use super::geometry::*;
 
+/// Kit 1.0 的虚拟列表滚动后会停止冒泡。把监听层放在列表之后、浮层之前，
+/// 让它先看到正文滚轮事件。普通命中框不遮挡下方列表，也不消费滚轮。
+pub(in crate::app) fn scroll_observer(
+    listener: impl Fn(&gpui::ScrollEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div().absolute().inset_0().on_scroll(listener)
+}
+
 impl ReaderPane {
     pub(in crate::app) fn material_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -211,18 +219,19 @@ impl ReaderPane {
                     .min_h(px(0.))
                     .relative()
                     .child(list)
+                    // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
+                    .child(scroll_observer(cx.listener(
+                        |this, event: &gpui::ScrollEvent, _, cx| {
+                            // 真的滚起来才收右键栏：它是“针对刚才那一行”的，滚远了就没意义。
+                            // 但触摸板两指右键会带出几像素抖动，那种不算滚（见
+                            // `close_selection_menu_on_scroll`）。
+                            this.close_selection_menu_on_scroll(event, cx);
+                            this.schedule_progress_write(cx);
+                        },
+                    )))
                     // 选区条是**浮层**，不占布局：它挤在 v_flex 里的时候，一拖选就
                     // 把下面 5000 页的滚动内容顶下去，阅读位置被拉跑。
-                    .child(self.selection_overlay(cx))
-                    // 连续滚动时页面范围不变也在滚：记一笔，停手 700ms 后再落库。
-                    // 监听挂在容器上，滚轮事件照样能到达。
-                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                        // 真的滚起来才收右键栏：它是“针对刚才那一行”的，滚远了就没意义。
-                        // 但触摸板两指右键会带出几像素抖动，那种不算滚（见
-                        // `close_selection_menu_on_scroll`）。
-                        this.close_selection_menu_on_scroll(event, cx);
-                        this.schedule_progress_write(cx);
-                    })),
+                    .child(self.selection_overlay(cx)),
             )
             .into_any_element()
     }
@@ -398,7 +407,7 @@ impl ReaderPane {
             // 指针走到空隙里就收不到事件，跨页拖选会在页边界断一次。
             //
             // 也不挂在更外层的阅读区容器上：虚拟列表的滚动块会挡住它后面的 hitbox
-            // （`gpui-pre` `window.rs:1169` `hit_test`），指针在列表内部时容器根本
+            // （`gpui 0.3.0` `window.rs:1185` `hit_test`），指针在列表内部时容器根本
             // 不算 hovered —— 实测那里收不到任何 move。
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if !this.state.sel_dragging || event.pressed_button != Some(gpui::MouseButton::Left)
