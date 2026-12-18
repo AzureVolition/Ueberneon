@@ -29,6 +29,7 @@ pub(in crate::app) enum PickerTarget {
 pub(in crate::app) struct DirEntry {
     pub name: String,
     pub is_file: bool,
+    bytes: Option<u64>,
     /// 里面还有没有子文件夹（只为了显示「N 个文件夹 / 空」）。
     pub has_children: bool,
 }
@@ -76,6 +77,10 @@ pub(in crate::app) struct FolderPicker {
     pub notice: Option<String>,
     /// 「新建文件夹」输入框开着。
     pub naming: bool,
+    history: Vec<PathBuf>,
+    position: usize,
+    query: String,
+    cursor: Option<PathBuf>,
 }
 
 impl FolderPicker {
@@ -86,6 +91,10 @@ impl FolderPicker {
             .unwrap_or_else(|| PathBuf::from("/"));
         let mut picker = Self {
             target,
+            history: vec![cwd.clone()],
+            position: 0,
+            query: String::new(),
+            cursor: None,
             cwd,
             entries: Vec::new(),
             selected: None,
@@ -96,22 +105,58 @@ impl FolderPicker {
         picker
     }
 
-    pub fn refresh(&mut self) {
+    fn filter(&mut self, query: &str) {
+        self.query = query.trim().to_lowercase();
+        self.cursor = None;
         self.selected = None;
         self.notice = None;
-        self.entries = read_entries(&self.cwd, self.target).unwrap_or_else(|error| {
-            self.notice = Some(format!("无法读取文件夹：{error}"));
-            Vec::new()
-        });
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &DirEntry> {
+        self.entries.iter().filter(|entry| {
+            self.query.is_empty() || entry.name.to_lowercase().contains(&self.query)
+        })
+    }
+
+    fn refresh(&mut self) {
+        let cwd = self.cwd.clone();
+        self.load(&cwd);
+    }
+
+    // 读成功才提交路径和历史位置，失效的历史项不能把用户困在空列表。
+    fn load(&mut self, dir: &Path) -> bool {
+        match read_entries(dir, self.target) {
+            Ok(entries) => {
+                self.cwd = dir.to_owned();
+                self.entries = entries;
+                self.filter("");
+                self.naming = false;
+                true
+            }
+            Err(error) => {
+                self.notice = Some(format!("无法读取 {}：{error}", shorten(dir)));
+                false
+            }
+        }
     }
 
     pub fn enter(&mut self, dir: &Path) {
-        if !dir.is_dir() {
-            self.notice = Some(format!("这个文件夹不在了：{}", dir.display()));
-            return;
+        if self.load(dir) && self.history[self.position] != dir {
+            self.history.truncate(self.position + 1);
+            self.history.push(dir.to_owned());
+            self.position += 1;
         }
-        self.cwd = dir.to_path_buf();
-        self.refresh();
+    }
+
+    fn travel(&mut self, delta: isize) {
+        let Some(index) = self.position.checked_add_signed(delta) else {
+            return;
+        };
+        if let Some(dir) = self.history.get(index).cloned()
+            && self.load(&dir)
+        {
+            self.position = index;
+        }
     }
 
     pub fn up(&mut self) {
@@ -160,7 +205,7 @@ fn read_entries(dir: &Path, target: PickerTarget) -> std::io::Result<Vec<DirEntr
             continue;
         }
         let has_children = target == PickerTarget::ProjectRoot
-            && std::fs::read_dir(path).is_ok_and(|children| {
+            && std::fs::read_dir(&path).is_ok_and(|children| {
                 children.flatten().any(|child| {
                     child.path().is_dir() && !child.file_name().to_string_lossy().starts_with('.')
                 })
@@ -168,6 +213,11 @@ fn read_entries(dir: &Path, target: PickerTarget) -> std::io::Result<Vec<DirEntr
         out.push(DirEntry {
             name,
             is_file,
+            bytes: if is_file {
+                path.metadata().ok().map(|m| m.len())
+            } else {
+                None
+            },
             has_children,
         });
     }
@@ -367,8 +417,7 @@ pub(in crate::app) fn render(
     let crumbs = crumbs_for(&cwd);
 
     let rows: Vec<AnyElement> = picker
-        .entries
-        .iter()
+        .visible()
         .map(|entry| {
             let path = cwd.join(&entry.name);
             let is_file = entry.is_file;
@@ -941,6 +990,56 @@ mod tests {
         let third = picker.new_folder("a/b").unwrap();
         assert_eq!(third, dir.join("a-b"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picker_history_commits_only_readable_paths_and_branches_after_back() {
+        let dir = temp_dir("history");
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let mut p = FolderPicker::open(PickerTarget::ProjectRoot, Some(dir.clone()));
+        p.enter(&a);
+        p.travel(-1);
+        assert_eq!(p.cwd, dir);
+        p.travel(1);
+        assert_eq!(p.cwd, a);
+        p.travel(-1);
+        std::fs::remove_dir(&a).unwrap();
+        p.travel(1);
+        assert!(p.notice.is_some());
+        assert_eq!(p.position, 0);
+        assert_eq!(p.cwd, dir);
+        p.enter(&b);
+        assert!(p.notice.is_none());
+        assert_eq!(p.history, [dir.clone(), b]);
+        p.travel(1);
+        assert_eq!(p.position, 1);
+        p.enter(&dir.join("missing"));
+        assert!(p.notice.is_some());
+        assert_eq!(p.cwd, dir.join("b"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn picker_filter_clears_selection_and_uses_cached_pdf_size() {
+        let dir = temp_dir("filter");
+        let file = dir.join("数学ABC.PDF");
+        std::fs::write(&file, b"test").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let mut p = FolderPicker::open(PickerTarget::ImportPath, Some(dir.clone()));
+        p.selected = Some(file.clone());
+        p.filter(" 学ab ");
+        assert!(p.selected.is_none());
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(p.visible().count(), 1);
+        assert_eq!(p.visible().next().unwrap().bytes, Some(4));
+        p.filter("xyz");
+        assert_eq!(p.visible().count(), 0);
+        p.enter(&dir.join("sub"));
+        assert!(p.query.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
