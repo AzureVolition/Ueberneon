@@ -23,8 +23,15 @@ use super::*;
 pub(in crate::app) enum ReaderEvent {
     /// 界面偏好该落盘了（页签 / 折叠 / 页码）。
     PersistPrefs,
+    NewRelated(String),
+    WikiQuote {
+        session: String,
+        text: String,
+    },
     /// 读到第几页了：宿主的材料文档页签要跟着记（面板不碰页签）。
-    ReadingPosition { page: u32 },
+    ReadingPosition {
+        page: u32,
+    },
     /// 「引用到对话」：面板只交出一条事实（选中了哪些字、第几页、行框在哪）。
     Quote {
         session: String,
@@ -34,9 +41,13 @@ pub(in crate::app) enum ReaderEvent {
     },
     /// 翻译选区：面板只管显示，模型配置与请求都在宿主那一侧
     /// （读哪一档、有没有配，都是宿主的设置）。
-    Translate { source: String },
+    Translate {
+        source: String,
+    },
     /// 按选区搜概念：搜索框、结果列表、跳页都在知识页上。
-    Lookup { query: String },
+    Lookup {
+        query: String,
+    },
     /// 命中列表点到了**另一本书**：开材料是宿主的事。
     ///
     /// `status` 是跳转那句话（"跳转到第 7 页 · 第二章 · …"）。跟着事件一起走，
@@ -123,6 +134,8 @@ pub(crate) struct ReaderPane {
     pub(in crate::app) concept_page: Option<String>,
     pub(in crate::app) concept_english: Entity<InputState>,
     concept_loaded: ConceptText,
+    comparison: Option<String>,
+    wiki_kind: ueberneon_domain::WikiKind,
     pub(in crate::app) project_scope: Vec<String>,
     concept_version: i64,
     concept_scroll: std::collections::HashMap<String, ScrollHandle>,
@@ -215,6 +228,8 @@ impl ReaderPane {
             concept_page: None,
             concept_english,
             concept_loaded: ConceptText::default(),
+            comparison: None,
+            wiki_kind: Default::default(),
             project_scope: Vec::new(),
             concept_version: 0,
             concept_scroll: Default::default(),
@@ -377,6 +392,8 @@ impl ReaderPane {
             cx,
         );
         self.concept_loaded = original;
+        self.wiki_kind = ueberneon_domain::WikiKind::from_header(&page.page_type);
+        self.comparison = None;
         self.concept_page = Some(page.id);
         self.concept_version = page.version;
         self.concept_edit = editing;
@@ -515,10 +532,48 @@ impl ReaderPane {
         }
 
         self.concept_loaded = text;
+        self.comparison = None;
         self.concept_version = version;
         self.persist_chat_draft(cx).map_err(|e| e.to_string())?;
         cx.notify();
         Ok(version)
+    }
+
+    fn compare_saved(&self, cx: &App) -> anyhow::Result<String> {
+        use ueberneon_knowledge::diff::{DiffKind, lines};
+        use ueberneon_storage::markdown::{frontmatter_field, split_frontmatter};
+        let page = self
+            .store
+            .get_page(self.concept_page.as_deref().unwrap_or_default())?
+            .ok_or_else(|| anyhow::anyhow!("页面不存在"))?;
+        let raw = self.store.saved_markdown(&page)?.unwrap_or_default();
+        let (header, body) = split_frontmatter(&raw);
+        let field = |key| {
+            header
+                .and_then(|h| frontmatter_field(h, key))
+                .unwrap_or_default()
+        };
+        let old = ConceptText {
+            description: field("description"),
+            english: field("english_name"),
+            body: body.trim_start_matches('\n').into(),
+        };
+        let changed: Vec<_> = lines(&old.for_dialogue(), &self.concept_text(cx).for_dialogue())
+            .into_iter()
+            .filter_map(|line| {
+                let prefix = match line.kind {
+                    DiffKind::Added => "+",
+                    DiffKind::Removed => "−",
+                    DiffKind::Equal => return None,
+                };
+                Some(format!("{prefix} {}", line.text))
+            })
+            .collect();
+        Ok(if changed.is_empty() {
+            "与保存版相同".into()
+        } else {
+            changed.join("\n")
+        })
     }
 
     pub(in crate::app) fn concept_view(
@@ -541,8 +596,23 @@ impl ReaderPane {
         let edit = self.concept_edit;
 
         let _ = window;
-        let body: AnyElement = if edit {
+        let body: AnyElement = if let Some(diff) = self.comparison.clone() {
             div()
+                .id("wiki-diff")
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .max_w(rems(45.))
+                .mx_auto()
+                .w_full()
+                .child(diff)
+                .into_any_element()
+        } else if edit {
+            div()
+                .max_w(rems(45.))
+                .mx_auto()
+                .w_full()
                 .flex_1()
                 .min_h(px(0.))
                 .p_2()
@@ -624,6 +694,7 @@ impl ReaderPane {
                                     .ghost()
                                     .label(if edit { "预览" } else { "编辑" })
                                     .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.comparison = None;
                                         pane.concept_edit = !pane.concept_edit;
                                         cx.notify();
                                     })),
@@ -644,7 +715,82 @@ impl ReaderPane {
                     ),
             )
             .when(edit, |el| {
-                el.child(concept_text::fields(
+                el.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .flex_wrap()
+                        .px_3()
+                        .py_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(format!(
+                                    "{} · {}",
+                                    self.wiki_kind.label(),
+                                    self.wiki_kind.outline()
+                                )),
+                        )
+                        .child(div().flex_1())
+                        .when(matches!(self.state.host, ReaderHost::Chat(_)), |el| {
+                            el.child(
+                                Button::new("wiki-quote")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("引用选段")
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        let text =
+                                            pane.concept_body.read(cx).selected_value().to_string();
+                                        if text.trim().is_empty() {
+                                            pane.set_status("请先选中正文", cx);
+                                            return;
+                                        }
+                                        if let ReaderHost::Chat(session) = &pane.state.host {
+                                            cx.emit(ReaderEvent::WikiQuote {
+                                                session: session.clone(),
+                                                text: format!(
+                                                    "「{}」\n{}",
+                                                    pane.state.active_title().unwrap_or("Wiki"),
+                                                    text
+                                                ),
+                                            });
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("wiki-related-new")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("＋ 相关页")
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        if let Some(source) = pane.concept_page.clone() {
+                                            cx.emit(ReaderEvent::NewRelated(source))
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("wiki-diff-toggle")
+                                .xsmall()
+                                .ghost()
+                                .label(if self.comparison.is_some() {
+                                    "返回编辑"
+                                } else {
+                                    "看改动"
+                                })
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    if pane.comparison.take().is_none() {
+                                        match pane.compare_saved(cx) {
+                                            Ok(diff) => pane.comparison = Some(diff),
+                                            Err(e) => pane.set_status(e.to_string(), cx),
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(concept_text::fields(
                     &self.concept_description,
                     &self.concept_english,
                     cx,

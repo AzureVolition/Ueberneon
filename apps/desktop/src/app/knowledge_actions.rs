@@ -199,6 +199,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.wiki_kind = Default::default();
         // 只要名字：落点就是左栏选中的分组（用户 2026-12-10）。
         self.new_concept
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -216,6 +217,13 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(KnowledgeDialog::RelatedWiki { source }) = self.knowledge_dialog.clone() {
+            if let Err(e) = self.create_related_wiki(&source, window, cx) {
+                self.knowledge_error = Some(e.to_string());
+                cx.notify();
+            }
+            return;
+        }
         let Some(project_id) = self.current_project.clone() else {
             return;
         };
@@ -229,7 +237,7 @@ impl WorkspaceView {
         let rel_dir = self.current_group.clone().unwrap_or_default();
         match self
             .knowledge
-            .create_concept_in(&project_id, &rel_dir, &title)
+            .create_wiki_in(&project_id, &rel_dir, &title, self.wiki_kind)
         {
             Ok(concept) => {
                 self.knowledge_dialog = None;

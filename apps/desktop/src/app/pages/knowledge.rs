@@ -78,6 +78,21 @@ pub(in crate::app) fn render(
                 &view.concept_english,
                 cx,
             ))
+            .when(view.page_mode == PageMode::Edit, |el| {
+                el.when_some(
+                    view.selected_row().and_then(|row| row.page.as_ref()),
+                    |el, page| {
+                        let kind = ueberneon_domain::WikiKind::from_header(&page.page_type);
+                        el.child(
+                            div()
+                                .px_4()
+                                .text_xs()
+                                .text_color(theme.text_muted())
+                                .child(format!("{}　{}", kind.label(), kind.outline())),
+                        )
+                    },
+                )
+            })
             .child(view.page_body_view(cx))
             .into_any_element()
     };
@@ -599,14 +614,18 @@ pub(in crate::app) fn dialog_overlay(
     let theme = cx.theme().clone();
 
     let body: AnyElement = match dialog {
-        crate::app::KnowledgeDialog::NewConcept => {
+        crate::app::KnowledgeDialog::NewConcept | crate::app::KnowledgeDialog::RelatedWiki{..} => {
             let project_root = view
                 .current_project_row()
                 .map(|project| shorten_home(&project.root_path))
                 .unwrap_or_default();
             v_flex()
                 .gap_2()
-                .child(div().text_sm().font_semibold().child("新建概念"))
+                .child(div().text_sm().font_semibold().child("新建 Wiki"))
+                .child(h_flex().gap_1().children(ueberneon_domain::WikiKind::ALL.into_iter().map(|kind|
+                    Button::new(kind.key()).small().when(view.wiki_kind==kind,|b|b.primary()).label(kind.label()).on_click(cx.listener(move|this,_,_,cx|{this.wiki_kind=kind;cx.notify()}))
+                )))
+                .child(div().text_xs().text_color(theme.text_muted()).child(view.wiki_kind.outline()))
                 .child(
                     v_flex()
                         .gap_1()
@@ -618,10 +637,10 @@ pub(in crate::app) fn dialog_overlay(
                         .debug_selector(|| "kn-dialog-target".to_string())
                         .text_xs()
                         .text_color(theme.text_muted())
-                        .child(match view.current_group.clone() {
+                        .child(if let crate::app::KnowledgeDialog::RelatedWiki{source}=dialog { format!("与当前页同目录 · 自动链接 wiki:{source}") }else{match view.current_group.clone() {
                             Some(group) => format!("会落在 {project_root}/{group}/<名称>.md"),
                             None => format!("会落在 {project_root}/<名称>.md（左栏选中的是项目根）"),
-                        }),
+                        }}),
                 )
                 .child(
                     h_flex()

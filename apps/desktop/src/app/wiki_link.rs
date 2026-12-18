@@ -24,13 +24,16 @@ fn decode(raw: &str) -> anyhow::Result<String> {
 
 pub(super) fn target(store: &Store, source: &str, href: &str) -> anyhow::Result<WikiPage> {
     let page = store.get_page(source)?.context("找不到当前文件")?;
+    if let Some(id) = href.strip_prefix("wiki:") {
+        return store.wiki_target(&page, id);
+    }
     let project = store
         .get_project(page.project_id.as_deref().context("当前文件没有项目")?)?
         .context("项目不存在")?;
     let path = decode(href.split(['#', '?']).next().unwrap_or_default())?;
     ensure!(
         !path.contains([':', '\\']) && path.to_ascii_lowercase().ends_with(".md"),
-        "请使用项目内的 Markdown 相对链接"
+        "请使用同项目的 Wiki 链接或 Markdown 相对链接"
     );
     let mut rel = Path::new(&page.path)
         .parent()

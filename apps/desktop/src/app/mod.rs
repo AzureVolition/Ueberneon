@@ -54,6 +54,7 @@ mod directory;
 pub mod folder_picker;
 pub(in crate::app) mod geometry;
 mod history;
+mod saved_wiki;
 mod wiki_link;
 use concept_text::{ConceptDraft, ConceptText};
 pub mod knowledge;
@@ -516,10 +517,15 @@ fn color_hex(color: gpui::Hsla) -> String {
 pub(in crate::app) enum KnowledgeDialog {
     /// 在项目里的某个分组下新建概念。
     NewConcept,
+    RelatedWiki {
+        source: String,
+    },
     /// 登记一个新项目（新建空目录，或指向已有目录）。
     NewProject,
     /// 改地址 = 移动文件（换分组）。
-    MoveConcept { concept_id: String },
+    MoveConcept {
+        concept_id: String,
+    },
     /// 建一个空分组（= 在项目根下建目录）。
     NewGroup,
     /// 打开时发现上次没保存的草稿（`.swp`）：恢复还是丢弃。
@@ -932,6 +938,8 @@ pub struct WorkspaceView {
     material_folders: Vec<ueberneon_domain::MaterialFolder>,
     /// material_id → folder_id（`None` = 明确放在未分组）。
     material_folder_items: std::collections::HashMap<String, Option<String>>,
+    saved_wiki: Option<saved_wiki::Library>,
+    wiki_kind: ueberneon_domain::WikiKind,
     material_filter: MaterialFilter,
     collapsed_folders: std::collections::HashSet<String>,
     /// 新建或重命名分组共用的输入框；`folder_renaming` 有值表示正在改名。
@@ -1360,6 +1368,8 @@ impl WorkspaceView {
             current_material: None,
             material_folders: Vec::new(),
             material_folder_items: std::collections::HashMap::new(),
+            saved_wiki: None,
+            wiki_kind: Default::default(),
             material_filter: MaterialFilter::All,
             collapsed_folders: std::collections::HashSet::new(),
             folder_input,
