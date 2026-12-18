@@ -26,3 +26,17 @@ Concern 一项，已处理。视图同时计算相邻行并管理焦点和滚动
 ui_tests.rs:11139、11200、11252、11303 覆盖尺寸、点击历史、滚动、焦点、分层退出和输入法组词。visual_lints.rs:350 约束列表与底栏结构。权限测试注入 PermissionDenied，未操作系统权限。深浅主题和实际观感留待手验。crapper、dryer、mutator 未安装，三项未验证。
 
 结论：Standards 通过（1 项已处理），Spec 通过（2 项已处理），无未解决 blocker。
+
+## 确认按钮悬停色补审
+
+基线 b614dac，审查至 6942b03，另复核测试补强。以下路径相对 apps/desktop/src/app。
+
+### Standards
+
+无 blocker。一项建议已采纳。visual_lints.rs:379–394 检查局部样式和背景都位于启用条件内，防止无条件覆盖禁用态。
+
+### Spec
+
+无 blocker 或 concern。基线共用按钮 folder_picker.rs:991–995、深浅主题 theme.rs:120–121、391–394、453–454 均与变更文档相符。修订只覆盖已选中时的确认按钮，folder_picker.rs:991–1027、1161 核对两种主题的亮暗变化。保留原前景色，计算所得三态最低对比度深色 6.99、浅色 5.41。实际观感待手验。
+
+结论：Standards 通过（1 项建议已采纳），Spec 通过（0 项），无阻断项。

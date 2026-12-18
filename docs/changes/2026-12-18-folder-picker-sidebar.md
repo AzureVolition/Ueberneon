@@ -61,10 +61,12 @@
 范围：只处理 ueberneon-desktop 的 picker-choose，不改变全局主按钮、创建、取消、列表或导入逻辑，不涉及数据与迁移。
 
 1. [x] 在 apps/desktop/src/app/folder_picker.rs 使用 GPUI Kit 按钮局部样式，保留默认色、焦点、禁用和点击行为。
-2. [ ] 在选择器测试与 apps/desktop/src/app/visual_lints.rs 验证深浅色、悬停和按下色，以及确认按钮确实使用局部样式。更新能力证据并补双轴审查。
+2. [x] 在选择器测试与 apps/desktop/src/app/visual_lints.rs 验证深浅色、悬停和按下色，以及确认按钮确实使用局部样式。更新能力证据并补双轴审查。
 
 风险：自定义样式可能改变禁用态或文字对比度，需覆盖并手验。回滚只需 revert 本次修订。验证运行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop 和 git diff --check。实际悬停观感由用户判断，不截图。
 
 确认范围为两种用途共用的确认按钮。
 
 修订实现与测试一并提交。仅已选中时接入自定义色（apps/desktop/src/app/folder_picker.rs:991–1001），普通态保留主题实色，悬停提亮 9%，按下调暗 7%（apps/desktop/src/app/folder_picker.rs:1009–1027）。结构检查在旧实现上失败，修改后与双主题色值测试均通过（apps/desktop/src/app/visual_lints.rs:369、apps/desktop/src/app/folder_picker.rs:1161）。桌面包 fmt、check、test 和 diff 检查通过。
+
+审查后补强条件范围断言（apps/desktop/src/app/visual_lints.rs:379–394）。最终桌面包测试 417 项通过，4 项忽略。未验证三项 ub-mode 工具和实际悬停观感，待手验后再更新能力状态。

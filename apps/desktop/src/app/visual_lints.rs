@@ -376,14 +376,20 @@ fn picker_confirm_uses_local_colors_only_when_enabled() {
         .unwrap()
         .0;
     let compact: String = choose.split_whitespace().collect();
-    assert!(
-        compact.contains(".when(picker.selected.is_some(),"),
-        "未选中时不能覆盖禁用样式"
-    );
-    assert!(compact.contains(".custom(picker_confirm_style(cx))"));
-    assert!(
-        compact.contains(".bg(theme.button_primary)"),
-        "默认背景须保持不透明"
-    );
-    assert!(compact.contains(".disabled(picker.selected.is_none())"));
+    let (before, branch) = compact
+        .split_once(".when(picker.selected.is_some(),|button|{")
+        .expect("局部按钮样式必须受选中状态控制");
+    let (enabled, after) = branch.split_once("})").unwrap();
+    assert!(before.contains(".primary()"));
+    for style in [
+        ".custom(picker_confirm_style(cx))",
+        ".bg(theme.button_primary)",
+    ] {
+        assert!(enabled.contains(style), "启用时缺少 {style}");
+        assert!(
+            !before.contains(style) && !after.contains(style),
+            "禁用时不能覆盖 {style}"
+        );
+    }
+    assert!(after.contains(".disabled(picker.selected.is_none())"));
 }
