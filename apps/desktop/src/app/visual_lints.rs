@@ -345,3 +345,22 @@ fn library_file_action_belongs_only_to_the_library_header() {
         }
     }
 }
+
+#[test]
+fn picker_list_and_footer_have_separate_layout_regions() {
+    let source = include_str!("folder_picker.rs");
+    let list = source
+        .split_once("fn entries(")
+        .unwrap()
+        .1
+        .split_once("fn footer(")
+        .unwrap()
+        .0;
+    assert!(list.contains(".overflow_y_scroll()") && list.contains(".min_h(px(0.))"));
+    assert!(!list.contains("picker-footer"));
+    let panel = source.split_once("let panel = v_flex()").unwrap().1;
+    assert!(
+        panel.contains(".child(entries(view, picker, cx))")
+            && panel.contains(".child(footer(view, picker, width, cx))")
+    );
+}

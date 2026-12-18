@@ -118,7 +118,11 @@ impl FolderPicker {
 
     // 读成功才提交路径和历史位置，失效的历史项不能把用户困在空列表。
     fn load(&mut self, dir: &Path) -> bool {
-        match read_entries(dir, self.target) {
+        self.apply_listing(dir, read_entries(dir, self.target))
+    }
+
+    fn apply_listing(&mut self, dir: &Path, listing: std::io::Result<Vec<DirEntry>>) -> bool {
+        match listing {
             Ok(entries) => {
                 self.cwd = dir.to_owned();
                 self.entries = entries;
@@ -127,6 +131,8 @@ impl FolderPicker {
                 true
             }
             Err(error) => {
+                self.selected = None;
+                self.cursor = None;
                 self.notice = Some(format!("无法读取 {}：{error}", shorten(dir)));
                 false
             }
@@ -282,6 +288,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.picker_return_focus = window.focused(cx);
+        window.focus(&self.picker_focus, cx);
         self.picker = Some(FolderPicker::open(target, start));
         self.reset_picker_search(window, cx);
         self.picker_name
@@ -312,6 +320,7 @@ impl WorkspaceView {
         if let Some(p) = self.picker.as_mut() {
             move_to(p);
             if p.notice.is_none() {
+                window.focus(&self.picker_focus, cx);
                 self.reset_picker_search(window, cx);
             }
             cx.notify();
@@ -346,6 +355,7 @@ impl WorkspaceView {
             PickerTarget::ImportPath => None,
         };
         if let Some(picker) = self.picker.as_mut() {
+            picker.cursor = Some(path.clone());
             picker.selected = problem.is_none().then_some(path);
             picker.notice = problem;
         }
@@ -366,7 +376,7 @@ impl WorkspaceView {
         if self.picker.as_ref().is_none_or(|p| p.selected.is_none()) {
             return;
         }
-        self.picker = None;
+        self.picker_close(window, cx);
         match target {
             PickerTarget::ProjectRoot => {
                 let text = path.to_string_lossy().to_string();
@@ -378,9 +388,101 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(in crate::app) fn picker_close(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn picker_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
+        if let Some(focus) = self.picker_return_focus.take() {
+            window.focus(&focus, cx);
+        } else {
+            window.blur(cx);
+        }
         cx.notify();
+    }
+
+    fn picker_move(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
+        let rows: Vec<_> = p.visible().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let current = p
+            .cursor
+            .as_ref()
+            .and_then(|path| rows.iter().position(|row| p.cwd.join(&row.name) == *path));
+        let last = rows.len() - 1;
+        let index = match (current, down) {
+            (Some(i), true) => (i + 1).min(last),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        let path = p.cwd.join(&rows[index].name);
+        let directory = p.target == PickerTarget::ImportPath && !rows[index].is_file;
+        if directory {
+            p.cursor = Some(path);
+            p.selected = None;
+            p.notice = None;
+        } else {
+            self.picker_select(path, cx);
+        }
+        self.picker_scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
+    fn picker_cancel_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_mut() {
+            p.naming = false;
+            p.notice = None;
+        }
+        window.focus(&self.picker_focus, cx);
+        cx.notify();
+    }
+
+    fn picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.picker.as_ref() else {
+            return;
+        };
+        if [&self.picker_name, &self.picker_search]
+            .iter()
+            .any(|input| {
+                let state = input.read(cx);
+                state.focus_handle(cx).is_focused(window) && state.is_composing()
+            })
+        {
+            return;
+        }
+        let key = &event.keystroke;
+        let name_focused = self
+            .picker_name
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        match key.key.as_str() {
+            "escape" if p.naming => self.picker_cancel_name(window, cx),
+            "escape" if !self.picker_search.read(cx).value().is_empty() => {
+                self.reset_picker_search(window, cx);
+                self.picker_search_changed(cx);
+            }
+            "escape" => self.picker_close(window, cx),
+            "enter" if p.naming && name_focused => self.picker_new_folder(window, cx),
+            _ if p.naming => return,
+            "f" if key.modifiers.platform || key.modifiers.control => {
+                window.focus(&self.picker_search.read(cx).focus_handle(cx), cx);
+            }
+            "up" | "down" if !key.modifiers.modified() => self.picker_move(key.key == "down", cx),
+            "enter" if !key.modifiers.modified() => {
+                if p.selected.is_some() {
+                    self.picker_choose(window, cx);
+                } else if let Some(path) = p.cursor.clone()
+                    && path.is_dir()
+                {
+                    self.picker_enter(path, window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     /// 「新建文件夹」：建完立刻选中（名字已经在输入框里确认过）。
@@ -393,13 +495,26 @@ impl WorkspaceView {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
+        if !picker.naming || picker.target != PickerTarget::ProjectRoot {
+            return;
+        }
+        if name.is_empty() || name.starts_with('.') {
+            picker.notice = Some("请输入非隐藏的文件夹名称".into());
+            cx.notify();
+            return;
+        }
         match picker.new_folder(&name) {
             Ok(path) => {
                 picker.naming = false;
+                window.focus(&self.picker_focus, cx);
                 self.reset_picker_search(window, cx);
                 self.picker_select(path, cx);
             }
-            Err(error) => picker.notice = Some(format!("建文件夹失败：{error}")),
+            Err(error) => {
+                picker.notice = Some(format!("建文件夹失败：{error}"));
+                cx.notify();
+                return;
+            }
         }
         self.picker_name
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -599,6 +714,7 @@ fn entry_row(
     } else {
         project_conflict(&path, view)
     };
+    let cursor = picker.cursor.as_ref() == Some(&path);
     let file = entry.is_file;
     let name = entry.name.clone();
     let icon = if file {
@@ -625,10 +741,11 @@ fn entry_row(
         .gap_3()
         .rounded_md()
         .cursor_pointer()
-        .when(selected, |s| s.bg(theme.selection_fill()))
-        .when(!selected, |s| s.hover(|s| s.bg(theme.surface_hover())))
+        .when(cursor, |s| s.bg(theme.selection_fill()))
+        .when(!cursor, |s| s.hover(|s| s.bg(theme.surface_hover())))
         .tooltip(super::theme::title_tooltip(name.clone()))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            window.focus(&this.picker_focus, cx);
             if !file && (importing || event.click_count() >= 2) {
                 this.picker_enter(path.clone(), window, cx)
             } else {
@@ -806,7 +923,7 @@ fn footer(
         .py_3()
         .gap_2()
         .debug_selector(|| "picker-footer".into());
-    if narrow {
+    if (narrow && !picker.naming) || (picker.naming && picker.notice.is_some()) {
         bar = bar.child(h_flex().child(info));
         actions = actions.child(div().flex_1());
     } else {
@@ -828,12 +945,8 @@ fn footer(
                             .small()
                             .ghost()
                             .label("取消")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(p) = this.picker.as_mut() {
-                                    p.naming = false;
-                                    p.notice = None;
-                                }
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.picker_cancel_name(window, cx)
                             })),
                     )
                     .child(
@@ -856,7 +969,7 @@ fn footer(
                     .small()
                     .outline()
                     .label("取消")
-                    .on_click(cx.listener(|this, _, _, cx| this.picker_close(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.picker_close(window, cx))),
             )
             .child(
                 Button::new("picker-choose")
@@ -891,6 +1004,8 @@ pub(in crate::app) fn render(
     };
     let panel = v_flex()
         .id("folder-picker")
+        .track_focus(&view.picker_focus)
+        .capture_key_down(cx.listener(WorkspaceView::picker_key))
         .debug_selector(|| "folder-picker".into())
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -918,7 +1033,7 @@ pub(in crate::app) fn render(
                         .ghost()
                         .icon(IconName::X)
                         .tooltip("关闭")
-                        .on_click(cx.listener(|this, _, _, cx| this.picker_close(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.picker_close(window, cx))),
                 ),
         )
         .child(toolbar(view, picker, width, cx))
@@ -943,7 +1058,7 @@ pub(in crate::app) fn render(
         .items_center()
         .bg(theme.scrim(0.40))
         .occlude()
-        .on_click(cx.listener(|this, _, _, cx| this.picker_close(cx)))
+        .on_click(cx.listener(|this, _, window, cx| this.picker_close(window, cx)))
         .child(panel)
         .into_any_element()
 }
@@ -976,7 +1091,7 @@ fn crumbs_for(cwd: &Path) -> Vec<(String, PathBuf)> {
     crumbs
 }
 
-/// 「个人收藏」：只列真实存在的目录。
+/// 「常用位置」：只列真实存在的目录。
 fn favorite_dirs() -> Vec<(&'static str, PathBuf, IconName)> {
     let Some(home) = home_dir() else {
         return Vec::new();
@@ -1093,6 +1208,19 @@ mod tests {
         assert_eq!(p.visible().count(), 0);
         p.enter(&dir.join("sub"));
         assert!(p.query.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn picker_permission_error_keeps_location_and_disarms_confirm() {
+        let dir = temp_dir("denied");
+        let mut p = FolderPicker::open(PickerTarget::ProjectRoot, Some(dir.clone()));
+        p.selected = Some(dir.clone());
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!p.apply_listing(&dir.join("denied"), Err(denied)));
+        assert_eq!(p.cwd, dir);
+        assert!(p.selected.is_none());
+        assert!(p.notice.as_deref().unwrap().contains("denied"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

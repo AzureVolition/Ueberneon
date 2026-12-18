@@ -5126,7 +5126,7 @@ fn palette_imports_use_the_picker_or_web_form() {
                         super::folder_picker::PickerTarget::ImportPath
                     );
                     view.picker_select(PathBuf::from(SAMPLE_PDF), cx);
-                    view.picker_close(cx);
+                    view.picker_close(window, cx);
                     assert!(!view.importing && view.materials.is_empty());
                 } else {
                     assert!(view.picker.is_none() && view.import_dialog_open);
@@ -11118,5 +11118,240 @@ fn library_directory_opens_from_focus_with_either_preference() {
             })
             .unwrap();
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn picker_click(
+    handle: gpui::WindowHandle<WorkspaceView>,
+    cx: &mut gpui::TestAppContext,
+    id: &'static str,
+) {
+    paint(handle, cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let b = visual
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("缺少 {id}"));
+    visual.simulate_click(b.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[test]
+fn picker_sidebar_resizes_and_history_navigates_real_rows() {
+    let (mut cx, handle, dir) = ui("picker-size");
+    let folder = dir.join("深层目录".repeat(14));
+    std::fs::create_dir_all(folder.join("chapter")).unwrap();
+    handle
+        .update(&mut cx, |view, w, cx| {
+            view.open_picker(
+                folder_picker::PickerTarget::ImportPath,
+                Some(folder.clone()),
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    for (width, height, sidebar) in [(1050., 820., true), (500., 395., false)] {
+        gpui::VisualTestContext::from_window(handle.into(), &cx)
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        paint(handle, &mut cx);
+        paint(handle, &mut cx);
+        let mut vis = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        let panel = vis.debug_bounds("folder-picker").unwrap();
+        assert_eq!(vis.debug_bounds("picker-places").is_some(), sidebar);
+        assert!(
+            panel.size.width <= gpui::px(847.)
+                && panel.top() >= gpui::px(0.)
+                && panel.bottom() <= gpui::px(height)
+        );
+        for id in [
+            "picker-search",
+            "picker-back",
+            "picker-choose",
+            "picker-cancel",
+            "picker-row-chapter",
+        ] {
+            let b = vis.debug_bounds(id).unwrap();
+            assert!(
+                b.left() >= panel.left()
+                    && b.right() <= panel.right()
+                    && b.bottom() <= panel.bottom()
+                    && b.size.width > gpui::px(0.),
+                "{id} {b:?} {panel:?}"
+            );
+        }
+    }
+    for (id, expected) in [
+        ("picker-row-chapter", folder.join("chapter")),
+        ("picker-back", folder.clone()),
+        ("picker-forward", folder.join("chapter")),
+        ("picker-up", folder.clone()),
+    ] {
+        picker_click(handle, &mut cx, id);
+        handle
+            .update(&mut cx, |view, _, _| {
+                assert_eq!(view.picker.as_ref().unwrap().cwd, expected, "{id}")
+            })
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn picker_keyboard_filters_scrolls_and_restores_focus() {
+    let (mut cx, handle, dir) = ui("picker-keys");
+    let folder = dir.join("books");
+    std::fs::create_dir(&folder).unwrap();
+    for i in 0..45 {
+        std::fs::create_dir(folder.join(format!("item-{i:02}"))).unwrap();
+    }
+    handle
+        .update(&mut cx, |view, w, cx| {
+            w.focus(&view.global_search.read(cx).focus_handle(cx), cx);
+            view.open_picker(
+                folder_picker::PickerTarget::ProjectRoot,
+                Some(folder.clone()),
+                w,
+                cx,
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "up");
+    paint(handle, &mut cx);
+    let mut vis = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    let last = vis.debug_bounds("picker-row-item-44").unwrap();
+    assert!(last.bottom() <= vis.debug_bounds("picker-list").unwrap().bottom());
+    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    paint(handle, &mut cx);
+    cx.simulate_input(handle.into(), "item-15");
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    let mut vis = gpui::VisualTestContext::from_window(handle.into(), &cx);
+    assert!(vis.debug_bounds("picker-row-item-15").is_some());
+    assert!(vis.debug_bounds("picker-row-item-00").is_none());
+    handle
+        .update(&mut cx, |v, _, _| {
+            assert!(v.picker.as_ref().unwrap().selected.is_none())
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "down enter");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert!(v.picker.is_none());
+            assert_eq!(
+                v.project_root.read(cx).value().to_string(),
+                folder.join("item-15").to_string_lossy()
+            );
+            assert!(v.global_search.read(cx).focus_handle(cx).is_focused(w));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn picker_escape_cancels_name_then_filter_then_dialog() {
+    let (mut cx, handle, dir) = ui("picker-esc");
+    handle
+        .update(&mut cx, |v, w, cx| {
+            v.open_picker(
+                folder_picker::PickerTarget::ProjectRoot,
+                Some(dir.clone()),
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "ctrl-f");
+    paint(handle, &mut cx);
+    cx.simulate_input(handle.into(), "absent");
+    cx.run_until_parked();
+    paint(handle, &mut cx);
+    assert!(
+        gpui::VisualTestContext::from_window(handle.into(), &cx)
+            .debug_bounds("picker-empty")
+            .is_some()
+    );
+    picker_click(handle, &mut cx, "picker-new-folder");
+    paint(handle, &mut cx);
+    cx.simulate_input(handle.into(), "do-not-create");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    handle
+        .update(&mut cx, |v, _, cx| {
+            assert!(!v.picker.as_ref().unwrap().naming);
+            assert_eq!(v.picker_search.read(cx).value().as_ref(), "absent");
+        })
+        .unwrap();
+    assert!(!dir.join("do-not-create").exists());
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "escape");
+    handle
+        .update(&mut cx, |v, _, cx| {
+            assert!(v.picker.is_some());
+            assert!(v.picker_search.read(cx).value().is_empty());
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "escape");
+    handle
+        .update(&mut cx, |v, _, _| assert!(v.picker.is_none()))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn picker_ime_enter_is_not_folder_creation_and_current_directory_is_selectable() {
+    let (mut cx, handle, dir) = ui("picker-ime");
+    let folder = dir.join("parent");
+    std::fs::create_dir_all(folder.join("child")).unwrap();
+    handle
+        .update(&mut cx, |v, w, cx| {
+            v.open_picker(
+                folder_picker::PickerTarget::ProjectRoot,
+                Some(folder.clone()),
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    picker_click(handle, &mut cx, "picker-current");
+    handle
+        .update(&mut cx, |v, _, _| {
+            assert_eq!(v.picker.as_ref().unwrap().selected.as_ref(), Some(&folder))
+        })
+        .unwrap();
+    picker_click(handle, &mut cx, "picker-new-folder");
+    paint(handle, &mut cx);
+    handle
+        .update(&mut cx, |v, w, cx| {
+            v.picker_name.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "shu", Some(3..3), w, cx);
+                assert!(state.is_composing());
+            });
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "enter");
+    assert!(!folder.join("shu").exists());
+    handle
+        .update(&mut cx, |v, w, cx| {
+            assert!(v.picker.as_ref().unwrap().naming);
+            v.picker_name.update(cx, |s, cx| {
+                s.unmark_text(w, cx);
+                s.set_value("数学", w, cx);
+            });
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    cx.simulate_keystrokes(handle.into(), "enter");
+    assert!(folder.join("数学").is_dir());
+    handle
+        .update(&mut cx, |v, _, _| {
+            assert_eq!(
+                v.picker.as_ref().unwrap().selected,
+                Some(folder.join("数学"))
+            )
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

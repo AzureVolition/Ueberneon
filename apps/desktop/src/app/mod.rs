@@ -1141,6 +1141,8 @@ pub struct WorkspaceView {
     picker_name: Entity<InputState>,
     picker_search: Entity<InputState>,
     picker_scroll: ScrollHandle,
+    picker_focus: FocusHandle,
+    picker_return_focus: Option<FocusHandle>,
     /// 弹框里上一次失败的原因。只显示在弹框内——底部状态栏太远，
     /// 用户点「创建」之后只会觉得"没反应"。
     knowledge_error: Option<String>,
@@ -1477,6 +1479,8 @@ impl WorkspaceView {
             knowledge_error: None,
             picker: None,
             picker_scroll: ScrollHandle::new(),
+            picker_focus: cx.focus_handle(),
+            picker_return_focus: None,
             picker_search: cx.new(|cx| InputState::new(window, cx)),
             picker_name: cx.new(|cx| InputState::new(window, cx)),
             concept_path: cx.new(|cx| InputState::new(window, cx)),
