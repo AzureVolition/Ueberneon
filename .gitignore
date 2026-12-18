@@ -11,3 +11,9 @@
 
 # Agent task worktrees (one per task, ignored)
 .worktrees/
+
+# Local agent settings, plans and logs
+/.workbuddy/
+/.hallmark/
+/.pi/
+/.zcode/

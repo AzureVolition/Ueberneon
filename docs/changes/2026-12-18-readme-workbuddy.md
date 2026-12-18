@@ -16,10 +16,10 @@
 
 ## 步骤
 
-1. [ ] 明确列出 Agent 目录，用 git rm --cached 仅从索引移除四个文件，验证规则并独立提交。
+1. [x] 明确列出 Agent 目录，用 git rm --cached 仅从索引移除四个文件，验证规则并独立提交。
 2. [ ] 对照实现重写 README，核对链接、命令、平台依赖、模型设置和能力边界，独立提交。
 3. [ ] 按 aa6ab26 做 Standards 与 Spec 双轴审查，记录结果。
-4. [ ] 获得合并授权后按仓库流程收尾，推送并核验。
+4. [ ] 按仓库流程收尾，推送并核验。
 
 ## 风险与回滚
 
@@ -31,6 +31,8 @@
 
 运行 git check-ignore -v 对所有目标目录和 .cargo/、.github/ 反例检查、git ls-files -- .workbuddy .hallmark .pi .zcode、git diff --check、本地 Markdown 链接检查、bash -n scripts/dev-desktop.sh、cargo test -p ueberneon-desktop --test docs_hygiene。合并前运行 cargo test -p ueberneon-desktop，合并后复跑并运行 cargo check。用 git push origin main 和 git ls-remote origin refs/heads/main 验证发布。
 
-## 待拍板
+## 已确认
 
 确认扩大忽略范围、停止跟踪并保留四份本地文件，授权验证通过后快进合并、清理和推送完整 main。首次同步后本地领先 317 个提交，远端无独有提交（git rev-list --left-right --count origin/main...main，基线 aa6ab26）。
+
+第 1 步完成。新增四条根目录规则（.gitignore:16–19），四份原件已备份并逐一比对。八个 Agent 目录探针均被忽略，两个工程目录探针未被忽略，目标目录下跟踪文件为零。用户已确认实施、合并和推送。
