@@ -18,3 +18,19 @@
 504 项通过，4 项忽略。工作区检查通过。crapper、dryer、mutator 未安装，三项未验证。
 
 结论为 Standards 和 Spec 均通过，两轴各剩 0 个 blocker、0 个 concern。标题黑闪待人工验证。
+
+## 追加需求审查：回答引用列表折叠
+
+范围为 e97c4d7 到 30ee450，变更文档第 53 行起。
+
+### Standards
+
+复用会话内折叠状态，保留用户选文，符合 GLOSSARY.md:82-83 和决策 0010。能力按半通登记（docs/capabilities.md:134）。未发现 blocker 或 concern。
+
+### Spec
+
+逐项核对 e97c4d7 的 apps/desktop/src/app/chat.rs:1161、1211、1492-1500 和 apps/desktop/src/app/dialogue.rs:85、252-265、283、358-360。补齐分节键证据。交互覆盖默认折叠、状态隔离、开合和跳转，未发现漏项或范围扩张。
+
+桌面端 409 项单元测试、12 项集成测试通过，4 项忽略。窄气泡排版待人眼确认。crapper、dryer、mutator 未安装，未验证。
+
+结论为 Standards 和 Spec 均通过，各剩 0 个 blocker、0 个 concern。

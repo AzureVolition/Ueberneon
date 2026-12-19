@@ -60,11 +60,11 @@
 
 ### 核对与实现步骤
 
-以 e97c4d7 为追加需求基线。两条渲染路径都调用 message_row（apps/desktop/src/app/chat.rs:1161、1211），非空来源直接列出，用户选文与回答共享入口（apps/desktop/src/app/chat.rs:1492-1500）。回答与分节的状态按视图和消息区分（apps/desktop/src/app/dialogue.rs:85、252-265、283）。
+以 e97c4d7 为追加需求基线。两条渲染路径都调用 message_row（apps/desktop/src/app/chat.rs:1161、1211），非空来源直接列出，用户选文与回答共享入口（apps/desktop/src/app/chat.rs:1492-1500）。回答与分节的状态按视图和消息区分（apps/desktop/src/app/dialogue.rs:85、252-265、283、358-360）。
 
 1. [x] 在 ueberneon-desktop 的 apps/desktop/src/app/ui_tests.rs 补交互测试，先验证旧版缺少折叠入口。覆盖空列表、默认隐藏、连续开合、跨回答与跨视图隔离、用户选文不隐藏、收起时正文跳转及展开后来源跳转。
 2. [x] 在 apps/desktop/src/app/chat.rs 和 dialogue.rs 使用独立的列表状态键，只在展开时构建回答来源列表。同步 docs/product/capabilities-spec.md 和 docs/capabilities.md。
-3. [ ] 执行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop，双轴审查并记录结果。人工确认列表开合和窄气泡排版，不截图。
+3. [x] 执行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop，双轴审查并记录结果。人工确认列表开合和窄气泡排版，不截图。
 
 ### 风险、回滚与决策
 
@@ -74,3 +74,4 @@
 
 - 默认隐藏的断言在旧实现失败。新增引用开关使用独立的视图和消息键，收起时跳过来源列表构建（apps/desktop/src/app/dialogue.rs:270-286、apps/desktop/src/app/chat.rs:1492-1504）。
 - 两项定向测试通过。先收起列表点击正文 [2] 定位第二页，再在阅读气泡展开点击首条定位第一页（apps/desktop/src/app/ui_tests.rs:11538-11596）。另测开合、跨视图与跨回答隔离、分节状态、空列表及用户选文（apps/desktop/src/app/ui_tests.rs:11610-11689）。
+- 桌面端 fmt、check、test 通过，共 421 项通过，4 项忽略。双轴审查通过。未做窄气泡视觉验收，建议手动检查多来源换行和连续开合。未合并。
