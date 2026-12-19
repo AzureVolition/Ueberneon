@@ -29,3 +29,4 @@
 1. 临时项目中，新建多段落页面后保存并切回阅读。原布局下 knowledge_reading_has_a_viewport_after_editing_and_switching_pages 在正文高度断言失败，测得 680 × 0 px。
 2. 在 apps/desktop/src/app/knowledge.rs:743 将滚动组件的直接父容器从 w_full 改为 size_full。保留 680 px 行宽上限和内部滚动。相同测试下长短正文均为 680 × 802 px，空页提示为 1656 × 850 px，切回编辑后文字一致。测量的是滚动组件的父容器，未测绘制像素或滚轮操作。
 3. desktop 格式、编译检查和完整测试通过，418 项通过，4 项忽略，0 失败。
+测试移至已有阅读用例旁，避免与 wiki-inline 在文件末尾重复追加。原样移动后 desktop 检查及测试复跑，418 项通过，4 项忽略。
