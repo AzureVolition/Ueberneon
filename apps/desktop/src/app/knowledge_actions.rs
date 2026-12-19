@@ -138,6 +138,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.current_project.as_deref() == Some(id) {
+            self.wiki_comparison = None;
+        }
         if self.current_project.as_deref() == Some(id)
             && !self.page_dirty(cx)
             && self.knowledge_dialog.is_none()
@@ -169,6 +172,8 @@ impl WorkspaceView {
         self.reload_projects();
         self.current_project = Some(project_id.to_string());
         self.knowledge_tabs.clear();
+        self.wiki_back.clear();
+        self.wiki_comparison = None;
         self.knowledge_active = None;
         // 进来先扫一遍：外部目录可能在应用关着的时候被改过。
         if let Some(project) = self.current_project_row()
@@ -187,6 +192,8 @@ impl WorkspaceView {
         self.current_project = None;
         self.group_rows.clear();
         self.knowledge_tabs.clear();
+        self.wiki_back.clear();
+        self.wiki_comparison = None;
         self.knowledge_active = None;
         self.reload_projects();
         self.persist_ui(cx);

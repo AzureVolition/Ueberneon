@@ -93,7 +93,7 @@ pub(in crate::app) fn render(
                     },
                 )
             })
-            .child(view.page_body_view(cx))
+            .child(view.knowledge_body(cx))
             .into_any_element()
     };
 

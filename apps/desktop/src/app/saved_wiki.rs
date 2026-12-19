@@ -1,262 +1,170 @@
-//! 材料里的只读 Wiki。关联从已保存的 Markdown 本地派生，不打开编辑页签。
+//! 知识页阅读使用编辑器正文，同项目关联只从已保存的 Markdown 派生。
 use super::*;
-use std::collections::BTreeSet;
 use ueberneon_domain::WikiKind;
 use ueberneon_storage::{markdown, wiki::wiki_links};
 
 struct Card {
     page: WikiPage,
-    project: String,
     kind: WikiKind,
     summary: String,
     body: String,
-    links: BTreeSet<String>,
     discussions: Vec<(String, String)>,
 }
 
 #[derive(Default)]
-pub(super) struct Library {
+pub(super) struct Comparison {
+    source: String,
     loading: Option<Task<()>>,
     cards: Vec<Card>,
-    current: Option<usize>,
-    history: Vec<(usize, Option<usize>, Option<WikiKind>)>,
+    discussions: Vec<(String, String)>,
     selected: Option<usize>,
     filter: Option<WikiKind>,
     error: Option<String>,
 }
 
-impl Library {
-    pub(super) fn load(store: &Store) -> anyhow::Result<Self> {
-        let mut result = Self::default();
-        for project in store.list_projects()? {
-            for page in store.pages_for_project(&project.id)? {
-                let raw = match store.saved_markdown(&page) {
-                    Ok(Some(raw)) => raw,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        result.error = Some(format!("无法读取 {} · {e}", page.path));
-                        continue;
-                    }
-                };
-                let (front, body) = markdown::split_frontmatter(&raw);
-                let field = |key| front.and_then(|header| markdown::frontmatter_field(header, key));
-                let kind = WikiKind::from_header(field("type").as_deref().unwrap_or("concept"));
-                let summary = field("description").unwrap_or_else(|| {
-                    truncate(
-                        body.lines()
-                            .map(str::trim)
-                            .find(|s| !s.is_empty() && !s.starts_with('#'))
-                            .unwrap_or(""),
-                        80,
-                    )
-                });
-                result.cards.push(Card {
-                    discussions: store.wiki_discussions(&page.id)?,
-                    links: wiki_links(body),
-                    page,
-                    kind,
-                    project: project.name.clone(),
-                    summary,
-                    body: body.trim().to_owned(),
-                });
+impl Comparison {
+    fn load(store: &Store, main: &WikiPage, body: &str) -> anyhow::Result<Self> {
+        let mut result = Self {
+            source: main.id.clone(),
+            discussions: store.wiki_discussions(&main.id)?,
+            ..Self::default()
+        };
+        let Some(project) = main.project_id.as_deref() else {
+            return Ok(result);
+        };
+        let outgoing = wiki_links(body);
+        for page in store.pages_for_project(project)? {
+            if page.id == main.id {
+                continue;
             }
+            let raw = match store.saved_markdown(&page) {
+                Ok(Some(raw)) => raw,
+                Ok(None) => continue,
+                Err(e) => {
+                    result.error = Some(format!("无法读取 {} · {e}", page.path));
+                    continue;
+                }
+            };
+            let (front, body) = markdown::split_frontmatter(&raw);
+            if !outgoing.contains(&page.id) && !wiki_links(body).contains(&main.id) {
+                continue;
+            }
+            let field = |key| front.and_then(|header| markdown::frontmatter_field(header, key));
+            let kind = WikiKind::from_header(field("type").as_deref().unwrap_or("concept"));
+            let summary = field("description").unwrap_or_else(|| {
+                truncate(
+                    body.lines()
+                        .map(str::trim)
+                        .find(|s| !s.is_empty() && !s.starts_with('#'))
+                        .unwrap_or(""),
+                    80,
+                )
+            });
+            result.cards.push(Card {
+                discussions: store.wiki_discussions(&page.id)?,
+                page,
+                kind,
+                summary,
+                body: body.trim().to_owned(),
+            });
         }
-        Ok(result)
-    }
-    fn related(&self, index: usize) -> Vec<usize> {
-        let main = &self.cards[index];
-        let mut matches: Vec<_> = self
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| {
-                *i != index
-                    && c.page.project_id == main.page.project_id
-                    && (main.links.contains(&c.page.id) || c.links.contains(&main.page.id))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        matches.sort_by_key(|&i| match self.cards[i].kind {
+        result.cards.sort_by_key(|c| match c.kind {
             WikiKind::Insight => 0,
             WikiKind::Question => 1,
             WikiKind::Relation => 2,
             WikiKind::Concept => 3,
         });
-        matches
-    }
-    fn navigate(&mut self, index: usize) {
-        if self.current == Some(index) {
-            return;
-        }
-        if let Some(i) = self.current {
-            self.history.push((i, self.selected, self.filter))
-        }
-        self.current = Some(index);
-        self.selected = None;
-        self.filter = None;
-        self.error = None;
-    }
-    fn back(&mut self) {
-        if let Some((i, selected, filter)) = self.history.pop() {
-            self.current = Some(i);
-            self.selected = selected;
-            self.filter = filter;
-        } else {
-            self.current = None;
-        }
-        self.error = None;
-    }
-    fn follow(&mut self, store: &Store, source: &str, url: &str) {
-        match wiki_link::target(store, source, url) {
-            Ok(page) => {
-                if let Some(i) = self.cards.iter().position(|c| c.page.id == page.id) {
-                    self.navigate(i)
-                } else {
-                    self.error = Some("目标还没有保存版，请先保存或刷新目录".into())
-                }
-            }
-            Err(e) => self.error = Some(format!("链接无法打开 · {e}")),
-        }
+        Ok(result)
     }
 }
 
 impl WorkspaceView {
-    pub(super) fn show_wiki_library(&mut self, cx: &mut Context<Self>) {
-        // 将任务挂在本次目录上。退出或重新刷新时一并取消，旧结果不能重新打开目录。
-        let previous = self
-            .saved_wiki
-            .as_ref()
-            .and_then(|lib| lib.current.map(|i| lib.cards[i].page.id.clone()));
+    fn load_comparison(&mut self, page: WikiPage, cx: &mut Context<Self>) {
+        let source = page.id.clone();
         let material = self.material.clone();
+        let body = self.page_source(cx);
         let task = cx.spawn(async move |view, cx| {
+            let id = page.id.clone();
             let result = cx
-                .background_spawn(async move { Library::load(material.store()) })
+                .background_spawn(async move { Comparison::load(material.store(), &page, &body) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if view.saved_wiki.is_none() {
-                    return;
+                if view
+                    .wiki_comparison
+                    .as_ref()
+                    .is_some_and(|c| c.source == id)
+                {
+                    view.wiki_comparison = Some(result.unwrap_or_else(|e| Comparison {
+                        source: id,
+                        error: Some(format!("读取关联失败 · {e}")),
+                        ..Default::default()
+                    }));
+                    cx.notify();
                 }
-                let mut list = result.unwrap_or_else(|e| Library {
-                    error: Some(format!("读取 Wiki 失败 · {e}")),
-                    ..Default::default()
-                });
-                if let Some(id) = previous {
-                    list.current = list.cards.iter().position(|card| card.page.id == id);
-                }
-                view.saved_wiki = Some(list);
-                cx.notify();
             });
         });
-        self.saved_wiki = Some(Library {
+        self.wiki_comparison = Some(Comparison {
+            source,
             loading: Some(task),
             ..Default::default()
         });
-        cx.notify()
     }
 
-    pub(super) fn saved_wiki_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let lib = self.saved_wiki.as_ref().unwrap();
-        let theme = cx.theme().clone();
-        let header = h_flex()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                Button::new("wiki-exit")
-                    .small()
-                    .ghost()
-                    .label("材料库")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.saved_wiki = None;
-                        cx.notify()
-                    })),
-            )
-            .when(lib.current.is_some(), |row| {
-                row.child(
-                    Button::new("wiki-back")
-                        .small()
-                        .outline()
-                        .label("返回")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(lib) = this.saved_wiki.as_mut() {
-                                lib.back()
-                            }
-                            cx.notify()
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .child(format!("已保存 Wiki · {}", lib.cards.len())),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("wiki-refresh")
-                    .small()
-                    .ghost()
-                    .label("刷新目录")
-                    .on_click(cx.listener(|this, _, _, cx| this.show_wiki_library(cx))),
-            );
-        let mut root = v_flex().size_full().child(header);
-        if lib.loading.is_some() {
-            return root
-                .child(div().p_4().child("读取已保存的 Wiki…"))
-                .into_any_element();
+    pub(super) fn open_wiki_target(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.selected_id();
+        if current.as_deref() == Some(id) {
+            return;
         }
-        if let Some(msg) = lib.error.clone() {
-            root = root.child(div().px_3().text_sm().text_color(theme.warning).child(msg))
+        if !self.rows.iter().any(|r| r.concept.id == id) {
+            self.stash_knowledge_draft(cx);
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.reload(window, cx);
+            // reload 已把原稿装进编辑器。再次收起会删掉刚暂存的未保存修改。
+            if self.rows.iter().any(|r| r.concept.id == id) {
+                self.knowledge_active = None;
+            }
         }
-        let Some(index) = lib.current else {
-            let mut list = v_flex()
-                .id("wiki-catalog")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .gap_1();
-            if lib.cards.is_empty() {
-                list = list.child(
-                    div()
-                        .p_4()
-                        .child("在知识或对话中保存 Wiki 后，就能在这里阅读。"),
-                )
-            }
-            for (i, c) in lib.cards.iter().enumerate() {
-                list = list.child(
-                    v_flex()
-                        .id(("saved-wiki", i))
-                        .p_3()
-                        .gap_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.text_muted())
-                                .child(format!(
-                                    "{}   /   {}   ·   {}",
-                                    c.project,
-                                    c.page.path,
-                                    c.kind.label()
-                                )),
-                        )
-                        .child(div().font_semibold().child(c.page.title.clone()))
-                        .child(theme::ellipsis_line().text_sm().child(c.summary.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.read_saved_card(i, cx))),
-                );
-            }
-            return root.child(list).into_any_element();
+        let Some(ix) = self.rows.iter().position(|r| r.concept.id == id) else {
+            self.status = "当前项目找不到链接的目标文件".into();
+            return;
         };
-        let related = lib.related(index);
-        let filtered: Vec<_> = related
-            .iter()
-            .copied()
+        let mut back = std::mem::take(&mut self.wiki_back);
+        if back.last().is_some_and(|prev| prev == id) {
+            back.pop();
+        } else if let Some(current) = current {
+            back.push(current)
+        }
+        self.open_concept(ix, window, cx);
+        self.set_page_mode(PageMode::Read, cx);
+        self.wiki_back = back;
+        cx.notify();
+    }
+
+    pub(super) fn knowledge_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let body = self.page_body_view(cx);
+        let Some(page) = self
+            .selected_row()
+            .and_then(|row| row.page.clone())
+            .filter(|p| self.page_mode == PageMode::Read && p.project_id.is_some())
+        else {
+            return body;
+        };
+        if self
+            .wiki_comparison
+            .as_ref()
+            .is_none_or(|lib| lib.source != page.id)
+        {
+            self.load_comparison(page.clone(), cx);
+        }
+        let lib = self.wiki_comparison.as_ref().unwrap();
+        let theme = cx.theme().clone();
+        let index = lib.cards.len();
+        let filtered: Vec<_> = (0..index)
             .filter(|&i| lib.filter.is_none_or(|k| lib.cards[i].kind == k))
             .collect();
         let selected = lib
@@ -274,9 +182,10 @@ impl WorkspaceView {
         .into_iter()
         .enumerate()
         {
-            let count = related
+            let count = lib
+                .cards
                 .iter()
-                .filter(|&&i| kind.is_none_or(|k| k == lib.cards[i].kind))
+                .filter(|card| kind.is_none_or(|k| k == card.kind))
                 .count();
             if count == 0 && kind.is_some() {
                 continue;
@@ -290,7 +199,7 @@ impl WorkspaceView {
                         kind.map(WikiKind::label).unwrap_or("全部")
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(lib) = this.saved_wiki.as_mut() {
+                        if let Some(lib) = this.wiki_comparison.as_mut() {
                             lib.filter = kind;
                             lib.selected = None;
                         }
@@ -299,9 +208,12 @@ impl WorkspaceView {
             );
         }
         let mut right = v_flex()
-            .id(("wiki-related", index))
+            .id(ElementId::Name(format!("wiki-related-{}", page.id).into()))
             .debug_selector(|| "wiki-related".into())
-            .flex_1()
+            .w(relative(0.38))
+            .max_w(px(450.))
+            .flex_none()
+            .h_full()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
@@ -311,7 +223,11 @@ impl WorkspaceView {
             .border_color(theme.border)
             .child(div().font_semibold().child("对照阅读"))
             .child(tabs);
-        if filtered.is_empty() {
+        if lib.loading.is_some() {
+            right = right.child("正在读取关联…");
+        } else if let Some(error) = &lib.error {
+            right = right.child(error.clone());
+        } else if filtered.is_empty() {
             right = right.child(
                 div()
                     .text_sm()
@@ -324,6 +240,10 @@ impl WorkspaceView {
             let active = selected == Some(i);
             right = right.child(
                 v_flex()
+                    .debug_selector({
+                        let kind = c.kind.key();
+                        move || format!("wiki-preview-{kind}")
+                    })
                     .id(("wiki-preview", i))
                     .cursor_pointer()
                     .rounded_md()
@@ -347,76 +267,70 @@ impl WorkspaceView {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(lib) = this.saved_wiki.as_mut() {
+                        if let Some(lib) = this.wiki_comparison.as_mut() {
                             lib.selected = Some(i)
                         }
                         cx.notify()
                     })),
             );
             if active {
-                right = right.child(self.saved_article(c, i, true, cx))
+                right = right.child(self.saved_article(c, i, cx))
             }
         }
+
         let left = v_flex()
-            .id(("wiki-main", index))
+            .id("wiki-main")
             .debug_selector(|| "wiki-main".into())
             .flex_1()
             .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(self.wiki_actions(&page, index, false, &lib.discussions, cx))
+            .child(body);
+        h_flex()
+            .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p_4()
-            .child(self.saved_article(&lib.cards[index], index, false, cx));
-        root.child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(left)
-                .child(right),
-        )
-        .into_any_element()
+            .w_full()
+            .child(left)
+            .child(right)
+            .into_any_element()
     }
-    pub(super) fn read_saved_card(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Some(lib) = self.saved_wiki.as_mut()
-            && i < lib.cards.len()
-        {
-            lib.navigate(i)
-        }
-        cx.notify()
-    }
-    fn saved_article(
-        &self,
-        c: &Card,
-        i: usize,
-        preview: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+
+    fn saved_article(&self, c: &Card, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (body, images, _, _) = markdown_with_formulas(
             &mut **self.math.lock().unwrap_or_else(|e| e.into_inner()),
             &c.body,
             &color_hex(theme.foreground),
         );
-        let owner = cx.entity().downgrade();
-        let id = c.page.id.clone();
-        let article = markdown_view(format!("saved-{}", c.page.id), body, Arc::new(images))
-            .on_link_click(move |url, _, _, cx| {
-                if url.starts_with("https://")
-                    || url.starts_with("http://")
-                    || url.starts_with("mailto:")
-                {
-                    cx.open_url(url);
-                    return;
-                }
-                let _ = owner.update(cx, |view, cx| {
-                    if let Some(lib) = view.saved_wiki.as_mut() {
-                        lib.follow(view.material.store(), &id, url)
-                    }
-                    cx.notify()
-                });
-            });
-        let text = format!("[{}](wiki:{})", c.page.title.replace(']', "\\]"), c.page.id);
-        let mut actions = h_flex().flex_wrap().gap_1().child(
+
+        let article =
+            markdown_view(format!("saved-{}", c.page.id), body, Arc::new(images)).on_link_click(
+                wiki_link::handler(cx.entity().downgrade(), Some(c.page.id.clone()), None),
+            );
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(self.wiki_actions(&c.page, i, true, &c.discussions, cx))
+            .child(
+                div()
+                    .font_family(theme::READING_FONT)
+                    .line_height(relative(1.85))
+                    .child(article),
+            )
+            .into_any_element()
+    }
+
+    fn wiki_actions(
+        &self,
+        page: &WikiPage,
+        i: usize,
+        preview: bool,
+        discussions: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = format!("[{}](wiki:{})", page.title.replace(']', "\\]"), page.id);
+        let mut actions = h_flex().px_2().py_1().flex_wrap().gap_1().child(
             Button::new(("wiki-copy", i))
                 .xsmall()
                 .ghost()
@@ -427,16 +341,26 @@ impl WorkspaceView {
                     cx.notify()
                 })),
         );
+
         if preview {
+            let id = page.id.clone();
             actions = actions.child(
                 Button::new(("wiki-expand", i))
                     .xsmall()
                     .outline()
                     .label("独立阅读")
-                    .on_click(cx.listener(move |this, _, _, cx| this.read_saved_card(i, cx))),
-            )
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_wiki_target(&id, w, cx))),
+            );
+        } else if let Some(id) = self.wiki_back.last().cloned() {
+            actions = actions.child(
+                Button::new("wiki-back")
+                    .xsmall()
+                    .outline()
+                    .label("返回")
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_wiki_target(&id, w, cx))),
+            );
         }
-        let page = c.page.clone();
+        let page = page.clone();
         actions = actions.child(
             Button::new(("wiki-edit", i))
                 .xsmall()
@@ -444,35 +368,9 @@ impl WorkspaceView {
                 .label("在对话中编辑")
                 .on_click(cx.listener(move |this, _, w, cx| this.edit_saved_wiki(&page, w, cx))),
         );
-        let mut view = v_flex()
-            .w_full()
-            .gap_2()
-            .child(actions)
-            .when(!preview, |v| {
-                v.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.text_muted())
-                        .child(format!(
-                            "{} / {} · {}",
-                            c.project,
-                            c.page.path,
-                            c.kind.label()
-                        )),
-                )
-            })
-            .when(!c.body.starts_with("# ") && !preview, |v| {
-                v.child(div().text_xl().font_semibold().child(c.page.title.clone()))
-            })
-            .child(
-                div()
-                    .font_family(theme::READING_FONT)
-                    .line_height(relative(1.85))
-                    .child(article),
-            );
-        for (session, title) in &c.discussions {
+        for (session, title) in discussions {
             let session = session.clone();
-            view = view.child(
+            actions = actions.child(
                 Button::new(ElementId::Name(format!("wiki-{i}-{session}").into()))
                     .small()
                     .ghost()
@@ -487,12 +385,12 @@ impl WorkspaceView {
                     })),
             );
         }
-        view.into_any_element()
+        actions.into_any_element()
     }
 }
 
 impl WorkspaceView {
-    /// 只有显式点编辑才从材料切换到工作副本。没有合适的会话时开独立草稿，不改变原会话范围。
+    /// 只有显式点编辑才在对话中打开工作副本。没有合适的会话时开独立草稿，不改变原会话范围。
     pub(super) fn edit_saved_wiki(
         &mut self,
         page: &WikiPage,
@@ -600,14 +498,10 @@ mod tests {
         s.save_page_body(&a, &format!("[一问](wiki:{})", q.id), None)?;
         s.mark_file_state(&a.id, ueberneon_domain::ConceptStatus::Saved)?;
         s.save_page_body(&q, "不应展示工作副本", None)?;
-        let mut lib = Library::load(&s)?;
-        let index = |id: &str| lib.cards.iter().position(|c| c.page.id == id).unwrap();
-        let (ai, bi, qi) = (index(&a.id), index(&b.id), index(&q.id));
+
+        let lib = Comparison::load(&s, &a, &s.page_body(&a)?)?;
         assert_eq!(
-            lib.related(ai)
-                .iter()
-                .map(|&i| lib.cards[i].kind)
-                .collect::<Vec<_>>(),
+            lib.cards.iter().map(|c| c.kind).collect::<Vec<_>>(),
             [
                 WikiKind::Insight,
                 WikiKind::Question,
@@ -615,15 +509,13 @@ mod tests {
                 WikiKind::Relation
             ]
         );
-        assert_eq!(lib.related(bi).len(), 1);
-        assert_eq!(lib.related(qi), [ai]);
-        lib.navigate(ai);
-        lib.follow(&s, &a.id, &format!("wiki:{}", q.id));
-        assert_eq!(lib.current, Some(qi));
-        lib.back();
-        assert_eq!(lib.current, Some(ai));
-        lib.follow(&s, &a.id, "wiki:not-found");
-        assert!(lib.error.is_some());
+        assert_eq!(Comparison::load(&s, &b, "正文")?.cards.len(), 1);
+        assert_eq!(Comparison::load(&s, &q, &link)?.cards[0].page.id, a.id);
+        assert_eq!(
+            lib.cards.iter().find(|c| c.page.id == q.id).unwrap().body,
+            link
+        );
+        assert!(wiki_link::target(&s, &a.id, "wiki:not-found").is_err());
         Ok(())
     }
 }

@@ -475,7 +475,7 @@ impl ReaderPane {
         self.concept_page.is_some() && self.concept_text(cx) != self.concept_loaded
     }
 
-    /// 显式保存才更新材料阅读版。发送前的暂存只更新工作副本。
+    /// 显式保存才更新知识页关联预览。发送前的暂存只更新工作副本。
     pub(in crate::app) fn save_concept(&mut self, cx: &mut Context<Self>) -> Result<i64, String> {
         self.write_concept(true, cx)
     }

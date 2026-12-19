@@ -11460,28 +11460,52 @@ fn picker_search_focus_disarms_the_previous_pdf_before_enter() {
 #[test]
 fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
     let (mut cx, handle, dir) = ui("wiki-compare");
-    let page = handle
+    let (page, insight) = handle
         .update(&mut cx, |view, w, cx| {
-            enter_scratch_project(view, w, cx, &dir);
-            let project = view.current_project.clone().unwrap();
+            let project = enter_scratch_project(view, w, cx, &dir);
             let c = view
                 .knowledge
-                .create_concept_in(&project, "", "四元数")
+                .create_concept_in(&project, "", "细胞")
                 .unwrap();
+            let insight = view
+                .knowledge
+                .create_wiki_in(
+                    &project,
+                    "",
+                    "细胞膜体系",
+                    ueberneon_domain::WikiKind::Insight,
+                )
+                .unwrap();
+            view.knowledge
+                .save_page_content(
+                    &insight.id,
+                    &format!("膜分隔空间。\n\n[细胞](wiki:{})", c.id),
+                    None,
+                )
+                .unwrap();
+            view.knowledge.mark_concept_saved(&insight.id).unwrap();
             view.knowledge.mark_concept_saved(&c.id).unwrap();
             let page = view.material.store().get_page(&c.id).unwrap().unwrap();
-            view.go_to(shell::WorkspacePage::Materials, w, cx);
-            view.show_wiki_library(cx);
-
-            page
+            view.reload(w, cx);
+            let ix = view.rows.iter().position(|r| r.concept.id == c.id).unwrap();
+            view.open_concept(ix, w, cx);
+            view.set_page_mode(PageMode::Read, cx);
+            (page, insight.id)
         })
         .unwrap();
+    paint(handle, &mut cx);
     cx.run_until_parked();
-    handle
-        .update(&mut cx, |view, _, cx| view.read_saved_card(0, cx))
-        .unwrap();
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("wiki-preview-insight").is_some());
+    assert!(
+        visual
+            .debug_bounds("knowledge-reading-column")
+            .unwrap()
+            .size
+            .height
+            > px(100.)
+    );
     let left = visual.debug_bounds("wiki-main").unwrap();
     let right = visual.debug_bounds("wiki-related").unwrap();
     assert!(left.size.width > px(0.) && left.right() <= right.left() && right.size.width > px(0.));
@@ -11489,6 +11513,43 @@ fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
         .update(&mut cx, |view, w, cx| {
             let session = view.active_chat.clone().unwrap();
             assert!(view.edited_concepts(&session, cx).is_empty());
+            // 搜索结果中只有主概念。打开右栏目标需要清掉搜索，不能丢失本页草稿。
+            view.rows.retain(|r| r.concept.id == page.id);
+            view.selected = Some(0);
+            view.editor
+                .update(cx, |s, cx| s.set_value("未保存的正文", w, cx));
+            view.open_wiki_target(&insight, w, cx);
+            assert_eq!(view.selected_id().as_deref(), Some(insight.as_str()));
+            let back = view.wiki_back.last().unwrap().clone();
+            assert_eq!(back, page.id);
+            view.open_wiki_target(&back, w, cx);
+            assert_eq!(view.selected_id().as_deref(), Some(page.id.as_str()));
+            assert!(view.wiki_back.is_empty());
+            assert_eq!(view.editor.read(cx).value().as_ref(), "未保存的正文");
+            assert!(view.page_dirty(cx));
+            view.set_page_mode(PageMode::Edit, cx);
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    assert!(
+        gpui::VisualTestContext::from_window(handle.into(), &mut cx)
+            .debug_bounds("wiki-related")
+            .is_none()
+    );
+    handle
+        .update(&mut cx, |view, w, cx| {
+            view.go_to(shell::WorkspacePage::Materials, w, cx)
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("library-open-import").is_some());
+    assert!(visual.debug_bounds("wiki-library").is_none());
+    assert!(visual.debug_bounds("wiki-related").is_none());
+    handle
+        .update(&mut cx, |view, w, cx| {
+            view.go_to(shell::WorkspacePage::Knowledge, w, cx);
+            view.set_page_mode(PageMode::Read, cx);
             view.edit_saved_wiki(&page, w, cx);
             let chat = view.chat().unwrap();
             assert!(!chat.reader_collapsed);
@@ -11499,7 +11560,7 @@ fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
             );
             view.wiki_kind = ueberneon_domain::WikiKind::Question;
             view.new_concept
-                .update(cx, |state, cx| state.set_value("为什么用半角", w, cx));
+                .update(cx, |state, cx| state.set_value("膜如何分隔空间", w, cx));
             view.create_related_wiki(&page.id, w, cx).unwrap();
             let pane = view.chat().unwrap().reader_pane.read(cx);
             assert!(

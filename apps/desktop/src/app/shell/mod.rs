@@ -1012,6 +1012,7 @@ impl WorkspaceView {
         let plan_sub = tab.plan_sub;
         self.history.overlay = false;
         self.page = kind.page();
+        self.wiki_comparison = None;
 
         match kind {
             // 进设置页就重新读一次配置：手改过 llm.json 或多窗口保存过，
@@ -1039,9 +1040,6 @@ impl WorkspaceView {
             }
             super::TabKind::Material { material_id } => {
                 self.center = super::CenterPane::Material;
-                if self.saved_wiki.is_some() {
-                    self.show_wiki_library(cx);
-                }
                 match material_id {
                     Some(id) => {
                         if let Some(mat_ix) =

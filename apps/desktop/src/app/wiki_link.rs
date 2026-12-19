@@ -80,17 +80,7 @@ pub(super) fn handler(
                     if let Some(id) = session.as_deref() {
                         view.open_concept_in_chat_reader(id, &page.id, cx);
                     } else {
-                        if !view.rows.iter().any(|r| r.concept.id == page.id) {
-                            view.stash_knowledge_draft(cx);
-                            view.search.update(cx, |s, cx| s.set_value("", window, cx));
-                            view.reload(window, cx);
-                            view.knowledge_active = None;
-                        }
-                        if let Some(ix) = view.rows.iter().position(|r| r.concept.id == page.id) {
-                            view.open_concept(ix, window, cx);
-                        } else {
-                            view.status = "当前项目找不到链接的目标文件".into();
-                        }
+                        view.open_wiki_target(&page.id, window, cx);
                     }
                 }
                 Err(error) => view.status = format!("无法打开链接 · {error}"),

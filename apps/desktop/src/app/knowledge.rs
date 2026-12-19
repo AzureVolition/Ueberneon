@@ -410,6 +410,10 @@ impl WorkspaceView {
         }
         // 切页之前先把还没落盘的草稿写下去：去抖还在等的话，那几百毫秒的输入就丢了。
         self.flush_swap(cx);
+        if self.selected_id().as_deref() != Some(self.rows[ix].concept.id.as_str()) {
+            self.wiki_back.clear();
+        }
+        self.wiki_comparison = None;
         self.selected = Some(ix);
         self.dirty = false;
         self.load_into_editor(ix, window, cx);
@@ -636,6 +640,7 @@ impl WorkspaceView {
             true,
         ) {
             Ok(version) => {
+                self.wiki_comparison = None;
                 self.dirty = false;
                 // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：
                 // 写失败了草稿还在，下次打开还能恢复。
@@ -817,6 +822,7 @@ impl WorkspaceView {
     }
 
     pub(in crate::app) fn set_page_mode(&mut self, mode: PageMode, cx: &mut Context<Self>) {
+        self.wiki_comparison = None;
         self.page_mode = mode;
         self.persist_ui(cx);
         cx.notify();
