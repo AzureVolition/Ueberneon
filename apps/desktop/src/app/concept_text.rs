@@ -1,14 +1,16 @@
 //! 两个编辑入口共享同一份文件字段与冲突判断。草稿与打开时的原文成对保存。
 use super::*;
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(super) struct ConceptText {
+    #[serde(default)]
+    pub raw: Option<String>,
     pub body: String,
     pub description: String,
     pub english: String,
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct ConceptDraft {
     pub original: ConceptText,
     pub text: ConceptText,
@@ -16,12 +18,33 @@ pub(super) struct ConceptDraft {
     pub mtime: u64,
 }
 
+// 输入控件只比较可编辑字段。raw 是冲突检测的基线。
+impl PartialEq for ConceptText {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body
+            && self.description == other.description
+            && self.english == other.english
+    }
+}
+
 impl ConceptText {
-    pub fn read(service: &dyn KnowledgeService, id: &str) -> anyhow::Result<Self> {
+    pub fn read(
+        store: &ueberneon_storage::Store,
+        page: &ueberneon_domain::WikiPage,
+    ) -> anyhow::Result<Self> {
+        use ueberneon_storage::markdown;
+        let raw = store.page_raw(page)?;
+        let (header, body) = markdown::split_frontmatter(&raw);
+        let field = |key| {
+            header
+                .and_then(|h| markdown::frontmatter_field(h, key))
+                .unwrap_or_default()
+        };
         Ok(Self {
-            body: service.get_page_content(id)?,
-            description: service.page_description(id)?.unwrap_or_default(),
-            english: service.page_english_name(id)?.unwrap_or_default(),
+            body: body.trim_start_matches('\n').to_owned(),
+            description: field("description"),
+            english: field("english_name"),
+            raw: Some(raw),
         })
     }
 
@@ -44,6 +67,7 @@ impl ConceptText {
         cx: &App,
     ) -> Self {
         Self {
+            raw: None,
             body: body.read(cx).value().to_string(),
             description: description.read(cx).value().trim().to_owned(),
             english: english.read(cx).value().trim().to_owned(),
@@ -64,17 +88,34 @@ impl ConceptText {
     }
 
     pub fn save(
-        &self,
-        service: &dyn KnowledgeService,
+        &mut self,
+        store: &ueberneon_storage::Store,
         id: &str,
+        concept_id: &str,
         original: &Self,
+        publish: bool,
     ) -> anyhow::Result<i64> {
-        let current = Self::read(service, id)?;
-        anyhow::ensure!(
-            &current == original || &current == self,
-            "文件已在别处修改，已保留草稿。请核对磁盘内容后再保存"
-        );
-        service.save_page_metadata(id, &self.body, Some(&self.description), Some(&self.english))
+        use ueberneon_domain::ConceptStatus;
+        let (version, raw) = store.write_wiki_revision(
+            id,
+            ueberneon_storage::wiki::WikiEdit {
+                original: original
+                    .raw
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("缺少原文件，已保留草稿，请重新载入"))?,
+                concept_id,
+                body: &self.body,
+                description: Some(&self.description),
+                english: Some(&self.english),
+                status: if publish {
+                    ConceptStatus::Saved
+                } else {
+                    ConceptStatus::Editing
+                },
+            },
+        )?;
+        self.raw = Some(raw);
+        Ok(version)
     }
 
     pub fn for_dialogue(&self) -> String {

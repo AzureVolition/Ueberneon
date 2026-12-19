@@ -91,6 +91,7 @@ impl ReconcileOutcome {
 
 /// 磁盘上的一个 `.md`。
 struct DiskDoc {
+    kind: ueberneon_domain::WikiKind,
     rel_path: String,
     id: Option<String>,
     title: String,
@@ -150,6 +151,7 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
             })
             .unwrap_or_else(|| Store::next_id("page"));
         store.register_scanned_page(&project.id, &id, &doc.title, &doc.rel_path)?;
+        store.index_kind(&id, doc.kind)?;
         store.index_file_fields(&id, doc.description.as_deref(), doc.english_name.as_deref())?;
         outcome.added += 1;
     }
@@ -166,7 +168,7 @@ pub fn reconcile_project(store: &Store, project: &Project) -> Result<ReconcileOu
             doc.description.as_deref(),
             doc.english_name.as_deref(),
         )?;
-        if summary || english || indexed {
+        if store.index_kind(&page.id, doc.kind)? || summary || english || indexed {
             outcome.metadata += 1;
         }
     }
@@ -211,6 +213,12 @@ fn read_disk(root: &Path) -> Result<Vec<DiskDoc>> {
             .unwrap_or_else(|| "未命名".to_string());
         out.push(DiskDoc {
             rel_path,
+            kind: ueberneon_domain::WikiKind::from_header(
+                front
+                    .and_then(|f| markdown::frontmatter_field(f, "type"))
+                    .as_deref()
+                    .unwrap_or_default(),
+            ),
             id: front.and_then(|f| markdown::frontmatter_field(f, "id")),
             description: front.and_then(|f| markdown::frontmatter_field(f, "description")),
             english_name: front.and_then(|f| markdown::frontmatter_field(f, "english_name")),

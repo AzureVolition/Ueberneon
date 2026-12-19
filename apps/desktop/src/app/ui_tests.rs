@@ -8191,6 +8191,11 @@ fn sending_flushes_the_concept_edited_inside_the_conversation() {
                 "# 群\n\n对话里改的，还没保存",
                 "发消息就等于把这条落盘"
             );
+            let store = view.material.store();
+            let page = store.get_page(&page_id).unwrap().unwrap();
+            let snapshot = store.saved_markdown(&page).unwrap().unwrap();
+            assert!(snapshot.contains("磁盘上的正文"));
+            assert!(!snapshot.contains("对话里改的"));
             let edits = view
                 .material
                 .store()
@@ -11386,5 +11391,74 @@ fn picker_search_focus_disarms_the_previous_pdf_before_enter() {
             assert!(!v.importing && v.materials.is_empty());
         })
         .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
+    let (mut cx, handle, dir) = ui("wiki-compare");
+    let page = handle
+        .update(&mut cx, |view, w, cx| {
+            enter_scratch_project(view, w, cx, &dir);
+            let project = view.current_project.clone().unwrap();
+            let c = view
+                .knowledge
+                .create_concept_in(&project, "", "四元数")
+                .unwrap();
+            view.knowledge.mark_concept_saved(&c.id).unwrap();
+            let page = view.material.store().get_page(&c.id).unwrap().unwrap();
+            view.go_to(shell::WorkspacePage::Materials, w, cx);
+            view.show_wiki_library(cx);
+
+            page
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _, cx| view.read_saved_card(0, cx))
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    let left = visual.debug_bounds("wiki-main").unwrap();
+    let right = visual.debug_bounds("wiki-related").unwrap();
+    assert!(left.size.width > px(0.) && left.right() <= right.left() && right.size.width > px(0.));
+    handle
+        .update(&mut cx, |view, w, cx| {
+            let session = view.active_chat.clone().unwrap();
+            assert!(view.edited_concepts(&session, cx).is_empty());
+            view.edit_saved_wiki(&page, w, cx);
+            let chat = view.chat().unwrap();
+            assert!(!chat.reader_collapsed);
+            assert!(chat.reader_pane.read(cx).concept_edit);
+            assert_eq!(
+                chat.reader_pane.read(cx).concept_page.as_deref(),
+                Some(page.id.as_str())
+            );
+            view.wiki_kind = ueberneon_domain::WikiKind::Question;
+            view.new_concept
+                .update(cx, |state, cx| state.set_value("为什么用半角", w, cx));
+            view.create_related_wiki(&page.id, w, cx).unwrap();
+            let pane = view.chat().unwrap().reader_pane.read(cx);
+            assert!(
+                pane.concept_body
+                    .read(cx)
+                    .value()
+                    .contains(&format!("wiki:{}", page.id))
+            );
+            let new_id = pane.concept_page.clone().unwrap();
+            assert_eq!(
+                view.material
+                    .store()
+                    .get_page(&new_id)
+                    .unwrap()
+                    .unwrap()
+                    .page_type,
+                "question"
+            );
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("reader-concept-editor").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -317,8 +317,7 @@ const CHAT_SYSTEM: &str = "\
 8. 如果问题只是问候、寒暄或与材料无关的闲聊，直接回答它——**不要**描述材料片段、\
    不要说「材料里只有…」、也不要为了凑引用去搜材料或讲材料的内容。
 9. 材料片段只在真正支撑回答时引用；用不上就不引用。
-10. 创建概念时随 CreateConcept 用 english_name 填写通行英文名，和 description 分开。编辑时如缺失可随 EditConcept 补上。拿不准就省略，保留用户已有的译名。
-11. 每份 Wiki Markdown 文件独立。要在正文引用同项目其他文件，先核实相对地址，再以当前文件所在目录为基准写普通 Markdown 链接，如 [群](../代数/群.md)。不猜路径，重名用文件 id 区分。";
+10. 概念写要点，洞见、问题、关联按需各写短页，保留必要推导和教学过程。先搜已有页，用查到的同项目 ID 链接，如 [四元数](wiki:页面ID)，英文名有把握再填。";
 
 /// 阅读器书单只传材料标识和标题，不占引用编号。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -841,6 +840,16 @@ fn strip_markdown(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wiki_prompt_stays_short_and_uses_stable_ids() {
+        let wiki = super::CHAT_SYSTEM.split_once("10. ").unwrap().1;
+        assert!(wiki.chars().count() <= 90 && wiki.matches('。').count() == 2);
+        assert!(wiki.contains("(wiki:") && !wiki.contains("相对地址"));
+        for kind in ueberneon_domain::WikiKind::ALL {
+            assert!(wiki.contains(kind.label()))
+        }
+    }
+
     use super::*;
     use ueberneon_domain::{Ability, LearnerStatus};
     use ueberneon_knowledge::SqliteKnowledgeService;

@@ -889,3 +889,6 @@ pub struct SessionEvent {
     pub description: Option<String>,
     pub created_at: Timestamp,
 }
+
+mod wiki;
+pub use wiki::WikiKind;

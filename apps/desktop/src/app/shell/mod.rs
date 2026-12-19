@@ -1039,6 +1039,9 @@ impl WorkspaceView {
             }
             super::TabKind::Material { material_id } => {
                 self.center = super::CenterPane::Material;
+                if self.saved_wiki.is_some() {
+                    self.show_wiki_library(cx);
+                }
                 match material_id {
                     Some(id) => {
                         if let Some(mat_ix) =
@@ -1334,8 +1337,11 @@ impl WorkspaceView {
                                 )
                         }) =>
                     {
-                        if let Some(id) = this.active_chat.clone() {
-                            this.flush_chat_concept_edits(&id, cx);
+                        if let Some(pane) = this.chat().map(|chat| chat.reader_pane.clone()) {
+                            this.status = match pane.update(cx, |pane, cx| pane.save_concept(cx)) {
+                                Ok(version) => format!("已保存 · v{version}"),
+                                Err(error) => error,
+                            };
                         }
                     }
                     _ => {}

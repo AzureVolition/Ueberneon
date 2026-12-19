@@ -51,6 +51,8 @@
 
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
+| Wiki 页型与项目内 ID 解析 | 半通 | | `crates/domain/src/wiki.rs::WikiKind`；`wiki_target_survives_move_and_is_project_local` | |
+| Agent 分类型读写与 Wiki 链接校验 | 半通 | | `typed_wiki_tools_check_ids_and_do_not_publish`；`typed_wiki_rejects_cross_project_links_on_edit`；`wiki_prompt_stays_short_and_uses_stable_ids` | |
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
 | 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |
@@ -60,7 +62,8 @@
 | 五项能力打分，空与 0 分开 | 半通 | | `crates/domain/src/lib.rs::AbilityScore`；`ability_score_null_and_range_are_distinct` | |
 | 学习证据可挂材料原文 | 半通 | | `crates/domain/src/lib.rs::LearningEvidence`；`crates/learner/src/lib.rs::LearnerService` | |
 | 概念检索（中文用 LIKE） | 半通 | | `crates/knowledge/src/lib.rs::search_concepts` | |
-| 概念编辑、未保存提示与冲突保护（对话内草稿只保留在内存） | 半通 | | `apps/desktop/src/app/concept_text.rs`、`concept_metadata_survives_switching_both_editors_and_conflicts_block_send`、`a_concept_is_saved_without_evidence` | |
+| 材料阅读版与编辑副本分离 | 半通 | | `wiki_saved_copy_survives_draft_move_and_restart`；`sending_flushes_the_concept_edited_inside_the_conversation` | |
+| 概念编辑、未保存提示与冲突保护（对话草稿按会话和页面暂存） | 半通 | | `apps/desktop/src/app/concept_text.rs`、`concept_metadata_survives_switching_both_editors_and_conflicts_block_send`、`a_concept_is_saved_without_evidence` | |
 | 概念改名与归档 | 半通 | | `crates/knowledge/src/lib.rs::rename_concept`；`crates/storage/src/store.rs::move_page`；`renaming_a_concept_renames_the_file_and_keeps_the_identity`；`moving_a_page_renames_the_file_and_updates_the_path` | |
 | 概念地址 = 磁盘路径，可改（= 移动文件） | 半通 | | `crates/storage/src/store.rs::create_page_in`；`crates/storage/src/store.rs::page_abs_path`；`a_title_becomes_a_readable_file_name`；`two_projects_can_each_have_the_same_relative_path`；`a_path_cannot_escape_the_project_root` | |
 | 知识页两级：项目列表 → 项目内（项目 = 真实目录） | 半通 | | `crates/storage/src/store.rs::create_project`；`crates/knowledge/src/lib.rs::import_project`；`crates/knowledge/src/lib.rs::create_concept_in`；`the_project_cards_enter_their_project`；`creating_from_the_dialog_writes_into_the_chosen_folder`；`importing_a_folder_turns_markdown_into_concepts`；`projects_cannot_nest_inside_each_other`；`the_parent_of_a_project_cannot_become_a_project` | |
@@ -125,6 +128,7 @@
 | 阅读气泡悬浮在阅读器内，换边、放大、隐藏不改变正文宽度 | 半通 | | apps/desktop/src/app/chat.rs:886–927、`reading_bubbles_overlay_without_resizing_the_reader` | |
 | 用户与 Agent 气泡随阅读、悬停和对话交互统一淡入淡出，交互时底色不透明 | 半通 | | apps/desktop/src/app/theme.rs:192–195、`reading_user_bubble_is_opaque_and_tinted_in_both_themes`、apps/desktop/src/app/dialogue.rs:7–80、apps/desktop/src/app/chat.rs:1027–1045、`reading_bubbles_follow_reader_and_discussion_events`、`bubble_fade_reverses_without_jumping_or_restarting` | |
 | 讨论与阅读气泡中的回答折叠 | 半通 | | `apps/desktop/src/app/dialogue.rs::reply`、`long_discussions_render_only_visible_replies_and_reach_the_tail`、`reply_folds_are_independent_between_discussion_and_reading`、`folding_survives_stream_completion_without_mixing_rounds`、`only_real_headings_fold`、`long_unstructured_text_has_a_safe_preview` | |
+| Wiki 对照阅读、按类型预览、对话气泡编辑 | 半通 | | `saved_wiki_groups_distinct_cards_without_following_cycles`；`saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane` | |
 | Wiki 相对链接原地阅读 | 半通 | | `apps/desktop/src/app/wiki_link.rs::handler`、`wiki_links_resolve_from_the_source_and_stay_in_the_chat_project`、`ambiguous_history_does_not_grant_access_to_unverified_files` | |
 | 项目 Wiki 按文件登记与检索，无需关联 | 半通 | | `migrations/0027_wiki_file_index.sql`、`crates/storage/src/store.rs::wiki_files`、`equally_named_imports_keep_english_names_and_pages_in_their_projects` | |
 | 概念英文名元数据与检索 | 半通 | | `migrations/0026_concept_english_name.sql`、`crates/storage/src/store.rs::save_page_metadata`、`reopening_a_project_resyncs_english_and_reader_without_touching_drafts`、`external_header_keeps_crlf_body_and_quoted_metadata`、`an_external_rename_keeps_the_same_page`、`equally_named_imports_keep_english_names_and_pages_in_their_projects`、`english_name_upgrade_preserves_old_concepts`、`english_name_survives_rename_restart_and_external_edits`、`agent_fills_missing_english_once_without_overwriting_user_metadata` | |

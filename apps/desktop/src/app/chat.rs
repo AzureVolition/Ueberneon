@@ -439,7 +439,7 @@ impl WorkspaceView {
             if !pane.state.active_is_concept() || !pane.concept_dirty(cx) {
                 return None;
             }
-            Some(pane.save_concept(cx))
+            Some(pane.flush_concept(cx))
         });
         match result {
             Some(Err(error)) => {
@@ -448,7 +448,7 @@ impl WorkspaceView {
                 false
             }
             Some(Ok(version)) => {
-                self.status = format!("已保存你在对话里改的概念 · v{version}");
+                self.status = format!("已保存你在对话里改的草稿 · v{version}");
                 true
             }
             None => true,
@@ -1817,6 +1817,15 @@ impl WorkspaceView {
             cx.notify();
             return false;
         }
+        self.show_chat_wiki(session, concept_id, cx)
+    }
+
+    pub(super) fn show_chat_wiki(
+        &mut self,
+        session: &str,
+        concept_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(concept) = self.knowledge.get_concept(concept_id).ok().flatten() else {
             self.status = "这条概念不在了（可能已被删除）".into();
             cx.notify();
@@ -1913,6 +1922,28 @@ impl WorkspaceView {
     ) {
         use crate::app::reader_pane::ReaderEvent;
         match event {
+            ReaderEvent::NewRelated(source) => {
+                self.open_new_concept_dialog(window, cx);
+                self.wiki_kind = ueberneon_domain::WikiKind::Question;
+                self.knowledge_dialog = Some(KnowledgeDialog::RelatedWiki {
+                    source: source.clone(),
+                });
+                cx.notify()
+            }
+            ReaderEvent::WikiQuote { session, text } => {
+                if let Some(chat) = self.chat_tabs.get(session) {
+                    let quoted = text
+                        .lines()
+                        .map(|line| format!("> {line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    chat.input.update(cx, |input, cx| {
+                        let next = format!("{}{}\n\n", input.value(), quoted);
+                        input.set_value(next, window, cx);
+                    });
+                    window.focus(&chat.input.read(cx).focus_handle(cx), cx);
+                }
+            }
             ReaderEvent::PersistPrefs => self.persist_ui(cx),
             ReaderEvent::Translate { source } => {
                 self.translate_selection(source.clone(), cx);

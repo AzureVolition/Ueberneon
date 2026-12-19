@@ -21,6 +21,9 @@ pub(in crate::app) fn render(
 ) -> AnyElement {
     let theme = cx.theme().clone();
 
+    if view.saved_wiki.is_some() {
+        return view.saved_wiki_view(cx);
+    }
     // 三栏：分组树在左（搬进外壳的导航栏），中间封面墙，右侧详情常驻。
     // 详情不再靠开关唤出——选材料时它每分钟都要看（2026-12-04 原型）。
     h_flex()
@@ -106,6 +109,14 @@ fn library_header(
             )
         })
         .child(div().flex_1())
+        .child(
+            Button::new("wiki-library")
+                .debug_selector(|| "wiki-library".into())
+                .xsmall()
+                .outline()
+                .label("已保存 Wiki")
+                .on_click(cx.listener(|this, _, _, cx| this.show_wiki_library(cx))),
+        )
         .child(
             Button::new("library-open-import")
                 .debug_selector(|| "library-open-import".to_string())

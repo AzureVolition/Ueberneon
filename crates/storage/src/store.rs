@@ -151,6 +151,7 @@ impl Drop for ConnGuard<'_> {
 
 /// Relation semantics: **`source` is a prerequisite of `target`**.
 pub struct Store {
+    wiki_writer: Mutex<()>,
     conn: Mutex<Connection>,
     workspace: Workspace,
     /// Set only by [`Store::open_in_memory`]: the throwaway directory to remove
@@ -171,6 +172,7 @@ impl Store {
     pub fn open(workspace: Workspace) -> Result<Self> {
         let conn = workspace.open_db()?;
         Ok(Self {
+            wiki_writer: Mutex::new(()),
             conn: Mutex::new(conn),
             workspace,
             scratch_root: None,
@@ -187,6 +189,7 @@ impl Store {
         let tmp = std::env::temp_dir().join(format!("ueberneon-store-{}", uuid_v4()));
         std::fs::create_dir_all(&tmp)?;
         Ok(Self {
+            wiki_writer: Mutex::new(()),
             conn: Mutex::new(conn),
             workspace: Workspace::open(&tmp)?,
             scratch_root: Some(tmp),
@@ -1096,8 +1099,15 @@ impl Store {
 
         let (file_name, rel_path) = self.free_page_path(&root, project_id, &dir, title, None)?;
         let abs_path = project_file_path(&root, &rel_path)?;
-        let id_comment = format!("---\nid: {id}\ntitle: {title}\n---\n\n");
-        markdown::write_page_atomic(&abs_path, &format!("{id_comment}{body}"))
+        let id_comment = markdown::update_header(
+            None,
+            &[
+                ("id", Some(&id)),
+                ("title", Some(title)),
+                ("type", (page_type != "knowledge").then_some(page_type)),
+            ],
+        )?;
+        markdown::write_page_atomic(&abs_path, &format!("{id_comment}\n{body}"))
             .context("failed to write page markdown")?;
 
         let page = WikiPage {
@@ -1145,6 +1155,10 @@ impl Store {
         new_rel_dir: Option<&str>,
         new_title: Option<&str>,
     ) -> Result<WikiPage> {
+        let _writer = self
+            .wiki_writer
+            .lock()
+            .map_err(|_| anyhow!("Wiki 写入锁异常"))?;
         let page = self
             .get_page(page_id)?
             .ok_or_else(|| anyhow!("页面不存在: {page_id}"))?;
@@ -1407,6 +1421,12 @@ impl Store {
                     field("description").as_deref(),
                     field("english_name").as_deref(),
                 )?;
+                self.index_kind(
+                    &id,
+                    ueberneon_domain::WikiKind::from_header(
+                        field("type").as_deref().unwrap_or_default(),
+                    ),
+                )?;
                 known.push(rel_str);
                 known.sort();
                 added += 1;
@@ -1585,6 +1605,19 @@ impl Store {
     }
 
     pub fn mark_file_state(&self, id: &str, status: ConceptStatus) -> Result<bool> {
+        let _writer = self
+            .wiki_writer
+            .lock()
+            .map_err(|_| anyhow!("Wiki 写入锁异常"))?;
+        if status == ConceptStatus::Saved
+            && let Some(page) = self.get_page(id)?.filter(|p| p.project_id.is_some())
+        {
+            self.snapshot_page(&page, &markdown::read_page(&self.page_abs_path(&page)?)?)?;
+        }
+        self.update_file_state(id, status)
+    }
+
+    fn update_file_state(&self, id: &str, status: ConceptStatus) -> Result<bool> {
         Ok(self.conn().execute(
             "UPDATE wiki_pages SET file_state=?2 WHERE id=?1 AND project_id IS NOT NULL",
             params![id, status.as_str()],
@@ -1623,9 +1656,63 @@ impl Store {
         description: Option<&str>,
         english_name: Option<&str>,
     ) -> Result<i64> {
+        let _writer = self
+            .wiki_writer
+            .lock()
+            .map_err(|_| anyhow!("Wiki 写入锁异常"))?;
+        let raw = self.page_raw(page)?;
+        Ok(self
+            .write_metadata(page, &raw, body, description, english_name)?
+            .0)
+    }
+
+    pub fn page_raw(&self, page: &WikiPage) -> Result<String> {
+        markdown::read_page(&self.page_abs_path(page)?)
+    }
+
+    /// 编辑器与 Agent 共享完整文件基线，锁内只发布本次写出的字节。
+    pub fn write_wiki_revision(
+        &self,
+        page_id: &str,
+        edit: crate::wiki::WikiEdit<'_>,
+    ) -> Result<(i64, String)> {
+        let _writer = self
+            .wiki_writer
+            .lock()
+            .map_err(|_| anyhow!("Wiki 写入锁异常"))?;
+        let page = self.get_page(page_id)?.context("页面不存在")?;
+        anyhow::ensure!(
+            page.status == "active" && self.page_raw(&page)? == edit.original,
+            "文件已在别处修改，请重新载入后核对草稿"
+        );
+        let result = self.write_metadata(
+            &page,
+            edit.original,
+            edit.body,
+            edit.description,
+            edit.english,
+        )?;
+        if page.project_id.is_some() {
+            if edit.status == ConceptStatus::Saved {
+                self.snapshot_page(&page, &result.1)?;
+            }
+            self.update_file_state(page_id, edit.status)?;
+        } else {
+            self.set_concept_status(edit.concept_id, edit.status)?;
+        }
+        Ok(result)
+    }
+
+    fn write_metadata(
+        &self,
+        page: &WikiPage,
+        raw: &str,
+        body: &str,
+        description: Option<&str>,
+        english_name: Option<&str>,
+    ) -> Result<(i64, String)> {
         let abs = self.page_abs_path(page)?;
-        let raw = markdown::read_page(&abs)?;
-        let (header, current) = markdown::split_frontmatter(&raw);
+        let (header, current) = markdown::split_frontmatter(raw);
         let field = |key: &str| header.and_then(|f| markdown::frontmatter_field(f, key));
         let current_description = field("description");
         let existing = field("english_name");
@@ -1648,19 +1735,27 @@ impl Store {
                 params![page.id],
                 |r| r.get(0),
             )?;
-            return Ok(version);
+            return Ok((version, raw.to_owned()));
         }
 
         let front = markdown::update_header(
             header,
             &[
-                ("id", Some(&page.id)),
-                ("title", Some(&page.title)),
+                ("id", Some(field("id").as_deref().unwrap_or(&page.id))),
+                (
+                    "title",
+                    Some(field("title").as_deref().unwrap_or(&page.title)),
+                ),
                 ("english_name", english),
                 ("description", wanted),
             ],
         )?;
-        markdown::write_page_atomic(&abs, &format!("{front}\n{body}"))?;
+        anyhow::ensure!(
+            markdown::read_page(&abs)? == raw,
+            "文件已在别处修改，请重新载入"
+        );
+        let written = format!("{front}\n{body}");
+        markdown::write_page_atomic(&abs, &written)?;
 
         {
             let conn = self.conn();
@@ -1681,7 +1776,7 @@ impl Store {
             params![page.id],
             |r| r.get(0),
         )?;
-        Ok(version)
+        Ok((version, written))
     }
 
     /// 把磁盘上的摘要同步进 `concepts.description`（派生索引），返回是否改过。
