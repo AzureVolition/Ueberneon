@@ -11388,3 +11388,66 @@ fn picker_search_focus_disarms_the_previous_pdf_before_enter() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn knowledge_reading_has_a_viewport_after_editing_and_switching_pages() {
+    let (mut cx, handle, dir) = ui("read-viewport");
+    handle
+        .update(&mut cx, |view, window, cx| {
+            enter_scratch_project(view, window, cx, &dir);
+        })
+        .unwrap();
+    for (title, body) in [
+        (
+            "细胞",
+            format!("# 细胞\n\n{}", "## 结构\n\n细胞有质膜。\n\n".repeat(80)),
+        ),
+        ("质膜", "膜具有选择透过性。".to_owned()),
+        ("空页", String::new()),
+    ] {
+        handle
+            .update(&mut cx, |view, window, cx| {
+                view.new_concept
+                    .update(cx, |s, cx| s.set_value(title, window, cx));
+                view.create_concept_in_project(window, cx);
+                let ix = view
+                    .rows
+                    .iter()
+                    .position(|r| r.concept.title == title)
+                    .unwrap();
+                view.open_concept(ix, window, cx);
+                view.set_page_mode(PageMode::Edit, cx);
+                view.editor
+                    .update(cx, |s, cx| s.set_value(&body, window, cx));
+                view.save_page(cx);
+                assert!(!view.page_dirty(cx), "{}", view.status);
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        handle
+            .update(&mut cx, |view, _, cx| {
+                view.set_page_mode(PageMode::Read, cx);
+            })
+            .unwrap();
+        paint(handle, &mut cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+        let selector = if body.is_empty() {
+            "knowledge-empty-body"
+        } else {
+            "knowledge-reading-column"
+        };
+        let bounds = visual.debug_bounds(selector).expect("正文区应在知识页内");
+        assert!(
+            bounds.size.height > px(100.) && bounds.size.width > px(0.),
+            "{title} 正文区 {bounds:?}"
+        );
+        handle
+            .update(&mut cx, |view, _, cx| {
+                assert_eq!(view.page_render.as_ref().unwrap().body, body);
+                view.set_page_mode(PageMode::Edit, cx);
+                assert_eq!(view.editor.read(cx).value().as_ref(), body);
+            })
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -52,6 +52,7 @@
 | 工程条目 | 状态 | 偏移 | 证据 | 亲手验证 |
 |---|---|---|---|---|
 | 概念身份与别名收敛 | 半通 | | `crates/knowledge/src/lib.rs::SqliteKnowledgeService`；`ensure_concept_resolves_through_aliases`；`aliases_cannot_be_set_on_missing_concept` | |
+| 知识页从编辑切回阅读，长短正文和空页提示有可用高度 | 半通 | | `knowledge_reading_has_a_viewport_after_editing_and_switching_pages` | |
 | 概念状态二值（修改中 / 已保存） | 半通 | | `crates/domain/src/lib.rs::ConceptStatus`；`a_new_concept_starts_editing`；`saving_is_not_gated_by_evidence` | |
 | 概念的依据 | 不存在 | 移除概念依据入口与统计，历史关联数据保留 | `crates/storage/src/store.rs::concept_evidence`、`a_concept_is_saved_without_evidence` | |
 | 概念转正式的人工闸门 | 不存在 | 被有意删掉：概念只需普通保存（`docs/decisions/0009`） | `a_concept_is_saved_without_evidence` | |

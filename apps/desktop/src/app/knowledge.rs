@@ -709,6 +709,7 @@ impl WorkspaceView {
                         .flex_1()
                         .p_4()
                         .text_color(theme.muted_foreground)
+                        .debug_selector(|| "knowledge-empty-body".into())
                         .child("这个页面还是空的。切到「编辑」开始写，或和 Agent 一起写。")
                         .into_any_element();
                 }
@@ -737,8 +738,10 @@ impl WorkspaceView {
                 // 眼睛每行要回扫两次。680px 大约 34 个汉字，落在舒适区间里。
                 pane.child(
                     div().flex_1().overflow_hidden().py_6().px_8().child(
+                        // 可滚动的 TextView 按父容器高度布局。自动高度会让虚拟列表折叠。
                         div()
-                            .w_full()
+                            .size_full()
+                            .debug_selector(|| "knowledge-reading-column".into())
                             .max_w(px(680.))
                             .mx_auto()
                             .text_size(rems(1.1875))

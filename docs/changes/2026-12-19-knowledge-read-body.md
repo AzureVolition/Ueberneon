@@ -12,8 +12,8 @@
 
 ## 步骤
 
-1. [ ] 用临时项目和自造的多段落概念重现编辑切阅读，测量正文容器和滚动视口，先验证测试能捕获故障。
-2. [ ] 根据复现结果修正正文布局，覆盖短页、长页、切换概念和空页提示。
+1. [x] 用临时项目和自造的多段落概念重现编辑切阅读，测量正文容器和滚动视口，先验证测试能捕获故障。
+2. [x] 根据复现结果修正正文布局，覆盖短页、长页、切换概念和空页提示。
 3. [ ] 检查格式、运行测试、同步 docs/capabilities.md，完成双轴审查。视觉留待用户确认。
 
 ## 风险与回滚
@@ -23,3 +23,9 @@
 ## 验证与待确认项
 
 执行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop。使用 debug_bounds 和必要的源码 lint，不截图。确认后开始修复知识页的阅读布局。
+
+## 实施记录
+
+1. 临时项目中，新建多段落页面后保存并切回阅读。原布局下 knowledge_reading_has_a_viewport_after_editing_and_switching_pages 在正文高度断言失败，测得 680 × 0 px。
+2. 在 apps/desktop/src/app/knowledge.rs:743 将滚动组件的直接父容器从 w_full 改为 size_full。保留 680 px 行宽上限和内部滚动。相同测试下长短正文均为 680 × 802 px，空页提示为 1656 × 850 px，切回编辑后文字一致。测量的是滚动组件的父容器，未测绘制像素或滚轮操作。
+3. desktop 格式、编译检查和完整测试通过，418 项通过，4 项忽略，0 失败。
