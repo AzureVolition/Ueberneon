@@ -1490,6 +1490,16 @@ impl WorkspaceView {
                 )
             })
             .when(!turn.citations.is_empty(), |this| {
+                let this = if is_user {
+                    this
+                } else {
+                    let (toggle, expanded) = self.citation_disclosure(turn, mini, cx);
+                    let row = this.child(h_flex().child(toggle));
+                    if !expanded {
+                        return row;
+                    }
+                    row
+                };
                 this.child(h_flex().flex_wrap().gap_1().children(
                     turn.citations.iter().enumerate().map(|(ci, source)| {
                         let label = match source.kind {
@@ -1531,6 +1541,10 @@ impl WorkspaceView {
                         let source = source.clone();
                         div()
                             .id(format!("cite-{}-{}", turn.id, ci))
+                            .debug_selector({
+                                let id = turn.id.clone();
+                                move || format!("cite-{id}-{ci}")
+                            })
                             .text_xs()
                             .px_1p5()
                             .rounded(px(4.))

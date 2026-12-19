@@ -50,7 +50,7 @@
 - 两个包的 fmt、check、test 和 cargo check --workspace 通过。Agent 84 项通过，桌面 408 项单元测试及 12 项集成测试通过，4 项忽略。包括 capabilities_evidence 和 docs_hygiene。
 - 未做人工视觉验收及线上模型试答。模型漏标会明确提示，未自动推断句子。建议试读一条带长标题和两页引用的新回答，检查标题点击后一秒的颜色、引用页码和高亮。历史记录不回填。未合并。
 
-## 追加需求：回答引用列表默认折叠（待确认）
+## 追加需求：回答引用列表默认折叠（已确认）
 
 ### 目标与验收
 
@@ -62,10 +62,15 @@
 
 以 e97c4d7 为追加需求基线。两条渲染路径都调用 message_row（apps/desktop/src/app/chat.rs:1161、1211），非空来源直接列出，用户选文与回答共享入口（apps/desktop/src/app/chat.rs:1492-1500）。回答与分节的状态按视图和消息区分（apps/desktop/src/app/dialogue.rs:85、252-265、283）。
 
-1. [ ] 在 ueberneon-desktop 的 apps/desktop/src/app/ui_tests.rs 补交互测试，先验证旧版缺少折叠入口。覆盖空列表、默认隐藏、连续开合、跨回答与跨视图隔离、用户选文不隐藏、收起时正文跳转及展开后来源跳转。
-2. [ ] 在 apps/desktop/src/app/chat.rs 和 dialogue.rs 使用独立的列表状态键，只在展开时构建回答来源列表。同步 docs/product/capabilities-spec.md 和 docs/capabilities.md。
+1. [x] 在 ueberneon-desktop 的 apps/desktop/src/app/ui_tests.rs 补交互测试，先验证旧版缺少折叠入口。覆盖空列表、默认隐藏、连续开合、跨回答与跨视图隔离、用户选文不隐藏、收起时正文跳转及展开后来源跳转。
+2. [x] 在 apps/desktop/src/app/chat.rs 和 dialogue.rs 使用独立的列表状态键，只在展开时构建回答来源列表。同步 docs/product/capabilities-spec.md 和 docs/capabilities.md。
 3. [ ] 执行 cargo fmt -p ueberneon-desktop、cargo check -p ueberneon-desktop、cargo test -p ueberneon-desktop，双轴审查并记录结果。人工确认列表开合和窄气泡排版，不截图。
 
 ### 风险、回滚与决策
 
-防止复用状态键导致开合联动、隐藏选文或阻断跳转。按逆序 revert 本次增量提交即可回滚。待确认以上范围，建议仅折叠回答下方的来源列表。
+防止复用状态键导致开合联动、隐藏选文或阻断跳转。按逆序 revert 本次增量提交即可回滚。已确认仅折叠回答下方的来源列表。
+
+### 追加需求实施记录
+
+- 默认隐藏的断言在旧实现失败。新增引用开关使用独立的视图和消息键，收起时跳过来源列表构建（apps/desktop/src/app/dialogue.rs:270-286、apps/desktop/src/app/chat.rs:1492-1504）。
+- 两项定向测试通过。先收起列表点击正文 [2] 定位第二页，再在阅读气泡展开点击首条定位第一页（apps/desktop/src/app/ui_tests.rs:11538-11596）。另测开合、跨视图与跨回答隔离、分节状态、空列表及用户选文（apps/desktop/src/app/ui_tests.rs:11610-11689）。

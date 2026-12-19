@@ -267,6 +267,24 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_reply(&key, next, cx)))
     }
 
+    pub(super) fn citation_disclosure(
+        &self,
+        turn: &RenderedTurn,
+        mini: bool,
+        cx: &mut Context<Self>,
+    ) -> (Button, bool) {
+        let mode = if mini { "mini" } else { "full" };
+        let key = format!("citations-{mode}-{}", turn.id);
+        let expanded = self
+            .chat()
+            .and_then(|chat| chat.dialogue.toggles.get(&key))
+            .copied()
+            .unwrap_or(false);
+        let arrow = if expanded { "▾" } else { "▸" };
+        let label = format!("{arrow} 引用（{}）", turn.citations.len());
+        (self.disclosure(key, label, !expanded, cx).small(), expanded)
+    }
+
     pub(super) fn reply(
         &self,
         id: &str,

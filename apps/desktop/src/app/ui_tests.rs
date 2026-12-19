@@ -11853,5 +11853,114 @@ fn inline_citations_reopen_the_right_page_after_restart() {
             }
         })
         .unwrap();
+    // 正文跳转打开阅读气泡。展开来源列表，点击第一条应定位到另一页。
+    paint(reopened, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(reopened.into(), &mut cx);
+    let toggle = Box::leak(format!("citations-mini-{answer}").into_boxed_str());
+    let chip = Box::leak(format!("cite-{answer}-0").into_boxed_str());
+    assert!(visual.debug_bounds(chip).is_none());
+    click_citation_control(&mut visual, toggle);
+    click_citation_control(&mut visual, chip);
+    reopened
+        .update(&mut cx, |v, _, cx| {
+            let pane = v.chat_tabs[&session].reader_pane.read(cx);
+            assert_eq!(
+                pane.state.hit_highlight.as_ref().map(|hit| hit.page),
+                Some(1)
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn click_citation_control(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+    let point = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("未找到 {selector}"))
+        .center();
+    visual.simulate_click(point, gpui::Modifiers::default());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[test]
+fn citation_lists_start_closed_and_toggle_per_answer_and_view() {
+    let (mut cx, handle, dir) = ui("fold-citations");
+    handle
+        .update(&mut cx, |view, _, cx| {
+            let chat = view.chat_mut().unwrap();
+            for (id, role, body, count) in [
+                ("q1", "user", "问题一", 0),
+                ("a1", "assistant", "回答一", 1),
+                ("q2", "user", "选文", 1),
+                ("a2", "assistant", "答\n## 分节\n正文", 2),
+                ("empty", "assistant", "补充", 0),
+            ] {
+                let citations = (1..=count)
+                    .map(|index| ContextSource {
+                        index,
+                        kind: SourceKind::MaterialPage,
+                        title: "材料".into(),
+                        snippet: "位置\n选文".into(),
+                        material_id: Some("book".into()),
+                        page: Some(index as u32),
+                        concept_id: None,
+                        span: None,
+                    })
+                    .collect();
+                chat.messages.push(RenderedTurn {
+                    id: id.into(),
+                    role: role.into(),
+                    content: body.into(),
+                    process: vec![],
+                    citations,
+                    links: Default::default(),
+                });
+            }
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(
+        visual.debug_bounds("cite-a2-0").is_none(),
+        "回答来源默认收起"
+    );
+    assert!(
+        visual.debug_bounds("cite-q2-0").is_some(),
+        "用户选文始终展示"
+    );
+    assert!(visual.debug_bounds("citations-full-q2").is_none());
+    assert!(visual.debug_bounds("citations-full-empty").is_none());
+    assert!(visual.debug_bounds("citations-full-a1").is_some());
+    for open in [true, false, true] {
+        click_citation_control(&mut visual, "citations-full-a2");
+        assert_eq!(visual.debug_bounds("cite-a2-1").is_some(), open);
+        assert!(visual.debug_bounds("cite-a1-0").is_none());
+        assert!(visual.debug_bounds("reply-full-a2-body-4").is_some());
+    }
+    handle
+        .update(&mut cx, |v, _, cx| {
+            v.chat_mut().unwrap().reader_collapsed = false;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("cite-a2-0").is_none());
+    click_citation_control(&mut visual, "citations-mini-a2");
+    assert!(visual.debug_bounds("cite-a2-0").is_some());
+    assert!(visual.debug_bounds("reply-mini-a2-body-4").is_none());
+    click_citation_control(&mut visual, "citations-mini-a2");
+    assert!(visual.debug_bounds("cite-a2-0").is_none());
+    handle
+        .update(&mut cx, |v, _, cx| {
+            v.chat_mut().unwrap().reader_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    paint(handle, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
+    assert!(visual.debug_bounds("cite-a2-1").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
