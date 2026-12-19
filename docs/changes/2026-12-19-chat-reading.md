@@ -1,0 +1,35 @@
+# 对话分节、点击反馈与材料引用
+
+## 目标与验收
+
+- 在讨论和阅读气泡里，分节标题比各自正文大一档、加粗，留出段前间距。长标题可读，保留折叠箭头和各视图独立的展开状态。
+- 以点击分节标题为首个复现场景。单击立即切换一次，指针停留或移开，观察至少两秒，期间无延迟黑闪。记录实际触发位置与变黑范围，未复现则明确标记未验证。
+- 新回答引用材料时，在相应句末显示可点击的 [1]、[2]。例如「甲来自第一段[1]，乙来自另一页[2]。」正文与下方同号来源打开同一材料、同一位置。重复引用复用编号，多来源可并列。切换对话、重启后仍对应。
+
+## 现状核对
+
+- 分节用 disclosure 并附标题提示，按钮使用 xsmall 和 ghost，正文分两档字号（apps/desktop/src/app/dialogue.rs:258-265、294、333-344）。尚未定位黑闪。
+- 系统提示禁止正文编号，工具描述也说不必编号（crates/agent/src/chat.rs:308-310、crates/agent/src/tools/material.rs:978-980）。桌面从工具消息提取来源，回答下方按来源索引显示编号（apps/desktop/src/app/agent_loop.rs:323-324、apps/desktop/src/app/chat.rs:1482-1502）。请求上下文另有连续编号（crates/agent/src/chat.rs:363-364）。
+
+## 范围与步骤
+
+1. [ ] 在 ueberneon-desktop 的 apps/desktop/src/app/dialogue.rs、ui_tests.rs 建立长短标题、两种视图的回归用例，单独调整分节样式，保持整条回答的折叠控件。
+2. [ ] 用 GPUI 事件测试覆盖点击、停留、移开和连续折叠，记录事件、重绘耗时和样式变化。先复现再修触发点，在 visual_lints.rs 或交互测试保留能捕捉原问题的断言。只凭布局不判定黑闪消失。
+3. [ ] 在 ueberneon-agent 的 crates/agent/src/chat.rs、tools/material.rs 和桌面 agent_loop.rs 统一系统提示、工具说明和成功结果。按本轮成功引用分配稳定编号，同材料同块同区间复用，失败不占号。确保模型可见编号与最终列表一致，覆盖并行调用、重试和跨轮隔离。用户选文实际被引用时也需核实位置。
+4. [ ] 在 chat.rs、dialogue.rs 和相应 Markdown 渲染处让有效标记复用来源跳转。测试流式分片、落库重载、多页、重复编号和无效编号。代码、公式、普通链接和无对应来源的数字不触发跳转。模型漏标时保留来源并提示未标位置，不猜句子。
+5. [ ] 同步 docs/product/capabilities-spec.md、docs/capabilities.md 和测试证据，按步骤提交并更新本文，交付前做 Standards 和 Spec 审查，记录验证结果。
+
+## 非目标、风险与回滚
+
+不改历史回答、不迁移数据库、不重做检索或阅读器。防止混用请求编号和材料编号、重复渲染造成闪动、标题挤压气泡。按逆序 revert 对应提交，保留用户数据和原来源入口。
+
+## 验证
+
+- 对 ueberneon-agent 和 ueberneon-desktop 分别执行 cargo fmt -p、cargo check -p、cargo test -p，另跑 cargo check --workspace。
+- cargo test -p ueberneon-desktop --test capabilities_evidence
+- cargo test -p ueberneon-desktop --test docs_hygiene
+- 人眼确认标题层次与黑闪，试点两页不同来源并重启复查。不截图。
+
+## 待确认与进度
+
+建议正文编号可直接跳转，仅对新回答建立句级对应。待确认方案及黑闪触发场景。仅完成现状核对，未实施、未运行代码测试。
