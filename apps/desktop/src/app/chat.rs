@@ -197,6 +197,7 @@ impl WorkspaceView {
                             role: "assistant".into(),
                             content: String::new(),
                             citations: Vec::new(),
+                            links: Default::default(),
                             process: std::mem::take(&mut process),
                         });
                     }
@@ -206,6 +207,7 @@ impl WorkspaceView {
                         // user 行就是原话：检索结果已经是一条独立的 `context` 行。
                         content: m.content,
                         citations: serde_json::from_str(&m.citations_json).unwrap_or_default(),
+                        links: Default::default(),
                         process: Vec::new(),
                     });
                 }
@@ -230,6 +232,7 @@ impl WorkspaceView {
                         turns.push(RenderedTurn {
                             id: m.id,
                             role: "assistant".into(),
+                            links: citation_links::CitationLinks::new(&m.content, &citations),
                             content: m.content,
                             citations,
                             process: std::mem::take(&mut process),
@@ -254,6 +257,7 @@ impl WorkspaceView {
                 role: "assistant".into(),
                 content: String::new(),
                 citations: Vec::new(),
+                links: Default::default(),
                 process,
             });
         }
@@ -596,6 +600,7 @@ impl WorkspaceView {
                 role: "user".into(),
                 content: question.clone(),
                 citations: chat_quotes::quotes_as_sources(&quotes_for_run, 0),
+                links: Default::default(),
                 process: Vec::new(),
             });
         }
@@ -1449,7 +1454,7 @@ impl WorkspaceView {
                             .child(chat_markdown_element(format!("md-{key}"), markdown, images)),
                     )
                 } else {
-                    this.child(self.reply(&turn.id, &turn.content, mini, false, cx))
+                    this.child(self.reply(&turn.id, &turn.content, mini, Some(turn), cx))
                 }
             })
             .when(!mini && !is_user && !turn.content.trim().is_empty(), |el| {
@@ -1497,7 +1502,12 @@ impl WorkspaceView {
                                         )
                                     )
                                 } else {
-                                    format!("[{}] {}", source.index, source.title)
+                                    let note = if turn.links.contains(source.index) {
+                                        ""
+                                    } else {
+                                        " · 正文未标位置"
+                                    };
+                                    format!("[{}] {}{note}", source.index, source.title)
                                 }
                             }
                             SourceKind::WikiConcept => {
@@ -1513,22 +1523,13 @@ impl WorkspaceView {
                                 format!("[{}] 学习计划", source.index)
                             }
                         };
-                        let material_id = source.material_id.clone();
-                        let page = source.page;
-                        let concept_id = source.concept_id.clone();
-                        // 引用的精确位置在 `span.rects` 里（页面 pt、
-                        // 原点左上），渲染期直接拿来画——不查库、不再算几何。
-                        let citation_rects = source
-                            .span
-                            .as_ref()
-                            .map(|span| span.rects.clone())
-                            .filter(|rects| !rects.is_empty());
+                        let source = source.clone();
                         div()
                             .id(format!("cite-{}-{}", turn.id, ci))
                             .text_xs()
                             .px_1p5()
                             .rounded(px(4.))
-                            .text_color(if concept_id.is_some() {
+                            .text_color(if source.concept_id.is_some() {
                                 theme.accent
                             } else {
                                 theme.material_ink()
@@ -1538,23 +1539,8 @@ impl WorkspaceView {
                             .on_click(cx.listener({
                                 let session_now = session_now.clone();
                                 move |this, _, _, cx| {
-                                    if let (Some(mid), Some(page)) = (&material_id, page) {
-                                        // 对话里的引用：就地在这个对话的阅读器里打开，
-                                        // 不再弹独立窗口（S7）。
-                                        let Some(session) = session_now.clone() else {
-                                            return;
-                                        };
-                                        this.open_citation_in_chat(
-                                            &session,
-                                            mid,
-                                            page,
-                                            citation_rects.clone(),
-                                            cx,
-                                        );
-                                    } else if let (Some(cid), Some(session)) =
-                                        (&concept_id, session_now.as_deref())
-                                    {
-                                        this.open_concept_in_chat_reader(session, cid, cx);
+                                    if let Some(session) = session_now.as_deref() {
+                                        this.open_source(session, &source, cx);
                                     }
                                 }
                             }))
@@ -1562,6 +1548,42 @@ impl WorkspaceView {
                 ))
             })
             .into_any_element()
+    }
+
+    fn open_source(&mut self, session: &str, source: &ContextSource, cx: &mut Context<Self>) {
+        if let (Some(mid), Some(page)) = (&source.material_id, source.page) {
+            let rects = source
+                .span
+                .as_ref()
+                .filter(|s| !s.rects.is_empty())
+                .map(|s| s.rects.clone());
+            self.open_citation_in_chat(session, mid, page, rects, cx);
+        } else if let Some(cid) = &source.concept_id {
+            self.open_concept_in_chat_reader(session, cid, cx);
+        }
+    }
+
+    pub(super) fn open_inline_citation(
+        &mut self,
+        session: &str,
+        id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self
+            .chat_tabs
+            .get(session)
+            .and_then(|chat| chat.messages.iter().find(|turn| turn.id == id))
+            .filter(|turn| turn.links.contains(index))
+            .and_then(|turn| {
+                turn.citations
+                    .iter()
+                    .find(|s| s.index == index && s.kind == SourceKind::MaterialPage)
+            })
+            .cloned();
+        if let Some(source) = source {
+            self.open_source(session, &source, cx);
+        }
     }
 
     /// 引用随输入区切换，不挂在阅读正文上。
@@ -2272,7 +2294,7 @@ impl WorkspaceView {
                         .into_any_element()
                 }
                 LiveBlock::Text(text) => {
-                    self.reply(&format!("{key}-text-{ix}"), &text, mini, true, cx)
+                    self.reply(&format!("{key}-text-{ix}"), &text, mini, None, cx)
                 }
             });
         }

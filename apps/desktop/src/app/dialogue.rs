@@ -173,6 +173,7 @@ impl Dialogue {
 struct Section<'a> {
     title: &'a str,
     body: &'a str,
+    body_offset: usize,
     offset: usize,
 }
 
@@ -220,6 +221,7 @@ fn split_reply(text: &str) -> (&str, Vec<Section<'_>>) {
             Section {
                 title,
                 body: &text[begin..end],
+                body_offset: begin,
                 offset,
             }
         })
@@ -270,9 +272,10 @@ impl WorkspaceView {
         id: &str,
         content: &str,
         mini: bool,
-        live: bool,
+        turn: Option<&RenderedTurn>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let live = turn.is_none();
         let theme = cx.theme().clone();
         let chat = self.chat().expect("对话中的回答");
         let open =
@@ -281,10 +284,32 @@ impl WorkspaceView {
         let (lead, parts) = split_reply(content);
         let long = long_lead(lead);
         let collapsed = !open(&key, !(mini && long));
-        let render = |suffix: usize, text: &str| {
+        let shell = cx.weak_entity();
+        let render = |suffix: usize, text: &str, offset: usize| {
             let k = format!("{key}-{suffix}");
-            let (md, images) = self.chat_markdown(&k, text, !live, &color_hex(theme.text_body()));
-            chat_markdown_element(k, md, images)
+            let Some(turn) = turn.filter(|t| !t.citations.is_empty()) else {
+                let (md, images) =
+                    self.chat_markdown(&k, text, !live, &color_hex(theme.text_body()));
+                return chat_markdown_element(k, md, images);
+            };
+            let linked = turn.links.markdown(text, offset);
+            let (md, images) = self.chat_markdown(&k, &linked, true, &color_hex(theme.text_body()));
+            let view = shell.clone();
+            let session = self.active_chat.clone();
+            let id = id.to_owned();
+            markdown_view(k, md, images)
+                .on_link_click(move |url, _, _, cx| {
+                    if let Some(raw) = url.strip_prefix("ueberneon-cite:") {
+                        if let (Ok(index), Some(session)) = (raw.parse(), session.as_deref()) {
+                            let _ = view.update(cx, |this, cx| {
+                                this.open_inline_citation(session, &id, index, cx)
+                            });
+                        }
+                    } else {
+                        cx.open_url(url);
+                    }
+                })
+                .into_any_element()
         };
         let mut block = v_flex()
             .w_full()
@@ -328,7 +353,7 @@ impl WorkspaceView {
             })));
         } else {
             if !lead.trim().is_empty() {
-                block = block.child(render(0, lead));
+                block = block.child(render(0, lead, 0));
             }
             for section in parts {
                 let part_key = format!("{key}-section-{}", section.offset);
@@ -360,7 +385,11 @@ impl WorkspaceView {
                                 let key = key.clone();
                                 move || format!("{key}-body-{ix}")
                             })
-                            .child(render(section.offset + 1, section.body)),
+                            .child(render(
+                                section.offset + 1,
+                                section.body,
+                                section.body_offset,
+                            )),
                     );
                 }
             }
@@ -406,6 +435,7 @@ mod tests {
             content: text.into(),
             process: vec![],
             citations: vec![],
+            links: Default::default(),
         };
         d.finish_stream(
             "s",

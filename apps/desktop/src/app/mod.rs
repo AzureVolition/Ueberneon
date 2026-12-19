@@ -48,6 +48,7 @@ pub mod agent_loop;
 pub mod chat;
 pub mod chat_quotes;
 pub mod chat_tabs;
+mod citation_links;
 mod concept_text;
 mod dialogue;
 mod directory;
@@ -606,6 +607,7 @@ pub struct RenderedTurn {
     pub role: String,
     pub content: String,
     pub citations: Vec<ContextSource>,
+    links: citation_links::CitationLinks,
     /// 这一轮的过程：思考段与工具调用，按发生顺序。
     ///
     /// 一轮只有这一个过程块（不是每段思考、每次工具各一块）。对话里默认收起：

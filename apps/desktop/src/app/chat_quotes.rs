@@ -29,7 +29,7 @@ pub(crate) const QUOTE_MAX_CHARS: usize = 6000;
 impl Quote {
     /// 请求里那一格：位置写在一行抬头里，原文跟在后面。
     pub(crate) fn snippet(&self) -> String {
-        let mut locator = format!("〔第 {} 页", self.page);
+        let mut locator = format!("〔第 {} 页 · material={}", self.page, self.material_id);
         if let Some(block) = &self.block_id {
             locator.push_str(&format!(" · 块 {block}"));
         }
@@ -154,6 +154,7 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].kind, SourceKind::MaterialPage);
         assert_eq!(sources[0].page, Some(12));
+        assert!(sources[0].snippet.contains("material=mat-1"));
         let span = sources[0].span.as_ref().expect("引用要带 span");
         assert_eq!(span.block_id, "b7");
         assert_eq!((span.start, span.end), (start, end));

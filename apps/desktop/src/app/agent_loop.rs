@@ -31,7 +31,7 @@
 //!
 //! 五个都不写正式知识，所以不需要审批：`ApprovalGate` 用 `UserApprovalGate`，
 //! 只读工具直接放行。引用由 `CiteMaterial` 的调用记录决定（`chat::citations_from_messages`），
-//! 正文里不再要求编号。
+//! 正文用本轮工具返回的编号定位到对应材料。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -320,7 +320,7 @@ pub async fn ask_with_provider(
     // 先删后跑的话，请求一失败（断网 / 没配好），这批改动就再也带不出去了。
     store.acknowledge_concept_edits(&input.session_id, &edits)?;
 
-    // 引用来自 CiteMaterial 的调用记录，不是正文里的编号（老世界语义）。
+    // 以成功的 CiteMaterial 结果为准，正文编号仅用于跳转。
     let cited = chat::citations_from_messages(&core.messages);
     let sources = parts.into_sources();
     let used_all_sources = sources.len();

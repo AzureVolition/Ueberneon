@@ -6,7 +6,7 @@
 - 用户反馈点击后约一秒，子标题本身短暂变黑再恢复。验收时单击分节标题应立即切换一次，分别让指针停留和移开，观察至少两秒，标题始终清晰，不短暂变黑。未复现则明确标记未验证。
 - 新回答引用材料时，在相应句末显示可点击的 [1]、[2]。例如「甲来自第一段[1]，乙来自另一页[2]。」正文与下方同号来源打开同一材料、同一位置。重复引用复用编号，多来源可并列。切换对话、重启后仍对应。
 
-## 现状核对
+## 现状核对（基线 e114b62，以下行号均指基线）
 
 - 分节用 disclosure 并附标题提示，按钮使用 xsmall 和 ghost，正文分两档字号（apps/desktop/src/app/dialogue.rs:258-265、294、333-344）。尚未定位黑闪。
 - 系统提示禁止正文编号，工具描述也说不必编号（crates/agent/src/chat.rs:308-310、crates/agent/src/tools/material.rs:978-980）。桌面从工具消息提取来源，回答下方按来源索引显示编号（apps/desktop/src/app/agent_loop.rs:323-324、apps/desktop/src/app/chat.rs:1482-1502）。请求上下文另有连续编号（crates/agent/src/chat.rs:363-364）。
@@ -16,7 +16,7 @@
 1. [x] 在 ueberneon-desktop 的 apps/desktop/src/app/dialogue.rs、ui_tests.rs 建立长短标题、两种视图的回归用例，单独调整分节样式，保持整条回答的折叠控件。
 2. [x] 用 GPUI 事件测试覆盖点击、停留、移开和连续折叠，记录事件、重绘耗时和样式变化。先复现再修触发点，在 visual_lints.rs 或交互测试保留能捕捉原问题的断言。只凭布局不判定黑闪消失。
 3. [x] 在 ueberneon-agent 的 crates/agent/src/chat.rs、tools/material.rs 和桌面 agent_loop.rs 统一系统提示、工具说明和成功结果。按本轮成功引用分配稳定编号，同材料同块同区间复用，失败不占号。确保模型可见编号与最终列表一致，覆盖并行调用、重试和跨轮隔离。用户选文实际被引用时也需核实位置。
-4. [ ] 在 chat.rs、dialogue.rs 和相应 Markdown 渲染处让有效标记复用来源跳转。测试流式分片、落库重载、多页、重复编号和无效编号。代码、公式、普通链接和无对应来源的数字不触发跳转。模型漏标时保留来源并提示未标位置，不猜句子。
+4. [x] 在 chat.rs、dialogue.rs 和相应 Markdown 渲染处让有效标记复用来源跳转。测试流式分片、落库重载、多页、重复编号和无效编号。代码、公式、普通链接和无对应来源的数字不触发跳转。模型漏标时保留来源并提示未标位置，不猜句子。
 5. [ ] 同步 docs/product/capabilities-spec.md、docs/capabilities.md 和测试证据，按步骤提交并更新本文，交付前做 Standards 和 Spec 审查，记录验证结果。
 
 ## 非目标、风险与回滚
@@ -34,6 +34,8 @@
 
 建议正文编号可直接跳转，仅对新回答建立句级对应。已确认变黑范围为子标题本身，用户已确认实施。
 
-- 步骤 1–2 同一控件完成。分节改用可换行的加粗标题，去掉原按钮样式与延迟提示（apps/desktop/src/app/dialogue.rs:333-355）。section_titles_show_full_text_without_delayed_overlays 在旧版提示处失败。事件测试检查两个视图和两秒内的折叠状态。没有像素证据，黑闪原因与消失情况未验证。
+- 步骤 1–2 同一控件完成。分节改用可换行的加粗标题，去掉原按钮样式与延迟提示（apps/desktop/src/app/dialogue.rs:358-379）。section_titles_show_full_text_without_delayed_overlays 在旧版提示处失败。事件测试检查两个视图和两秒内的折叠状态。没有像素证据，黑闪原因与消失情况未验证。
 
 - 步骤 3 完成。成功工具结果分配编号，按编号恢复顺序（crates/agent/src/chat.rs:633-658）。两条编号测试在旧实现分别因缺号和乱序失败，改后 agent 包检查与测试通过。
+
+- 步骤 4 完成。用与渲染器相同的 markdown 库识别正文位置（apps/desktop/src/app/citation_links.rs:10-83）。保留原始分节偏移和模型原文，流式期间编号为普通文字，回答落库后才绑定来源（apps/desktop/src/app/dialogue.rs:287-313、apps/desktop/src/app/chat.rs:235）。正文与卡片共用跳转，缺号卡片显示“正文未标位置”（apps/desktop/src/app/chat.rs:1505-1512、1553-1587）。用户选文的定位行附材料 ID，避免重名歧义（apps/desktop/src/app/chat_quotes.rs:32）。多页持久化测试重开服务后模拟点击分节内 [2]，通过。未对历史消息补写编号。

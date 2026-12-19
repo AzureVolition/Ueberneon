@@ -6,6 +6,7 @@ description = "UeberNeon — GPUI Kit desktop knowledge app"
 
 [dependencies]
 gpui-kit = { workspace = true }
+markdown = "1.0"
 gpui = { version = "=0.3.0" }
 anyhow = { workspace = true }
 ueberneon-domain = { path = "../../crates/domain" }

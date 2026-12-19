@@ -9546,6 +9546,7 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
                     content: body.into(),
                     process: vec![],
                     citations: vec![],
+                    links: Default::default(),
                 });
             }
             cx.notify();
@@ -10082,6 +10083,7 @@ fn reading_with_answer(label: &str) -> Ui {
                 content: "怎么理解这段推导？".into(),
                 process: vec![],
                 citations: vec![],
+                links: Default::default(),
             });
             chat.messages.push(RenderedTurn {
                 id: "answer".into(),
@@ -10089,6 +10091,7 @@ fn reading_with_answer(label: &str) -> Ui {
                 content: "简答。\n## 推导\n".to_owned() + &"一行推导。".repeat(90),
                 process: vec![],
                 citations: vec![],
+                links: Default::default(),
             });
             cx.notify();
         })
@@ -10387,6 +10390,7 @@ fn long_discussions_render_only_visible_replies_and_reach_the_tail() {
                     content: "示例".into(),
                     process: vec![],
                     citations: vec![],
+                    links: Default::default(),
                 });
             }
             cx.notify();
@@ -11696,4 +11700,109 @@ fn knowledge_previews_publish_only_after_save_and_refresh_on_return() {
         .unwrap();
     assert!(preview(&mut cx, "wiki-preview-concept"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn inline_citations_reopen_the_right_page_after_restart() {
+    let (mut cx, handle, dir) = ui("inline-citation");
+    handle
+        .update(&mut cx, |v, _, cx| {
+            v.import_file(PathBuf::from(OUTLINE_PDF), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (session, answer, material) = handle
+        .update(&mut cx, |v, _, cx| {
+            v.reload_materials(cx);
+            let session = v.active_chat.clone().unwrap();
+            assert!(v.persist_chat(&session, "出处", cx));
+            let store = v.material.store_arc();
+            let material = v.materials[0].material.id.clone();
+            let sources = [1, 2].map(|index| ContextSource {
+                index,
+                kind: SourceKind::MaterialPage,
+                title: "材料".into(),
+                snippet: String::new(),
+                material_id: Some(material.clone()),
+                page: Some(index as u32),
+                concept_id: None,
+                span: Some(ueberneon_agent::chat::MaterialSpan {
+                    block_id: format!("b{index}"),
+                    start: 0,
+                    end: 2,
+                    rects: vec![ueberneon_material::Rect {
+                        x: 10.,
+                        y: 20.,
+                        width: 30.,
+                        height: 12.,
+                    }],
+                }),
+            });
+            store
+                .append_message(&session, "user", "出处", None)
+                .unwrap();
+            let chunks =
+                ["第一处[", "1]。\n## 依据\n[", "2] 第二处"].map(|s| StreamSegment::Text(s.into()));
+            let blocks = live_blocks(&chunks);
+            let [LiveBlock::Text(body)] = blocks.as_slice() else {
+                panic!("应合并回答文本分片")
+            };
+            let answer = store
+                .append_message(&session, "assistant", &body, None)
+                .unwrap();
+            store
+                .attach_citations(&session, &serde_json::to_string(&sources).unwrap())
+                .unwrap();
+            (session, answer.id, material)
+        })
+        .unwrap();
+    let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
+    let services = Services::at(ws, None).unwrap();
+    let reopened = cx.add_window(|window, cx| WorkspaceView::new(services, window, cx));
+    reopened
+        .update(&mut cx, |v, _, cx| {
+            v.reload_chat(&session);
+            let turn = v.chat_tabs[&session].messages.last().unwrap();
+            assert_eq!(turn.id, answer);
+            assert!(turn.links.contains(1) && turn.links.contains(2));
+            let body = "[2] 第二处";
+            assert!(
+                turn.links
+                    .markdown(body, turn.content.len() - body.len())
+                    .contains("ueberneon-cite:2")
+            );
+            cx.notify();
+        })
+        .unwrap();
+    paint(reopened, &mut cx);
+    let mut visual = gpui::VisualTestContext::from_window(reopened.into(), &mut cx);
+    let offset = "第一处[1]。\n".len();
+    let bounds = visual
+        .debug_bounds(Box::leak(
+            format!("reply-full-{answer}-body-{offset}").into_boxed_str(),
+        ))
+        .unwrap();
+    visual.simulate_click(
+        gpui::point(bounds.origin.x + px(9.), bounds.origin.y + px(14.)),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    reopened
+        .update(&mut cx, |v, _, cx| {
+            let pane = v.chat_tabs[&session].reader_pane.read(cx);
+            assert_eq!(
+                pane.state.hit_highlight.as_ref().map(|hit| hit.page),
+                Some(2),
+                "正文 [2] 要跳到第二页"
+            );
+            for (index, expected) in [(1, 1), (2, 2), (99, 2)] {
+                v.open_inline_citation(&session, &answer, index, cx);
+                let pane = v.chat_tabs[&session].reader_pane.read(cx);
+                let hit = pane.state.hit_highlight.as_ref().unwrap();
+                assert_eq!(hit.material_id, material);
+                assert_eq!(hit.page, expected);
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
