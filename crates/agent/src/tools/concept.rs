@@ -9,7 +9,11 @@
 //! 改动以 diff 回到对话里：`+N −M 行` 加前若干行逐行变化。用户看的是"变了什么"，
 //! 不是"现在是什么"——后者去知识页看正文。
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
+use ueberneon_storage::markdown;
+
+// 每轮工具注册只保留实际读过的页。原文不进入模型上下文。
+type WikiReads = Arc<Mutex<std::collections::HashMap<String, String>>>;
 
 use serde::Deserialize;
 use ueberneon_agent_loop::agent::{Tool, ToolContext, ToolResult};
@@ -153,7 +157,7 @@ pub struct CreateConceptParams {
         with = "Option<String>",
         description = "concept (default), insight, question or relation"
     )]
-    pub page_type: ueberneon_domain::WikiKind,
+    pub page_type: Option<ueberneon_domain::WikiKind>,
     /// 概念标题，知识库里唯一。
     #[schemars(description = "File title within this project directory")]
     pub title: String,
@@ -181,17 +185,7 @@ fn check_wiki_links(
 ) -> Result<(), String> {
     use ueberneon_storage::wiki::wiki_links;
     for id in wiki_links(body).difference(&wiki_links(old)) {
-        let target = service.store().get_page(id).map_err(|e| e.to_string())?;
-        if project.is_none()
-            || !target.is_some_and(|p| {
-                p.project_id.as_deref() == project
-                    && p.status == "active"
-                    && service
-                        .store()
-                        .page_abs_path(&p)
-                        .is_ok_and(|path| path.is_file())
-            })
-        {
+        if service.store().wiki_target_in_project(project, id).is_err() {
             return Err(format!(
                 "wiki:{id} 无效，请用 SearchConcepts 查同项目页面 ID"
             ));
@@ -315,7 +309,12 @@ impl CreateConcept {
 
         let concept = self
             .knowledge
-            .create_wiki_in(&project_id, "", &title, params.page_type)
+            .create_wiki_in(
+                &project_id,
+                "",
+                &title,
+                params.page_type.unwrap_or_default(),
+            )
             .map_err(|e| format!("建概念失败：{e}"))?;
         let page = self
             .knowledge
@@ -347,7 +346,7 @@ impl CreateConcept {
         }
         Ok(format!(
             "已建{kind}「{title}」（状态：{status}）\n概念 id：{id}\n正文 {lines} 行\n{NO_SAVE_HINT}",
-            kind = params.page_type.label(),
+            kind = params.page_type.unwrap_or_default().label(),
             title = title,
             status = status_label(ConceptStatus::Editing),
             id = concept.id,
@@ -418,6 +417,7 @@ static EDIT_SCHEMA: LazyLock<String> = LazyLock::new(|| {
 
 /// edit_concept —— 改一条概念的正文。已保存的会被退回「修改中」。
 pub struct EditConcept {
+    reads: Option<WikiReads>,
     knowledge: Arc<SqliteKnowledgeService>,
     /// 会话选的项目（可以多个）：解析与改写都只在这些里面进行。
     project_ids: Vec<String>,
@@ -432,6 +432,7 @@ impl EditConcept {
         session: Option<String>,
     ) -> Self {
         Self {
+            reads: None,
             knowledge,
             project_ids,
             session,
@@ -449,11 +450,19 @@ impl EditConcept {
             .page_in_scope(&concept.id, &self.project_ids)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
-        let old = self
+        let raw = self
             .knowledge
-            .get_page_content(&page.id)
-            .map_err(|e| format!("读正文失败：{e}"))?;
-
+            .store()
+            .page_raw(&page)
+            .map_err(|e| e.to_string())?;
+        if let Some(reads) = &self.reads
+            && reads.lock().map_err(|_| "读取记录异常")?.get(&page.id) != Some(&raw)
+        {
+            return Err("未读取或文件已在别处修改，请先 ReadConcept 核对原文".into());
+        }
+        let (header, body) = markdown::split_frontmatter(&raw);
+        let field = |key| header.and_then(|h| markdown::frontmatter_field(h, key));
+        let old = body.trim_start_matches('\n').to_owned();
         let new = params.body.trim_end();
         check_wiki_links(&self.knowledge, page.project_id.as_deref(), &old, new)?;
         // 结构保护：分页读让「没读到的节」变成真实风险，而整篇替换会把它静默抹掉。
@@ -485,19 +494,13 @@ impl EditConcept {
                 ));
             }
         }
-        let english = self
-            .knowledge
-            .page_english_name(&page.id)
-            .map_err(|e| e.to_string())?;
+        let english = field("english_name");
         let supplement = params
             .english_name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty() && english.is_none());
-        let summary = self
-            .knowledge
-            .page_description(&page.id)
-            .map_err(|e| e.to_string())?;
+        let summary = field("description");
         let summary_changed = params
             .description
             .as_deref()
@@ -510,25 +513,28 @@ impl EditConcept {
             ));
         }
 
-        self.knowledge
-            .save_page_metadata(
+        let (_, written) = self
+            .knowledge
+            .store()
+            .write_wiki_revision(
                 &page.id,
-                if same_body { &old } else { new },
-                params.description.as_deref(),
-                supplement,
+                ueberneon_storage::wiki::WikiEdit {
+                    original: &raw,
+                    concept_id: &concept.id,
+                    body: if same_body { &old } else { new },
+                    description: params.description.as_deref().or(summary.as_deref()),
+                    english: supplement,
+                    status: ConceptStatus::Editing,
+                },
             )
             .map_err(|e| format!("写正文失败：{e}"))?;
-
-        // 已保存的被改过就不再是"人确认过的那句话"，退回修改中。
-        let dropped = if concept.status == ConceptStatus::Saved {
-            self.knowledge
-                .set_concept_status(&concept.id, ConceptStatus::Editing)
-                .map_err(|e| format!("退回修改中失败：{e}"))?;
-            true
-        } else {
-            false
-        };
-
+        if let Some(reads) = &self.reads {
+            reads
+                .lock()
+                .map_err(|_| "读取记录异常")?
+                .insert(page.id.clone(), written);
+        }
+        let dropped = concept.status == ConceptStatus::Saved;
         if let Some(session) = self.session.as_deref() {
             let _ = self.knowledge.store().touch_session_concept(
                 session,
@@ -567,7 +573,7 @@ impl llm::tool::ToolMeta for EditConcept {
         "EditConcept"
     }
     fn description(&self) -> &str {
-        "整篇替换 Wiki，保留修改中状态，返回逐行差异。"
+        "先 ReadConcept，再整篇替换 Wiki，返回修改中差异。"
     }
     fn schema_str_str(&self) -> &str {
         EDIT_SCHEMA.as_str()
@@ -852,6 +858,7 @@ static READ_SCHEMA: LazyLock<String> = LazyLock::new(|| {
 
 /// read_concept —— 读一条概念的正文；长正文按标题分节、按块给。
 pub struct ReadConcept {
+    reads: WikiReads,
     knowledge: Arc<SqliteKnowledgeService>,
     project_ids: Vec<String>,
 }
@@ -859,6 +866,7 @@ pub struct ReadConcept {
 impl ReadConcept {
     pub fn new(knowledge: Arc<SqliteKnowledgeService>, project_ids: Vec<String>) -> Self {
         Self {
+            reads: WikiReads::default(),
             knowledge,
             project_ids,
         }
@@ -871,10 +879,19 @@ impl ReadConcept {
             .page_in_scope(&concept.id, &self.project_ids)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("「{}」还没有正文页面，先 CreateConcept", concept.title))?;
-        let body = self
+        let raw = self
             .knowledge
-            .get_page_content(&page.id)
-            .map_err(|e| format!("读正文失败：{e}"))?;
+            .store()
+            .page_raw(&page)
+            .map_err(|e| e.to_string())?;
+        let body = markdown::split_frontmatter(&raw)
+            .1
+            .trim_start_matches('\n')
+            .to_owned();
+        self.reads
+            .lock()
+            .map_err(|_| "读取记录异常")?
+            .insert(page.id.clone(), raw);
         let english = self
             .knowledge
             .page_english_name(&page.id)
@@ -1030,15 +1047,13 @@ pub fn register_concept_tools(
         knowledge.clone(),
         project_ids.clone(),
     )));
-    registry.add(Box::new(ReadConcept::new(
-        knowledge.clone(),
-        project_ids.clone(),
-    )));
-    registry.add(Box::new(EditConcept::new(
-        knowledge.clone(),
-        project_ids.clone(),
-        session.clone(),
-    )));
+    let read = ReadConcept::new(knowledge.clone(), project_ids.clone());
+    let edit = EditConcept {
+        reads: Some(read.reads.clone()),
+        ..EditConcept::new(knowledge.clone(), project_ids.clone(), session.clone())
+    };
+    registry.add(Box::new(read));
+    registry.add(Box::new(edit));
     registry.add(Box::new(CreateConcept::new(
         knowledge,
         project_ids,
@@ -1112,6 +1127,36 @@ mod tests {
         concept.id
     }
 
+    #[tokio::test]
+    async fn agent_rejects_a_changed_body_even_with_identical_headings() {
+        let (svc, project, dir) = svc_with_project("stale");
+        let id = concept_with_body(&svc, &project, "群", "# 群\n原文");
+        let read = ReadConcept::new(svc.clone(), vec![project.clone()]);
+        let edit = EditConcept {
+            reads: Some(read.reads.clone()),
+            ..EditConcept::new(svc.clone(), vec![project], None)
+        };
+        call(&read, serde_json::json!({"concept":"群"}))
+            .await
+            .unwrap();
+        let page = first_page(&svc, &id).unwrap().unwrap();
+        svc.save_page_content(&page.id, "# 群\n用户修改", None)
+            .unwrap();
+        let args = serde_json::json!({"concept":"群","body":"# 群\n新草稿"});
+        assert!(
+            call(&edit, args.clone())
+                .await
+                .unwrap_err()
+                .contains("ReadConcept")
+        );
+        assert_eq!(body_of(&svc, &id), "# 群\n用户修改");
+        call(&read, serde_json::json!({"concept":"群"}))
+            .await
+            .unwrap();
+        call(&edit, args).await.unwrap();
+        assert_eq!(body_of(&svc, &id), "# 群\n新草稿");
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[tokio::test]
     async fn searching_lists_the_concepts_in_the_session_projects() {
         let (svc, a, b, dir) = two_projects();

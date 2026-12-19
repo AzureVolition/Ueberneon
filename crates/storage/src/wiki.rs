@@ -35,9 +35,12 @@ impl Store {
         )? > 0)
     }
     pub fn wiki_target(&self, source: &WikiPage, id: &str) -> Result<WikiPage> {
+        self.wiki_target_in_project(source.project_id.as_deref(), id)
+    }
+    pub fn wiki_target_in_project(&self, project: Option<&str>, id: &str) -> Result<WikiPage> {
         let target = self.get_page(id)?.context("链接的 Wiki 不存在")?;
         ensure!(
-            source.project_id.is_some() && target.project_id == source.project_id,
+            project.is_some() && target.project_id.as_deref() == project,
             "链接超出了当前项目"
         );
         ensure!(
