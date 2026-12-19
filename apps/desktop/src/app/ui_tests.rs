@@ -9569,22 +9569,29 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
         visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
         visual.simulate_click(bounds.center(), gpui::Modifiers::default());
         for ms in [0, 500, 500, 1000] {
+            if expanded && ms == 0 {
+                visual.simulate_mouse_move(
+                    gpui::point(px(1.), px(1.)),
+                    None,
+                    gpui::Modifiers::default(),
+                );
+            }
             visual
                 .background_executor
                 .advance_clock(std::time::Duration::from_millis(ms));
             visual.run_until_parked();
+            let start = std::time::Instant::now();
             visual.update(|w, cx| w.draw(cx).clear(cx));
+            eprintln!(
+                "分节 expanded={expanded} 移开={expanded} 时钟推进={ms}ms 重绘={:?}",
+                start.elapsed()
+            );
             assert_eq!(
                 visual.debug_bounds("reply-full-answer-body-3").is_some(),
                 expanded
             );
             assert!(visual.debug_bounds(section).is_some());
         }
-        visual.simulate_mouse_move(
-            gpui::point(px(1.), px(1.)),
-            None,
-            gpui::Modifiers::default(),
-        );
     }
     let target = visual.debug_bounds("reply-full-answer").unwrap().center();
     visual.simulate_click(target, gpui::Modifiers::default());

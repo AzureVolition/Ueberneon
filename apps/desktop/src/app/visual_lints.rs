@@ -408,5 +408,9 @@ fn section_titles_show_full_text_without_delayed_overlays() {
         "分节标题上不应延迟弹出同名提示"
     );
     assert!(!section.contains("truncate("));
+    assert!(section.contains(".text_color(theme.foreground)"));
+    for state in [".hover(", ".active(", ".bg("] {
+        assert!(!section.contains(state), "标题颜色不应随交互而变化 {state}");
+    }
     assert!(section.contains(".text_size(") && section.contains(".font_weight("));
 }
