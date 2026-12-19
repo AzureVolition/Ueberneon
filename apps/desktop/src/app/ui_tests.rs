@@ -11514,11 +11514,15 @@ fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
             let session = view.active_chat.clone().unwrap();
             assert!(view.edited_concepts(&session, cx).is_empty());
             // 搜索结果中只有主概念。打开右栏目标需要清掉搜索，不能丢失本页草稿。
-            view.rows.retain(|r| r.concept.id == page.id);
-            view.selected = Some(0);
+            view.search
+                .update(cx, |s, cx| s.set_value("细胞.md", w, cx));
+            view.reload(w, cx);
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.selected_id().as_deref(), Some(page.id.as_str()));
             view.editor
                 .update(cx, |s, cx| s.set_value("未保存的正文", w, cx));
             view.open_wiki_target(&insight, w, cx);
+            assert!(view.search.read(cx).value().is_empty());
             assert_eq!(view.selected_id().as_deref(), Some(insight.as_str()));
             let back = view.wiki_back.last().unwrap().clone();
             assert_eq!(back, page.id);
@@ -11584,5 +11588,80 @@ fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(visual.debug_bounds("reader-concept-editor").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn knowledge_previews_publish_only_after_save_and_refresh_on_return() {
+    let (mut cx, handle, dir) = ui("wiki-refresh");
+    let (main, question) = handle
+        .update(&mut cx, |view, w, cx| {
+            let project = enter_scratch_project(view, w, cx, &dir);
+            let main = view
+                .knowledge
+                .create_concept_in(&project, "", "细胞")
+                .unwrap();
+            let q = view
+                .knowledge
+                .create_wiki_in(
+                    &project,
+                    "",
+                    "质膜如何工作",
+                    ueberneon_domain::WikiKind::Question,
+                )
+                .unwrap();
+            view.knowledge.mark_concept_saved(&q.id).unwrap();
+            view.reload(w, cx);
+            let ix = view
+                .rows
+                .iter()
+                .position(|r| r.concept.id == main.id)
+                .unwrap();
+            view.open_concept(ix, w, cx);
+            let draft = format!("未保存的正文 [问题](wiki:{})", q.id);
+            view.editor.update(cx, |s, cx| s.set_value(draft, w, cx));
+            view.set_page_mode(PageMode::Read, cx);
+            (main.id, q.id)
+        })
+        .unwrap();
+    let preview = |cx: &mut gpui::TestAppContext, selector: &'static str| {
+        paint(handle, cx);
+        cx.run_until_parked();
+        paint(handle, cx);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        assert!(visual.debug_bounds("wiki-related").is_some());
+        visual.debug_bounds(selector).is_some()
+    };
+    assert!(preview(&mut cx, "wiki-preview-question"));
+    handle
+        .update(&mut cx, |view, w, cx| {
+            assert!(
+                view.page_render
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .starts_with("未保存的正文")
+            );
+            view.open_wiki_target(&question, w, cx);
+        })
+        .unwrap();
+    assert!(!preview(&mut cx, "wiki-preview-concept"));
+    handle
+        .update(&mut cx, |view, w, cx| view.open_wiki_target(&main, w, cx))
+        .unwrap();
+    assert!(preview(&mut cx, "wiki-preview-question"));
+    handle
+        .update(&mut cx, |view, _, cx| {
+            view.save_page(cx);
+            assert!(!view.page_dirty(cx), "{}", view.status);
+        })
+        .unwrap();
+    assert!(preview(&mut cx, "wiki-preview-question"));
+    handle
+        .update(&mut cx, |view, w, cx| {
+            view.open_wiki_target(&question, w, cx)
+        })
+        .unwrap();
+    assert!(preview(&mut cx, "wiki-preview-concept"));
     let _ = std::fs::remove_dir_all(dir);
 }
