@@ -12,7 +12,7 @@
 
 ## 范围、步骤与决定
 
-1. [ ] 在本任务分支引入 71ab1c5 的 Wiki 功能和 dfd0ab4 的阅读高度修复与测试，保留已有分支，不合并到 main。
+1. [x] 在本任务分支引入 71ab1c5 的 Wiki 功能和 dfd0ab4 的阅读高度修复与测试，保留已有分支，不合并到 main。
 2. [ ] 改造 desktop 的 saved_wiki.rs、knowledge.rs、pages/knowledge.rs 等，知识页阅读复用当前概念选择和正文，右栏按当前项目后台读取已保存关联页。未保存的新页也能预览自己的正文，其他页面只能看到它最近一次显式保存的内容。切页、保存和返回时避免展示过期关联。保留对话编辑、复制链接和回看讨论。
 3. [ ] 移除 pages/materials.rs、library.rs、shell/mod.rs、mod.rs 中材料专属入口、视图切换及刷新逻辑。同步 README.md、docs/product/capabilities-spec.md、docs/capabilities.md 等使用口径。
 4. [ ] 补充 ui_tests.rs 的入口、正文高度、关联、切换和编辑隔离测试。执行双轴代码审查并记录结果。
