@@ -88,7 +88,7 @@
 
 1. [x] 在 apps/desktop/src/app/visual_lints.rs 补回答区域源码检查，验证原按钮会触发失败。
 2. [x] 从 apps/desktop/src/app/chat.rs 的 message_row 删除该按钮、专用关联概念收集和点击处理。同步 docs/product/capabilities-spec.md、docs/capabilities.md 及证据行号。
-3. [ ] 对 ueberneon-desktop 跑 cargo fmt -p、cargo check -p、cargo test -p，覆盖引用开合、跳转和概念目录其他入口，双轴审查。空白间距由用户目视确认。
+3. [x] 对 ueberneon-desktop 跑 cargo fmt -p、cargo check -p、cargo test -p，覆盖引用开合、跳转和概念目录其他入口，双轴审查。空白间距由用户目视确认。
 
 ### 风险、回滚与决策
 
@@ -98,3 +98,4 @@
 
 - 新增源码检查在原实现因“打开概念目录”失败（apps/desktop/src/app/visual_lints.rs:419-433）。
 - 删除按钮的两种文案、关联概念收集与专用点击处理。正文后直接判断是否显示来源，其他目录调用保留（apps/desktop/src/app/chat.rs:1462-1477、1843）。
+- 桌面端 fmt、check 和 test 通过。410 项单元测试和 12 项集成测试通过，4 项忽略。双轴审查通过，未做视觉间距验收。建议在讨论视图分别查看有来源和无来源的回答。未合并。

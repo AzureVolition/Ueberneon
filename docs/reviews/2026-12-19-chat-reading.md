@@ -34,3 +34,19 @@
 桌面端 409 项单元测试、12 项集成测试通过，4 项忽略。窄气泡排版待人眼确认。crapper、dryer、mutator 未安装，未验证。
 
 结论为 Standards 和 Spec 均通过，各剩 0 个 blocker、0 个 concern。
+
+## 追加需求审查：删除回答概念快捷按钮
+
+范围为 fa8d1f2 到 8da27a8。
+
+### Standards
+
+符合产品规格第 139 行，正文后直接处理引用，保留其他目录调用（apps/desktop/src/app/chat.rs:1462-1477、1843）。源码检查覆盖两种文案与标识（apps/desktop/src/app/visual_lints.rs:419-433）。能力证据已同步，维持半通。
+
+### Spec
+
+变更文档第 87 行的三处断言与 fa8d1f2 的 apps/desktop/src/app/chat.rs:1465-1491、1492-1504、1870 一致。删除按钮及专用逻辑，保留来源开合与定位。新增检查在原实现失败，改后通过。
+
+桌面端 422 项通过，4 项忽略。视觉间距待人眼确认。crapper、dryer、mutator 未安装，未验证。
+
+结论为 Standards 和 Spec 均通过，各剩 0 个 blocker、0 个 concern。
