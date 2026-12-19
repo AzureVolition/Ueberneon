@@ -393,3 +393,20 @@ fn picker_confirm_uses_local_colors_only_when_enabled() {
     }
     assert!(after.contains(".disabled(picker.selected.is_none())"));
 }
+
+#[test]
+fn section_titles_show_full_text_without_delayed_overlays() {
+    let section = include_str!("dialogue.rs")
+        .split_once("for section in parts {")
+        .unwrap()
+        .1
+        .split_once("if expanded &&")
+        .unwrap()
+        .0;
+    assert!(
+        !section.contains(".tooltip("),
+        "分节标题上不应延迟弹出同名提示"
+    );
+    assert!(!section.contains("truncate("));
+    assert!(section.contains(".text_size(") && section.contains(".font_weight("));
+}

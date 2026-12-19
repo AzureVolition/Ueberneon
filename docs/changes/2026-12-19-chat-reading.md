@@ -13,8 +13,8 @@
 
 ## 范围与步骤
 
-1. [ ] 在 ueberneon-desktop 的 apps/desktop/src/app/dialogue.rs、ui_tests.rs 建立长短标题、两种视图的回归用例，单独调整分节样式，保持整条回答的折叠控件。
-2. [ ] 用 GPUI 事件测试覆盖点击、停留、移开和连续折叠，记录事件、重绘耗时和样式变化。先复现再修触发点，在 visual_lints.rs 或交互测试保留能捕捉原问题的断言。只凭布局不判定黑闪消失。
+1. [x] 在 ueberneon-desktop 的 apps/desktop/src/app/dialogue.rs、ui_tests.rs 建立长短标题、两种视图的回归用例，单独调整分节样式，保持整条回答的折叠控件。
+2. [x] 用 GPUI 事件测试覆盖点击、停留、移开和连续折叠，记录事件、重绘耗时和样式变化。先复现再修触发点，在 visual_lints.rs 或交互测试保留能捕捉原问题的断言。只凭布局不判定黑闪消失。
 3. [ ] 在 ueberneon-agent 的 crates/agent/src/chat.rs、tools/material.rs 和桌面 agent_loop.rs 统一系统提示、工具说明和成功结果。按本轮成功引用分配稳定编号，同材料同块同区间复用，失败不占号。确保模型可见编号与最终列表一致，覆盖并行调用、重试和跨轮隔离。用户选文实际被引用时也需核实位置。
 4. [ ] 在 chat.rs、dialogue.rs 和相应 Markdown 渲染处让有效标记复用来源跳转。测试流式分片、落库重载、多页、重复编号和无效编号。代码、公式、普通链接和无对应来源的数字不触发跳转。模型漏标时保留来源并提示未标位置，不猜句子。
 5. [ ] 同步 docs/product/capabilities-spec.md、docs/capabilities.md 和测试证据，按步骤提交并更新本文，交付前做 Standards 和 Spec 审查，记录验证结果。
@@ -32,4 +32,6 @@
 
 ## 待确认与进度
 
-建议正文编号可直接跳转，仅对新回答建立句级对应。已确认变黑范围为子标题本身，实施方案待确认。仅完成现状核对，未实施、未运行代码测试。
+建议正文编号可直接跳转，仅对新回答建立句级对应。已确认变黑范围为子标题本身，用户已确认实施。
+
+- 步骤 1–2 同一控件完成。分节改用可换行的加粗标题，去掉原按钮样式与延迟提示（apps/desktop/src/app/dialogue.rs:333-355）。section_titles_show_full_text_without_delayed_overlays 在旧版提示处失败。事件测试检查两个视图和两秒内的折叠状态。没有像素证据，黑闪原因与消失情况未验证。

@@ -333,16 +333,24 @@ impl WorkspaceView {
             for section in parts {
                 let part_key = format!("{key}-section-{}", section.offset);
                 let expanded = open(&part_key, !mini);
-                let label = format!(
-                    "{} {}",
-                    if expanded { "▾" } else { "▸" },
-                    truncate(section.title, if mini { 18 } else { 48 })
-                );
+                let selector = part_key.clone();
+                let arrow = if expanded { "▾" } else { "▸" };
                 block = block.child(
-                    h_flex().min_w_0().child(
-                        self.disclosure(part_key, label, !expanded, cx)
-                            .tooltip(section.title.to_string()),
-                    ),
+                    div()
+                        .id(SharedString::from(part_key.clone()))
+                        .debug_selector(move || selector.clone())
+                        .w_full()
+                        .min_w_0()
+                        .mt_2()
+                        .text_size(rems(if mini { 1.125 } else { 1.375 }))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .line_height(relative(1.45))
+                        .text_color(theme.foreground)
+                        .cursor_pointer()
+                        .child(format!("{arrow} {}", section.title))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_reply(&part_key, !expanded, cx)
+                        })),
                 );
                 if expanded && !section.body.trim().is_empty() {
                     block = block.child(

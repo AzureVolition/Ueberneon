@@ -9529,6 +9529,7 @@ fn an_empty_folder_offers_itself_for_selection() {
 
 #[test]
 fn reply_folds_are_independent_between_discussion_and_reading() {
+    const ANSWER: &str = "OK\n## 推理与论证的关键步骤以及每一步所需的前提条件\n详细解释";
     let (mut cx, handle, dir) = ui("fold-reply");
     handle
         .update(&mut cx, |view, _, cx| {
@@ -9537,7 +9538,7 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
                 ("first", "user", "旧问题"),
                 ("old", "assistant", "旧回答"),
                 ("question", "user", "提问"),
-                ("answer", "assistant", "OK\n## 推理\n详细解释"),
+                ("answer", "assistant", ANSWER),
             ] {
                 chat.messages.push(RenderedTurn {
                     id: id.into(),
@@ -9553,6 +9554,37 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
     assert!(visual.debug_bounds("reply-full-answer-body-3").is_some());
+    let section = "reply-full-answer-section-3";
+    for expanded in [false, true] {
+        let bounds = visual.debug_bounds(section).unwrap();
+        assert!(
+            bounds.size.height
+                > visual
+                    .debug_bounds("reply-full-answer")
+                    .unwrap()
+                    .size
+                    .height
+        );
+        visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        for ms in [0, 500, 500, 1000] {
+            visual
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(ms));
+            visual.run_until_parked();
+            visual.update(|w, cx| w.draw(cx).clear(cx));
+            assert_eq!(
+                visual.debug_bounds("reply-full-answer-body-3").is_some(),
+                expanded
+            );
+            assert!(visual.debug_bounds(section).is_some());
+        }
+        visual.simulate_mouse_move(
+            gpui::point(px(1.), px(1.)),
+            None,
+            gpui::Modifiers::default(),
+        );
+    }
     let target = visual.debug_bounds("reply-full-answer").unwrap().center();
     visual.simulate_click(target, gpui::Modifiers::default());
     visual.update(|w, cx| w.draw(cx).clear(cx));
@@ -9579,7 +9611,7 @@ fn reply_folds_are_independent_between_discussion_and_reading() {
         .update(&mut cx, |v, _, cx| {
             let chat = v.chat_mut().unwrap();
             chat.reader_collapsed = true;
-            assert_eq!(chat.messages[3].content, "OK\n## 推理\n详细解释");
+            assert_eq!(chat.messages[3].content, ANSWER);
             cx.notify();
         })
         .unwrap();
