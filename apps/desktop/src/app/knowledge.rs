@@ -437,7 +437,7 @@ impl WorkspaceView {
         let text = row
             .page
             .as_ref()
-            .and_then(|page| ConceptText::read(self.knowledge.as_ref(), &page.id).ok())
+            .and_then(|page| ConceptText::read(self.material.store(), &page).ok())
             .unwrap_or_default();
         text.fill(
             &self.editor,
@@ -622,19 +622,19 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let text = ConceptText::capture(
+        let mut text = ConceptText::capture(
             &self.editor,
             &self.concept_description,
             &self.concept_english,
             cx,
         );
-        match text
-            .save(self.knowledge.as_ref(), &page.id, &self.page_loaded)
-            .and_then(|version| {
-                self.knowledge
-                    .mark_concept_saved(&self.rows[ix].concept.id)?;
-                Ok(version)
-            }) {
+        match text.save(
+            self.material.store(),
+            &page.id,
+            &self.rows[ix].concept.id,
+            &self.page_loaded,
+            true,
+        ) {
             Ok(version) => {
                 self.dirty = false;
                 // 保存成功 = 草稿的使命结束。写盘在前，删草稿在后：

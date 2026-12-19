@@ -78,8 +78,16 @@ mod tests {
 
 use crate::markdown;
 use std::path::PathBuf;
-#[cfg(test)]
 use ueberneon_domain::ConceptStatus;
+
+pub struct WikiEdit<'a> {
+    pub concept_id: &'a str,
+    pub original: &'a str,
+    pub body: &'a str,
+    pub description: Option<&'a str>,
+    pub english: Option<&'a str>,
+    pub status: ConceptStatus,
+}
 
 /// 用户保存的阅读版与项目里的工作副本分离。外部文件的 id 不可直接充当路径。
 fn encoded(id: &str) -> String {
@@ -167,5 +175,37 @@ fn legacy_saved_state_cannot_publish_an_external_edit() -> Result<()> {
     assert!(s.saved_markdown(&page)?.is_none());
     s.save_page_body(&page, "新的草稿", None)?;
     assert!(s.saved_markdown(&page)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn stale_wiki_publish_never_promotes_a_competing_edit() -> Result<()> {
+    use ConceptStatus::{Editing, Saved};
+    let s = Store::open_in_memory()?;
+    let project = s.create_project("库", &s.workspace().root().join("book").to_string_lossy())?;
+    let p = s.create_page_in(&project.id, "", "原题", "正文", "concept")?;
+    let write = |original: &str, body: &str, status| {
+        s.write_wiki_revision(
+            &p.id,
+            WikiEdit {
+                concept_id: &p.id,
+                original,
+                body,
+                description: None,
+                english: None,
+                status,
+            },
+        )
+    };
+    let (_, first) = write(&s.page_raw(&p)?, "用户确认", Saved)?;
+    let (_, draft) = write(&first, "Agent 草稿", Editing)?;
+    assert!(write(&first, "用户的新内容", Saved).is_err());
+    assert_eq!(s.saved_markdown(&p)?.unwrap(), first);
+    assert_eq!(s.page_raw(&p)?, draft);
+    let renamed = draft.replace("原题", "外部标题");
+    assert_ne!(draft, renamed);
+    markdown::write_page_atomic(&s.page_abs_path(&p)?, &renamed)?;
+    assert!(write(&draft, "覆盖", Saved).is_err());
+    assert_eq!(s.page_raw(&p)?, renamed);
     Ok(())
 }

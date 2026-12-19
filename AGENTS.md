@@ -333,6 +333,8 @@ UNION 去重 + depth 上限，避免知识图谱出现环时递归不终止。
 
 写新方法时，如果要在循环里逐条查附加数据，先把外层 guard 用 `{ }` 作用域释放掉。这个坑已经踩过两次（`list_materials`、`proposed_relations`）。
 
+Wiki 正文写入、移动和保存共用同一个 Store 的 wiki_writer 锁。先取得写锁，再短暂取得连接锁。持连接锁时不得调用这些方法。
+
 ### 2.8 迁移是只追加的
 
 `migrations/` 下的文件一旦提交就不再修改。`0001` 写成完全幂等；之后允许用 `ALTER TABLE`，靠 `schema_migrations` 保证只执行一次。

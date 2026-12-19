@@ -56,3 +56,4 @@
 agent check 及 85 项测试通过，未调用真实模型。
 材料 Wiki 目录改为后台加载，离开目录时取消任务，避免在界面线程遍历项目正文。desktop check、saved_wiki 两项测试通过。
 审查修正。缺少快照的旧页需用户再保存一次，避免把外部工作副本误作阅读版。workspace check、storage 129 项通过。
+审查修正。保存核对完整 Markdown，串行化同一 Store 内的写入、移动和发布，只用确认过的字节生成阅读版。覆盖外部只改标题和竞争写入。workspace check、storage 130 项、desktop 407 项及集成测试通过。

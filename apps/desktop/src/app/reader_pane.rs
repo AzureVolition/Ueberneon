@@ -366,6 +366,11 @@ impl ReaderPane {
                 );
             }
         }
+        let keep_editing = self.concept_edit
+            && (self.concept_version == -1
+                || page
+                    .as_ref()
+                    .is_some_and(|p| self.concept_page.as_ref() == Some(&p.id)));
         self.concept_page = None;
         let Some(page) = page else { return };
         let (original, text, editing) = if let Some(draft) =
@@ -375,14 +380,10 @@ impl ReaderPane {
             }) {
             (draft.original, draft.text, draft.editing)
         } else {
-            let Ok(text) = ConceptText::read(self.knowledge.as_ref(), &page.id) else {
+            let Ok(text) = ConceptText::read(&self.store, &page) else {
                 return;
             };
-            (
-                text.clone(),
-                text,
-                self.concept_edit && self.concept_version == -1,
-            )
+            (text.clone(), text, keep_editing)
         };
         text.fill(
             &self.concept_body,
@@ -497,21 +498,13 @@ impl ReaderPane {
         {
             return Err("概念已切换，请等待页面载入".to_owned());
         }
-        let text = self.concept_text(cx);
+        let mut text = self.concept_text(cx);
         let before = self.concept_loaded.for_dialogue();
         let after = text.for_dialogue();
         let version = text
-            .save(self.knowledge.as_ref(), &page_id, &self.concept_loaded)
+            .save(&self.store, &page_id, active, &self.concept_loaded, publish)
             .map_err(|error| format!("保存失败：{error}"))?;
 
-        let status = if publish {
-            ueberneon_domain::ConceptStatus::Saved
-        } else {
-            ueberneon_domain::ConceptStatus::Editing
-        };
-        self.knowledge
-            .set_concept_status(active, status)
-            .map_err(|e| e.to_string())?;
         // **只有对话宿主**才把改动攒给下一轮：知识页 / 独立阅读窗口的修改不送
         // （用户 2026-12-10）。攒的是"改了什么"，所以存前后两份。
         if let ReaderHost::Chat(session) = &self.state.host
@@ -554,6 +547,7 @@ impl ReaderPane {
                 .unwrap_or_default()
         };
         let old = ConceptText {
+            raw: None,
             description: field("description"),
             english: field("english_name"),
             body: body.trim_start_matches('\n').into(),
