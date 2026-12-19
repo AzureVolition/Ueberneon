@@ -1040,7 +1040,7 @@ impl WorkspaceView {
             super::TabKind::Material { material_id } => {
                 self.center = super::CenterPane::Material;
                 if self.saved_wiki.is_some() {
-                    self.refresh_wiki_library(cx);
+                    self.show_wiki_library(cx);
                 }
                 match material_id {
                     Some(id) => {

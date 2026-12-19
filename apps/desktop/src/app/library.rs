@@ -537,6 +537,7 @@ impl WorkspaceView {
                         .child(self.materials.len().to_string()),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.saved_wiki = None;
                     this.material_filter = MaterialFilter::All;
                     cx.notify();
                 })),
@@ -600,6 +601,7 @@ impl WorkspaceView {
                             .flex_1()
                             .child(row.name.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.saved_wiki = None;
                                 this.material_filter = MaterialFilter::Folder(filter_id.clone());
                                 cx.notify();
                             })),
@@ -665,6 +667,7 @@ impl WorkspaceView {
                         .child(unfiled.to_string()),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.saved_wiki = None;
                     this.material_filter = MaterialFilter::Unfiled;
                     cx.notify();
                 })),

@@ -16,6 +16,7 @@ struct Card {
 
 #[derive(Default)]
 pub(super) struct Library {
+    loading: Option<Task<()>>,
     cards: Vec<Card>,
     current: Option<usize>,
     history: Vec<(usize, Option<usize>, Option<WikiKind>)>,
@@ -121,10 +122,35 @@ impl Library {
 
 impl WorkspaceView {
     pub(super) fn show_wiki_library(&mut self, cx: &mut Context<Self>) {
-        match Library::load(self.material.store()) {
-            Ok(lib) => self.saved_wiki = Some(lib),
-            Err(e) => self.status = format!("读取 Wiki 失败 · {e}"),
-        }
+        // 将任务挂在本次目录上。退出或重新刷新时一并取消，旧结果不能重新打开目录。
+        let previous = self
+            .saved_wiki
+            .as_ref()
+            .and_then(|lib| lib.current.map(|i| lib.cards[i].page.id.clone()));
+        let material = self.material.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move { Library::load(material.store()) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if view.saved_wiki.is_none() {
+                    return;
+                }
+                let mut list = result.unwrap_or_else(|e| Library {
+                    error: Some(format!("读取 Wiki 失败 · {e}")),
+                    ..Default::default()
+                });
+                if let Some(id) = previous {
+                    list.current = list.cards.iter().position(|card| card.page.id == id);
+                }
+                view.saved_wiki = Some(list);
+                cx.notify();
+            });
+        });
+        self.saved_wiki = Some(Library {
+            loading: Some(task),
+            ..Default::default()
+        });
         cx.notify()
     }
 
@@ -177,6 +203,11 @@ impl WorkspaceView {
                     .on_click(cx.listener(|this, _, _, cx| this.show_wiki_library(cx))),
             );
         let mut root = v_flex().size_full().child(header);
+        if lib.loading.is_some() {
+            return root
+                .child(div().p_4().child("读取已保存的 Wiki…"))
+                .into_any_element();
+        }
         if let Some(msg) = lib.error.clone() {
             root = root.child(div().px_3().text_sm().text_color(theme.warning).child(msg))
         }
@@ -346,7 +377,9 @@ impl WorkspaceView {
         .into_any_element()
     }
     pub(super) fn read_saved_card(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Some(lib) = self.saved_wiki.as_mut() {
+        if let Some(lib) = self.saved_wiki.as_mut()
+            && i < lib.cards.len()
+        {
             lib.navigate(i)
         }
         cx.notify()
@@ -497,17 +530,6 @@ impl WorkspaceView {
 }
 
 impl WorkspaceView {
-    pub(super) fn refresh_wiki_library(&mut self, cx: &mut Context<Self>) {
-        let current = self
-            .saved_wiki
-            .as_ref()
-            .and_then(|lib| lib.current.map(|i| lib.cards[i].page.id.clone()));
-        self.show_wiki_library(cx);
-        if let (Some(id), Some(lib)) = (current, self.saved_wiki.as_mut()) {
-            lib.current = lib.cards.iter().position(|c| c.page.id == id);
-        }
-    }
-
     pub(super) fn create_related_wiki(
         &mut self,
         source: &str,

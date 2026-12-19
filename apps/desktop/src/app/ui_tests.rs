@@ -11409,9 +11409,13 @@ fn saved_wiki_reading_is_read_only_and_editing_uses_the_chat_pane() {
             let page = view.material.store().get_page(&c.id).unwrap().unwrap();
             view.go_to(shell::WorkspacePage::Materials, w, cx);
             view.show_wiki_library(cx);
-            view.read_saved_card(0, cx);
+
             page
         })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(&mut cx, |view, _, cx| view.read_saved_card(0, cx))
         .unwrap();
     paint(handle, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), &mut cx);
