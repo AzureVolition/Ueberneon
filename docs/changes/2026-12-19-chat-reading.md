@@ -76,7 +76,7 @@
 - 两项定向测试通过。先收起列表点击正文 [2] 定位第二页，再在阅读气泡展开点击首条定位第一页（apps/desktop/src/app/ui_tests.rs:11538-11596）。另测开合、跨视图与跨回答隔离、分节状态、空列表及用户选文（apps/desktop/src/app/ui_tests.rs:11610-11689）。
 - 桌面端 fmt、check、test 通过，共 421 项通过，4 项忽略。双轴审查通过。未做窄气泡视觉验收，建议手动检查多来源换行和连续开合。未合并。
 
-## 追加需求：删除回答下方的概念快捷按钮（待确认）
+## 追加需求：删除回答下方的概念快捷按钮（已确认）
 
 ### 目标、范围与验收
 
@@ -86,10 +86,15 @@
 
 基线 fa8d1f2 的同一按钮按关联概念数量切换文案和操作（apps/desktop/src/app/chat.rs:1465-1491），随后单独渲染引用列表（apps/desktop/src/app/chat.rs:1492-1504）。另一处概念目录调用位于 apps/desktop/src/app/chat.rs:1870。
 
-1. [ ] 在 apps/desktop/src/app/visual_lints.rs 补回答区域源码检查，验证原按钮会触发失败。
-2. [ ] 从 apps/desktop/src/app/chat.rs 的 message_row 删除该按钮、专用关联概念收集和点击处理。同步 docs/product/capabilities-spec.md、docs/capabilities.md 及证据行号。
+1. [x] 在 apps/desktop/src/app/visual_lints.rs 补回答区域源码检查，验证原按钮会触发失败。
+2. [x] 从 apps/desktop/src/app/chat.rs 的 message_row 删除该按钮、专用关联概念收集和点击处理。同步 docs/product/capabilities-spec.md、docs/capabilities.md 及证据行号。
 3. [ ] 对 ueberneon-desktop 跑 cargo fmt -p、cargo check -p、cargo test -p，覆盖引用开合、跳转和概念目录其他入口，双轴审查。空白间距由用户目视确认。
 
 ### 风险、回滚与决策
 
-避免误删其他入口或影响引用。可单独 revert 本次实现提交。待确认删除整个按钮，包括仅关联一个概念时的形态。
+避免误删其他入口或影响引用。可单独 revert 本次实现提交。已确认删除整个按钮，包括仅关联一个概念时的形态。
+
+### 删除按钮实施记录
+
+- 新增源码检查在原实现因“打开概念目录”失败（apps/desktop/src/app/visual_lints.rs:419-433）。
+- 删除按钮的两种文案、关联概念收集与专用点击处理。正文后直接判断是否显示来源，其他目录调用保留（apps/desktop/src/app/chat.rs:1462-1477、1843）。

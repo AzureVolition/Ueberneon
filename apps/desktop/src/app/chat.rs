@@ -1462,33 +1462,6 @@ impl WorkspaceView {
                     this.child(self.reply(&turn.id, &turn.content, mini, Some(turn), cx))
                 }
             })
-            .when(!mini && !is_user && !turn.content.trim().is_empty(), |el| {
-                let related = turn
-                    .citations
-                    .iter()
-                    .filter_map(|c| c.concept_id.clone())
-                    .collect::<std::collections::HashSet<_>>();
-                el.child(
-                    Button::new(SharedString::from(format!("related-{}", turn.id)))
-                        .xsmall()
-                        .ghost()
-                        .label(if related.len() == 1 {
-                            "查看相关概念"
-                        } else {
-                            "打开概念目录"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if related.len() == 1
-                                && let Some(id) = related.iter().next()
-                                && let Some(session) = this.active_chat.clone()
-                            {
-                                this.open_concept_in_chat_reader(&session, id, cx);
-                            } else {
-                                this.open_directory(directory::Kind::Concept, false, cx);
-                            }
-                        })),
-                )
-            })
             .when(!turn.citations.is_empty(), |this| {
                 let this = if is_user {
                     this

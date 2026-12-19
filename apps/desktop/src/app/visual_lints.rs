@@ -414,3 +414,20 @@ fn section_titles_show_full_text_without_delayed_overlays() {
     }
     assert!(section.contains(".text_size(") && section.contains(".font_weight("));
 }
+
+#[test]
+fn answer_rows_omit_concept_shortcuts() {
+    let row = include_str!("chat.rs")
+        .split_once("fn message_row(")
+        .unwrap()
+        .1
+        .split_once("fn open_source(")
+        .unwrap()
+        .0;
+    for shortcut in ["打开概念目录", "查看相关概念", "related-{}"] {
+        assert!(
+            !row.contains(shortcut),
+            "回答下方不应显示概念快捷按钮 {shortcut}"
+        );
+    }
+}
