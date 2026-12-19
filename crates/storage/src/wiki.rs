@@ -78,6 +78,7 @@ mod tests {
 
 use crate::markdown;
 use std::path::PathBuf;
+#[cfg(test)]
 use ueberneon_domain::ConceptStatus;
 
 /// 用户保存的阅读版与项目里的工作副本分离。外部文件的 id 不可直接充当路径。
@@ -106,7 +107,7 @@ impl Store {
     pub(crate) fn snapshot_page(&self, page: &WikiPage, raw: &str) -> Result<()> {
         markdown::write_page_atomic(&self.edition_path(page)?, raw)
     }
-    /// 兼容升级前已标 saved 的文件。旧 editing 文件无可验证保存版。
+    /// 缺少快照时无法证明磁盘工作副本曾经由用户确认。
     pub fn saved_markdown(&self, page: &WikiPage) -> Result<Option<String>> {
         if page.project_id.is_none()
             || page.status != "active"
@@ -118,28 +119,7 @@ impl Store {
         if snapshot.try_exists()? {
             return markdown::read_page(&snapshot).map(Some);
         }
-        if self
-            .wiki_files(None, Some(&page.id), "")?
-            .first()
-            .is_some_and(|f| f.status == ConceptStatus::Saved)
-        {
-            return markdown::read_page(&self.page_abs_path(page)?).map(Some);
-        }
         Ok(None)
-    }
-    pub(crate) fn preserve_before_edit(&self, page: &WikiPage, raw: &str) -> Result<()> {
-        if page.project_id.is_none() {
-            return Ok(());
-        }
-        if !self.edition_path(page)?.try_exists()?
-            && self
-                .wiki_files(None, Some(&page.id), "")?
-                .first()
-                .is_some_and(|f| f.status == ConceptStatus::Saved)
-        {
-            self.snapshot_page(page, raw)?;
-        }
-        Ok(())
     }
     pub fn wiki_discussions(&self, page_id: &str) -> Result<Vec<(String, String)>> {
         let conn = self.conn();
@@ -171,5 +151,21 @@ fn wiki_saved_copy_survives_draft_move_and_restart() -> Result<()> {
     assert!(markdown::read_page(&s.page_abs_path(&p)?)?.contains("第二版"));
     s.mark_file_state(&p.id, ConceptStatus::Saved)?;
     assert!(s.saved_markdown(&p)?.unwrap().contains("第二版"));
+    Ok(())
+}
+
+#[test]
+fn legacy_saved_state_cannot_publish_an_external_edit() -> Result<()> {
+    let s = Store::open_in_memory()?;
+    let project = s.create_project("旧库", &s.workspace().root().join("old").to_string_lossy())?;
+    let page = s.create_page_in(&project.id, "", "旧页", "旧正文", "knowledge")?;
+    s.conn().execute(
+        "UPDATE wiki_pages SET file_state='saved' WHERE id=?1",
+        [&page.id],
+    )?;
+    markdown::write_page_atomic(&s.page_abs_path(&page)?, "未确认的外部修改")?;
+    assert!(s.saved_markdown(&page)?.is_none());
+    s.save_page_body(&page, "新的草稿", None)?;
+    assert!(s.saved_markdown(&page)?.is_none());
     Ok(())
 }

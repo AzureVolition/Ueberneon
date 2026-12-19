@@ -1678,7 +1678,6 @@ impl Store {
                 ("description", wanted),
             ],
         )?;
-        self.preserve_before_edit(page, &raw)?;
         anyhow::ensure!(
             markdown::read_page(&abs)? == raw,
             "文件已在别处修改，请重新载入"

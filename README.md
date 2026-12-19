@@ -123,7 +123,7 @@ cargo test -p ueberneon-storage
 
 ### Wiki 保存与备份
 
-项目 Markdown 是编辑中的工作副本。发送消息会暂存修改，让 Agent 读到当前内容。点击保存或在编辑器中按 ⌘S 才更新材料里的阅读版。备份时保留每个项目根和整个知识库目录，包括 `.app/wiki-saved` 的 Markdown 和 `.app/wiki-drafts` 的对话草稿。旧的修改中页面需要手动保存一次才有阅读版。
+项目 Markdown 是编辑中的工作副本。发送消息会暂存修改，让 Agent 读到当前内容。点击保存或在编辑器中按 ⌘S 才更新材料里的阅读版。备份时保留每个项目根和整个知识库目录，包括 `.app/wiki-saved` 的 Markdown 和 `.app/wiki-drafts` 的对话草稿。没有阅读版快照的旧页面（包括旧版已保存页面）需要手动保存一次才有阅读版。
 
 ### 对照阅读与对话编辑
 
