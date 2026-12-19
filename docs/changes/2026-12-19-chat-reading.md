@@ -17,7 +17,7 @@
 2. [x] 用 GPUI 事件测试覆盖点击、停留、移开和连续折叠，记录事件、重绘耗时和样式变化。先复现再修触发点，在 visual_lints.rs 或交互测试保留能捕捉原问题的断言。只凭布局不判定黑闪消失。
 3. [x] 在 ueberneon-agent 的 crates/agent/src/chat.rs、tools/material.rs 和桌面 agent_loop.rs 统一系统提示、工具说明和成功结果。按本轮成功引用分配稳定编号，同材料同块同区间复用，失败不占号。确保模型可见编号与最终列表一致，覆盖并行调用、重试和跨轮隔离。用户选文实际被引用时也需核实位置。
 4. [x] 在 chat.rs、dialogue.rs 和相应 Markdown 渲染处让有效标记复用来源跳转。测试流式分片、落库重载、多页、重复编号和无效编号。代码、公式、普通链接和无对应来源的数字不触发跳转。模型漏标时保留来源并提示未标位置，不猜句子。
-5. [ ] 同步 docs/product/capabilities-spec.md、docs/capabilities.md 和测试证据，按步骤提交并更新本文，交付前做 Standards 和 Spec 审查，记录验证结果。
+5. [x] 同步 docs/product/capabilities-spec.md、docs/capabilities.md 和测试证据，按步骤提交并更新本文，交付前做 Standards 和 Spec 审查，记录验证结果。
 
 ## 非目标、风险与回滚
 
@@ -42,4 +42,10 @@
 
 - 审查修正：只为新回答的来源序列化 inline_numbered 标记，同一用户问题下的多段回答共用编号表，末段卡片汇总漏标（apps/desktop/src/app/citation_links.rs:7-72、apps/desktop/src/app/chat.rs:190-247、663-665）。旧版本在“旧数组[1]”断言失败，修正后重开及点击测试通过。没有修改数据库结构。
 
-- 交互补测：讨论视图收起后停留、展开后移开，分别在 0、500、1000、2000 毫秒检查。8 次测试窗口重绘为 5.67–35.42 毫秒。源码检查标题字色固定、无交互背景和延迟提示（apps/desktop/src/app/ui_tests.rs:9490-9527、apps/desktop/src/app/visual_lints.rs:398-418）。耗时仅代表该次测试，黑闪视觉验收待用户确认。
+- 交互补测：讨论视图收起后停留、展开后移开，分别在 0、500、1000、2000 毫秒检查。8 次测试窗口重绘为 5.67–35.42 毫秒。源码检查标题字色固定、无交互背景和延迟提示（apps/desktop/src/app/ui_tests.rs:9490-9527、apps/desktop/src/app/visual_lints.rs:398-416）。耗时仅代表该次测试，黑闪视觉验收待用户确认。
+
+## 收尾
+
+- Standards 和 Spec 初审问题均已修正，复审通过。报告见 docs/reviews/2026-12-19-chat-reading.md。
+- 两个包的 fmt、check、test 和 cargo check --workspace 通过。Agent 84 项通过，桌面 408 项单元测试及 12 项集成测试通过，4 项忽略。包括 capabilities_evidence 和 docs_hygiene。
+- 未做人工视觉验收及线上模型试答。模型漏标会明确提示，未自动推断句子。建议试读一条带长标题和两页引用的新回答，检查标题点击后一秒的颜色、引用页码和高亮。历史记录不回填。未合并。
