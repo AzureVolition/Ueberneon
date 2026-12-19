@@ -11711,14 +11711,14 @@ fn inline_citations_reopen_the_right_page_after_restart() {
         })
         .unwrap();
     cx.run_until_parked();
-    let (session, answer, material) = handle
+    let (session, answer, material, prior, first) = handle
         .update(&mut cx, |v, _, cx| {
             v.reload_materials(cx);
             let session = v.active_chat.clone().unwrap();
             assert!(v.persist_chat(&session, "出处", cx));
             let store = v.material.store_arc();
             let material = v.materials[0].material.id.clone();
-            let sources = [1, 2].map(|index| ContextSource {
+            let sources = [1, 2, 3].map(|index| ContextSource {
                 index,
                 kind: SourceKind::MaterialPage,
                 title: "材料".into(),
@@ -11741,8 +11741,18 @@ fn inline_citations_reopen_the_right_page_after_restart() {
             store
                 .append_message(&session, "user", "出处", None)
                 .unwrap();
+            let old = serde_json::to_string(&sources).unwrap();
+            let prior = store
+                .append_message(&session, "assistant", "旧数组[1]", Some(&old))
+                .unwrap();
+            store
+                .append_message(&session, "user", "再问", None)
+                .unwrap();
+            let first = store
+                .append_message(&session, "assistant", "前段[1]", None)
+                .unwrap();
             let chunks =
-                ["第一处[", "1]。\n## 依据\n[", "2] 第二处"].map(|s| StreamSegment::Text(s.into()));
+                ["引言", "。\n## 依据\n[", "2] 第二处"].map(|s| StreamSegment::Text(s.into()));
             let blocks = live_blocks(&chunks);
             let [LiveBlock::Text(body)] = blocks.as_slice() else {
                 panic!("应合并回答文本分片")
@@ -11751,9 +11761,9 @@ fn inline_citations_reopen_the_right_page_after_restart() {
                 .append_message(&session, "assistant", &body, None)
                 .unwrap();
             store
-                .attach_citations(&session, &serde_json::to_string(&sources).unwrap())
+                .attach_citations(&session, &citation_links::encode(&sources).unwrap())
                 .unwrap();
-            (session, answer.id, material)
+            (session, answer.id, material, prior.id, first.id)
         })
         .unwrap();
     let ws = ueberneon_storage::filesystem::Workspace::open(&dir).unwrap();
@@ -11764,7 +11774,34 @@ fn inline_citations_reopen_the_right_page_after_restart() {
             v.reload_chat(&session);
             let turn = v.chat_tabs[&session].messages.last().unwrap();
             assert_eq!(turn.id, answer);
-            assert!(turn.links.contains(1) && turn.links.contains(2));
+            let messages = &v.chat_tabs[&session].messages;
+            assert!(
+                !messages
+                    .iter()
+                    .find(|m| m.id == prior)
+                    .unwrap()
+                    .links
+                    .contains(1)
+            );
+            assert!(
+                messages
+                    .iter()
+                    .find(|m| m.id == first)
+                    .unwrap()
+                    .links
+                    .contains(1)
+            );
+            assert!(turn.links.contains(2));
+            assert!(!turn.links.missing(1));
+            assert!(turn.links.missing(3));
+            assert!(
+                !messages
+                    .iter()
+                    .find(|m| m.id == prior)
+                    .unwrap()
+                    .links
+                    .missing(3)
+            );
             let body = "[2] 第二处";
             assert!(
                 turn.links
@@ -11776,7 +11813,7 @@ fn inline_citations_reopen_the_right_page_after_restart() {
         .unwrap();
     paint(reopened, &mut cx);
     let mut visual = gpui::VisualTestContext::from_window(reopened.into(), &mut cx);
-    let offset = "第一处[1]。\n".len();
+    let offset = "引言。\n".len();
     let bounds = visual
         .debug_bounds(Box::leak(
             format!("reply-full-{answer}-body-{offset}").into_boxed_str(),
@@ -11796,7 +11833,12 @@ fn inline_citations_reopen_the_right_page_after_restart() {
                 "正文 [2] 要跳到第二页"
             );
             for (index, expected) in [(1, 1), (2, 2), (99, 2)] {
-                v.open_inline_citation(&session, &answer, index, cx);
+                v.open_inline_citation(
+                    &session,
+                    if index == 1 { &first } else { &answer },
+                    index,
+                    cx,
+                );
                 let pane = v.chat_tabs[&session].reader_pane.read(cx);
                 let hit = pane.state.hit_highlight.as_ref().unwrap();
                 assert_eq!(hit.material_id, material);

@@ -287,7 +287,7 @@ impl WorkspaceView {
         let shell = cx.weak_entity();
         let render = |suffix: usize, text: &str, offset: usize| {
             let k = format!("{key}-{suffix}");
-            let Some(turn) = turn.filter(|t| !t.citations.is_empty()) else {
+            let Some(turn) = turn.filter(|t| t.links.has_markers()) else {
                 let (md, images) =
                     self.chat_markdown(&k, text, !live, &color_hex(theme.text_body()));
                 return chat_markdown_element(k, md, images);

@@ -38,4 +38,6 @@
 
 - 步骤 3 完成。成功工具结果分配编号，按编号恢复顺序（crates/agent/src/chat.rs:633-658）。两条编号测试在旧实现分别因缺号和乱序失败，改后 agent 包检查与测试通过。
 
-- 步骤 4 完成。用与渲染器相同的 markdown 库识别正文位置（apps/desktop/src/app/citation_links.rs:10-83）。保留原始分节偏移和模型原文，流式期间编号为普通文字，回答落库后才绑定来源（apps/desktop/src/app/dialogue.rs:287-313、apps/desktop/src/app/chat.rs:235）。正文与卡片共用跳转，缺号卡片显示“正文未标位置”（apps/desktop/src/app/chat.rs:1505-1512、1553-1587）。用户选文的定位行附材料 ID，避免重名歧义（apps/desktop/src/app/chat_quotes.rs:32）。多页持久化测试重开服务后模拟点击分节内 [2]，通过。未对历史消息补写编号。
+- 步骤 4 完成。用与渲染器相同的 markdown 库识别正文位置（apps/desktop/src/app/citation_links.rs:74-145）。保留原始分节偏移和模型原文，流式期间编号为普通文字，回答落库后才绑定来源（apps/desktop/src/app/dialogue.rs:287-313、apps/desktop/src/app/chat.rs:230-247）。正文与卡片共用跳转，缺号卡片显示“正文未标位置”（apps/desktop/src/app/chat.rs:1510-1516、1558-1587）。用户选文的定位行附材料 ID，避免重名歧义（apps/desktop/src/app/chat_quotes.rs:32）。多页持久化测试重开服务后模拟点击分节内 [2]，通过。未对历史消息补写编号。
+
+- 审查修正：只为新回答的来源序列化 inline_numbered 标记，同一用户问题下的多段回答共用编号表，末段卡片汇总漏标（apps/desktop/src/app/citation_links.rs:7-72、apps/desktop/src/app/chat.rs:190-247、663-665）。旧版本在“旧数组[1]”断言失败，修正后重开及点击测试通过。没有修改数据库结构。

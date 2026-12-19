@@ -187,6 +187,7 @@ impl WorkspaceView {
     pub(in crate::app) fn chat_history(&self, session_id: &str) -> Vec<RenderedTurn> {
         let mut turns: Vec<RenderedTurn> = Vec::new();
         let mut process: Vec<ProcessStep> = Vec::new();
+        let mut round_start = 0;
         for m in self.session_messages(session_id) {
             match m.role.as_str() {
                 "user" => {
@@ -210,6 +211,7 @@ impl WorkspaceView {
                         links: Default::default(),
                         process: Vec::new(),
                     });
+                    round_start = turns.len();
                 }
                 "assistant" => {
                     if let Some(reasoning) = m.reasoning.filter(|r| !r.trim().is_empty()) {
@@ -225,18 +227,23 @@ impl WorkspaceView {
                     // 925 字答案与 CiteMaterial 同条，刷回来整段消失。
                     // 顺序跟流式一致：reasoning → text → tool calls。
                     let has_text = !m.content.trim().is_empty();
-                    let citations: Vec<ContextSource> =
+                    let stored: Vec<citation_links::StoredCitation<ContextSource>> =
                         serde_json::from_str(&m.citations_json).unwrap_or_default();
+                    let numbered = !stored.is_empty() && stored.iter().all(|c| c.inline_numbered);
+                    let citations = stored.into_iter().map(|c| c.source).collect();
                     // `calls` 为空也要落一条：只有思考的回合（被取消）也得有地方挂过程。
                     if has_text || calls.is_empty() {
                         turns.push(RenderedTurn {
                             id: m.id,
                             role: "assistant".into(),
-                            links: citation_links::CitationLinks::new(&m.content, &citations),
+                            links: Default::default(),
                             content: m.content,
                             citations,
                             process: std::mem::take(&mut process),
                         });
+                        if numbered {
+                            citation_links::CitationLinks::bind_round(&mut turns[round_start..]);
+                        }
                     }
                     for call in calls {
                         let args: serde_json::Value = serde_json::from_str(&call.arguments)
@@ -652,11 +659,9 @@ impl WorkspaceView {
                         input,
                     ))?;
                     // 提问与过程已经由循环逐条写进库了（`StoreHistorySink`）。
-                    // 这里只补两件它不知道的事：引用挂到回答上、页签标题回写。
-                    if let Some(session) = &session
-                        && let Ok(citations) = serde_json::to_string(&reply.cited)
-                    {
-                        let _ = store.attach_citations(session, &citations);
+                    // 在本轮的最后一条回答上保存编号协议，旧回答保留原有展示。
+                    if let Some(session) = &session {
+                        store.attach_citations(session, &citation_links::encode(&reply.cited)?)?;
                     }
                     Ok::<_, anyhow::Error>(reply)
                 })
@@ -1502,7 +1507,7 @@ impl WorkspaceView {
                                         )
                                     )
                                 } else {
-                                    let note = if turn.links.contains(source.index) {
+                                    let note = if !turn.links.missing(source.index) {
                                         ""
                                     } else {
                                         " · 正文未标位置"
@@ -1574,12 +1579,7 @@ impl WorkspaceView {
             .chat_tabs
             .get(session)
             .and_then(|chat| chat.messages.iter().find(|turn| turn.id == id))
-            .filter(|turn| turn.links.contains(index))
-            .and_then(|turn| {
-                turn.citations
-                    .iter()
-                    .find(|s| s.index == index && s.kind == SourceKind::MaterialPage)
-            })
+            .and_then(|turn| turn.links.target(index))
             .cloned();
         if let Some(source) = source {
             self.open_source(session, &source, cx);

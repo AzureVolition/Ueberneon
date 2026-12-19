@@ -2,14 +2,81 @@
 use super::{ContextSource, SourceKind};
 use markdown::mdast::Node;
 use std::ops::Range;
+use std::sync::Arc;
+
+// 保持 citations_json 数组可由旧版读取。旧回答从未约定正文编号，不能猜位置。
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredCitation<T> {
+    #[serde(flatten)]
+    pub source: T,
+    #[serde(default)]
+    pub inline_numbered: bool,
+}
+
+pub(super) fn encode(sources: &[ContextSource]) -> serde_json::Result<String> {
+    serde_json::to_string(
+        &sources
+            .iter()
+            .map(|source| StoredCitation {
+                source,
+                inline_numbered: true,
+            })
+            .collect::<Vec<_>>(),
+    )
+}
 
 #[derive(Clone, Default)]
-pub(super) struct CitationLinks(Vec<(Range<usize>, usize)>);
+pub(super) struct CitationLinks {
+    markers: Vec<(Range<usize>, usize)>,
+    sources: Arc<[ContextSource]>,
+    unmarked: Vec<usize>,
+}
 
 impl CitationLinks {
-    pub(super) fn new(text: &str, sources: &[ContextSource]) -> Self {
-        let mut links = Self::default();
-        if sources.is_empty() || !text.contains('[') {
+    // 同一轮的正文可分布在工具调用前后，来源卡片只挂在末条。
+    pub(super) fn bind_round(replies: &mut [super::RenderedTurn]) {
+        let Some(last) = replies.last() else { return };
+        let sources: Arc<[ContextSource]> = last
+            .citations
+            .iter()
+            .filter(|s| {
+                s.kind == SourceKind::MaterialPage && s.material_id.is_some() && s.page.is_some()
+            })
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let mut unmarked: Vec<_> = sources.iter().map(|s| s.index).collect();
+        for turn in replies.iter_mut() {
+            turn.links = Self::new(&turn.content, sources.clone());
+            unmarked.retain(|n| !turn.links.contains(*n));
+        }
+        if let Some(last) = replies.last_mut() {
+            last.links.unmarked = unmarked;
+        }
+    }
+
+    pub(super) fn missing(&self, index: usize) -> bool {
+        self.unmarked.contains(&index)
+    }
+
+    pub(super) fn has_markers(&self) -> bool {
+        !self.markers.is_empty()
+    }
+
+    pub(super) fn target(&self, index: usize) -> Option<&ContextSource> {
+        self.sources
+            .iter()
+            .find(|s| s.index == index && self.contains(index))
+    }
+
+    fn new(text: &str, sources: Arc<[ContextSource]>) -> Self {
+        let mut links = Self {
+            sources,
+            ..Default::default()
+        };
+        if links.sources.is_empty() || !text.contains('[') {
             return links;
         }
         let mut options = markdown::ParseOptions::gfm();
@@ -20,12 +87,12 @@ impl CitationLinks {
             .iter()
             .fold(text.to_owned(), |s, d| s.replace(*d, "$$"));
         if let Ok(root) = markdown::to_mdast(&parsed, &options) {
-            links.collect(&root, text, sources);
+            links.collect(&root, text);
         }
         links
     }
 
-    fn collect(&mut self, node: &Node, text: &str, sources: &[ContextSource]) {
+    fn collect(&mut self, node: &Node, text: &str) {
         match node {
             Node::Link(_) | Node::LinkReference(_) | Node::Heading(_) => {}
             Node::Text(t) => {
@@ -43,13 +110,8 @@ impl CitationLinks {
                     let Ok(index) = raw[at + 1..end].parse::<usize>() else {
                         continue;
                     };
-                    if sources.iter().any(|s| {
-                        s.index == index
-                            && s.kind == SourceKind::MaterialPage
-                            && s.material_id.is_some()
-                            && s.page.is_some()
-                    }) {
-                        self.0
+                    if self.sources.iter().any(|s| s.index == index) {
+                        self.markers
                             .push((pos.start.offset + at..pos.start.offset + end + 1, index));
                     }
                 }
@@ -57,7 +119,7 @@ impl CitationLinks {
             _ => {
                 if let Some(children) = node.children() {
                     for child in children {
-                        self.collect(child, text, sources);
+                        self.collect(child, text);
                     }
                 }
             }
@@ -65,13 +127,13 @@ impl CitationLinks {
     }
 
     pub(super) fn contains(&self, n: usize) -> bool {
-        self.0.iter().any(|(_, index)| *index == n)
+        self.markers.iter().any(|(_, index)| *index == n)
     }
 
     pub(super) fn markdown(&self, text: &str, offset: usize) -> String {
         let mut output = String::new();
         let mut cursor = 0;
-        for (span, index) in &self.0 {
+        for (span, index) in &self.markers {
             if span.start >= offset && span.end <= offset + text.len() {
                 output.push_str(&text[cursor..span.start - offset]);
                 output.push_str(&format!("[[{index}]](ueberneon-cite:{index})"));
@@ -99,7 +161,7 @@ mod tests {
             span: None,
         });
         let text = "甲[1][2]，再引[1]。[8] `[3]` $x[3]$ \\(a[3]\\) [3](https://example.org)\n\n```rs\n[3]\n```";
-        let links = CitationLinks::new(text, &sources);
+        let links = CitationLinks::new(text, sources.clone().into());
         let md = links.markdown(text, 0);
         // 不能用反斜杠转义方括号，公式预处理器会将其视为独立公式。
         let formula_count = |s: &str| {
@@ -122,6 +184,6 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["[1]", "[2]", "[1]"]);
-        assert!(!CitationLinks::new("甲[", &sources).contains(1));
+        assert!(!CitationLinks::new("甲[", sources.into()).contains(1));
     }
 }
