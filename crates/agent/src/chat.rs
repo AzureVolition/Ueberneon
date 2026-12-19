@@ -306,8 +306,9 @@ const CHAT_SYSTEM: &str = "\
 语言和术语**——中文问英文书就换成英文术语再搜（「中心法则」→ \"central dogma\"）；\
 一次没命中就换同义词、换语言、或换更短的词再搜，不要只搜一次就下结论。
 3. 引用材料原文必须调用 CiteMaterial：material、block_id、块内字符区间（start/end）。\
-区间用 SearchMaterial / SearchMaterials 给出的 [start-end]，不要自己数。**那一次调用就是引用**，\
-正文里不要再写 [1][2] 这类编号。
+区间用 SearchMaterial / SearchMaterials 给出的 [start-end]，不要自己数。包括用户选中的原文，先调用成功再写回答。\
+按本轮工具返回的 citation_index 在引用句末标注材料来源，例如「向量可相加[1]。」\
+多处来源写 [1][2]，重复引用沿用原号。禁止借用上下文编号、历史编号或编造编号。
 4. 说「材料里没有」之前必须先搜过，三种情况分开说：还没搜 → 先去搜，不要下结论；\
 搜了没命中 → 说「材料里没有检索到…」并说明你搜了什么词；搜到了但不足以支撑结论 → \
 说「材料提到…，但没有直接说明…」。用通用知识补充时必须明确写成「（补充知识，非材料内容）」。
@@ -561,16 +562,11 @@ pub fn cited_sources(answer: &str, sources: &[ContextSource]) -> Vec<ContextSour
 
 /// 从一轮的消息里派生引用。
 ///
-/// 语义照老世界（`CiteBook`）：**引用就是一次 `CiteMaterial` 调用**，正文里不写
-/// 编号。顺序 = 调用顺序；同一块同一区间只留第一次（模型重说一遍不会多出一个
-/// chip）；报错的调用不是引用（结果解析不了就跳过）。
-///
-/// 它取代的不是「要不要引用」，而是「引用靠什么认」：正文里的 `[n]` 靠正则猜，
-/// 这个靠工具结果里的块与区间——那里有真实坐标，猜不出来。
+/// 正文标记只负责定位。来源及编号取自成功的工具结果，旧结果按调用顺序补号。
 pub fn citations_from_messages(messages: &[llm::Message]) -> Vec<ContextSource> {
     use std::collections::{HashMap, HashSet};
 
-    // 1. 调用按出现顺序编号；同一个调用 id 只算一次（重试不重复计）。
+    // 1. 按出现顺序收集调用；同一个调用 id 只算一次（重试不重复计）。
     let mut calls: Vec<String> = Vec::new();
     let mut seen_calls: HashSet<String> = HashSet::new();
     for message in messages {
@@ -633,7 +629,11 @@ pub fn citations_from_messages(messages: &[llm::Message]) -> Vec<ContextSource> 
             .unwrap_or_default()
             .to_string();
         out.push(ContextSource {
-            index: out.len() + 1,
+            index: payload
+                .get("citation_index")
+                .and_then(|v| v.as_u64())
+                .filter(|n| *n > 0)
+                .map_or(out.len() + 1, |n| n as usize),
             kind: SourceKind::MaterialPage,
             title: match page {
                 Some(page) => format!("{title} 第 {page} 页"),
@@ -654,6 +654,7 @@ pub fn citations_from_messages(messages: &[llm::Message]) -> Vec<ContextSource> 
             }),
         });
     }
+    out.sort_by_key(|source| source.index);
     out
 }
 
@@ -669,7 +670,7 @@ pub struct ChatReply {
 
 /// 没有工具可用时，引用只能靠正文编号，而且**无从检索**。
 ///
-/// `CHAT_SYSTEM` 让模型「不要写编号、改调 CiteMaterial」——那条规则预设了工具在。
+/// `CHAT_SYSTEM` 要求按 CiteMaterial 的返回值标号——那条规则预设了工具在。
 /// 这条路上没有工具，两条规则并存的话模型会两边都不做，`cited_sources` 也就永远
 /// 解析不出东西。所以这里显式补一条，让「谁是引用」在两条路上都只有一个答案；
 /// 同时把「先说『材料里没有』」也收住：这条路根本查不了。
@@ -911,6 +912,26 @@ mod tests {
     }
 
     #[test]
+    fn citation_numbers_survive_out_of_order_results() {
+        let numbered = |id, block, index: usize| {
+            let mut result = cite_result(id, block, 0, 2);
+            let mut payload: serde_json::Value =
+                serde_json::from_str(result.content.as_deref().unwrap()).unwrap();
+            payload["citation_index"] = index.into();
+            result.content = Some(payload.to_string());
+            result
+        };
+        let cited = citations_from_messages(&[
+            cite_call("a"),
+            cite_call("b"),
+            numbered("b", "second", 1),
+            numbered("a", "first", 2),
+        ]);
+        assert_eq!(cited[0].span.as_ref().unwrap().block_id, "second");
+        assert_eq!(cited[1].index, 2);
+    }
+
+    #[test]
     fn a_cite_call_is_the_citation() {
         let messages = vec![
             cite_call("c1"),
@@ -1097,8 +1118,8 @@ mod tests {
             "引用靠工具调用认，提示词必须点名它：{system}"
         );
         assert!(
-            !system.contains("必须标注引用编号"),
-            "老世界的引用与正文编号无关，这句该走：{system}"
+            system.contains("citation_index") && system.contains("[1][2]"),
+            "必须告诉模型引用编号从何而来及如何标注：{system}"
         );
 
         let context = req.messages[1].content.as_deref().unwrap();

@@ -857,18 +857,28 @@ pub struct CiteMaterialParams {
 
 static CITE_SCHEMA: LazyLock<String> = LazyLock::new(|| schema_of::<CiteMaterialParams>());
 
-/// cite_material —— 记录一条材料引用。
-///
-/// 这个工具**就是**引用：它的调用记录决定这一轮回答引用了什么，正文里不需要
-/// 再写编号（老世界 `CiteBook` 也是这个语义）。结果里带 `rects`（页面 pt、原点
-/// 左上），点开引用时不必再算一遍几何。
+/// 每轮注册一个实例。并行工具按验证成功的顺序取号，同一区间沿用原号。
 pub struct CiteMaterial {
     store: Arc<Store>,
+    spans: std::sync::Mutex<Vec<(String, usize, usize)>>,
 }
 
 impl CiteMaterial {
     pub fn new(store: Arc<Store>) -> Self {
-        Self { store }
+        Self {
+            store,
+            spans: Default::default(),
+        }
+    }
+
+    fn citation_index(&self, block: &str, start: usize, end: usize) -> Result<usize, String> {
+        let mut spans = self.spans.lock().map_err(|_| "引用编号不可用")?;
+        let key = (block.to_owned(), start, end);
+        if let Some(i) = spans.iter().position(|s| s == &key) {
+            return Ok(i + 1);
+        }
+        spans.push(key);
+        Ok(spans.len())
     }
 
     fn run(&self, params: CiteMaterialParams) -> Result<String, String> {
@@ -944,6 +954,7 @@ impl CiteMaterial {
             Err(error) => return Err(span_error(error)),
         };
         let payload = serde_json::json!({
+            "citation_index": self.citation_index(&owned.block.id, params.start, params.end)?,
             "material_id": owned.material_id,
             "title": material.title,
             "page": owned.page,
@@ -977,7 +988,7 @@ impl llm::tool::ToolMeta for CiteMaterial {
     }
     fn description(&self) -> &str {
         "记录一条材料引用：块 id + 块内字符区间。只要回答里用到材料原文就必须调用，\
-         正文不必再写编号。区间对不上会报错（不会替你猜），换区间或重新检索。"
+         成功后在对应句末按返回的 citation_index 写 [编号]，例如 [1]。区间对不上会报错（不会替你猜），换区间或重新检索。"
     }
     fn schema_str_str(&self) -> &str {
         CITE_SCHEMA.as_str()
@@ -1126,6 +1137,31 @@ mod tests {
             end,
             quote: None,
         })
+    }
+
+    #[test]
+    fn citation_numbers_are_per_run_and_only_count_valid_spans() {
+        let store = temp_store();
+        let id = material(&store, "代数", &[Some(&["甲乙丙丁"]), Some(&["一二三四"])]);
+        let cite = |tool: &CiteMaterial, page, end: usize| {
+            let result = tool.run(CiteMaterialParams {
+                material: id.clone(),
+                block_id: store.blocks_in_page(&id, page).unwrap().remove(0).id,
+                start: 3,
+                end: 3 + end,
+                quote: None,
+            })?;
+            Ok::<_, String>(
+                serde_json::from_str::<serde_json::Value>(&result).unwrap()["citation_index"]
+                    .clone(),
+            )
+        };
+        let tool = CiteMaterial::new(store.clone());
+        assert!(cite(&tool, 1, 0).is_err());
+        assert_eq!(cite(&tool, 1, 3).unwrap(), 1);
+        assert_eq!(cite(&tool, 2, 3).unwrap(), 2);
+        assert_eq!(cite(&tool, 1, 3).unwrap(), 1);
+        assert_eq!(cite(&CiteMaterial::new(store.clone()), 2, 3).unwrap(), 1);
     }
 
     #[test]
