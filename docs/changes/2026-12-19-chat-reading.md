@@ -30,7 +30,7 @@
 - cargo test -p ueberneon-desktop --test docs_hygiene
 - 人眼确认标题层次与黑闪，试点两页不同来源并重启复查。不截图。
 
-## 待确认与进度
+## 实施进度（代码行号对应 4f1dfe4）
 
 建议正文编号可直接跳转，仅对新回答建立句级对应。已确认变黑范围为子标题本身，用户已确认实施。
 
@@ -42,13 +42,13 @@
 
 - 审查修正：只为新回答的来源序列化 inline_numbered 标记，同一用户问题下的多段回答共用编号表，末段卡片汇总漏标（apps/desktop/src/app/citation_links.rs:7-72、apps/desktop/src/app/chat.rs:190-247、663-665）。旧版本在“旧数组[1]”断言失败，修正后重开及点击测试通过。没有修改数据库结构。
 
-- 交互补测：讨论视图收起后停留、展开后移开，分别在 0、500、1000、2000 毫秒检查。8 次测试窗口重绘为 5.67–35.42 毫秒。源码检查标题字色固定、无交互背景和延迟提示（apps/desktop/src/app/ui_tests.rs:9490-9527、apps/desktop/src/app/visual_lints.rs:398-416）。耗时仅代表该次测试，黑闪视觉验收待用户确认。
+- 交互补测：讨论视图收起后停留、展开后移开，分别在 0、500、1000、2000 毫秒检查。8 次测试窗口重绘为 5.67–35.42 毫秒。源码检查标题字色固定、无交互背景和延迟提示（apps/desktop/src/app/ui_tests.rs:9558-9595、apps/desktop/src/app/visual_lints.rs:398-416）。耗时仅代表该次测试，黑闪视觉验收待用户确认。
 
 ## 收尾
 
 - Standards 和 Spec 初审问题均已修正，复审通过。报告见 docs/reviews/2026-12-19-chat-reading.md。
 - 两个包的 fmt、check、test 和 cargo check --workspace 通过。Agent 84 项通过，桌面 408 项单元测试及 12 项集成测试通过，4 项忽略。包括 capabilities_evidence 和 docs_hygiene。
-- 未做人工视觉验收及线上模型试答。模型漏标会明确提示，未自动推断句子。建议试读一条带长标题和两页引用的新回答，检查标题点击后一秒的颜色、引用页码和高亮。历史记录不回填。未合并。
+- 未做人工视觉验收及线上模型试答。模型漏标会明确提示，未自动推断句子。建议试读一条带长标题和两页引用的新回答，检查标题点击后一秒的颜色、引用页码和高亮。历史记录不回填。
 
 ## 追加需求：回答引用列表默认折叠（已确认）
 
@@ -60,7 +60,7 @@
 
 ### 核对与实现步骤
 
-以 e97c4d7 为追加需求基线。两条渲染路径都调用 message_row（apps/desktop/src/app/chat.rs:1161、1211），非空来源直接列出，用户选文与回答共享入口（apps/desktop/src/app/chat.rs:1492-1500）。回答与分节的状态按视图和消息区分（apps/desktop/src/app/dialogue.rs:85、252-265、283、358-360）。
+以 91ec409 为追加需求基线。两条渲染路径都调用 message_row（apps/desktop/src/app/chat.rs:1161、1211），非空来源直接列出，用户选文与回答共享入口（apps/desktop/src/app/chat.rs:1492-1500）。回答与分节的状态按视图和消息区分（apps/desktop/src/app/dialogue.rs:85、252-265、283、358-360）。
 
 1. [x] 在 ueberneon-desktop 的 apps/desktop/src/app/ui_tests.rs 补交互测试，先验证旧版缺少折叠入口。覆盖空列表、默认隐藏、连续开合、跨回答与跨视图隔离、用户选文不隐藏、收起时正文跳转及展开后来源跳转。
 2. [x] 在 apps/desktop/src/app/chat.rs 和 dialogue.rs 使用独立的列表状态键，只在展开时构建回答来源列表。同步 docs/product/capabilities-spec.md 和 docs/capabilities.md。
@@ -70,11 +70,11 @@
 
 防止复用状态键导致开合联动、隐藏选文或阻断跳转。按逆序 revert 本次增量提交即可回滚。已确认仅折叠回答下方的来源列表。
 
-### 追加需求实施记录
+### 追加需求实施记录（代码行号对应 8a3bcd3）
 
 - 默认隐藏的断言在旧实现失败。新增引用开关使用独立的视图和消息键，收起时跳过来源列表构建（apps/desktop/src/app/dialogue.rs:270-286、apps/desktop/src/app/chat.rs:1492-1504）。
-- 两项定向测试通过。先收起列表点击正文 [2] 定位第二页，再在阅读气泡展开点击首条定位第一页（apps/desktop/src/app/ui_tests.rs:11538-11596）。另测开合、跨视图与跨回答隔离、分节状态、空列表及用户选文（apps/desktop/src/app/ui_tests.rs:11610-11689）。
-- 桌面端 fmt、check、test 通过，共 421 项通过，4 项忽略。双轴审查通过。未做窄气泡视觉验收，建议手动检查多来源换行和连续开合。未合并。
+- 两项定向测试通过。先收起列表点击正文 [2] 定位第二页，再在阅读气泡展开点击首条定位第一页（apps/desktop/src/app/ui_tests.rs:11815-11873）。另测开合、跨视图与跨回答隔离、分节状态、空列表及用户选文（apps/desktop/src/app/ui_tests.rs:11887-11966）。
+- 桌面端 fmt、check、test 通过，共 421 项通过，4 项忽略。双轴审查通过。未做窄气泡视觉验收，建议手动检查多来源换行和连续开合。
 
 ## 追加需求：删除回答下方的概念快捷按钮（已确认）
 
@@ -84,7 +84,7 @@
 
 ### 现状与计划
 
-基线 fa8d1f2 的同一按钮按关联概念数量切换文案和操作（apps/desktop/src/app/chat.rs:1465-1491），随后单独渲染引用列表（apps/desktop/src/app/chat.rs:1492-1504）。另一处概念目录调用位于 apps/desktop/src/app/chat.rs:1870。
+基线 6649011 的同一按钮按关联概念数量切换文案和操作（apps/desktop/src/app/chat.rs:1465-1491），随后单独渲染引用列表（apps/desktop/src/app/chat.rs:1492-1504）。另一处概念目录调用位于 apps/desktop/src/app/chat.rs:1879。
 
 1. [x] 在 apps/desktop/src/app/visual_lints.rs 补回答区域源码检查，验证原按钮会触发失败。
 2. [x] 从 apps/desktop/src/app/chat.rs 的 message_row 删除该按钮、专用关联概念收集和点击处理。同步 docs/product/capabilities-spec.md、docs/capabilities.md 及证据行号。
@@ -97,5 +97,9 @@
 ### 删除按钮实施记录
 
 - 新增源码检查在原实现因“打开概念目录”失败（apps/desktop/src/app/visual_lints.rs:419-433）。
-- 删除按钮的两种文案、关联概念收集与专用点击处理。正文后直接判断是否显示来源，其他目录调用保留（apps/desktop/src/app/chat.rs:1462-1477、1843）。
-- 桌面端 fmt、check 和 test 通过。410 项单元测试和 12 项集成测试通过，4 项忽略。双轴审查通过，未做视觉间距验收。建议在讨论视图分别查看有来源和无来源的回答。未合并。
+- 删除按钮的两种文案、关联概念收集与专用点击处理。正文后直接判断是否显示来源，其他目录调用保留（apps/desktop/src/app/chat.rs:1462-1477、1852）。
+- 桌面端 fmt、check 和 test 通过。410 项单元测试和 12 项集成测试通过，4 项忽略。双轴审查通过，未做视觉间距验收。建议在讨论视图分别查看有来源和无来源的回答。
+
+## 合并前验证
+
+经用户确认，将 14 个提交变基到 4d36f82。保留主线 Wiki 对照阅读及本次回答、引用相关测试。变基后 cargo check --workspace、两个改动包的格式检查和测试通过，514 项通过，4 项忽略。未进行人工视觉验收。
